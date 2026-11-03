@@ -12,17 +12,35 @@
 
 namespace cvm::cpu::inst {
 
-    /// 三级查表：quadrant → (opcode, funct3) → funct7
+    namespace detail {
+
+        /// 压缩指令：quadrant → compressed_funct3，两级即到头
+        template <class Regs, std::size_t NFunct7Rows>
+        constexpr handler_fn<Regs> resolve_compressed(const table<Regs, NFunct7Rows>& tab,
+                                                      std::uint32_t                   inst) noexcept {
+            return tab.by_quadrant[quadrant_of(inst)][compressed_funct3_of(inst)].fn;
+        }
+
+        /// 32 位指令：opcode → funct3，需要区分 funct7 的再加一级
+        template <class Regs, std::size_t NFunct7Rows>
+        constexpr handler_fn<Regs> resolve_wide(const table<Regs, NFunct7Rows>& tab,
+                                                std::uint32_t                   inst) noexcept {
+            const cell<Regs>& slot = tab.by_opcode[opcode_of(inst)][funct3_of(inst)];
+            if (slot.is_end())
+                return slot.fn;
+            return tab.by_funct7[slot.funct7_row][funct7_of(inst)];
+        }
+
+    } // namespace detail
+
+    /// 两条并列的解码路径，各自 2~3 级：
+    ///   16 位：by_quadrant[quadrant][cfunct3]                     固定两级
+    ///   32 位：by_opcode[opcode][funct3] → 需要时再 by_funct7       两到三级
     /// 返回 nullptr 表示该编码未注册；执行路径不走这个返回值，见 execute
     template <class Regs, std::size_t NFunct7Rows>
     constexpr handler_fn<Regs> lookup(const table<Regs, NFunct7Rows>& tab, std::uint32_t inst) noexcept {
-        if (is_compressed(inst))
-            return tab.by_quadrant[quadrant_of(inst)][compressed_funct3_of(inst)].fn;
-
-        const cell<Regs>& slot = tab.by_opcode[opcode_of(inst)][funct3_of(inst)];
-        return slot.funct7_row == no_funct7_row
-                   ? slot.fn
-                   : tab.by_funct7[slot.funct7_row][funct7_of(inst)];
+        return is_compressed(inst) ? detail::resolve_compressed(tab, inst)
+                                   : detail::resolve_wide(tab, inst);
     }
 
     /// 查表并执行；未注册即抛 illegal_instruction

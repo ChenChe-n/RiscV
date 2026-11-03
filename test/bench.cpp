@@ -195,6 +195,14 @@ namespace {
         std::uint64_t ops     = 0;
     };
 
+    /// 编译器屏障：阻止把整段循环归约成一条算式。不生成指令
+    template <class T>
+    inline void keep(T& v) {
+#if defined(__GNUC__)
+        asm volatile("" : "+r"(v));
+#endif
+    }
+
     template <class F>
     Timing measure(std::uint64_t ops, int rounds, F f) {
         double best = 1e18;
@@ -261,8 +269,10 @@ namespace {
         std::uint64_t acc = 0;
         const Timing  t   = measure(ops, rounds, [&] {
             acc = 0;
-            for (std::uint64_t i = 0; i < ops; ++i)
+            for (std::uint64_t i = 0; i < ops; ++i) {
                 acc += ci::fetch(vm.mem(), code_base + static_cast<std::uint64_t>(i & 15) * 4);
+                keep(acc);
+            }
         });
         g_sink += acc;
         return t;
@@ -275,8 +285,10 @@ namespace {
         const Timing  t   = measure(ops, rounds, [&] {
             acc                    = 0;
             const std::uint32_t* p = mix.data();
-            for (std::uint64_t i = 0; i < ops; ++i)
+            for (std::uint64_t i = 0; i < ops; ++i) {
                 acc += reinterpret_cast<std::uintptr_t>(ci::lookup(tab, p[i & 15])) != 0 ? 1u : 0u;
+                keep(acc);
+            }
         });
         g_sink += acc;
         return t;
@@ -291,6 +303,7 @@ namespace {
                 const std::uint32_t w = vm.mem().load<std::uint32_t>(
                     code_base + static_cast<std::uint64_t>(i & 15) * 4);
                 acc += ci::is_compressed(w) ? (w & 0xFFFFu) : w;
+                keep(acc);
             }
         });
         g_sink += acc;
@@ -311,6 +324,7 @@ namespace {
                 const std::uint32_t k =
                     (ci::opcode_of(w) << 10) | (ci::funct3_of(w) << 7) | ci::funct7_of(w);
                 acc += reinterpret_cast<std::uintptr_t>(flat[k]) != 0 ? 1u : 0u;
+                keep(acc);
             }
         });
         g_sink += acc;
@@ -324,8 +338,10 @@ namespace {
             cvm::vram&           m = vm.mem();
             cvm::vio&            o = vm.io();
             const std::uint32_t* p = mix.data();
-            for (std::uint64_t i = 0; i < ops; ++i)
+            for (std::uint64_t i = 0; i < ops; ++i) {
                 ci::thunk<regs_t, ci::rv32i::add>(r, m, o, p[i & 15]);
+                keep(r.pc);
+            }
         });
         g_sink += vm.regs().x.ld(5);
         return t;
@@ -340,8 +356,10 @@ namespace {
             cvm::vram&           m = vm.mem();
             cvm::vio&            o = vm.io();
             const std::uint32_t* p = mix.data();
-            for (std::uint64_t i = 0; i < ops; ++i)
+            for (std::uint64_t i = 0; i < ops; ++i) {
                 fn(r, m, o, p[i & 15]);
+                keep(r.pc);
+            }
         });
         g_sink += vm.regs().x.ld(5);
         return t;

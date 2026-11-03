@@ -20,6 +20,11 @@ namespace cvm::cpu::inst {
         handler_fn<Regs> fn;              // 未注册即 nullptr
         std::uint8_t     funct7_row;      // 子表行号，no_funct7_row 表示不分 funct7
         bool             explicit_funct3; // fn 由具体 funct3 注册，通配不得覆盖
+
+        /// 到此已确定处理器，不必再解 funct7
+        constexpr bool is_end() const noexcept {
+            return funct7_row == no_funct7_row;
+        }
     };
 
     /// 分派表：32 位两维 + 压缩一维 + 按需分配的 funct7 子表池
