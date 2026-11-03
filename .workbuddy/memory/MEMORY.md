@@ -126,6 +126,13 @@
 双编译器：GCC 14.2 + clang 19.1，`-Wall -Wextra -Werror` 零告警；
 clang 额外过 `-Wconversion -Wsign-conversion -Wpedantic`。
 
+**性能基准**：`make bench`（GCC + `-O2`）/ `make bench-clang`。
+`test/bench.cpp` 用真实编码的程序驱动 `vm::step`，并把单步拆成
+「取指 / 查表 / 处理器执行」三段分别计时。改热路径前后都要跑一次对比。
+基线（RV32I，GCC 14.2 `-O2`）：**单步约 3.9~4.3 ns/op，即 230~260 Mop/s**；
+其中查表 1.58、函数指针调用边界 1.60、取指 0.92，处理器内部算术本身接近 0
+（`fence` 与 `add` 同为 1.6 ns）。
+
 ## 踩过的坑
 - **`select_extract_bits` 的 Spans 必须从低位到高位排列**：`pack_offsets` 让
   Spans[0] 落在结果 bit0。C 扩展立即数若按规范的书写顺序（高位在前）填，整段位序会反。
