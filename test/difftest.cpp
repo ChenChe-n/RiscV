@@ -732,9 +732,9 @@ namespace {
     constexpr auto table_rv32i  = cvm::cpu::inst::make_inst_map<regs32, cvm::detail::isa::rv32i>();
     constexpr auto table_rv64i  = cvm::cpu::inst::make_inst_map<regs64, cvm::detail::isa::rv64i>();
     constexpr auto table_rv32ic = cvm::cpu::inst::make_map<regs32>(
-        cvm::cpu::inst::concat(cvm::cpu::inst::rv32i, cvm::cpu::inst::rv32i_c));
+        cvm::cpu::inst::concat(cvm::cpu::inst::rv32i_set, cvm::cpu::inst::rv32i_c_set));
     constexpr auto table_rv64ic = cvm::cpu::inst::make_map<regs64>(
-        cvm::cpu::inst::concat(cvm::cpu::inst::rv64i, cvm::cpu::inst::rv64i_c));
+        cvm::cpu::inst::concat(cvm::cpu::inst::rv64i_set, cvm::cpu::inst::rv64i_c_set));
 
     /// 段地址与 C++ 侧共用同一组常量，避免两边各写一份
     std::string run_script() {

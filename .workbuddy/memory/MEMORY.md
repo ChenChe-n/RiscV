@@ -66,7 +66,7 @@
   另有 `reset()`（清零 CPU，内存保持）、`cpu()` / `regs()` / `mem()` / `io()` 访问器、`pc()`。
   `using vm32 = vm<detail::isa::rv32i>` 是常用配置。
   **只提供单步**，批量执行交给调用方循环（便于断点与限额）。
-- `cvm.hpp`：统一入口，包含 `trap` / `vram` / `vio` / `cpu` / `modules/rv32i` / `vm`。
+- `cvm.hpp`：统一入口，包含 `trap` / `vram` / `vio` / `cpu` / `modules/{rv32i,rv64i}` / `vm`。
 
 ## 指令分派（cpu/inst/）
 - `core.hpp`：`any = 0xFF` 通配、`inst_info{opcode, funct3, funct7}`、
@@ -97,9 +97,18 @@
 - `inst.hpp`：`inst_set_of<Isa>`（ISA 标签 → 指令集合，未特化即空集）+
   `make_inst_map<Regs, Isa...>()`（按扩展列表合并建表）+ 上述聚合 include。
   各 `modules/<扩展>.hpp` 负责特化 `inst_set_of<isa::xxx>`。
-- `modules/<扩展>.hpp`：**每个 ISA 扩展一个文件**，指令实现 + 该扩展的注册表都在里面。
-  现有 `modules/rv32i.hpp`；以后 `rv64i` / `m` / `f` / `c` / `zicsr` 之类一律放这里。
-  `cpu/inst/` 只放分派骨架，不放具体指令，也不再有自己的 `rv32i.hpp`。
+- `modules/<扩展>.hpp`：**每个 ISA 扩展一个文件，自包含**——指令实现 + 该扩展的注册表
+  都在里面。现有 `rv32i.hpp` / `rv64i.hpp`；以后 `m` / `f` / `zicsr` 之类一律放这里。
+  `cpu/inst/` 只放分派骨架，不放具体指令。
+  **命名空间即扩展名**：`rv32i::addi`、`rv64i::addw`、`rv32i_c::addi`（C 扩展去掉 `c_` 前缀，
+  命名空间已表明分类）。以后 M 扩展就是 `m::mul`。
+  **导出表名 = `<扩展名>_set`**（`rv32i_set` / `rv32i_c_set`），不能与命名空间同名。
+- `modules/skeleton.hpp`：**只放跨扩展的实现原语，一条指令都不放**——
+  类型推导（`xlen_of` / `sreg_t` / `shamt_width`）、`field_of`、`sext_to`、`sext_shl`、
+  `address_of`、`creg_of`、各格式骨架（`exec_i` / `exec_r` / `exec_rw` / `exec_b` /
+  `exec_load` / `exec_store`）、移位量提取（`shift_amount` / `imm_shamt` / `shamt_w` /
+  `imm_shamt_w`）、C 扩展的 `cbits` 与 `cimm` 位段。
+  判据：**"这条指令属于哪个扩展"写进扩展文件；"这个手法怎么实现"才进 skeleton**。
 - **注册是扁平的（每条编码一条规则），嵌套表在组装时生成**。
 - 优先级靠 4 个 pass 分层，与注册顺序无关：
   `pass = (funct3==any ? 2 : 0) + (funct7==any ? 1 : 0)`，pass 0..3 依次落位。

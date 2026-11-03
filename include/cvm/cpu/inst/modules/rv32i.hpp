@@ -1,88 +1,706 @@
 #pragma once
 
-/// RV32I 及其内嵌的 C 扩展。
-/// 基础指令表与 C 扩展表分开导出，是否合并由使用方决定（见文件末尾）。
+/// RV32I 及其内嵌的 RV32C。
+/// 指令实现与注册表都在本文件；基础表与 C 表分开导出，是否合并由使用方决定。
+/// 命名空间即扩展名：rv32i::addi 是 RV32I 的 ADDI，rv32i_c::addi 是 C.ADDI。
 
 #include "cvm/cpu/inst/inst.hpp"
-#include "cvm/cpu/inst/modules/common.hpp"
+#include "cvm/cpu/inst/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
 
 namespace cvm::cpu::inst {
 
-    /// RV32I 基础指令（含 fence 与环境的空实现）
-    inline constexpr auto rv32i = merge(
-        // I 型算术 / 逻辑
-        register_function<addi, inst_info{0x13, 0x0, any}>(),
-        register_function<slti, inst_info{0x13, 0x2, any}>(),
-        register_function<sltiu, inst_info{0x13, 0x3, any}>(),
-        register_function<xori, inst_info{0x13, 0x4, any}>(),
-        register_function<ori, inst_info{0x13, 0x6, any}>(),
-        register_function<andi, inst_info{0x13, 0x7, any}>(),
-        register_function<slli, inst_info{0x13, 0x1, 0x00}>(),
-        register_function<srli, inst_info{0x13, 0x5, 0x00}>(),
-        register_function<srai, inst_info{0x13, 0x5, 0x20}>(),
-        // R 型算术 / 逻辑
-        register_function<add, inst_info{0x33, 0x0, 0x00}>(),
-        register_function<sub, inst_info{0x33, 0x0, 0x20}>(),
-        register_function<sll, inst_info{0x33, 0x1, 0x00}>(),
-        register_function<slt, inst_info{0x33, 0x2, 0x00}>(),
-        register_function<sltu, inst_info{0x33, 0x3, 0x00}>(),
-        register_function<xor_, inst_info{0x33, 0x4, 0x00}>(),
-        register_function<srl, inst_info{0x33, 0x5, 0x00}>(),
-        register_function<sra, inst_info{0x33, 0x5, 0x20}>(),
-        register_function<or_, inst_info{0x33, 0x6, 0x00}>(),
-        register_function<and_, inst_info{0x33, 0x7, 0x00}>(),
-        // 高位立即数 / 跳转
-        register_function<lui, inst_info{0x37, any, any}>(),
-        register_function<auipc, inst_info{0x17, any, any}>(),
-        register_function<jal, inst_info{0x6F, any, any}>(),
-        register_function<jalr, inst_info{0x67, 0x0, any}>(),
-        // 条件分支
-        register_function<beq, inst_info{0x63, 0x0, any}>(),
-        register_function<bne, inst_info{0x63, 0x1, any}>(),
-        register_function<blt, inst_info{0x63, 0x4, any}>(),
-        register_function<bge, inst_info{0x63, 0x5, any}>(),
-        register_function<bltu, inst_info{0x63, 0x6, any}>(),
-        register_function<bgeu, inst_info{0x63, 0x7, any}>(),
-        // 加载
-        register_function<lb, inst_info{0x03, 0x0, any}>(),
-        register_function<lh, inst_info{0x03, 0x1, any}>(),
-        register_function<lw, inst_info{0x03, 0x2, any}>(),
-        register_function<lbu, inst_info{0x03, 0x4, any}>(),
-        register_function<lhu, inst_info{0x03, 0x5, any}>(),
-        // 存储
-        register_function<sb, inst_info{0x23, 0x0, any}>(),
-        register_function<sh, inst_info{0x23, 0x1, any}>(),
-        register_function<sw, inst_info{0x23, 0x2, any}>(),
-        // 内存序 / 环境
-        register_function<fence, inst_info{0x0F, 0x0, any}>(),
-        register_function<fence_i, inst_info{0x0F, 0x1, any}>(),
-        register_function<env, inst_info{0x73, 0x0, 0x00}>());
+    // ================================================================ RV32I
+
+    namespace rv32i {
+
+        // -------------------------------------------------- I 型算术 / 逻辑
+
+        struct addi {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(a + b);
+                });
+            }
+        };
+
+        struct slti {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(a) <
+                                                     static_cast<sreg_t<Regs>>(b));
+                });
+            }
+        };
+
+        /// 立即数按有符号扩展后再按无符号比较
+        struct sltiu {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(a < b);
+                });
+            }
+        };
+
+        struct xori {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(a ^ b);
+                });
+            }
+        };
+
+        struct ori {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(a | b);
+                });
+            }
+        };
+
+        struct andi {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(a & b);
+                });
+            }
+        };
+
+        struct slli {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const enc::I::decoded d = enc::I::decode(raw);
+                c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.x.ld(d.rs1) << imm_shamt<Regs>(d.imm)));
+                c.pc += 4;
+            }
+        };
+
+        struct srli {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const enc::I::decoded d = enc::I::decode(raw);
+                c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.x.ld(d.rs1) >> imm_shamt<Regs>(d.imm)));
+                c.pc += 4;
+            }
+        };
+
+        struct srai {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const enc::I::decoded d = enc::I::decode(raw);
+                c.x.st(d.rd,
+                       static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(c.x.ld(d.rs1)) >>
+                                                 imm_shamt<Regs>(d.imm)));
+                c.pc += 4;
+            }
+        };
+
+        // ------------------------------------------------------ R 型算术
+
+        struct add {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(a + b);
+                });
+            }
+        };
+
+        struct sub {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(a - b);
+                });
+            }
+        };
+
+        struct sll {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const enc::R::decoded d = enc::R::decode(raw);
+                c.x.st(d.rd,
+                       static_cast<xreg_t<Regs>>(c.x.ld(d.rs1) << shift_amount<Regs>(c, d.rs2)));
+                c.pc += 4;
+            }
+        };
+
+        struct slt {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(a) <
+                                                     static_cast<sreg_t<Regs>>(b));
+                });
+            }
+        };
+
+        struct sltu {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(a < b);
+                });
+            }
+        };
+
+        struct xor_ {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(a ^ b);
+                });
+            }
+        };
+
+        struct srl {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const enc::R::decoded d = enc::R::decode(raw);
+                c.x.st(d.rd,
+                       static_cast<xreg_t<Regs>>(c.x.ld(d.rs1) >> shift_amount<Regs>(c, d.rs2)));
+                c.pc += 4;
+            }
+        };
+
+        struct sra {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const enc::R::decoded d = enc::R::decode(raw);
+                c.x.st(d.rd,
+                       static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(c.x.ld(d.rs1)) >>
+                                                 shift_amount<Regs>(c, d.rs2)));
+                c.pc += 4;
+            }
+        };
+
+        struct or_ {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(a | b);
+                });
+            }
+        };
+
+        struct and_ {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<xreg_t<Regs>>(a & b);
+                });
+            }
+        };
+
+        // -------------------------------------- 高位立即数 / 跳转 / 分支
+
+        struct lui {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const enc::U::decoded d = enc::U::decode(raw);
+                c.x.st(d.rd, static_cast<xreg_t<Regs>>(d.imm));
+                c.pc += 4;
+            }
+        };
+
+        struct auipc {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const enc::U::decoded d = enc::U::decode(raw);
+                c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(d.imm)));
+                c.pc += 4;
+            }
+        };
+
+        struct jal {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const enc::J::decoded d = enc::J::decode(raw);
+                c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.pc + 4));
+                c.pc = static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(d.imm));
+            }
+        };
+
+        struct jalr {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const enc::I::decoded d      = enc::I::decode(raw);
+                xreg_t<Regs>          target = c.x.ld(d.rs1) + static_cast<xreg_t<Regs>>(d.imm);
+                // 规范要求目标地址最低位恒为 0
+                tools::insert_bits<xreg_t<Regs>, xreg_t<Regs>, tools::bit_span{0, 1}>(
+                    target, xreg_t<Regs>{0});
+                c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.pc + 4));
+                c.pc = target;
+            }
+        };
+
+        struct beq {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return a == b;
+                });
+            }
+        };
+
+        struct bne {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return a != b;
+                });
+            }
+        };
+
+        struct blt {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<sreg_t<Regs>>(a) < static_cast<sreg_t<Regs>>(b);
+                });
+            }
+        };
+
+        struct bge {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return static_cast<sreg_t<Regs>>(a) >= static_cast<sreg_t<Regs>>(b);
+                });
+            }
+        };
+
+        struct bltu {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return a < b;
+                });
+            }
+        };
+
+        struct bgeu {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                    return a >= b;
+                });
+            }
+        };
+
+        // ------------------------------------------------------------ 访存
+
+        struct lb {
+            template <class Regs>
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                exec_load<Regs, std::uint8_t, true>(c, mem, raw);
+            }
+        };
+
+        struct lh {
+            template <class Regs>
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                exec_load<Regs, std::uint16_t, true>(c, mem, raw);
+            }
+        };
+
+        struct lw {
+            template <class Regs>
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                exec_load<Regs, std::uint32_t, true>(c, mem, raw);
+            }
+        };
+
+        struct lbu {
+            template <class Regs>
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                exec_load<Regs, std::uint8_t, false>(c, mem, raw);
+            }
+        };
+
+        struct lhu {
+            template <class Regs>
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                exec_load<Regs, std::uint16_t, false>(c, mem, raw);
+            }
+        };
+
+        struct sb {
+            template <class Regs>
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                exec_store<Regs, std::uint8_t>(c, mem, raw);
+            }
+        };
+
+        struct sh {
+            template <class Regs>
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                exec_store<Regs, std::uint16_t>(c, mem, raw);
+            }
+        };
+
+        struct sw {
+            template <class Regs>
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                exec_store<Regs, std::uint32_t>(c, mem, raw);
+            }
+        };
+
+        // -------------------------------------------------- 内存序 / 环境
+
+        /// FENCE：单核顺序执行，无需额外动作
+        struct fence {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t) {
+                c.pc += 4;
+            }
+        };
+
+        /// FENCE.I：取指与数据共用同一块内存，无需同步指令缓存
+        struct fence_i {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t) {
+                c.pc += 4;
+            }
+        };
+
+        /// ECALL / EBREAK：共用 opcode、funct3、funct7，只能靠 rs2 区分
+        /// 陷入机制尚未建立，暂时只推进 pc
+        struct env {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t) {
+                c.pc += 4;
+            }
+        };
+
+    } // namespace rv32i
+
+    // ================================================================ RV32C
+
+    namespace rv32i_c {
+
+        /// C.ADDI4SPN
+        struct addi4spn {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const std::uint8_t  rd  = creg_of(field_of<cbits::rs2_3>(raw));
+                const std::uint32_t imm = cimm_of<4, cimm::addi4spn>(raw) << 2;
+                c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(2) + static_cast<xreg_t<Regs>>(imm)));
+                c.pc += 2;
+            }
+        };
+
+        /// C.LW：rd' = x8 + inst[4:2]，rs1' = x8 + inst[9:7]
+        struct lw {
+            template <class Regs>
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                const std::uint8_t  rd  = creg_of(field_of<cbits::rs2_3>(raw));
+                const std::uint8_t  rs1 = creg_of(field_of<cbits::rd3>(raw));
+                const std::uint32_t imm = cimm_of<5, cimm::lw_sw>(raw) << 2;
+                c.x.st(rd,
+                       sext_to<Regs>(mem.load<std::uint32_t>(
+                           address_of(c, rs1, static_cast<std::int32_t>(imm)))));
+                c.pc += 2;
+            }
+        };
+
+        struct sw {
+            template <class Regs>
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                const std::uint8_t  rs1 = creg_of(field_of<cbits::rd3>(raw));
+                const std::uint8_t  rs2 = creg_of(field_of<cbits::rs2_3>(raw));
+                const std::uint32_t imm = cimm_of<5, cimm::lw_sw>(raw) << 2;
+                mem.store<std::uint32_t>(address_of(c, rs1, static_cast<std::int32_t>(imm)),
+                                         static_cast<std::uint32_t>(c.x.ld(rs2)));
+                c.pc += 2;
+            }
+        };
+
+        /// C.NOP / C.ADDI：rd 为 0 时写操作自行丢弃
+        struct addi {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const std::uint8_t rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
+                const std::int32_t imm = c_simm6(cimm_of<2, cimm::ci>(raw));
+                c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) + static_cast<xreg_t<Regs>>(imm)));
+                c.pc += 2;
+            }
+        };
+
+        /// C.JAL：返回地址写 x1
+        struct jal {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const std::int32_t imm = sext_shl<11, 1>(cimm_of<8, cimm::cj>(raw));
+                c.x.st(1, static_cast<xreg_t<Regs>>(c.pc + 2));
+                c.pc = static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(imm));
+            }
+        };
+
+        struct li {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const std::uint8_t rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
+                const std::int32_t imm = c_simm6(cimm_of<2, cimm::ci>(raw));
+                c.x.st(rd, static_cast<xreg_t<Regs>>(imm));
+                c.pc += 2;
+            }
+        };
+
+        /// Q1 funct3=3：rd 为 sp 是 C.ADDI16SP，否则 C.LUI
+        struct addi16sp_lui {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const std::uint8_t rd = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
+                if (rd == 2) {
+                    const std::int32_t imm = sext_shl<6, 4>(cimm_of<5, cimm::addi16sp>(raw));
+                    c.x.st(2,
+                           static_cast<xreg_t<Regs>>(c.x.ld(2) + static_cast<xreg_t<Regs>>(imm)));
+                } else {
+                    const std::int32_t imm = sext_shl<6, 12>(cimm_of<2, cimm::ci>(raw));
+                    c.x.st(rd, static_cast<xreg_t<Regs>>(imm));
+                }
+                c.pc += 2;
+            }
+        };
+
+        /// Q1 funct3=4：inst[11:10] 选 C.SRLI / C.SRAI / C.ANDI / 算术组
+        struct shift_logic {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const std::uint8_t  rd  = creg_of(field_of<cbits::rd3>(raw));
+                const std::uint32_t imm = cimm_of<2, cimm::ci>(raw);
+
+                switch (field_of<cbits::funct2>(raw)) {
+                case 0:
+                    c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) >> c_shamt<Regs>(imm)));
+                    break;
+                case 1:
+                    c.x.st(rd,
+                           static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(c.x.ld(rd)) >>
+                                                     c_shamt<Regs>(imm)));
+                    break;
+                case 2:
+                    c.x.st(rd,
+                           static_cast<xreg_t<Regs>>(c.x.ld(rd) &
+                                                     static_cast<xreg_t<Regs>>(c_simm6(imm))));
+                    break;
+                default:
+                    exec_arith<Regs>(c, raw, rd);
+                    break;
+                }
+                c.pc += 2;
+            }
+
+        private:
+            /// inst[12]=0 为 SUB/XOR/OR/AND；=1 是 RV64 的 SUBW/ADDW，RV32 下为保留编码
+            template <class Regs>
+            static void exec_arith(Regs& c, std::uint32_t raw, std::uint8_t rd) {
+                if (field_of<cbits::bit12>(raw) != 0)
+                    throw illegal_instruction(raw, c.pc);
+
+                const std::uint8_t rs2 = creg_of(field_of<cbits::rs2_3>(raw));
+                switch (field_of<cbits::funct2b>(raw)) {
+                case 0:
+                    c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) - c.x.ld(rs2)));
+                    return;
+                case 1:
+                    c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) ^ c.x.ld(rs2)));
+                    return;
+                case 2:
+                    c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) | c.x.ld(rs2)));
+                    return;
+                default:
+                    c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) & c.x.ld(rs2)));
+                    return;
+                }
+            }
+        };
+
+        struct j {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const std::int32_t imm = sext_shl<11, 1>(cimm_of<8, cimm::cj>(raw));
+                c.pc = static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(imm));
+            }
+        };
+
+        struct beqz {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const std::uint8_t rs1 = creg_of(field_of<cbits::rd3>(raw));
+                const std::int32_t imm = sext_shl<8, 1>(cimm_of<5, cimm::cb>(raw));
+                c.pc = c.x.ld(rs1) == 0
+                           ? static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(imm))
+                           : static_cast<xreg_t<Regs>>(c.pc + 2);
+            }
+        };
+
+        struct bnez {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const std::uint8_t rs1 = creg_of(field_of<cbits::rd3>(raw));
+                const std::int32_t imm = sext_shl<8, 1>(cimm_of<5, cimm::cb>(raw));
+                c.pc = c.x.ld(rs1) != 0
+                           ? static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(imm))
+                           : static_cast<xreg_t<Regs>>(c.pc + 2);
+            }
+        };
+
+        struct slli {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const std::uint8_t  rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
+                const std::uint32_t imm = cimm_of<2, cimm::ci>(raw);
+                c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) << c_shamt<Regs>(imm)));
+                c.pc += 2;
+            }
+        };
+
+        struct lwsp {
+            template <class Regs>
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                const std::uint8_t  rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
+                const std::uint32_t imm = cimm_of<3, cimm::lwsp>(raw) << 2;
+                c.x.st(rd,
+                       sext_to<Regs>(mem.load<std::uint32_t>(
+                           address_of(c, 2, static_cast<std::int32_t>(imm)))));
+                c.pc += 2;
+            }
+        };
+
+        struct swsp {
+            template <class Regs>
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                const std::uint8_t  rs2 = static_cast<std::uint8_t>(field_of<cbits::rs2f>(raw));
+                const std::uint32_t imm = cimm_of<2, cimm::swsp>(raw) << 2;
+                mem.store<std::uint32_t>(address_of(c, 2, static_cast<std::int32_t>(imm)),
+                                         static_cast<std::uint32_t>(c.x.ld(rs2)));
+                c.pc += 2;
+            }
+        };
+
+        /// Q2 funct3=4：inst[12] 与 rs2 一起区分 JR / MV / EBREAK / JALR / ADD
+        struct stack {
+            template <class Regs>
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const std::uint8_t rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
+                const std::uint8_t rs2 = static_cast<std::uint8_t>(field_of<cbits::rs2f>(raw));
+                const bool         b12 = field_of<cbits::bit12>(raw) != 0;
+
+                if (!b12) {
+                    if (rs2 == 0) { // C.JR
+                        xreg_t<Regs> target = c.x.ld(rd);
+                        tools::insert_bits<xreg_t<Regs>, xreg_t<Regs>, tools::bit_span{0, 1}>(
+                            target, xreg_t<Regs>{0});
+                        c.pc = target;
+                    } else { // C.MV
+                        c.x.st(rd, c.x.ld(rs2));
+                        c.pc += 2;
+                    }
+                    return;
+                }
+
+                if (rs2 == 0) {
+                    if (rd == 0) { // C.EBREAK
+                        c.pc += 2;
+                    } else { // C.JALR
+                        const xreg_t<Regs> target = c.x.ld(rd);
+                        c.x.st(1, static_cast<xreg_t<Regs>>(c.pc + 2));
+                        c.pc = target;
+                    }
+                    return;
+                }
+
+                c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) + c.x.ld(rs2)));
+                c.pc += 2;
+            }
+        };
+
+    } // namespace rv32i_c
+
+    // ================================================================ 指令表
+
+    /// RV32I 基础指令
+    inline constexpr auto rv32i_set = merge(
+        register_function<rv32i::addi, inst_info{0x13, 0x0, any}>(),
+        register_function<rv32i::slti, inst_info{0x13, 0x2, any}>(),
+        register_function<rv32i::sltiu, inst_info{0x13, 0x3, any}>(),
+        register_function<rv32i::xori, inst_info{0x13, 0x4, any}>(),
+        register_function<rv32i::ori, inst_info{0x13, 0x6, any}>(),
+        register_function<rv32i::andi, inst_info{0x13, 0x7, any}>(),
+        // RV32 的移位量 5 位，funct7 固定，可直接按 funct7 精确注册
+        register_function<rv32i::slli, inst_info{0x13, 0x1, 0x00}>(),
+        register_function<rv32i::srli, inst_info{0x13, 0x5, 0x00}>(),
+        register_function<rv32i::srai, inst_info{0x13, 0x5, 0x20}>(),
+
+        register_function<rv32i::add, inst_info{0x33, 0x0, 0x00}>(),
+        register_function<rv32i::sub, inst_info{0x33, 0x0, 0x20}>(),
+        register_function<rv32i::sll, inst_info{0x33, 0x1, 0x00}>(),
+        register_function<rv32i::slt, inst_info{0x33, 0x2, 0x00}>(),
+        register_function<rv32i::sltu, inst_info{0x33, 0x3, 0x00}>(),
+        register_function<rv32i::xor_, inst_info{0x33, 0x4, 0x00}>(),
+        register_function<rv32i::srl, inst_info{0x33, 0x5, 0x00}>(),
+        register_function<rv32i::sra, inst_info{0x33, 0x5, 0x20}>(),
+        register_function<rv32i::or_, inst_info{0x33, 0x6, 0x00}>(),
+        register_function<rv32i::and_, inst_info{0x33, 0x7, 0x00}>(),
+
+        register_function<rv32i::lui, inst_info{0x37, any, any}>(),
+        register_function<rv32i::auipc, inst_info{0x17, any, any}>(),
+        register_function<rv32i::jal, inst_info{0x6F, any, any}>(),
+        register_function<rv32i::jalr, inst_info{0x67, 0x0, any}>(),
+
+        register_function<rv32i::beq, inst_info{0x63, 0x0, any}>(),
+        register_function<rv32i::bne, inst_info{0x63, 0x1, any}>(),
+        register_function<rv32i::blt, inst_info{0x63, 0x4, any}>(),
+        register_function<rv32i::bge, inst_info{0x63, 0x5, any}>(),
+        register_function<rv32i::bltu, inst_info{0x63, 0x6, any}>(),
+        register_function<rv32i::bgeu, inst_info{0x63, 0x7, any}>(),
+
+        register_function<rv32i::lb, inst_info{0x03, 0x0, any}>(),
+        register_function<rv32i::lh, inst_info{0x03, 0x1, any}>(),
+        register_function<rv32i::lw, inst_info{0x03, 0x2, any}>(),
+        register_function<rv32i::lbu, inst_info{0x03, 0x4, any}>(),
+        register_function<rv32i::lhu, inst_info{0x03, 0x5, any}>(),
+
+        register_function<rv32i::sb, inst_info{0x23, 0x0, any}>(),
+        register_function<rv32i::sh, inst_info{0x23, 0x1, any}>(),
+        register_function<rv32i::sw, inst_info{0x23, 0x2, any}>(),
+
+        register_function<rv32i::fence, inst_info{0x0F, 0x0, any}>(),
+        register_function<rv32i::fence_i, inst_info{0x0F, 0x1, any}>(),
+        register_function<rv32i::env, inst_info{0x73, 0x0, 0x00}>());
 
     /// RV32C；F/D 部分的编码（C.FLD / C.FLW / C.FSD / C.FSW）暂不注册，落到非法指令
-    inline constexpr auto rv32i_c = merge(
-        register_function<c_addi4spn, inst_info{0x00, 0x0, any}>(),
-        register_function<c_lw, inst_info{0x00, 0x2, any}>(),
-        register_function<c_sw, inst_info{0x00, 0x6, any}>(),
+    inline constexpr auto rv32i_c_set = merge(
+        register_function<rv32i_c::addi4spn, inst_info{0x00, 0x0, any}>(),
+        register_function<rv32i_c::lw, inst_info{0x00, 0x2, any}>(),
+        register_function<rv32i_c::sw, inst_info{0x00, 0x6, any}>(),
 
-        register_function<c_addi, inst_info{0x01, 0x0, any}>(),
-        register_function<c_jal, inst_info{0x01, 0x1, any}>(),
-        register_function<c_li, inst_info{0x01, 0x2, any}>(),
-        register_function<c_addi16sp_lui, inst_info{0x01, 0x3, any}>(),
-        register_function<c_shift_logic, inst_info{0x01, 0x4, any}>(),
-        register_function<c_j, inst_info{0x01, 0x5, any}>(),
-        register_function<c_beqz, inst_info{0x01, 0x6, any}>(),
-        register_function<c_bnez, inst_info{0x01, 0x7, any}>(),
+        register_function<rv32i_c::addi, inst_info{0x01, 0x0, any}>(),
+        register_function<rv32i_c::jal, inst_info{0x01, 0x1, any}>(),
+        register_function<rv32i_c::li, inst_info{0x01, 0x2, any}>(),
+        register_function<rv32i_c::addi16sp_lui, inst_info{0x01, 0x3, any}>(),
+        register_function<rv32i_c::shift_logic, inst_info{0x01, 0x4, any}>(),
+        register_function<rv32i_c::j, inst_info{0x01, 0x5, any}>(),
+        register_function<rv32i_c::beqz, inst_info{0x01, 0x6, any}>(),
+        register_function<rv32i_c::bnez, inst_info{0x01, 0x7, any}>(),
 
-        register_function<c_slli, inst_info{0x02, 0x0, any}>(),
-        register_function<c_lwsp, inst_info{0x02, 0x2, any}>(),
-        register_function<c_stack, inst_info{0x02, 0x4, any}>(),
-        register_function<c_swsp, inst_info{0x02, 0x6, any}>());
+        register_function<rv32i_c::slli, inst_info{0x02, 0x0, any}>(),
+        register_function<rv32i_c::lwsp, inst_info{0x02, 0x2, any}>(),
+        register_function<rv32i_c::stack, inst_info{0x02, 0x4, any}>(),
+        register_function<rv32i_c::swsp, inst_info{0x02, 0x6, any}>());
 
-    /// 只挂基础表；要启用 C 扩展把下一行改成 concat(rv32i, rv32i_c)
+    /// 只挂基础表；要启用 C 扩展把下一行改成 concat(rv32i_set, rv32i_c_set)
     template <>
     struct inst_set_of<::cvm::detail::isa::rv32i> {
-        static constexpr auto value = rv32i;
+        static constexpr auto value = rv32i_set;
     };
 
 } // namespace cvm::cpu::inst
