@@ -58,6 +58,10 @@
   `memory_fault`；原来的 `try_load` / `try_store` / `try_read` / `try_write`
   已全部删除。`in_range` 先判 `addr <= size_` 再减，避免 `addr + len` 回绕。
   用 `memcpy` 不用 `reinterpret_cast<T*>`（严格别名 UB）。`static_assert` 限定小端宿主。
+  **分配走按需提交的虚拟内存**（Linux `mmap` + `MAP_NORESERVE`，Windows
+  `VirtualAlloc`），不是 `new[]`：riscv-tests 的代码段在 0x8000_0000，需要
+  2 GiB 以上地址空间，`new[]` 的值初始化会把 2 GiB 全 memset 一遍并吃掉物理页，
+  mmap 只在实际触碰的页上提交。因此 vram 是 move-only（自管内存，无拷贝）。
 - `vio/vio.hpp`：**保持空类**，当前没有 IO 需要，不做设备/MMIO。
 - `vm/vm.hpp`：`template <class... Ext> class vm`，持有 `vcpu<Ext...>` + `vram` + `vio`。
   `step()` 执行一条：`execute(cpu_t::inst_map, regs(), mem_, io_, fetch(mem_, pc()))`。
@@ -143,6 +147,28 @@ Windows 往返，每组多 0.4 s。四组用例的外部工具链并发跑（`st
 `prepare`），比对仍按 rv32i / rv32c / rv64i / rv64c 固定顺序输出。
 执行时间 **4.3 s → 0.7 s**；`make test` 的剩余时间几乎全在编译（约 4.5 s，
 模板实例化 + 4 张 constexpr 表），别去动它。`run.sh` 里 gcc 加了 `-pipe`。
+
+**riscv-tests 是第二道验收（`make rvtests`）**：直接跑上游
+`riscv-software-src/riscv-tests` 的 `p` 系列（物理地址、单核）。
+依赖 WSL 内 `qemu-system-misc`（`qemu-system-riscv32/64`）、`gdb-multiarch`，
+以及仓库副本（默认 `~/tools/riscv-tests`，用 `RISCV_TESTS` 覆盖）。
+
+- **停靠点统一为 `test_end`**：`test/rvtests/env/riscv_test.h` 在代码末尾放
+  `test_end: j test_end`。cvm 侧 `pc == test_end` 即停；qemu 侧 gdb
+  `break test_end` → continue → `monitor pmemsave` 导出
+  `[0x8000_0000, +64 KiB)`。两侧停在同一处才好逐字节比内存。
+- **定制 env 只动启动/结束骨架**，测试本体与 `test_macros.h` 全部来自上游：
+  去掉 `INIT_PMP` / `INIT_SATP` / `mtvec` / `medeleg` / `mstatus` / `mret`
+  （cvm 没有 CSR 与特权级），`PASS`/`FAIL` 不再 `ecall`（cvm 没有陷入机制，
+  `ecall` 目前只推进 pc）。改这两处不影响任何一条被测指令的语义。
+- **判据三档**：PASS（两边都到 `test_end`、内存逐字节相同、`TESTNUM`=gp=1）/
+  FAIL / N/A（cvm 抛非法指令或访存异常 = 该扩展未实现）。
+- 基线：**PASS 98 / FAIL 0 / 未实现 50**。rv32ui 42、rv32uc 1、rv64ui 54、
+  rv64uc 1 全过；rv32um 8、rv64um 13、rv32ua 10、rv64ua 19 全 N/A（缺 M / A）。
+- 每个用例要起一次 qemu + gdb，串行时九成时间在等进程；套件内按
+  `hardware_concurrency` 并发、端口逐一分配，**94 s → 11 s**。
+- 灵敏度：把 `rv32i::and_` 的 `a & b` 改成 `a | b`，`rv32ui/and` 立刻报
+  FAIL（`TESTNUM cvm=5 qemu=1`），随后恢复。
 
 **性能基准**：`make bench`（GCC + `-O2`）/ `make bench-clang`。
 `test/bench.cpp` 用真实编码的程序驱动 `vm::step`，并把单步拆成

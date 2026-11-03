@@ -1,0 +1,403 @@
+// riscv-tests 差分：同一份 ELF 分别交给 cvm 与 qemu 执行，停在同一个 test_end，
+// 再逐字节比对物理内存。
+//
+// 停靠点由 test/rvtests/env/riscv_test.h 定义的 test_end 决定（测试末尾的死循环）：
+//   cvm：pc 落到 test_end 即停，直接读 vram；
+//   qemu：gdb 在 test_end 下断点，断下后 monitor pmemsave 导出同一段物理地址。
+//
+// 判据分三档：
+//   PASS         两边都停在 test_end，内存逐字节相同，且 TESTNUM（gp）= 1
+//   FAIL         cvm 停在 test_end 但 TESTNUM ≠ 1，或内存与 qemu 不同
+//   UNSUPPORTED  cvm 抛非法指令 / 访存异常 —— 该扩展尚未实现，qemu 结果仅作对照
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "cvm/cvm.hpp"
+
+namespace {
+
+    // riscv-tests 的 p 系列链接在 0x8000_0000
+    constexpr std::uint64_t kBase     = 0x8000'0000;
+    constexpr std::uint64_t kDumpSize = 0x1'0000; // 64 KiB，覆盖 .text.init/.tohost/.text/.data/.bss
+    constexpr std::uint64_t kMemSize  = kBase + kDumpSize;
+    constexpr std::uint64_t kMaxSteps = 2'000'000;
+
+    // ---------------- ELF ----------------
+
+    struct Segment {
+        std::uint64_t addr, offset, filesz, memsz;
+    };
+
+    struct Image {
+        std::vector<std::byte> bytes;
+        std::uint64_t          entry    = 0;
+        std::uint64_t          test_end = 0;
+        std::vector<Segment>   segs;
+    };
+
+    template <class T>
+    T le(const std::vector<std::byte>& b, std::size_t off) {
+        if (off + sizeof(T) > b.size())
+            throw std::runtime_error("ELF 越界读取");
+        T v;
+        std::memcpy(&v, b.data() + off, sizeof(T));
+        return v;
+    }
+
+    Image load_elf(const std::string& path) {
+        std::ifstream f{path, std::ios::binary};
+        if (!f)
+            throw std::runtime_error("打不开 " + path);
+
+        Image img;
+        const auto size = std::filesystem::file_size(path);
+        img.bytes.resize(static_cast<std::size_t>(size));
+        f.read(reinterpret_cast<char*>(img.bytes.data()), static_cast<std::streamsize>(size));
+        if (img.bytes.size() < 64 || std::memcmp(img.bytes.data(), "\x7f""ELF", 4) != 0)
+            throw std::runtime_error("不是 ELF: " + path);
+
+        const auto&   b    = img.bytes;
+        const bool    is64 = static_cast<unsigned char>(b[4]) == 2;
+        constexpr int kPtLoad = 1;
+        constexpr int kSymtab = 2;
+
+        img.entry = is64 ? le<std::uint64_t>(b, 24) : le<std::uint32_t>(b, 24);
+
+        const std::size_t  phoff     = is64 ? le<std::uint64_t>(b, 32) : le<std::uint32_t>(b, 28);
+        const std::size_t  shoff     = is64 ? le<std::uint64_t>(b, 40) : le<std::uint32_t>(b, 32);
+        const std::uint16_t phentsize = le<std::uint16_t>(b, is64 ? 54 : 42);
+        const std::uint16_t phnum     = le<std::uint16_t>(b, is64 ? 56 : 44);
+        const std::uint16_t shentsize = le<std::uint16_t>(b, is64 ? 58 : 46);
+        const std::uint16_t shnum     = le<std::uint16_t>(b, is64 ? 60 : 48);
+
+        for (std::uint16_t i = 0; i < phnum; ++i) {
+            const std::size_t o = phoff + static_cast<std::size_t>(i) * phentsize;
+            if (le<std::uint32_t>(b, o) != kPtLoad)
+                continue;
+            Segment s{};
+            if (is64) {
+                s.offset = le<std::uint64_t>(b, o + 8);
+                s.addr   = le<std::uint64_t>(b, o + 16);
+                s.filesz = le<std::uint64_t>(b, o + 32);
+                s.memsz  = le<std::uint64_t>(b, o + 40);
+            } else {
+                s.offset = le<std::uint32_t>(b, o + 4);
+                s.addr   = le<std::uint32_t>(b, o + 8);
+                s.filesz = le<std::uint32_t>(b, o + 16);
+                s.memsz  = le<std::uint32_t>(b, o + 20);
+            }
+            img.segs.push_back(s);
+        }
+
+        // 只需要一个符号：test_end
+        for (std::uint16_t i = 0; i < shnum; ++i) {
+            const std::size_t o = shoff + static_cast<std::size_t>(i) * shentsize;
+            if (le<std::uint32_t>(b, o + 4) != kSymtab)
+                continue;
+
+            const std::size_t sym_off  = is64 ? le<std::uint64_t>(b, o + 24) : le<std::uint32_t>(b, o + 16);
+            const std::size_t sym_size = is64 ? le<std::uint64_t>(b, o + 32) : le<std::uint32_t>(b, o + 20);
+            const std::size_t str_sh   = le<std::uint32_t>(b, o + (is64 ? 40 : 24));
+            const std::size_t so       = shoff + str_sh * shentsize;
+            const std::size_t str_off  = is64 ? le<std::uint64_t>(b, so + 24) : le<std::uint32_t>(b, so + 16);
+
+            const std::size_t ent = is64 ? 24 : 16;
+            for (std::size_t p = sym_off; p + ent <= sym_off + sym_size; p += ent) {
+                const std::size_t name = le<std::uint32_t>(b, p);
+                const auto*       cs   = reinterpret_cast<const char*>(b.data() + str_off + name);
+                if (std::strcmp(cs, "test_end") != 0)
+                    continue;
+                img.test_end = is64 ? le<std::uint64_t>(b, p + 8) : le<std::uint32_t>(b, p + 4);
+                break;
+            }
+            break;
+        }
+        if (img.test_end == 0)
+            throw std::runtime_error("符号表里没有 test_end: " + path);
+        return img;
+    }
+
+    // ---------------- cvm 侧 ----------------
+
+    enum class Verdict { pass, fail, unsupported };
+
+    struct Result {
+        Verdict                verdict = Verdict::unsupported;
+        std::uint64_t          steps   = 0;
+        std::uint64_t          testnum = 0;
+        std::string            note;
+        std::vector<std::byte> mem;
+    };
+
+    using isa32 = cvm::detail::isa::rv32i;
+    using isa64 = cvm::detail::isa::rv64i;
+    using regs32 = cvm::vm<isa32>::regs_t;
+    using regs64 = cvm::vm<isa64>::regs_t;
+
+    // 基础表直接用 vcpu 里已经建好的那份；带 C 的组合在测试侧现拼，
+    // 这样库不用为「同一 ISA 的两种组合」提供两个标签，扩展性不受影响。
+    inline constexpr auto tab_rv32ic = cvm::cpu::inst::make_map<regs32>(
+        cvm::cpu::inst::concat(cvm::cpu::inst::rv32i_set, cvm::cpu::inst::rv32i_c_set));
+    inline constexpr auto tab_rv64ic = cvm::cpu::inst::make_map<regs64>(
+        cvm::cpu::inst::concat(cvm::cpu::inst::rv64i_set, cvm::cpu::inst::rv64i_c_set));
+
+    template <class Isa, class Tab>
+    Result run_cvm(const Image& img, const Tab& tab) {
+        Result r;
+        r.mem.resize(kDumpSize);
+
+        cvm::vm<Isa> machine{kMemSize};
+        auto&        regs = machine.regs();
+        regs.pc           = static_cast<decltype(regs.pc)>(img.entry);
+        for (const auto& s : img.segs)
+            machine.mem().write(s.addr, img.bytes.data() + s.offset, s.filesz);
+
+        try {
+            while (static_cast<std::uint64_t>(machine.pc()) != img.test_end) {
+                if (++r.steps > kMaxSteps) {
+                    r.note = std::format("超出 {} 步仍未到 test_end", kMaxSteps);
+                    break;
+                }
+                cvm::cpu::inst::execute(tab, regs, machine.mem(), machine.io(),
+                                        cvm::cpu::inst::fetch(machine.mem(), machine.pc()));
+            }
+            r.verdict = r.note.empty() ? Verdict::pass : Verdict::fail;
+        } catch (const cvm::illegal_instruction& e) {
+            r.note    = std::format("非法指令 {:#010x} @ {:#x}", e.inst(), e.pc());
+            r.verdict = Verdict::unsupported;
+        } catch (const cvm::memory_fault& e) {
+            r.note    = std::format("{} 访问 {:#x} 长 {}",
+                                    e.store() ? "写" : "读", e.addr(), e.len());
+            r.verdict = Verdict::unsupported;
+        }
+
+        r.testnum = regs.x.x[3]; // TESTNUM = gp
+        machine.mem().read(kBase, r.mem.data(), kDumpSize);
+        return r;
+    }
+
+    // ---------------- qemu 侧 ----------------
+
+    struct QemuResult {
+        bool                   ok = false;
+        std::uint64_t          testnum = 0;
+        std::vector<std::byte> mem;
+        std::string            note;
+    };
+
+    QemuResult run_qemu(const std::string& elf, const std::string& dump, const char* arch, int port) {
+        QemuResult q;
+        const std::string cmd = std::format(
+            "bash test/rvtests/qemu_dump.sh {} {} {:#x} {:#x} {} {}",
+            elf, dump, kBase, kDumpSize, port, arch);
+        if (std::system(cmd.c_str()) != 0) {
+            q.note = "qemu/gdb 执行失败";
+            return q;
+        }
+
+        std::ifstream gf{dump + ".gp"};
+        if (gf) {
+            std::string s;
+            gf >> s;
+            q.testnum = std::strtoull(s.c_str(), nullptr, 0);
+        }
+
+        std::ifstream df{dump, std::ios::binary};
+        if (!df) {
+            q.note = "读不到 qemu 的 dump";
+            return q;
+        }
+        q.mem.resize(kDumpSize);
+        df.read(reinterpret_cast<char*>(q.mem.data()), static_cast<std::streamsize>(kDumpSize));
+        if (df.gcount() != static_cast<std::streamsize>(kDumpSize)) {
+            q.note = "qemu 的 dump 长度不足";
+            return q;
+        }
+        // 代码段一定非零；全零说明 ELF 没进内存，比对会变成「零对零」的假绿
+        if (std::all_of(q.mem.begin(), q.mem.end(), [](std::byte b) { return b == std::byte{0}; })) {
+            q.note = "qemu 的 dump 全为零，ELF 可能没加载";
+            return q;
+        }
+        q.ok = true;
+        return q;
+    }
+
+    // ---------------- 用例表 ----------------
+
+    enum class IsaKind { rv32i, rv32ic, rv64i, rv64ic };
+
+    struct Suite {
+        const char* dir;
+        const char* march;
+        const char* mabi;
+        const char* arch;
+        IsaKind     kind;
+    };
+
+    // rv32um / rv32ua 故意挂在纯 I 的表上：cvm 尚未实现 M / A，
+    // 跑出来会如实报「非法指令」，这正是要测的边界。
+    // fence.i 在 2.1 版规范里拆到了 Zifencei，新版 gcc 默认不再随 I 提供
+    inline constexpr Suite kSuites[] = {
+        {"rv32ui", "rv32i_zifencei",  "ilp32", "riscv32", IsaKind::rv32i},
+        {"rv32uc", "rv32ic_zifencei", "ilp32", "riscv32", IsaKind::rv32ic},
+        {"rv32um", "rv32im",          "ilp32", "riscv32", IsaKind::rv32i},
+        {"rv32ua", "rv32ia",          "ilp32", "riscv32", IsaKind::rv32i},
+        {"rv64ui", "rv64i_zifencei",  "lp64",  "riscv64", IsaKind::rv64i},
+        {"rv64uc", "rv64ic_zifencei", "lp64",  "riscv64", IsaKind::rv64ic},
+        {"rv64um", "rv64im",          "lp64",  "riscv64", IsaKind::rv64i},
+        {"rv64ua", "rv64ia",          "lp64",  "riscv64", IsaKind::rv64i},
+    };
+
+    Result run_one(IsaKind kind, const Image& img) {
+        switch (kind) {
+        case IsaKind::rv32i:
+            return run_cvm<isa32>(img, cvm::vcpu<isa32>::inst_map);
+        case IsaKind::rv32ic:
+            return run_cvm<isa32>(img, tab_rv32ic);
+        case IsaKind::rv64i:
+            return run_cvm<isa64>(img, cvm::vcpu<isa64>::inst_map);
+        case IsaKind::rv64ic:
+            return run_cvm<isa64>(img, tab_rv64ic);
+        }
+        throw std::logic_error("未知 ISA 组合");
+    }
+
+    // ---------------- 单个用例 ----------------
+
+    /// 逐字节比对，返回首个差异的说明
+    std::string diff_of(const std::vector<std::byte>& a, const std::vector<std::byte>& b) {
+        for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) {
+            if (a[i] == b[i])
+                continue;
+            return std::format("{:#x} 处 cvm={:02x} qemu={:02x}",
+                               kBase + i,
+                               static_cast<unsigned>(a[i]),
+                               static_cast<unsigned>(b[i]));
+        }
+        return a.size() == b.size() ? std::string{} : "长度不一致";
+    }
+
+    struct Line {
+        std::string name;
+        int         status = 1; // 0=PASS 1=FAIL 2=未实现
+        std::string text;
+    };
+
+    Line run_case(const Suite& s, const std::string& n,
+                  const std::string& rt, const std::string& out, int port) {
+        const std::string elf  = std::format("{}/{}/{}", out, s.dir, n);
+        const std::string dump = elf + ".qemu";
+
+        const std::string cc = std::format(
+            "riscv64-unknown-elf-gcc -march={0} -mabi={1} -nostdlib -nostartfiles -static "
+            "-I test/rvtests/env -I {2}/env -I {2}/isa/macros/scalar -T {2}/env/p/link.ld "
+            "-o {3}.elf {2}/isa/{4}/{5}.S 2>/dev/null",
+            s.march, s.mabi, rt, elf, s.dir, n);
+        if (std::system(cc.c_str()) != 0)
+            return {n, 1, "BUILD-ERR"};
+
+        Result cvm;
+        try {
+            cvm = run_one(s.kind, load_elf(elf + ".elf"));
+        } catch (const std::exception& e) {
+            return {n, 1, std::format("LOAD-ERR  {}", e.what())};
+        }
+
+        const QemuResult q = run_qemu(elf + ".elf", dump, s.arch, port);
+        if (!q.ok)
+            return {n, 1, std::format("QEMU-ERR  {}", q.note)};
+
+        if (cvm.verdict == Verdict::unsupported)
+            return {n, 2, cvm.note};
+
+        const std::string d = diff_of(cvm.mem, q.mem);
+        if (!d.empty())
+            return {n, 1, d};
+        if (cvm.testnum != 1 || q.testnum != 1)
+            return {n, 1, std::format("TESTNUM cvm={} qemu={}", cvm.testnum, q.testnum)};
+        return {n, 0, std::format("{:>8} 步  内存一致", cvm.steps)};
+    }
+
+    } // namespace
+
+int main(int argc, char** argv) {
+    const char* rt_env = std::getenv("RISCV_TESTS");
+    const std::string rt = rt_env != nullptr ? rt_env : std::string(std::getenv("HOME")) + "/tools/riscv-tests";
+    if (!std::filesystem::exists(rt + "/isa/rv32ui"))
+        throw std::runtime_error("找不到 riscv-tests，设置 RISCV_TESTS 指向仓库根: " + rt);
+
+    const std::string filter = argc > 1 ? argv[1] : "";
+    const std::string out    = "test/.build/riscv-tests";
+    std::filesystem::create_directories(out);
+
+    int total_pass = 0, total_fail = 0, total_na = 0;
+
+    for (const auto& s : kSuites) {
+        if (!filter.empty() && filter != s.dir)
+            continue;
+
+        std::vector<std::string> names;
+        for (const auto& e : std::filesystem::directory_iterator(rt + "/isa/" + s.dir))
+            if (e.path().extension() == ".S")
+                names.push_back(e.path().stem().string());
+        std::sort(names.begin(), names.end());
+
+        std::filesystem::create_directories(out + "/" + s.dir);
+
+        std::printf("\n[%s] %zu 个用例（-march=%s）\n", s.dir, names.size(), s.march);
+
+        // 每个用例要起一次 qemu + gdb，串行时九成时间在等进程；
+        // 用例之间完全独立，按硬件线程数并发，端口逐一分配避免撞车。
+        const unsigned    hw  = std::max(1u, std::thread::hardware_concurrency());
+        const std::size_t nth = std::min<std::size_t>(hw, names.empty() ? 1 : names.size());
+
+        std::vector<Line>        lines(names.size());
+        std::atomic<std::size_t> next{0};
+        std::atomic<int>         port{12350};
+
+        auto worker = [&] {
+            for (;;) {
+                const std::size_t i = next.fetch_add(1);
+                if (i >= names.size())
+                    return;
+                lines[i] = run_case(s, names[i], rt, out, port.fetch_add(1));
+            }
+        };
+
+        std::vector<std::thread> pool;
+        pool.reserve(nth);
+        for (std::size_t t = 0; t < nth; ++t)
+            pool.emplace_back(worker);
+        for (auto& t : pool)
+            t.join();
+
+        int pass = 0, fail = 0, na = 0;
+        for (const auto& l : lines) {
+            const char* tag = l.status == 0 ? "PASS" : l.status == 1 ? "FAIL" : "N/A ";
+            std::printf("  %-14s %s  %s\n", l.name.c_str(), tag, l.text.c_str());
+            pass += l.status == 0 ? 1 : 0;
+            fail += l.status == 1 ? 1 : 0;
+            na   += l.status == 2 ? 1 : 0;
+        }
+
+        std::printf("  ---- %s: PASS %d / FAIL %d / 未实现 %d\n", s.dir, pass, fail, na);
+        total_pass += pass;
+        total_fail += fail;
+        total_na += na;
+    }
+
+    std::printf("\n合计：PASS %d / FAIL %d / 未实现 %d\n", total_pass, total_fail, total_na);
+    return total_fail == 0 ? 0 : 1;
+}

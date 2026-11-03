@@ -2,6 +2,8 @@
 # 依赖 WSL 内：g++（C++23）、clang++（可选，仅严格告警）、
 #              riscv64-unknown-elf-gcc、riscv64-unknown-elf-objdump、
 #              qemu-riscv32、qemu-riscv64
+# 另需（仅 rvtests）：qemu-system-riscv32/64、gdb-multiarch，
+#              以及 riscv-tests 仓库（默认 ~/tools/riscv-tests，可用 RISCV_TESTS 覆盖）
 
 CXXFLAGS := -std=c++23 -Wall -Wextra -Werror -I include
 STRICT   := -Wconversion -Wsign-conversion -Wpedantic
@@ -11,7 +13,7 @@ BUILD    := test/.build
 WSLDIR := /mnt/$(shell echo '$(CURDIR)' | sed -E 's|^([A-Za-z]):/|\L\1/|')
 WSL    := wsl.exe -e bash -lc
 
-.PHONY: all test test-clang bench bench-clang qemu-ref clean
+.PHONY: all test test-clang rvtests bench bench-clang qemu-ref clean
 
 all: test
 
@@ -25,6 +27,13 @@ test-clang:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		clang++ $(CXXFLAGS) $(STRICT) test/difftest.cpp -o $(BUILD)/difftest-clang && \
 		cd test && ./.build/difftest-clang"
+
+# riscv-tests 差分：上游测试套件分别交给 cvm 与 qemu 执行，
+# 都停在 test_end 之后逐字节比对物理内存；SUITE=rv32ui 可只跑一组
+rvtests:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		g++ $(CXXFLAGS) -O2 test/rvtests.cpp -o $(BUILD)/rvtests && \
+		$(BUILD)/rvtests $(SUITE)"
 
 # 吞吐基准：性能测量必须在 -O2 下做
 bench:
