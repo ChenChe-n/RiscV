@@ -141,3 +141,9 @@ clang 额外过 `-Wconversion -Wsign-conversion -Wpedantic`。
   排查时先后误怀疑空结构体实参、引用改状态、constexpr 函数缓存，真正原因在 NSDMI。
 - 函数指针转 `void*` 不能 `static_cast`，用 `!= nullptr` 或 `reinterpret_cast`。
 - `decltype(常量)` 带 `const`，模板偏特化会匹配不上，需一层 `remove_cv_t` 转发。
+
+## Git 约定
+- 作者 `chen-c` <1663914536@qq.com>，仅配在仓库级（`git config --local`），不动全局。
+- **提交信息固定格式**：`fix: xxxxxxxxxxxx`，一行，小写 `fix` + 冒号 + 空格 + 中文简述。
+- `core.autocrlf = false` + `.gitattributes` 的 `* text=auto eol=lf` 统一 LF。
+- `.workbuddy/memory` 入库（项目约定要跟仓库走）；构建产物由 `.gitignore` 排除。
