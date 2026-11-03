@@ -109,12 +109,23 @@
   两处都用 `tools::extract_bits<..., tools::bit_span{0, 5}>`，不写 `& 0x1F`。
 
 ## 验证要求
+**差分测试是唯一验收标准**：`make test` 与 `make test-clang` 都必须全绿。
+`test/difftest.cpp` 生成 `.s` → WSL 内 `riscv64-unknown-elf-gcc` 汇编、
+`riscv64-unknown-elf-objdump` 取权威编码、`qemu-riscv32/64` 执行 →
+与本项目逐字段比对（寄存器、pc、内存采样）。编码与语义都来自外部真工具，
+不做自证。**不要写 Python 参考模型或自造编码器**（用户明确要求用真正工程软件）。
 双编译器：GCC 14.2 + clang 19.1，`-Wall -Wextra -Werror` 零告警；
 clang 额外过 `-Wconversion -Wsign-conversion -Wpedantic`。
-编码用真实指令做 `static_assert` 比对。
-期望值必须独立算（Python 脚本），不能凭记忆——曾有 `bge` 的期望值记错一位。
 
 ## 踩过的坑
+- **`select_extract_bits` 的 Spans 必须从低位到高位排列**：`pack_offsets` 让
+  Spans[0] 落在结果 bit0。C 扩展立即数若按规范的书写顺序（高位在前）填，整段位序会反。
+  已踩：`addi4spn`、`lw_sw` 两组全反，`C.LDSP` 移位量还多乘了 2。
+  新增 C 立即数位段时，先写出「结果第 0 位来自 inst 的哪一位」再填。
+- **差分测试里外部程序是整段连续执行**：内存跨用例累积，本地 vram 必须建在循环外；
+  分支用例的跳转目标含标记指令，本地只跑一条，故 x1 不参与比对，改比「是否跳转」。
+- **objdump 注释会伪装成标签**：`<case_0+0x16c>` 出现在指令行末尾，若按 `<case_` 匹配会把
+  后续指令误挂到 case_0。判据是「`<` 是否在行内第一个冒号之前」。
 - **`vcpu` 公有继承 `bank`，所以 `execute(tab, cpu, ...)` 能被隐式转换放过**：只要签名写成
   `type_identity_t<Regs>&` 之类，派生类→基类引用就会悄悄成立，"传 reg"的约束形同虚设。
   `inst` 层的签名必须直接写 `Regs&`，副作用是调用方得自己在边界做转换（`vm::regs()`）。
