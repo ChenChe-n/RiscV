@@ -118,20 +118,39 @@
   两处都用 `tools::extract_bits<..., tools::bit_span{0, 5}>`，不写 `& 0x1F`。
 
 ## 验证要求
+**全部测试在 WSL 内执行**（用户明确要求）：`make test` / `make test-clang` /
+`make bench` / `make bench-clang` / `make qemu-ref` 都通过 `wsl.exe` 调起。
+cvm 与 qemu 同环境才有可比性，不要在 Windows 侧编译运行。
+Makefile 里用 `sed` 把 `$(CURDIR)` 转成 `/mnt/<盘符>/...`——`wslpath` 在
+make 展开时会丢，不要用。
+
 **差分测试是唯一验收标准**：`make test` 与 `make test-clang` 都必须全绿。
-`test/difftest.cpp` 生成 `.s` → WSL 内 `riscv64-unknown-elf-gcc` 汇编、
+`test/difftest.cpp` 生成 `.s` → `riscv64-unknown-elf-gcc` 汇编、
 `riscv64-unknown-elf-objdump` 取权威编码、`qemu-riscv32/64` 执行 →
 与本项目逐字段比对（寄存器、pc、内存采样）。编码与语义都来自外部真工具，
 不做自证。**不要写 Python 参考模型或自造编码器**（用户明确要求用真正工程软件）。
-双编译器：GCC 14.2 + clang 19.1，`-Wall -Wextra -Werror` 零告警；
+双编译器：GCC 14.2 + clang 19.1.7，`-Wall -Wextra -Werror` 零告警；
 clang 额外过 `-Wconversion -Wsign-conversion -Wpedantic`。
+WSL 内的 clang 用 `clang-19` 包 + `update-alternatives` 注册成 `clang++`。
 
 **性能基准**：`make bench`（GCC + `-O2`）/ `make bench-clang`。
 `test/bench.cpp` 用真实编码的程序驱动 `vm::step`，并把单步拆成
 「取指 / 查表 / 处理器执行」三段分别计时。改热路径前后都要跑一次对比。
-基线（RV32I，GCC 14.2 `-O2`）：**单步约 3.9~4.3 ns/op，即 230~260 Mop/s**；
-其中查表 1.58、函数指针调用边界 1.60、取指 0.92，处理器内部算术本身接近 0
-（`fence` 与 `add` 同为 1.6 ns）。
+基线（RV32I，GCC 14.2 `-O2`，WSL 内）：**单步约 3.75 ns/op，即 266 Mop/s**；
+其中查表 1.58、函数指针调用边界 1.67、取指 0.93，处理器内部算术本身接近 0
+（`fence` 与 `add` 同为 1.6 ns）。clang 19 明显更慢（4.3~6.2 ns），
+差异来自函数指针调用与热函数布局，以 GCC 数据为准。
+
+**与 QEMU 的对照**（`make qemu-ref`，同一 WSL 环境、同一段 RV32I 循环）：
+| 程序 | cvm (GCC) | qemu `-singlestep` | qemu JIT |
+|---|---|---|---|
+| 5 条/圈 | 6.87 ns | 9.99 ns | 0.16 ns |
+| 10 条/圈 | 5.16 ns | 9.69 ns | 0.22 ns |
+
+cvm 比 QEMU 的「近似解释执行」快 1.5~1.9 倍，比默认 TCG JIT 慢 23~43 倍。
+`-singlestep` 是每指令一个 TB、不做链接，是 QEMU 里最接近解释器的配置。
+**分支指令是短板**：条件分支成立比无条件跳转贵约 11~15 ns/圈，
+所以高分支密度（5 条一圈）会把均值从 5 ns 拉到 7 ns。
 
 ## 踩过的坑
 - **`select_extract_bits` 的 Spans 必须从低位到高位排列**：`pack_offsets` 让

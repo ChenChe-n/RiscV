@@ -176,6 +176,18 @@ namespace {
         return v;
     }
 
+    /// 与 QEMU 参照程序逐条相同的循环体：n 条 addi + 计数 + bnez。
+    /// 外部对照见 test/qemu_ref.sh——同一段源码由 riscv64-unknown-elf-gcc 汇编、
+    /// qemu-riscv32 执行，两边程序完全一致才能直接比 ns/op。
+    std::vector<std::uint32_t> prog_qemu_loop(int n) {
+        std::vector<std::uint32_t> v;
+        for (int i = 0; i < n; ++i)
+            v.push_back(addi(11, 11, 1));
+        v.push_back(addi(10, 10, -1));
+        v.push_back(b_type(0x1, 10, 0, static_cast<std::int32_t>(-4 * (n + 1))));
+        return v;
+    }
+
     // ------------------------------------------------------------ 计时框架
 
     struct Timing {
@@ -352,6 +364,11 @@ int main() {
     bench_program("访存（9 条/圈）", prog_mem(), steps, rounds);
     bench_program("分支（8 条/圈）", prog_branch(), steps, rounds);
     bench_program("混合（8 条/圈）", prog_mixed(), steps, rounds);
+
+    // 与 test/qemu_ref.sh 的程序逐条对应，两侧同为 1 亿条指令
+    std::printf("\n-- 与 QEMU 同构的参照循环（n×addi + 计数 + bnez）--\n");
+    bench_program("  5 条/圈", prog_qemu_loop(3), 100000000ULL, 3);
+    bench_program("  10 条/圈", prog_qemu_loop(8), 100000000ULL, 3);
 
     std::printf("\n-- 代码规模对取指的影响（同样是一条 addi 直线块）--\n");
     bench_program("  256 B 循环体（L1 内）", prog_body(64), steps, rounds);
