@@ -5,3 +5,4 @@
 #include "cvm/cpu/reg/m.hpp"
 #include "cvm/cpu/reg/rv32i.hpp"
 #include "cvm/cpu/reg/rv64i.hpp"
+#include "cvm/cpu/reg/zicsr.hpp"

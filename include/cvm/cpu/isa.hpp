@@ -10,6 +10,7 @@ namespace cvm::detail {
         struct rv64i {};
         struct m {};
         struct f {};
+        struct zicsr {};
     } // namespace isa
 
     /// 扩展的静态属性；未特化即不贡献位宽
