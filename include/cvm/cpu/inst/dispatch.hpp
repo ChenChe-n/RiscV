@@ -14,25 +14,27 @@ namespace cvm::cpu::inst {
 
     /// 三级查表：quadrant → (opcode, funct3) → funct7
     /// 返回 nullptr 表示该编码未注册；执行路径不走这个返回值，见 execute
-    template <class Regs, std::size_t NSub>
-    constexpr handler_fn<Regs> lookup(const table<Regs, NSub>& t, std::uint32_t inst) noexcept {
+    template <class Regs, std::size_t NFunct7Rows>
+    constexpr handler_fn<Regs> lookup(const table<Regs, NFunct7Rows>& tab, std::uint32_t inst) noexcept {
         if (is_compressed(inst))
-            return t.cmp[quadrant_of(inst)][cfunct3_of(inst)].fn;
+            return tab.by_quadrant[quadrant_of(inst)][compressed_funct3_of(inst)].fn;
 
-        const cell<Regs>& c = t.op32[op_of(inst)][funct3_of(inst)];
-        return c.sub == no_sub ? c.fn : t.f7[c.sub][funct7_of(inst)];
+        const cell<Regs>& slot = tab.by_opcode[opcode_of(inst)][funct3_of(inst)];
+        return slot.funct7_row == no_funct7_row
+                   ? slot.fn
+                   : tab.by_funct7[slot.funct7_row][funct7_of(inst)];
     }
 
     /// 查表并执行；未注册即抛 illegal_instruction
     /// Regs 由表推导，传 vcpu 会推导冲突：指令层只接触寄存器组
     /// 不接返回值：错误一律异常穿透，处理器内部同样如此
-    template <class Regs, std::size_t NSub>
-    void execute(const table<Regs, NSub>& t,
-                 Regs&                    regs,
-                 vram&                    mem,
-                 vio&                     io,
-                 std::uint32_t            inst) {
-        const handler_fn<Regs> fn = lookup(t, inst);
+    template <class Regs, std::size_t NFunct7Rows>
+    void execute(const table<Regs, NFunct7Rows>& tab,
+                 Regs&                           regs,
+                 vram&                           mem,
+                 vio&                            io,
+                 std::uint32_t                   inst) {
+        const handler_fn<Regs> fn = lookup(tab, inst);
         if (!fn)
             throw illegal_instruction(inst, regs.pc);
         fn(regs, mem, io, inst);

@@ -12,7 +12,7 @@ namespace cvm::cpu::inst {
     inline constexpr std::uint8_t any = 0xFF;
 
     /// 一条指令的编码键
-    /// 32 位：opcode = inst[6:0]，funct3 = inst[14:12]，funct7 = inst[31:25]
+    /// 32 位：opcode = inst[6:2]，funct3 = inst[14:12]，funct7 = inst[31:25]
     /// 16 位：opcode 填 quadrant inst[1:0]，funct3 填 inst[15:13]，funct7 只能是 any
     struct inst_info {
         std::uint8_t opcode;
@@ -25,42 +25,42 @@ namespace cvm::cpu::inst {
         using ::cvm::inst::bits::funct3;
         using ::cvm::inst::bits::funct7;
 
-        inline constexpr tools::bit_span quadrant = {0, 2};   // inst[1:0]
-        inline constexpr tools::bit_span op       = {2, 7};   // inst[6:2]，去掉恒为 0b11 的低两位
-        inline constexpr tools::bit_span cfunct3  = {13, 16}; // inst[15:13]，压缩指令的 funct3
+        inline constexpr tools::bit_span quadrant           = {0, 2};   // inst[1:0]
+        inline constexpr tools::bit_span opcode             = {2, 7};   // inst[6:2]，低两位恒为 0b11
+        inline constexpr tools::bit_span compressed_funct3  = {13, 16};  // inst[15:13]，压缩指令的 funct3
     } // namespace bits
 
     namespace detail {
-        /// 从指令字按位段取一级键
+        /// 从指令字按位段取出一个字段
         template <tools::bit_span Span>
-        constexpr std::uint32_t key_of(std::uint32_t inst) noexcept {
+        constexpr std::uint32_t field_of(std::uint32_t inst) noexcept {
             return tools::extract_bits<std::uint32_t, std::uint32_t, Span>(inst);
         }
     } // namespace detail
 
     /// inst[1:0]
     constexpr std::uint32_t quadrant_of(std::uint32_t inst) noexcept {
-        return detail::key_of<bits::quadrant>(inst);
+        return detail::field_of<bits::quadrant>(inst);
     }
 
-    /// inst[6:2]
-    constexpr std::uint32_t op_of(std::uint32_t inst) noexcept {
-        return detail::key_of<bits::op>(inst);
+    /// inst[6:2]，去掉恒为 0b11 的低两位
+    constexpr std::uint32_t opcode_of(std::uint32_t inst) noexcept {
+        return detail::field_of<bits::opcode>(inst);
     }
 
     /// inst[14:12]
     constexpr std::uint32_t funct3_of(std::uint32_t inst) noexcept {
-        return detail::key_of<bits::funct3>(inst);
+        return detail::field_of<bits::funct3>(inst);
     }
 
     /// inst[15:13]，压缩指令的 funct3
-    constexpr std::uint32_t cfunct3_of(std::uint32_t inst) noexcept {
-        return detail::key_of<bits::cfunct3>(inst);
+    constexpr std::uint32_t compressed_funct3_of(std::uint32_t inst) noexcept {
+        return detail::field_of<bits::compressed_funct3>(inst);
     }
 
     /// inst[31:25]
     constexpr std::uint32_t funct7_of(std::uint32_t inst) noexcept {
-        return detail::key_of<bits::funct7>(inst);
+        return detail::field_of<bits::funct7>(inst);
     }
 
     /// 32 位指令的 quadrant 恒为 0b11，与压缩格式天然不重叠
@@ -68,8 +68,8 @@ namespace cvm::cpu::inst {
         return quadrant_of(inst) != 0x3u;
     }
 
-    /// 编码键里的 opcode 落在压缩区间（quadrant 0-2）
-    constexpr bool is_compressed_key(std::uint8_t opcode) noexcept {
+    /// 注册键里的 opcode 落在压缩区间，即 quadrant 0-2
+    constexpr bool is_compressed_opcode(std::uint8_t opcode) noexcept {
         return tools::extract_bits<std::uint8_t, std::uint32_t, bits::quadrant>(opcode) != 0x3u;
     }
 

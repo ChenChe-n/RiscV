@@ -309,7 +309,7 @@ namespace {
             for (std::uint64_t i = 0; i < ops; ++i) {
                 const std::uint32_t w = p[i & 15];
                 const std::uint32_t k =
-                    (ci::op_of(w) << 10) | (ci::funct3_of(w) << 7) | ci::funct7_of(w);
+                    (ci::opcode_of(w) << 10) | (ci::funct3_of(w) << 7) | ci::funct7_of(w);
                 acc += reinterpret_cast<std::uintptr_t>(flat[k]) != 0 ? 1u : 0u;
             }
         });

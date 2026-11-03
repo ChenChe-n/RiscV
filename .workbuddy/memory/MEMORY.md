@@ -5,7 +5,7 @@
   取字段一律 `tools::extract_bits<In, Out, bit_span{a, b}>`，
   多段拼接 `tools::select_extract_bits`，落位 `insert_bits` / `remap_bits`。
   位段用 `cvm::inst::bits`（opcode/rd/funct3/rs1/rs2/funct7）或 `cpu::inst::bits`
-  （quadrant/op/cfunct3），不写裸数字位移。
+  （quadrant/opcode/compressed_funct3），不写裸数字位移。
   **唯一例外**：实现指令语义本身的按位运算（`or` 就是 `a | b`、`sll` 就是 `a << b`），
   这类没有替代品，保留直写。判断标准：是"取指令编码里的字段"还是"算结果值"。
 - **注释精简**：只写概要，一到两行。详细行为靠代码本身表达，不写散文式说明、
@@ -81,9 +81,13 @@
   用不到的形参不写名字（`-Wextra` 会报 unused-parameter，`-Werror` 下直接失败）。
 - `registry.hpp`：`entry<Func, Infos...>` + `register_function<Func, Infos...>()`
   （编译期校验编码范围）、`bundle<Es...>` + `merge(...)` 聚合。
-- `table.hpp`：`cell{fn, sub, spec}` → `op32[32][8]` + `cmp[4][8]` + `f7[NSub][128]`。
-  32 位 opcode 低两位恒 `0b11`，只按 `inst[6:2]` 索引；`f7` 维度写
-  `NSub == 0 ? 1 : NSub`（GCC 不允许 `array<T,0>::operator[]` 出现在常量求值里）。
+- `table.hpp`：`cell{fn, funct7_row, explicit_funct3}` →
+  `by_opcode[32][8]` + `by_quadrant[4][8]` + `by_funct7[NFunct7Rows][128]`。
+  32 位 opcode 低两位恒 `0b11`，只按 `inst[6:2]` 索引；`by_funct7` 维度写
+  `NFunct7Rows == 0 ? 1 : NFunct7Rows`（GCC 不允许 `array<T,0>::operator[]` 出现在常量求值里）。
+  **表名即索引维度**：`by_opcode[opcode][funct3]`、`by_quadrant[quadrant][compressed_funct3]`、
+  `by_funct7[cell.funct7_row][funct7]`。别再用 `cmp`（撞 compare）、`op32`（未说维度）、
+  `sub`（未说是什么的下标）这类缩写。
 - `dispatch.hpp`：`lookup(table, inst)`（`constexpr`，返回 `handler_fn`，nullptr 即非法；
   只给查询/反汇编用，执行路径不看这个返回值）、
   `execute(table, regs, mem, io, inst)`（**返回 void**，未注册即 `throw
@@ -198,7 +202,7 @@ cvm 比 QEMU 的「近似解释执行」快 1.5~1.9 倍，比默认 TCG JIT 慢 
   修法：`shift_amount<Cpu>(c, d.rs2)` 先取值再取低 5 位。
   教训：每条指令的用例都要让操作数取**非平凡值**，否则写错也测不出来。
 - **大对象上的 NSDMI（默认成员初始化）在 GCC 常量求值中不可靠**：`cell` 原本写
-  `sub = no_sub`，运行期正确、`static constexpr` 求值时 `sub` 变成 0（被当成"已有子表 0"），
+  `funct7_row = no_funct7_row`，运行期正确、`static constexpr` 求值时它变成 0（被当成"已有子表 0"），
   导致具体注册整条丢失。修法：去掉 NSDMI，在建表函数里显式双循环赋初值。
   排查时先后误怀疑空结构体实参、引用改状态、constexpr 函数缓存，真正原因在 NSDMI。
 - 函数指针转 `void*` 不能 `static_cast`，用 `!= nullptr` 或 `reinterpret_cast`。

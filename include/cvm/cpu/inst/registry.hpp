@@ -25,11 +25,11 @@ namespace cvm::cpu::inst {
                       "register_function: funct3 只能是 0-7 或 any");
         static_assert(((Infos.funct7 == any || Infos.funct7 < 128) && ...),
                       "register_function: funct7 只能是 0-127 或 any");
-        static_assert(((is_compressed_key(Infos.opcode) ? quadrant_of(Infos.opcode) <= 2u
+        static_assert(((is_compressed_opcode(Infos.opcode) ? quadrant_of(Infos.opcode) <= 2u
                                                         : Infos.opcode < 128u) &&
                        ...),
                       "register_function: 32 位 opcode 须 < 128 且低两位为 0b11；压缩指令填 quadrant 0-2");
-        static_assert(((is_compressed_key(Infos.opcode) ? Infos.funct7 == any : true) && ...),
+        static_assert(((is_compressed_opcode(Infos.opcode) ? Infos.funct7 == any : true) && ...),
                       "register_function: 16 位压缩指令没有 funct7，请填 any");
 
         return entry<Func, Infos...>{};
