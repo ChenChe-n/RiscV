@@ -35,9 +35,10 @@ namespace cvm::cpu::inst {
         }
 
         /// 逐个拼接，每步都换类型，故用递归而非折叠赋值
+        /// 显式限定，否则 ADL 会拉到同名的公开 concat 上
         template <class Acc, class B, class... Rest>
         constexpr auto concat_all(Acc acc, B b, Rest... rest) {
-            return concat_all(concat(acc, b), rest...);
+            return concat_all(detail::concat(acc, b), rest...);
         }
 
         /// 把若干扩展的指令集合合成一个 bundle
@@ -53,10 +54,22 @@ namespace cvm::cpu::inst {
 
     } // namespace detail
 
+    /// 拼接两个指令集合；同一扩展的基础表与 C 扩展表按需合成时用
+    template <class... A, class... B>
+    constexpr auto concat(bundle<A...> a, bundle<B...> b) {
+        return detail::concat(a, b);
+    }
+
     /// 由扩展列表生成分派表；Regs 只需是寄存器组（含 x 与 pc），与 vcpu 无关
     template <class Regs, class... Isa>
     constexpr auto make_inst_map() {
         return detail::map_of<Regs>(detail::merged_set<Isa...>());
+    }
+
+    /// 由已合并的指令集合生成分派表；手动合并基础表与 C 表时用
+    template <class Regs, class... Es>
+    constexpr auto make_map(bundle<Es...> b) {
+        return detail::map_of<Regs>(b);
     }
 
 } // namespace cvm::cpu::inst
