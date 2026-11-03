@@ -1,0 +1,143 @@
+# cvm 项目长期约定
+
+## 代码风格
+- **禁止在 `tools/` 之外直接写位运算**（`& | << >> ~` 用于取字段或拼位域）。
+  取字段一律 `tools::extract_bits<In, Out, bit_span{a, b}>`，
+  多段拼接 `tools::select_extract_bits`，落位 `insert_bits` / `remap_bits`。
+  位段用 `cvm::inst::bits`（opcode/rd/funct3/rs1/rs2/funct7）或 `cpu::inst::bits`
+  （quadrant/op/cfunct3），不写裸数字位移。
+  **唯一例外**：实现指令语义本身的按位运算（`or` 就是 `a | b`、`sll` 就是 `a << b`），
+  这类没有替代品，保留直写。判断标准：是"取指令编码里的字段"还是"算结果值"。
+- **注释精简**：只写概要，一到两行。详细行为靠代码本身表达，不写散文式说明、
+  不写与 `struct span` 重复的 ASCII 位布局表、不写"参数顺序"之类的复述。
+  每行注释都应有独立信息量。
+- 中文注释；Doxygen `///` 用于公开接口，实现细节用 `//`。
+- 格式：`.clang-format`（LLVM 基底，4 空格，`ColumnLimit: 0`，连续赋值对齐）。
+- 字面量 `bit_span` 必须写 `tools::bit_span{a, b}`，不能用 `{{a,b}, ...}`（GCC 报
+  too many initializers，clang 宽容）。
+
+## 命名空间约定
+`cvm` 顶层**只放组件**：`vcpu` / `vram` / `vio` / `vm`，以及指令编码 `inst`。其余沉入 `cvm::detail`：
+- `cvm::detail::isa`（标签）+ `cvm::detail::isa_traits`（xlen）
+- `cvm::detail::reg`（`reg_groups_of` / `empty` / `slot` / `bank` / `xreg32` / `xreg64` / `freg32`）
+- `cvm::inst`（`R` / `I` / `S` / `B` / `U` / `J`，`bits`，`detail`）
+外部代码只应写 `cvm::vcpu<...>` / `cvm::inst::R`，不依赖 detail 里的名字。
+
+## 库的分层
+- `tools/` 目录（原 `tools.hpp` 已删除）：纯位操作原语，不含任何指令知识。
+  - `tools/core.hpp`：`bit_span` + `detail`（`width_v` / `no_bool` / `low_mask` /
+    `span_mask` / `pack_offsets`）。
+  - `tools/extract.hpp`：`extract_bits` / `select_extract_bits`。
+  - `tools/insert.hpp`：`insert_bits` / `select_insert_bits`。
+  - `tools/remap.hpp`：`remap_bits`（成对位段搬运，写入版 + 取值版），依赖 extract + insert。
+  - `tools/sign_extend.hpp`：`sign_extend`。
+  - `tools/tools.hpp`：聚合入口（`inst/core.hpp` 只包含这一个）。
+- `inst/` 目录（原 `opcode.hpp` 已删除）：
+- `inst/core.hpp`：公共部分——`bits`（六种格式共用的 opcode/rd/funct3/rs1/rs2/funct7 位段）
+  与 `detail` 助手 `field` / `scatter` / `gather` / `place_imm` / `simm<W>`。
+- `inst/<格式>.hpp`：`r/i/s/b/u/j` 各一文件，只写该格式的 `spans`、`imm_inst` / `imm_value`、
+  `decoded`、`encode`、`decode`；encode 恒为 scatter + place_imm 两行。
+- `inst/inst.hpp`：六种格式的聚合入口。
+- `cpu/isa.hpp`：扩展标签（rv32i / rv64i / m / f）与 `isa_traits`（xlen）。
+- `cpu/reg/core.hpp`：只做拼装（`reg_groups_of` 主模板 / `reg_slot` / `reg_bank`），
+  不认识任何扩展，也不再提供寄存器类型模板。
+- `cpu/reg/<扩展>.hpp`：每个扩展一个文件，自己定义寄存器结构体（`xreg32` / `xreg64` /
+  `freg32`），再写 `reg_groups_of<该扩展>` 特化；基础 ISA 组里带 `pc`。
+  新增扩展 = 加一个文件 + 在 `cpu.hpp` 加一行 include。
+- `cpu/cpu.hpp`：只放 `vcpu`（xlen 计算、`has<E>`、基础 ISA 校验），外加两项公开成员：
+  `using regs_t = detail::reg::bank<Ext...>` 与 `static constexpr auto inst_map =`，
+  后者是 `cpu::inst::make_inst_map<regs_t, Ext...>()`。
+  **注意命名空间**：`namespace cvm` 里的裸 `inst::` 指的是编码层 `cvm::inst`，
+  要写 `cpu::inst::`。
+- `trap.hpp`：`trap : std::runtime_error` + `illegal_instruction{inst, pc}` +
+  `memory_fault{addr, len, store}`。**全项目错误处理只用异常**，不做返回值模式
+  （用户明确要求：返回值判断影响热路径性能）。异常对象不带格式化字符串，只存字段，
+  需要时由调用方拼。`std::length_error` 仍留给宿主侧错误（如 vram 构造超限）。
+- `vram/vram.hpp`：`cvm::vram`，块映射（一整块连续数组 + memcpy 访存）。
+  **只有抛异常的接口**：`load<T>` / `store<T>` / `read` / `write`，越界抛
+  `memory_fault`；原来的 `try_load` / `try_store` / `try_read` / `try_write`
+  已全部删除。`in_range` 先判 `addr <= size_` 再减，避免 `addr + len` 回绕。
+  用 `memcpy` 不用 `reinterpret_cast<T*>`（严格别名 UB）。`static_assert` 限定小端宿主。
+- `vio/vio.hpp`：**保持空类**，当前没有 IO 需要，不做设备/MMIO。
+- `vm/vm.hpp`：`template <class... Ext> class vm`，持有 `vcpu<Ext...>` + `vram` + `vio`。
+  `step()` 执行一条：`execute(cpu_t::inst_map, regs(), mem_, io_, fetch(mem_, pc()))`。
+  **`step` 传的是 `regs()`（`regs_t&`）而不是 `cpu_`**：`vcpu` 公有继承 `bank`，
+  传 `cpu_` 虽然能靠隐式转换通过，但那样 `inst` 层就重新看见了 vcpu。
+  另有 `reset()`（清零 CPU，内存保持）、`cpu()` / `regs()` / `mem()` / `io()` 访问器、`pc()`。
+  `using vm32 = vm<detail::isa::rv32i>` 是常用配置。
+  **只提供单步**，批量执行交给调用方循环（便于断点与限额）。
+- `cvm.hpp`：统一入口，包含 `trap` / `vram` / `vio` / `cpu` / `modules/rv32i` / `vm`。
+
+## 指令分派（cpu/inst/）
+- `core.hpp`：`any = 0xFF` 通配、`inst_info{opcode, funct3, funct7}`、
+  `is_compressed` / `is_compressed_key` / `length`。压缩判据是 `inst[1:0] != 0b11`。
+  还有 `fetch(const vram&, uint64_t pc)`：先读半字判长度，32 位再整字读一次，
+  越界由 vram 抛 `memory_fault`。这是唯一需要"先 16 位后 32 位"的地方。
+- `handler.hpp`：`handler_fn<Regs> = void(*)(Regs&, vram&, vio&, uint32_t)`、`handler` concept、
+  `thunk<Regs, Func>`（把模板版 `exec` 落成具体寄存器组的函数指针）。
+  **所有指令处理器签名统一**：`static void exec(Regs& r, vram&, vio&, std::uint32_t raw)`。
+  **首个参数是寄存器组（`bank<Ext...>`，含 x 与 pc），不是 vcpu**——依赖方向只能是
+  cpu → inst，inst 不认识 vcpu；这样表也能在 vcpu 类内建（见下）。
+  用不到的形参不写名字（`-Wextra` 会报 unused-parameter，`-Werror` 下直接失败）。
+- `registry.hpp`：`entry<Func, Infos...>` + `register_function<Func, Infos...>()`
+  （编译期校验编码范围）、`bundle<Es...>` + `merge(...)` 聚合。
+- `table.hpp`：`cell{fn, sub, spec}` → `op32[32][8]` + `cmp[4][8]` + `f7[NSub][128]`。
+  32 位 opcode 低两位恒 `0b11`，只按 `inst[6:2]` 索引；`f7` 维度写
+  `NSub == 0 ? 1 : NSub`（GCC 不允许 `array<T,0>::operator[]` 出现在常量求值里）。
+- `dispatch.hpp`：`lookup(table, inst)`（`constexpr`，返回 `handler_fn`，nullptr 即非法；
+  只给查询/反汇编用，执行路径不看这个返回值）、
+  `execute(table, regs, mem, io, inst)`（**返回 void**，未注册即 `throw
+  illegal_instruction(inst, regs.pc)`）、
+  `decoder<Regs, bundle<Es...>>`（带 `remove_cv_t` 转发层吸收 `decltype(常量)` 的 const）、
+  `dispatch(regs, mem, io, isa{}, inst)`、`registered<Regs>(isa{}, inst)`。
+  `execute` / `dispatch` **不加 `noexcept`**：访存与非法指令都以异常穿透到 `vm::step` 的调用方。
+  `execute` 第二个参数就是 `Regs&`，**不写 `type_identity_t`**：`Regs` 由表推导，
+  传 `vcpu&` 会推导冲突、直接编译失败——这是故意的，指令层只接触寄存器组。
+  调用方要自己在边界上做一次派生→基类的转换（`vm::regs()` 就是干这个的）。
+- `inst.hpp`：`inst_set_of<Isa>`（ISA 标签 → 指令集合，未特化即空集）+
+  `make_inst_map<Regs, Isa...>()`（按扩展列表合并建表）+ 上述聚合 include。
+  各 `modules/<扩展>.hpp` 负责特化 `inst_set_of<isa::xxx>`。
+- `modules/<扩展>.hpp`：**每个 ISA 扩展一个文件**，指令实现 + 该扩展的注册表都在里面。
+  现有 `modules/rv32i.hpp`；以后 `rv64i` / `m` / `f` / `c` / `zicsr` 之类一律放这里。
+  `cpu/inst/` 只放分派骨架，不放具体指令，也不再有自己的 `rv32i.hpp`。
+- **注册是扁平的（每条编码一条规则），嵌套表在组装时生成**。
+- 优先级靠 4 个 pass 分层，与注册顺序无关：
+  `pass = (funct3==any ? 2 : 0) + (funct7==any ? 1 : 0)`，pass 0..3 依次落位。
+  通配只补空缺（`cell.spec` 标记具体 funct3 已落位，通配不得覆盖）。
+- 压缩指令的 **funct3 在 `inst[15:13]`**，32 位指令在 `inst[14:12]`；两者不要混用。
+- 移位量：I 型取 `imm[4:0]`（高位属 funct7），R 型取 **rs2 寄存器值的低 5 位**——不是寄存器编号。
+  两处都用 `tools::extract_bits<..., tools::bit_span{0, 5}>`，不写 `& 0x1F`。
+
+## 验证要求
+双编译器：GCC 14.2 + clang 19.1，`-Wall -Wextra -Werror` 零告警；
+clang 额外过 `-Wconversion -Wsign-conversion -Wpedantic`。
+编码用真实指令做 `static_assert` 比对。
+期望值必须独立算（Python 脚本），不能凭记忆——曾有 `bge` 的期望值记错一位。
+
+## 踩过的坑
+- **`vcpu` 公有继承 `bank`，所以 `execute(tab, cpu, ...)` 能被隐式转换放过**：只要签名写成
+  `type_identity_t<Regs>&` 之类，派生类→基类引用就会悄悄成立，"传 reg"的约束形同虚设。
+  `inst` 层的签名必须直接写 `Regs&`，副作用是调用方得自己在边界做转换（`vm::regs()`）。
+  **这是有意的**：编译失败比"能编译但依赖方向被破坏"好。
+- **异常穿透会让热函数失去"叶子函数"资格**：`-O2` 实测 `step()` 因 EH 表生成
+  `push/push/sub rsp` 栈帧（约 7 条指令），`vram::load` 也从原来的 8 条涨到 12 条。
+  这是"错误一律抛异常"的固定成本，用户已确认接受（不要改回 bool 返回值模式）。
+  将来若真要削，方向是 `[[gnu::always_inline]]` 内联边界检查，而不是加回返回值。
+- **类模板内部不能用自身类型建 `static constexpr` 表**：`vcpu` 在类体里还不完整，
+  表构造要读 `x.ld` 就报 `invalid application of 'sizeof' to an incomplete type`。
+  clang 19 更糟——成员变量模板 + 默认实参推迟（`template <class Self = vcpu>`
+  `static constexpr auto m = make<Self>()`）会让它直接 ICE 崩溃。
+  **正解**：签名首个参数改成寄存器组 `Regs`，用基类 `bank<Ext...>` 作键——基类在类内是完整的，
+  顺带把 inst → cpu 的依赖彻底去掉。
+- **`-Waddress` 会把可折叠的 `lookup(...) != nullptr` 判为恒真**（`the address of 'thunk' will
+  never be NULL`），测试里应比对具体处理器地址或改用 `registered`。
+- **`sll` / `srl` / `sra` 曾把 `d.rs2` 当移位量**——那是寄存器编号，不是寄存器值。
+  结果移位只由编码里的 rs2 编号决定，与寄存器内容无关。功能用例没抓到，因为当时 rs2 都取 x0。
+  修法：`shift_amount<Cpu>(c, d.rs2)` 先取值再取低 5 位。
+  教训：每条指令的用例都要让操作数取**非平凡值**，否则写错也测不出来。
+- **大对象上的 NSDMI（默认成员初始化）在 GCC 常量求值中不可靠**：`cell` 原本写
+  `sub = no_sub`，运行期正确、`static constexpr` 求值时 `sub` 变成 0（被当成"已有子表 0"），
+  导致具体注册整条丢失。修法：去掉 NSDMI，在建表函数里显式双循环赋初值。
+  排查时先后误怀疑空结构体实参、引用改状态、constexpr 函数缓存，真正原因在 NSDMI。
+- 函数指针转 `void*` 不能 `static_cast`，用 `!= nullptr` 或 `reinterpret_cast`。
+- `decltype(常量)` 带 `const`，模板偏特化会匹配不上，需一层 `remove_cv_t` 转发。

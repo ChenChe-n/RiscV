@@ -1,0 +1,88 @@
+#pragma once
+
+#include <cstdint>
+
+#include "cvm/inst/core.hpp"
+#include "cvm/tools/tools.hpp"
+#include "cvm/vram/vram.hpp"
+
+namespace cvm::cpu::inst {
+
+    /// 通配：该字段不参与匹配
+    inline constexpr std::uint8_t any = 0xFF;
+
+    /// 一条指令的编码键
+    /// 32 位：opcode = inst[6:0]，funct3 = inst[14:12]，funct7 = inst[31:25]
+    /// 16 位：opcode 填 quadrant inst[1:0]，funct3 填 inst[15:13]，funct7 只能是 any
+    struct inst_info {
+        std::uint8_t opcode;
+        std::uint8_t funct3;
+        std::uint8_t funct7;
+    };
+
+    /// 分派用位段；funct3 / funct7 复用编码层的定义
+    namespace bits {
+        using ::cvm::inst::bits::funct3;
+        using ::cvm::inst::bits::funct7;
+
+        inline constexpr tools::bit_span quadrant = {0, 2};   // inst[1:0]
+        inline constexpr tools::bit_span op       = {2, 7};   // inst[6:2]，去掉恒为 0b11 的低两位
+        inline constexpr tools::bit_span cfunct3  = {13, 16}; // inst[15:13]，压缩指令的 funct3
+    } // namespace bits
+
+    namespace detail {
+        /// 从指令字按位段取一级键
+        template <tools::bit_span Span>
+        constexpr std::uint32_t key_of(std::uint32_t inst) noexcept {
+            return tools::extract_bits<std::uint32_t, std::uint32_t, Span>(inst);
+        }
+    } // namespace detail
+
+    /// inst[1:0]
+    constexpr std::uint32_t quadrant_of(std::uint32_t inst) noexcept {
+        return detail::key_of<bits::quadrant>(inst);
+    }
+
+    /// inst[6:2]
+    constexpr std::uint32_t op_of(std::uint32_t inst) noexcept {
+        return detail::key_of<bits::op>(inst);
+    }
+
+    /// inst[14:12]
+    constexpr std::uint32_t funct3_of(std::uint32_t inst) noexcept {
+        return detail::key_of<bits::funct3>(inst);
+    }
+
+    /// inst[15:13]，压缩指令的 funct3
+    constexpr std::uint32_t cfunct3_of(std::uint32_t inst) noexcept {
+        return detail::key_of<bits::cfunct3>(inst);
+    }
+
+    /// inst[31:25]
+    constexpr std::uint32_t funct7_of(std::uint32_t inst) noexcept {
+        return detail::key_of<bits::funct7>(inst);
+    }
+
+    /// 32 位指令的 quadrant 恒为 0b11，与压缩格式天然不重叠
+    constexpr bool is_compressed(std::uint32_t inst) noexcept {
+        return quadrant_of(inst) != 0x3u;
+    }
+
+    /// 编码键里的 opcode 落在压缩区间（quadrant 0-2）
+    constexpr bool is_compressed_key(std::uint8_t opcode) noexcept {
+        return tools::extract_bits<std::uint8_t, std::uint32_t, bits::quadrant>(opcode) != 0x3u;
+    }
+
+    /// 指令字节长度
+    constexpr std::uint32_t length(std::uint32_t inst) noexcept {
+        return is_compressed(inst) ? 2u : 4u;
+    }
+
+    /// 取指：先读半个字判断长度，32 位指令再整字读一次
+    /// 越界由 vram 抛 memory_fault
+    inline std::uint32_t fetch(const vram& mem, std::uint64_t pc) {
+        const std::uint16_t half = mem.load<std::uint16_t>(pc);
+        return is_compressed(half) ? std::uint32_t{half} : mem.load<std::uint32_t>(pc);
+    }
+
+} // namespace cvm::cpu::inst

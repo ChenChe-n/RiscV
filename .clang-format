@@ -1,0 +1,73 @@
+# CFS C++23 统一格式化配置。
+# 配置目标：4 空格缩进、空格而非 Tab、可读的初始化列表和稳定的中文注释布局。
+
+BasedOnStyle: LLVM
+Language: Cpp
+# clang-format 19 使用 Latest 表示当前支持的最新 C++ 语法；CMake 负责锁定 C++23。
+Standard: Latest
+
+# 缩进和换行
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ContinuationIndentWidth: 4
+ConstructorInitializerIndentWidth: 4
+ColumnLimit: 0
+MaxEmptyLinesToKeep: 1
+KeepEmptyLinesAtTheStartOfBlocks: false
+IndentCaseLabels: false
+IndentPPDirectives: AfterHash
+NamespaceIndentation: All
+AccessModifierOffset: -4
+
+# 大括号和短语句
+BreakBeforeBraces: Attach
+BreakConstructorInitializers: BeforeColon
+PackConstructorInitializers: NextLineOnly
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortLambdasOnASingleLine: Empty
+
+# 函数参数和构造函数初始化项逐项换行，避免接口变更导致大范围重排。
+BinPackArguments: false
+BinPackParameters: false
+AllowAllArgumentsOnNextLine: false
+AllowAllParametersOfDeclarationOnNextLine: false
+
+# 指针、引用和运算符
+PointerAlignment: Left
+ReferenceAlignment: Left
+DerivePointerAlignment: false
+SpaceBeforeAssignmentOperators: true
+SpaceBeforeParens: ControlStatements
+SpacesInParentheses: false
+SpacesInSquareBrackets: false
+SpaceBeforeSquareBrackets: false
+SpaceAfterCStyleCast: false
+
+# 访问修饰符和命名空间
+EmptyLineBeforeAccessModifier: LogicalBlock
+EmptyLineAfterAccessModifier: Never
+FixNamespaceComments: true
+
+# include 与 using
+IncludeBlocks: Preserve
+SortIncludes: CaseSensitive
+SortUsingDeclarations: false
+
+# 中文 Doxygen 注释由作者控制换行，格式化器不重排自然语言。
+ReflowComments: false
+CommentPragmas: '^ IWYU pragma:'
+
+# 初始化列表和大括号内的空格
+Cpp11BracedListStyle: true
+SpaceInEmptyBlock: false
+SpaceInEmptyParentheses: false
+
+# 对齐连续的赋值语句（等号）
+AlignConsecutiveAssignments: Consecutive
+
+# （可选）同时对齐连续声明语句中的变量名等
+AlignConsecutiveDeclarations: Consecutive
