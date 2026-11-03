@@ -7,7 +7,7 @@ CXXFLAGS ?= -std=c++23 -Wall -Wextra -Werror -I include
 STRICT   := -Wconversion -Wsign-conversion -Wpedantic
 BUILD    := test/.build
 
-.PHONY: all test test-clang clean
+.PHONY: all test test-clang bench bench-clang clean
 
 all: test
 
@@ -23,6 +23,17 @@ test-clang:
 $(BUILD)/difftest: test/difftest.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $< -o $@
+
+# 吞吐基准：性能测量必须在 -O2 下做
+bench:
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -O2 test/bench.cpp -o $(BUILD)/bench
+	$(BUILD)/bench
+
+bench-clang:
+	@mkdir -p $(BUILD)
+	clang++ $(CXXFLAGS) -O2 test/bench.cpp -o $(BUILD)/bench-clang
+	$(BUILD)/bench-clang
 
 clean:
 	rm -rf $(BUILD)
