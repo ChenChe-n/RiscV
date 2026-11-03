@@ -32,7 +32,8 @@
   `zicsr.hpp` = 机器模式 CSR：`machine_csr` 9 个 `uint64_t` 字段（mstatus/misa/mie/mtvec/
   mscratch/mepc/mcause/mtval/mip）+ 按地址 `read`/`write`（switch，未实现返回 false）。
   **不感知 XLEN**：恒存 64 位，截断交给调用方 `static_cast<xreg_t<Regs>>`；WARL 在写入口收敛。
-  挂上 `isa::zicsr` 后 `vcpu<rv32i>` 132 B → 208 B，热路径零影响。
+  掩码：`mstatus=0x1888`、`mie/mip=0x888`、`mepc=~1`（bit0 恒 0；IALIGN=16 时 bit1 **可写**）、
+  `mtvec` MODE≥2 收敛到 direct。挂上 `isa::zicsr` 后 `vcpu<rv32i>` 132 B → 208 B，热路径零影响。
 - `cpu/cpu.hpp`：只放 `vcpu`（xlen 计算、`has<E>`、基础 ISA 校验），公开 `using regs_t` 与
   `static constexpr auto inst_map = cpu::inst::make_inst_map<regs_t, Ext...>()`。
 - `trap.hpp`：`trap : std::runtime_error` + `illegal_instruction{inst, pc}` +
@@ -76,6 +77,10 @@
 - `modules/skeleton.hpp`：只放跨扩展实现原语（`xlen_of`/`sreg_t`/`shamt_width`/`field_of`/
   `sext_to`/`address_of`/`creg_of`/`exec_*`/`shift_amount`/`cimm` 位段），**一条指令都不放**。
   判据：「属于哪个扩展」→ 扩展文件；「这个手法怎么实现」→ skeleton。
+- `modules/zicsr.hpp`：六条 `csrr*`。`csr_addr = bit_span{20,32}` 取无符号地址（**不能走 I::decode**，
+  否则 0xF11 变负数）。六个共用一个 `csr_access<write_mode, Immediate>`，别名导出 `zicsr::csrrw`
+  等六个名字。地址未实现即 `throw illegal_instruction`；源为 0 时 `csrrs/csrrc` 整条不写。
+  **注册必须 `funct7 = any`**（地址占满 inst[31:20]），此时建表走 `slot.fn` 直落、不占 funct7 行。
 
 ## 验证要求
 **全部测试在 WSL 内执行**（用户明确要求）。Makefile 用 `sed` 把 `$(CURDIR)` 转 `/mnt/<盘符>/...`
@@ -97,19 +102,21 @@ WSL 内 `qemu-system-misc`、`gdb-multiarch`、仓库副本（默认 `~/tools/ri
 - **定制 env 只动启动/结束骨架**：去掉 PMP/SATP/mtvec/medeleg/mstatus/mret，PASS/FAIL 不再
   `ecall`。测试本体与 `test_macros.h` 全来自上游。
 - 判据三档：PASS（两边到 test_end + 内存逐字节同 + TESTNUM=gp=1）/ FAIL / N/A（cvm 抛异常）。
-- 基线：**PASS 98 / FAIL 0 / 未实现 50**（rv32ui 42、rv32uc 1、rv64ui 54、rv64uc 1 全过；
-  um/ua 全 N/A）。套件内按 `hardware_concurrency` 并发，94 s → 11 s。
+- 基线：**PASS 100 / FAIL 0 / 未实现 50**（rv32ui 42、rv32uc 1、rv64ui 54、rv64uc 1、
+  rv32/64zicsr 各 1 全过；um/ua 全 N/A，缺 M / A）。套件内按 `hardware_concurrency` 并发，
+  94 s → 11 s（全部 10 组 13 s）。
+- **自测用例放 `test/rvtests/isa/<套件>/`**，`Suite::local = true` 时源码根换成它，
+  env 与 qemu 链路照旧。qemu-user 见到 M 模式 CSR 直接 SIGILL，所以 CSR 只能走 system 链路。
 - `fence.i` 属 Zifencei，`-march=rv32i` 不含它，要加 `_zifencei`。
+- **qemu 7.2 不在写入时强制 `mepc[0]=0`**（读回保留），比规范宽松；差分用例里给偶数规避。
 
-**性能基准**：`make bench` / `make bench-clang`。基线（RV32I，GCC `-O2`，WSL）：
-**单步 3.75~3.9 ns，约 250~270 Mop/s**；拆段：取指 0.85~0.95、查表 1.48~1.58、
-handler 指针调用 1.48~1.71（直接调用 0.99）、`fence` 1.22、`lw` 1.75。三段不能相加
-（彼此有并行重叠）。clang 慢 20~35%，看 GCC。
-**QEMU 对照**：5 条/圈 cvm 6.87 ns vs `-singlestep` 9.99 vs JIT 0.16；10 条/圈 5.16 / 9.69 / 0.22。
-cvm 比近似解释快 1.5~1.9 倍，比 JIT 慢 20~43 倍。
-`test/bench.cpp` 的 6 个微基准都要过 `keep()` 编译屏障（`asm volatile("" : "+r"(v))`），
-否则 clang 会把 `lookup`/`fence` 整段常量折叠成 0 ns。clang 侧仍有两处失真：`fence` 被合并成
-`pc += 64`；`const` 函数指针被去虚化，③ 与 ③' 看不出差别。
+**性能基准**：`make bench` / `make bench-clang`。基线（RV32I，GCC `-O2`，WSL，跨时段 ±10%）：
+**单步 3.8~3.9 ns ≈ 250~260 Mop/s**；拆段取指 0.9 / 查表 1.5 / handler 指针调用 1.5（直接 1.0），
+三段不可相加（有并行重叠）。clang 慢 20~35%，以 GCC 为准。比 qemu `-singlestep` 快 1.5~1.9 倍，
+比 TCG JIT 慢 20~40 倍。
+`test/bench.cpp` 每个微基准都要过 `keep()` 编译屏障（`asm volatile("" : "+r"(v))`），否则 clang
+把 `lookup`/`fence` 整段常量折叠成 0 ns；`fence` 被合并成 `pc += 64`、`const` 函数指针被去虚化
+两处失真无法消除。
 
 ## 踩过的坑
 - **`select_extract_bits` 的 Spans 必须从低位到高位**（`pack_offsets` 让 Spans[0] 落结果 bit0）。

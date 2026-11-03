@@ -26,7 +26,7 @@ namespace cvm::detail::reg {
         // 写入口即收敛到合法值，读路径不再掩码
         static constexpr std::uint64_t mstatus_mask = 0x1888;            // MIE / MPIE / MPP
         static constexpr std::uint64_t mie_mask     = 0x0888;            // MSIE / MTIE / MEIE
-        static constexpr std::uint64_t mepc_mask    = ~std::uint64_t{2}; // IALIGN=16，bit1 恒 0
+        static constexpr std::uint64_t mepc_mask    = ~std::uint64_t{1}; // bit0 恒 0；IALIGN=16 时 bit1 可写
 
         std::uint64_t mstatus  = 0;
         std::uint64_t misa     = 0;

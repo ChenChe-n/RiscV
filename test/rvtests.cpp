@@ -143,6 +143,7 @@ namespace {
 
     using isa32 = cvm::detail::isa::rv32i;
     using isa64 = cvm::detail::isa::rv64i;
+    using isa_zicsr = cvm::detail::isa::zicsr;
     using regs32 = cvm::vm<isa32>::regs_t;
     using regs64 = cvm::vm<isa64>::regs_t;
 
@@ -153,12 +154,12 @@ namespace {
     inline constexpr auto tab_rv64ic = cvm::cpu::inst::make_map<regs64>(
         cvm::cpu::inst::concat(cvm::cpu::inst::rv64i_set, cvm::cpu::inst::rv64i_c_set));
 
-    template <class Isa, class Tab>
+    template <class... Isa, class Tab>
     Result run_cvm(const Image& img, const Tab& tab) {
         Result r;
         r.mem.resize(kDumpSize);
 
-        cvm::vm<Isa> machine{kMemSize};
+        cvm::vm<Isa...> machine{kMemSize};
         auto&        regs = machine.regs();
         regs.pc           = static_cast<decltype(regs.pc)>(img.entry);
         for (const auto& s : img.segs)
@@ -236,7 +237,7 @@ namespace {
 
     // ---------------- 用例表 ----------------
 
-    enum class IsaKind { rv32i, rv32ic, rv64i, rv64ic };
+    enum class IsaKind { rv32i, rv32ic, rv64i, rv64ic, rv32zicsr, rv64zicsr };
 
     struct Suite {
         const char* dir;
@@ -244,11 +245,14 @@ namespace {
         const char* mabi;
         const char* arch;
         IsaKind     kind;
+        bool        local = false; // 用例来自 test/rvtests/isa，而非 riscv-tests 仓库
     };
 
     // rv32um / rv32ua 故意挂在纯 I 的表上：cvm 尚未实现 M / A，
     // 跑出来会如实报「非法指令」，这正是要测的边界。
-    // fence.i 在 2.1 版规范里拆到了 Zifencei，新版 gcc 默认不再随 I 提供
+    // fence.i 在 2.1 版规范里拆到了 Zifencei，新版 gcc 默认不再随 I 提供。
+    // 最后两组是本仓库自带的 CSR 用例：qemu-user 见到 M 模式 CSR 直接 SIGILL，
+    // 只能走 qemu-system 这条链路。
     inline constexpr Suite kSuites[] = {
         {"rv32ui", "rv32i_zifencei",  "ilp32", "riscv32", IsaKind::rv32i},
         {"rv32uc", "rv32ic_zifencei", "ilp32", "riscv32", IsaKind::rv32ic},
@@ -258,6 +262,8 @@ namespace {
         {"rv64uc", "rv64ic_zifencei", "lp64",  "riscv64", IsaKind::rv64ic},
         {"rv64um", "rv64im",          "lp64",  "riscv64", IsaKind::rv64i},
         {"rv64ua", "rv64ia",          "lp64",  "riscv64", IsaKind::rv64i},
+        {"rv32zicsr", "rv32i_zicsr",  "ilp32", "riscv32", IsaKind::rv32zicsr, true},
+        {"rv64zicsr", "rv64i_zicsr",  "lp64",  "riscv64", IsaKind::rv64zicsr, true},
     };
 
     Result run_one(IsaKind kind, const Image& img) {
@@ -270,6 +276,10 @@ namespace {
             return run_cvm<isa64>(img, cvm::vcpu<isa64>::inst_map);
         case IsaKind::rv64ic:
             return run_cvm<isa64>(img, tab_rv64ic);
+        case IsaKind::rv32zicsr:
+            return run_cvm<isa32, isa_zicsr>(img, cvm::vcpu<isa32, isa_zicsr>::inst_map);
+        case IsaKind::rv64zicsr:
+            return run_cvm<isa64, isa_zicsr>(img, cvm::vcpu<isa64, isa_zicsr>::inst_map);
         }
         throw std::logic_error("未知 ISA 组合");
     }
@@ -295,16 +305,16 @@ namespace {
         std::string text;
     };
 
-    Line run_case(const Suite& s, const std::string& n,
-                  const std::string& rt, const std::string& out, int port) {
+    Line run_case(const Suite& s, const std::string& n, const std::string& rt,
+                  const std::string& isa_root, const std::string& out, int port) {
         const std::string elf  = std::format("{}/{}/{}", out, s.dir, n);
         const std::string dump = elf + ".qemu";
 
         const std::string cc = std::format(
             "riscv64-unknown-elf-gcc -march={0} -mabi={1} -nostdlib -nostartfiles -static "
             "-I test/rvtests/env -I {2}/env -I {2}/isa/macros/scalar -T {2}/env/p/link.ld "
-            "-o {3}.elf {2}/isa/{4}/{5}.S 2>/dev/null",
-            s.march, s.mabi, rt, elf, s.dir, n);
+            "-o {3}.elf {6}/{4}/{5}.S 2>/dev/null",
+            s.march, s.mabi, rt, elf, s.dir, n, isa_root);
         if (std::system(cc.c_str()) != 0)
             return {n, 1, "BUILD-ERR"};
 
@@ -349,7 +359,8 @@ int main(int argc, char** argv) {
             continue;
 
         std::vector<std::string> names;
-        for (const auto& e : std::filesystem::directory_iterator(rt + "/isa/" + s.dir))
+        const std::string        isa_root = s.local ? "test/rvtests/isa" : rt + "/isa";
+        for (const auto& e : std::filesystem::directory_iterator(isa_root + "/" + s.dir))
             if (e.path().extension() == ".S")
                 names.push_back(e.path().stem().string());
         std::sort(names.begin(), names.end());
@@ -372,7 +383,7 @@ int main(int argc, char** argv) {
                 const std::size_t i = next.fetch_add(1);
                 if (i >= names.size())
                     return;
-                lines[i] = run_case(s, names[i], rt, out, port.fetch_add(1));
+                lines[i] = run_case(s, names[i], rt, isa_root, out, port.fetch_add(1));
             }
         };
 
