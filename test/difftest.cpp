@@ -15,6 +15,7 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "cvm/cvm.hpp"
@@ -741,41 +742,69 @@ namespace {
         return std::format(
             "set -e\n"
             "cd \"$(dirname \"$0\")\"\n"
-            "riscv64-unknown-elf-gcc -march=$1 -mabi=$2 -nostdlib -static \\\n"
+            "riscv64-unknown-elf-gcc -pipe -march=$1 -mabi=$2 -nostdlib -static \\\n"
             "    -Wl,-Ttext={:#x} -Wl,--section-start=.data={:#x} case.s -o case.elf\n"
             "riscv64-unknown-elf-objdump -d case.elf > case.dis\n"
             "\"$3\" ./case.elf > dump.bin\n",
             text_base, data_base);
     }
 
+    /// 一组用例的外部基准：objdump 反汇编与 qemu 的寄存器/内存转储
+    struct Reference {
+        Parsed      parsed;
+        std::string dump;
+        std::string error; ///< 非空表示这一组没准备好
+    };
+
+    /// 已经在 WSL 内运行就直接调 bash：再套一层 wsl.exe 要走一次 Windows 往返，
+    /// 每组多花约 0.4 s。Windows 原生运行时才需要 wsl.exe。
+    const char* shell_prefix() {
+        return std::getenv("WSL_DISTRO_NAME") != nullptr ? "bash" : "wsl.exe -e bash";
+    }
+
+    /// 生成汇编、调外部工具链、解析结果；不碰本地模拟器，可并发
+    Reference prepare(const char*               name,
+                      const std::vector<Case>& cases,
+                      const Layout&             L,
+                      const char*               march,
+                      const char*               mabi,
+                      const char*               qemu) {
+        const std::string dir = to_wsl(std::filesystem::current_path().string()) + "/.build/" + name;
+        std::filesystem::create_directories(std::string(".build/") + name);
+        write_file(std::string(".build/") + name + "/case.s", gen_asm(cases, L));
+        write_file(std::string(".build/") + name + "/run.sh", run_script());
+
+        Reference r;
+        const std::string cmd = std::format("{} {}/run.sh {} {} {}", shell_prefix(), dir, march, mabi, qemu);
+        if (std::system(cmd.c_str()) != 0) {
+            r.error = "外部工具链失败";
+            return r;
+        }
+
+        r.parsed = parse_dis(read_file(std::string(".build/") + name + "/case.dis"));
+        r.dump   = read_file(std::string(".build/") + name + "/dump.bin");
+        if (r.parsed.inst.size() != cases.size())
+            r.error = std::format("反汇编解析到 {} 条，期望 {} 条", r.parsed.inst.size(), cases.size());
+        else if (r.dump.size() < cases.size() * L.slot)
+            r.error = std::format("转储 {} 字节，不足 {} 字节", r.dump.size(), cases.size() * L.slot);
+        return r;
+    }
+
 } // namespace
 
-/// 跑一组用例：外部工具生成基准，本地执行同一机器码后逐字段比对
+/// 跑一组用例：拿外部工具给出的基准，本地执行同一机器码后逐字段比对
 template <class Regs, class Tab>
-int run_suite(const char*        name,
+int run_suite(const char*               name,
               const std::vector<Case>& cases,
-              const Layout&      L,
-              const char*        march,
-              const char*        mabi,
-              const char*        qemu,
-              const Tab&         tab) {
-    const std::string dir = to_wsl(std::filesystem::current_path().string()) + "/.build/" + name;
-    std::filesystem::create_directories(std::string(".build/") + name);
-    write_file(std::string(".build/") + name + "/case.s", gen_asm(cases, L));
-    write_file(std::string(".build/") + name + "/run.sh", run_script());
-
-    const std::string cmd = std::format("wsl.exe -e bash {}/run.sh {} {} {}", dir, march, mabi, qemu);
-    if (std::system(cmd.c_str()) != 0) {
-        std::printf("[%s] 外部工具链失败\n", name);
+              const Layout&             L,
+              const Reference&          ref,
+              const Tab&                tab) {
+    if (!ref.error.empty()) {
+        std::printf("[%s] %s\n", name, ref.error.c_str());
         return 2;
     }
-
-    const Parsed      parsed = parse_dis(read_file(std::string(".build/") + name + "/case.dis"));
-    const std::string dump   = read_file(std::string(".build/") + name + "/dump.bin");
-    if (parsed.inst.size() != cases.size()) {
-        std::printf("[%s] 反汇编解析到 %zu 条，期望 %zu 条\n", name, parsed.inst.size(), cases.size());
-        return 2;
-    }
+    const Parsed&      parsed = ref.parsed;
+    const std::string& dump   = ref.dump;
 
     using xval = decltype(std::declval<Regs&>().x.ld(0));
 
@@ -877,10 +906,36 @@ int run_suite(const char*        name,
 }
 
 int main() {
+    struct Job {
+        const char*       name;
+        const char*       march;
+        const char*       mabi;
+        const char*       qemu;
+        std::vector<Case> cases;
+        Layout            L;
+    };
+
+    std::array<Job, 4> jobs = {{
+        {"rv32i", "rv32ic_zifencei", "ilp32", "qemu-riscv32", cases_rv32i(), layout_of(4)},
+        {"rv32c", "rv32ic_zifencei", "ilp32", "qemu-riscv32", cases_rv32c(), layout_of(4)},
+        {"rv64i", "rv64ic_zifencei", "lp64", "qemu-riscv64", cases_rv64i(), layout_of(8)},
+        {"rv64c", "rv64ic_zifencei", "lp64", "qemu-riscv64", cases_rv64c(), layout_of(8)},
+    }};
+
+    // 四组用例彼此独立，外部工具链并发跑；比对仍按固定顺序，输出可重现
+    std::array<Reference, 4>   refs;
+    std::array<std::thread, 4> workers;
+    for (std::size_t i = 0; i < jobs.size(); ++i)
+        workers[i] = std::thread([&refs, &jobs, i] {
+            refs[i] = prepare(jobs[i].name, jobs[i].cases, jobs[i].L, jobs[i].march, jobs[i].mabi, jobs[i].qemu);
+        });
+    for (auto& w : workers)
+        w.join();
+
     int rc = 0;
-    rc |= run_suite<regs32>("rv32i", cases_rv32i(), layout_of(4), "rv32ic_zifencei", "ilp32", "qemu-riscv32", table_rv32i);
-    rc |= run_suite<regs32>("rv32c", cases_rv32c(), layout_of(4), "rv32ic_zifencei", "ilp32", "qemu-riscv32", table_rv32ic);
-    rc |= run_suite<regs64>("rv64i", cases_rv64i(), layout_of(8), "rv64ic_zifencei", "lp64", "qemu-riscv64", table_rv64i);
-    rc |= run_suite<regs64>("rv64c", cases_rv64c(), layout_of(8), "rv64ic_zifencei", "lp64", "qemu-riscv64", table_rv64ic);
+    rc |= run_suite<regs32>("rv32i", jobs[0].cases, jobs[0].L, refs[0], table_rv32i);
+    rc |= run_suite<regs32>("rv32c", jobs[1].cases, jobs[1].L, refs[1], table_rv32ic);
+    rc |= run_suite<regs64>("rv64i", jobs[2].cases, jobs[2].L, refs[2], table_rv64i);
+    rc |= run_suite<regs64>("rv64c", jobs[3].cases, jobs[3].L, refs[3], table_rv64ic);
     return rc;
 }

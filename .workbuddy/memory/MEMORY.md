@@ -133,6 +133,13 @@ make 展开时会丢，不要用。
 clang 额外过 `-Wconversion -Wsign-conversion -Wpedantic`。
 WSL 内的 clang 用 `clang-19` 包 + `update-alternatives` 注册成 `clang++`。
 
+**差分测试的执行开销要压住**：`test/difftest.cpp` 已在 WSL 内运行时直接调
+`bash run.sh`（靠 `WSL_DISTRO_NAME` 判断），不再套一层 `wsl.exe`——那要走一次
+Windows 往返，每组多 0.4 s。四组用例的外部工具链并发跑（`std::thread` 各调
+`prepare`），比对仍按 rv32i / rv32c / rv64i / rv64c 固定顺序输出。
+执行时间 **4.3 s → 0.7 s**；`make test` 的剩余时间几乎全在编译（约 4.5 s，
+模板实例化 + 4 张 constexpr 表），别去动它。`run.sh` 里 gcc 加了 `-pipe`。
+
 **性能基准**：`make bench`（GCC + `-O2`）/ `make bench-clang`。
 `test/bench.cpp` 用真实编码的程序驱动 `vm::step`，并把单步拆成
 「取指 / 查表 / 处理器执行」三段分别计时。改热路径前后都要跑一次对比。
@@ -153,6 +160,15 @@ cvm 比 QEMU 的「近似解释执行」快 1.5~1.9 倍，比默认 TCG JIT 慢 
 所以高分支密度（5 条一圈）会把均值从 5 ns 拉到 7 ns。
 
 ## 踩过的坑
+- **「funct7 快速路径」测不出收益**：把 `f7[sub][0]` 复制进 `cell.fn`，让 funct7==0 的编码
+  少走一次子表加载，A/B（同机交替、min-of-24）没有可分辨差异，已回退。
+  说明查表那两级不是关键路径——间接调用的目标由 BTB/历史预测给出，前端不必等表。
+  想再削只能上单层 32K 表（isolated 测出 -0.5 ns/条，但表涨到 256 KB）。
+- **条件分支「贵」其实贵在立即数解码，不是「成立」本身**：`exec_b` 里 `cond ? target : pc+4`
+  被编译成 `je` + 8 条位拼装（B 型立即数分散在 inst[31]/[7]/[30:25]/[11:8]），
+  成立时多走这 8 条，约 2 ns。之前记的「成立比不成立贵 11~15 ns/圈」就是这个乘以圈内分支数。
+  拿「成立 / 不成立」两段程序直接比 **必须换算成每圈再比**：成立那段会跳过被跳过的指令，
+  按 ns/op 直接读会得出相反的结论。
 - **`select_extract_bits` 的 Spans 必须从低位到高位排列**：`pack_offsets` 让
   Spans[0] 落在结果 bit0。C 扩展立即数若按规范的书写顺序（高位在前）填，整段位序会反。
   已踩：`addi4spn`、`lw_sw` 两组全反，`C.LDSP` 移位量还多乘了 2。
