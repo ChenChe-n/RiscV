@@ -713,6 +713,120 @@ namespace {
         return v;
     }
 
+    /// RV32M：符号/无符号高位、向零截断、除零、MIN/-1 溢出都要覆盖
+    std::vector<Case> cases_rv32m() {
+        constexpr std::uint64_t MIN = 0x8000'0000ULL;
+        constexpr std::uint64_t NEG = 0xFFFF'FFFBULL;
+        constexpr std::uint64_t FF  = 0xFFFF'FFFFULL;
+        constexpr std::uint64_t BIG = 0x1234'5678ULL;
+        constexpr std::uint64_t ODD = 0x8765'4321ULL;
+        std::vector<Case>       v;
+        const auto              op = [&](const char* t, std::uint64_t a, std::uint64_t b) {
+            Case c   = mk(t, 4);
+            c.init[6] = a;
+            c.init[7] = b;
+            v.push_back(c);
+        };
+
+        op("mul    x5, x6, x7", BIG, ODD);
+        op("mul    x5, x6, x7", MIN, 2);
+        op("mul    x5, x6, x7", NEG, 7);
+
+        op("mulh   x5, x6, x7", MIN, FF); // 2^31，高位为 0
+        op("mulh   x5, x6, x7", MIN, 2);  // -2^32，高位全 1
+        op("mulh   x5, x6, x7", NEG, BIG);
+
+        op("mulhsu x5, x6, x7", MIN, FF);
+        op("mulhsu x5, x6, x7", NEG, ODD);
+        op("mulhsu x5, x6, x7", 7, BIG);
+
+        op("mulhu  x5, x6, x7", FF, FF);
+        op("mulhu  x5, x6, x7", BIG, ODD);
+        op("mulhu  x5, x6, x7", 7, 7);
+
+        op("div    x5, x6, x7", NEG, 3);  // 向零截断
+        op("div    x5, x6, x7", MIN, FF); // 溢出回被除数
+        op("div    x5, x6, x7", 20, 0);   // 除零
+
+        op("divu   x5, x6, x7", FF, 2);
+        op("divu   x5, x6, x7", 20, 0);
+
+        op("rem    x5, x6, x7", NEG, 3);
+        op("rem    x5, x6, x7", MIN, FF); // 溢出余数 0
+        op("rem    x5, x6, x7", 20, 0);
+
+        op("remu   x5, x6, x7", FF, 3);
+        op("remu   x5, x6, x7", 20, 0);
+        return v;
+    }
+
+    /// RV64M：基础八条用 64 位边界值，再测五条 *W 忽略高 32 位与符号扩展
+    std::vector<Case> cases_rv64m() {
+        constexpr std::uint64_t MIN = 0x8000'0000'0000'0000ULL;
+        constexpr std::uint64_t NEG = 0xFFFF'FFFF'FFFF'FFFBULL;
+        constexpr std::uint64_t FF  = 0xFFFF'FFFF'FFFF'FFFFULL;
+        constexpr std::uint64_t BIG = 0x0123'4567'89AB'CDEFULL;
+        constexpr std::uint64_t ODD = 0xFEDC'BA98'7654'3210ULL;
+        constexpr std::uint64_t HI  = 0x1234'5678'0000'0000ULL;
+        std::vector<Case>       v;
+        const auto              op = [&](const char* t, std::uint64_t a, std::uint64_t b) {
+            Case c   = mk(t, 8);
+            c.init[6] = a;
+            c.init[7] = b;
+            v.push_back(c);
+        };
+
+        op("mul    x5, x6, x7", BIG, ODD);
+        op("mul    x5, x6, x7", MIN, 2);
+        op("mul    x5, x6, x7", NEG, 7);
+
+        op("mulh   x5, x6, x7", MIN, FF);
+        op("mulh   x5, x6, x7", MIN, 2);
+        op("mulh   x5, x6, x7", NEG, BIG);
+
+        op("mulhsu x5, x6, x7", MIN, FF);
+        op("mulhsu x5, x6, x7", NEG, ODD);
+        op("mulhsu x5, x6, x7", 7, BIG);
+
+        op("mulhu  x5, x6, x7", FF, FF);
+        op("mulhu  x5, x6, x7", BIG, ODD);
+        op("mulhu  x5, x6, x7", 7, 7);
+
+        op("div    x5, x6, x7", NEG, 3);
+        op("div    x5, x6, x7", MIN, FF);
+        op("div    x5, x6, x7", 20, 0);
+
+        op("divu   x5, x6, x7", FF, 2);
+        op("divu   x5, x6, x7", 20, 0);
+
+        op("rem    x5, x6, x7", NEG, 3);
+        op("rem    x5, x6, x7", MIN, FF);
+        op("rem    x5, x6, x7", 20, 0);
+
+        op("remu   x5, x6, x7", FF, 3);
+        op("remu   x5, x6, x7", 20, 0);
+
+        // *W：高 32 位是噪声，结果按 32 位算完再符号扩展
+        op("mulw   x5, x6, x7", HI | 0x9ABC'DEF0ULL, HI | 0x1111'2222ULL);
+        op("mulw   x5, x6, x7", 0x0000'0000'8000'0000ULL, 2);
+        op("mulw   x5, x6, x7", 0x0000'0000'FFFF'FFFFULL, 3);
+
+        op("divw   x5, x6, x7", HI | 0x8000'0000ULL, FF); // 溢出
+        op("divw   x5, x6, x7", NEG, 3);
+        op("divw   x5, x6, x7", 7, 0);
+
+        op("divuw  x5, x6, x7", HI | 0xFFFF'FFFFULL, 2);
+        op("divuw  x5, x6, x7", 7, 0);
+
+        op("remw   x5, x6, x7", HI | 0x8000'0000ULL, FF); // 溢出余数 0
+        op("remw   x5, x6, x7", NEG, 3);
+        op("remw   x5, x6, x7", 7, 0);
+
+        op("remuw  x5, x6, x7", HI | 0xFFFF'FFFFULL, 3);
+        op("remuw  x5, x6, x7", 7, 0);
+        return v;
+    }
+
 } // namespace
 
 // ==================================================================== 主流程
@@ -739,6 +853,10 @@ namespace {
         cvm::cpu::inst::make_inst_map<regs32, 32, cvm::detail::isa::rv32i, cvm::detail::isa::c>();
     constexpr auto table_rv64ic =
         cvm::cpu::inst::make_inst_map<regs64, 64, cvm::detail::isa::rv64i, cvm::detail::isa::c>();
+    constexpr auto table_rv32im =
+        cvm::cpu::inst::make_inst_map<regs32, 32, cvm::detail::isa::rv32i, cvm::detail::isa::m>();
+    constexpr auto table_rv64im =
+        cvm::cpu::inst::make_inst_map<regs64, 64, cvm::detail::isa::rv64i, cvm::detail::isa::m>();
 
     // 编译期裁切自检：未启用 C 时没有 by_quadrant，取指也不走 16 位
     static_assert(!decltype(table_rv32i)::has_compressed);
@@ -756,6 +874,18 @@ namespace {
         &cvm::cpu::inst::thunk<regs32, cvm::cpu::inst::rv32i::lb>;
     static_assert(cvm::cpu::inst::lookup(table_rv32i, 0x0000'0003u) == lb_handler);
     static_assert(cvm::cpu::inst::lookup(table_rv32ic, 0x0000'0003u) == lb_handler);
+    // M 未启用时乘除法不在表里；启用后 RV64 才多出 *W
+    constexpr std::uint32_t mul_code  = cvm::inst::R::encode(0x33, 5, 0, 6, 7, 0x01);
+    constexpr std::uint32_t mulw_code = cvm::inst::R::encode(0x3B, 5, 0, 6, 7, 0x01);
+    constexpr cvm::cpu::inst::handler_fn<regs32> mul_handler =
+        &cvm::cpu::inst::thunk<regs32, cvm::cpu::inst::m::mul>;
+    constexpr cvm::cpu::inst::handler_fn<regs64> mulw_handler =
+        &cvm::cpu::inst::thunk<regs64, cvm::cpu::inst::rv64m::mulw>;
+    static_assert(cvm::cpu::inst::lookup(table_rv32i, mul_code) == nullptr);
+    static_assert(cvm::cpu::inst::lookup(table_rv32im, mul_code) == mul_handler);
+    static_assert(cvm::cpu::inst::lookup(table_rv64i, mulw_code) == nullptr);
+    static_assert(cvm::cpu::inst::lookup(table_rv32im, mulw_code) == nullptr);
+    static_assert(cvm::cpu::inst::lookup(table_rv64im, mulw_code) == mulw_handler);
 
     /// 段地址与 C++ 侧共用同一组常量，避免两边各写一份
     std::string run_script() {
@@ -935,16 +1065,18 @@ int main() {
         Layout            L;
     };
 
-    std::array<Job, 4> jobs = {{
+    std::array<Job, 6> jobs = {{
         {"rv32i", "rv32ic_zifencei", "ilp32", "qemu-riscv32", cases_rv32i(), layout_of(4)},
         {"rv32c", "rv32ic_zifencei", "ilp32", "qemu-riscv32", cases_rv32c(), layout_of(4)},
         {"rv64i", "rv64ic_zifencei", "lp64", "qemu-riscv64", cases_rv64i(), layout_of(8)},
         {"rv64c", "rv64ic_zifencei", "lp64", "qemu-riscv64", cases_rv64c(), layout_of(8)},
+        {"rv32m", "rv32imc_zifencei", "ilp32", "qemu-riscv32", cases_rv32m(), layout_of(4)},
+        {"rv64m", "rv64imc_zifencei", "lp64", "qemu-riscv64", cases_rv64m(), layout_of(8)},
     }};
 
-    // 四组用例彼此独立，外部工具链并发跑；比对仍按固定顺序，输出可重现
-    std::array<Reference, 4>   refs;
-    std::array<std::thread, 4> workers;
+    // 六组用例彼此独立，外部工具链并发跑；比对仍按固定顺序，输出可重现
+    std::array<Reference, 6>   refs;
+    std::array<std::thread, 6> workers;
     for (std::size_t i = 0; i < jobs.size(); ++i)
         workers[i] = std::thread([&refs, &jobs, i] {
             refs[i] = prepare(jobs[i].name, jobs[i].cases, jobs[i].L, jobs[i].march, jobs[i].mabi, jobs[i].qemu);
@@ -957,5 +1089,7 @@ int main() {
     rc |= run_suite<regs32>("rv32c", jobs[1].cases, jobs[1].L, refs[1], table_rv32ic);
     rc |= run_suite<regs64>("rv64i", jobs[2].cases, jobs[2].L, refs[2], table_rv64i);
     rc |= run_suite<regs64>("rv64c", jobs[3].cases, jobs[3].L, refs[3], table_rv64ic);
+    rc |= run_suite<regs32>("rv32m", jobs[4].cases, jobs[4].L, refs[4], table_rv32im);
+    rc |= run_suite<regs64>("rv64m", jobs[5].cases, jobs[5].L, refs[5], table_rv64im);
     return rc;
 }

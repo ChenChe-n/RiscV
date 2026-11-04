@@ -4,7 +4,8 @@
 //   1. 未启用 C：寄存器组不长、表里没有 by_quadrant、取指一次整字读、16 位编码非法、
 //      pc 须 4 字节对齐；
 //   2. 未启用 Zicsr：没有 CSR 成员、csrr* 不在表里、执行即非法指令；
-//   3. 启用后行为正确（C 走 16 位、zicsr 能读能写）。
+//   3. 未启用 M：乘除编码不在表里、执行即非法指令，且启用后也不增加寄存器状态；
+//   4. 启用后行为正确（C 走 16 位、zicsr 能读能写、M 能算乘积）。
 //
 // 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include test/gating.cpp
 
@@ -26,9 +27,11 @@ namespace {
     using cpu32   = cvm::vcpu<rv32>;
     using cpu32c  = cvm::vcpu<rv32, isa::c>;
     using cpu32z  = cvm::vcpu<rv32, isa::zicsr>;
+    using cpu32m  = cvm::vcpu<rv32, isa::m>;
     using regs32  = cpu32::regs_t;
     using regs32c = cpu32c::regs_t;
     using regs32z = cpu32z::regs_t;
+    using regs32m = cpu32m::regs_t;
 
     int g_fails = 0;
 
@@ -74,6 +77,9 @@ namespace {
         check(!has_csr<regs32>::value, "未启用 Zicsr 时不应有 csr 成员");
         check(has_csr<regs32z>::value, "启用 Zicsr 后应有 csr 成员");
         check(sizeof(regs32z) > sizeof(regs32), "启用 Zicsr 后寄存器组应变大");
+
+        // M 与 C 一样不带架构状态，寄存器组一个字节都不该长
+        check(sizeof(regs32m) == sizeof(regs32), "isa::m 不应增加寄存器组大小");
 
         // 未启用任何扩展时也不该带浮点状态
         check(!has_freg<regs32>::value, "未启用 F 时不应有浮点寄存器组");
@@ -156,6 +162,20 @@ namespace {
             std::uint64_t now = 0;
             check(machine.regs().csr.read(0x340, now) && now == 0,
                   "启用 Zicsr：csrrw 的 rs1=x0 应把 mscratch 清零");
+        }
+
+        // 未启用 M：乘除编码不在表里；启用后能算出低 32 位乘积
+        const std::uint32_t mul = enc::R::encode(0x33, 5, 0, 6, 7, 0x01);
+        check(steps_to_trap<cvm::illegal_instruction, rv32>(base, mul, 4),
+              "未启用 M：mul 应报非法指令");
+        {
+            cvm::vm<rv32, isa::m> machine{mem_size};
+            machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
+            machine.regs().x.st(6, 0xFFFF'FFFFu);
+            machine.regs().x.st(7, 2u);
+            machine.mem().template store<std::uint32_t>(base, mul);
+            machine.step();
+            check(machine.regs().x.ld(5) == 0xFFFF'FFFEu, "启用 M：mul 应取低 32 位乘积");
         }
 
         // 浮点的 fcsr 属于 F，与 Zicsr 无关：启用 F 就该有

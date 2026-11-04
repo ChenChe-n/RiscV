@@ -205,6 +205,9 @@ int main() {
         [](int n) { return run<isa::rv32i, isa::f, isa::d, isa::zicsr>("rv32ifd_zicsr", n); },
         [](int n) { return run<isa::rv32i, isa::c, isa::f, isa::d, isa::zicsr>("rv32ifdc_zicsr", n); },
         [](int n) { return run<isa::rv64i, isa::c, isa::f, isa::d, isa::zicsr>("rv64ifdc_zicsr", n); },
+        [](int n) { return run<isa::rv32i, isa::m>("rv32im", n); },
+        [](int n) { return run<isa::rv64i, isa::m>("rv64im", n); },
+        [](int n) { return run<isa::rv32i, isa::c, isa::m, isa::f, isa::d, isa::zicsr>("rv32imfdc_zicsr", n); },
     };
 
     std::vector<Result> rs;

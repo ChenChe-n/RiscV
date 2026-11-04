@@ -144,6 +144,7 @@ namespace {
     using isa32 = cvm::detail::isa::rv32i;
     using isa64 = cvm::detail::isa::rv64i;
     using isa_zicsr = cvm::detail::isa::zicsr;
+    using isa_m = cvm::detail::isa::m;
     using regs32 = cvm::vm<isa32>::regs_t;
     using regs64 = cvm::vm<isa64>::regs_t;
 
@@ -238,7 +239,7 @@ namespace {
 
     // ---------------- 用例表 ----------------
 
-    enum class IsaKind { rv32i, rv32ic, rv64i, rv64ic, rv32zicsr, rv64zicsr };
+    enum class IsaKind { rv32i, rv32ic, rv64i, rv64ic, rv32im, rv64im, rv32zicsr, rv64zicsr };
 
     struct Suite {
         const char* dir;
@@ -249,7 +250,7 @@ namespace {
         bool        local = false; // 用例来自 test/rvtests/isa，而非 riscv-tests 仓库
     };
 
-    // rv32um / rv32ua 故意挂在纯 I 的表上：cvm 尚未实现 M / A，
+    // rv32ua / rv64ua 仍挂在纯 I 的表上：cvm 尚未实现 A，
     // 跑出来会如实报「非法指令」，这正是要测的边界。
     // fence.i 在 2.1 版规范里拆到了 Zifencei，新版 gcc 默认不再随 I 提供。
     // 最后两组是本仓库自带的 CSR 用例：qemu-user 见到 M 模式 CSR 直接 SIGILL，
@@ -257,11 +258,11 @@ namespace {
     inline constexpr Suite kSuites[] = {
         {"rv32ui", "rv32i_zifencei",  "ilp32", "riscv32", IsaKind::rv32i},
         {"rv32uc", "rv32ic_zifencei", "ilp32", "riscv32", IsaKind::rv32ic},
-        {"rv32um", "rv32im",          "ilp32", "riscv32", IsaKind::rv32i},
+        {"rv32um", "rv32im",          "ilp32", "riscv32", IsaKind::rv32im},
         {"rv32ua", "rv32ia",          "ilp32", "riscv32", IsaKind::rv32i},
         {"rv64ui", "rv64i_zifencei",  "lp64",  "riscv64", IsaKind::rv64i},
         {"rv64uc", "rv64ic_zifencei", "lp64",  "riscv64", IsaKind::rv64ic},
-        {"rv64um", "rv64im",          "lp64",  "riscv64", IsaKind::rv64i},
+        {"rv64um", "rv64im",          "lp64",  "riscv64", IsaKind::rv64im},
         {"rv64ua", "rv64ia",          "lp64",  "riscv64", IsaKind::rv64i},
         {"rv32zicsr", "rv32i_zicsr",  "ilp32", "riscv32", IsaKind::rv32zicsr, true},
         {"rv64zicsr", "rv64i_zicsr",  "lp64",  "riscv64", IsaKind::rv64zicsr, true},
@@ -277,6 +278,10 @@ namespace {
             return run_cvm<isa64>(img, cvm::vcpu<isa64>::inst_map);
         case IsaKind::rv64ic:
             return run_cvm<isa64>(img, tab_rv64ic);
+        case IsaKind::rv32im:
+            return run_cvm<isa32, isa_m>(img, cvm::vcpu<isa32, isa_m>::inst_map);
+        case IsaKind::rv64im:
+            return run_cvm<isa64, isa_m>(img, cvm::vcpu<isa64, isa_m>::inst_map);
         case IsaKind::rv32zicsr:
             return run_cvm<isa32, isa_zicsr>(img, cvm::vcpu<isa32, isa_zicsr>::inst_map);
         case IsaKind::rv64zicsr:

@@ -57,7 +57,11 @@
   `Regs&`，不写 `type_identity_t`（否则 vcpu& 会静默转基类）。**无 C 时 lookup 对 16 位编码
   直接返回 nullptr**，否则 inst[6:2] 会撞上 32 位 opcode 格子。
 - `modules/<扩展>.hpp` 自包含（实现 + 注册表），命名空间即扩展名（`rv32i::addi`、
-  `rv64i::addw`、`rv32i_c::addi`、`f::fadd_s`），表名 `<扩展名>_set`。
+  `rv64i::addw`、`rv32i_c::addi`、`f::fadd_s`、`m::mul`、`rv64m::mulw`），表名 `<扩展名>_set`。
+- `modules/m.hpp`：`m_set`(8 条) + `rv64m_set`(5 条 *W)，`inst_set_for<isa::m,64>` 特化
+  concat 两表（按 Xlen 挑表，同 `isa::c`）。**不用 `__int128`**：RV64 高位拆 32 位半字累加，
+  MULH/MULHSU 在无符号高位上按补码权重扣负数贡献；除零与 MIN÷-1 必须先判（C++ 是 UB）；
+  *W 复用 `exec_rw` 只算低 32 位再 `sext_to`。注册 0x33/0x3B、funct7=0x01。
 - `modules/skeleton.hpp` 只放跨扩展原语（xlen_of/sreg_t/shamt_width/field_of/sext_to/
   address_of/exec_*/shift_amount/...），**一条指令都不放**；C 编码位段在独立 `modules/c.hpp`。
   判据「属于哪个扩展」→ 扩展文件；「这个手法怎么实现」→ skeleton。
@@ -77,8 +81,11 @@
   `vcpu::compressed`、表的 `has_compressed`、`fetch<HasC>`、`lookup` 四处同源。
 - 实测：无 C 表恰好小 512 B；反汇编 `step` 取指只剩一条 `mov`（有 C 是 movzwl+mov）；
   `fetch<false>` 与裸 32 位读同速。Zicsr/F/D 的寄存器状态靠 `reg_groups_of` 特化，未启用即不存在。
-- `test/gating.cpp` 固化断言（结构 + 行为：16 位非法、pc 对齐、csrrw 非法/正常），
-  已接入 `make test` / `test-clang`；`difftest.cpp` 另有 9 条编译期 static_assert。
+- `test/gating.cpp` 固化断言（结构 + 行为：16 位非法、pc 对齐、csrrw/mul 非法或正常），
+  已接入 `make test` / `test-clang`；`difftest.cpp` 另有 14 条编译期 static_assert。
+- `isa::m` 零状态：未启用时 8 条编码全非法；启用后 vcpu 不变，表**每注册一条 +1 KB
+  funct7 行**（rv32 +8 KB、rv64 +13 KB）。`bench-isa` 上 rv32im 3.301 vs rv32i 3.310 ns，
+  即「只涨表、不涨寄存器、不涨单步」。
 
 ## 多 CPU / A 扩展准备
 - 库内**没有任何可变全局或静态数据成员**：`inst_map` 是 `static constexpr` 只读表，
@@ -95,20 +102,29 @@
 - A 编码：opcode 0x2F，funct5 在 inst[31:27]、aq/rl 在 [26:25]，注册须
   `funct7_mask=0x7C` + `funct7=funct5<<2`，否则 aq/rl 变体会漏注册。
 
+## RVGC 差距（M 落地后）
+- G = I M A F D + Zicsr + Zifencei，RV64GC = G + C。**非特权指令主集只差 A**；
+  但完整 GC 还缺三块：①特权架构（`ecall`/`ebreak` 现只推 pc，mret/sret/wfi/sfence.vma
+  全无；无 M/S/U 级、陷入/异常委托、MMU/PMP、定时器中断；CSR 仅 9 个 M 模式，
+  缺 S/U 与 Zicntr 计数器）；②C 与 F/D 组合的压缩浮点访存（`c.hpp` 位段已备、未注册，
+  真实 GC 编译器代码会撞非法指令）；③`fence.i` 硬编在 I 表（无独立 `isa::zifencei`、
+  不可裁切），fence/fence.i 都是 no-op。
+
 ## 验证
 - **全部测试在 WSL 内**（用户要求）。Makefile 用 sed 把 `$(CURDIR)` 转 `/mnt/<盘符>/...`。
-- **差分是唯一验收**：`make test` = `difftest`(整数 173 条) + `fptest`(浮点 157 条) + `gating`；
-  `make test-clang` 同理。GCC 14.2 + clang 19.1.7 零告警（clang 加
+- **差分是唯一验收**：`make test` = `difftest`(整数 173 + M 57 条) + `fptest`(浮点 157 条)
+  + `gating` + `multihart`；`make test-clang` 同理。GCC 14.2 + clang 19.1.7 零告警（clang 加
   `-Wconversion -Wsign-conversion -Wpedantic`）。
   `difftest.cpp` 生成 .s → riscv64-unknown-elf-gcc 汇编、objdump 取权威编码、qemu 执行 → 逐字段比对。
   `fptest.cpp` 整段跑完再比结果区（每例 8 B 结果 + 4 B fflags）；FCase 的 `in_d`/`out_d` 选
   flw/fld、`int_in`/`int_out` 走 x5/a0、`nf` 源数、`frm` 测 dyn。**操作数按槽宽（xlen64?8:4）步进**。
   **不要写 Python 参考模型或自造编码器**。
-- 已在 WSL 内就直接 `bash run.sh`（判 `WSL_DISTRO_NAME`），四组 prepare 并发；剩余时间几乎全在编译。
+- 已在 WSL 内就直接 `bash run.sh`（判 `WSL_DISTRO_NAME`），六组 prepare 并发；剩余时间几乎全在编译。
 - **riscv-tests（`make rvtests`）**：上游 p 系列，依赖 qemu-system-misc/gdb-multiarch/仓库副本
   （默认 `~/tools/riscv-tests`，`RISCV_TESTS` 覆盖）。统一停靠 `test_end`（cvm 看 pc、qemu 用 gdb
   `break test_end` + `monitor pmemsave [0x8000_0000,+64 KiB)`）；定制 env 只动启动/结束骨架。
-  判据 PASS/FAIL/N/A（cvm 抛异常）。**基线 PASS 100 / FAIL 0 / 未实现 50**（缺 M/A）；
+  判据 PASS/FAIL/N/A（cvm 抛异常）。**基线 PASS 121 / FAIL 0 / 未实现 29**（只剩 A；
+  M 落地前是 100/0/50，rv32um/rv64um 改挂 `IsaKind::rv32im/rv64im` 后 21 例转绿）；
   套件内按 `hardware_concurrency` 并发 94s→11s。自测用例放 `test/rvtests/isa/<套件>/`
   （`Suite::local`）。`fence.i` 要 `_zifencei`；qemu 7.2 不强制 `mepc[0]=0`（比规范宽松）。
 
@@ -117,7 +133,8 @@
   会漂移 20%，同机重复三次可分辨）；拆段取指 0.9 / 查表 1.5 / handler 1.5（不可相加）。
   clang 慢 20~35%；比 qemu `-singlestep` 快 1.5~1.9 倍，比 TCG JIT 慢 20~40 倍。
 - `test/bench.cpp` 每个微基准都要过 `keep()` 编译屏障，否则 clang 把 lookup/fence 折叠成 0 ns。
-- `make bench-isa`（`test/isabench.cpp`）：11 种 ISA 配置跑同一段 10 条/圈 ALU 程序，
+- `make bench-isa`（`test/isabench.cpp`）：14 种 ISA 配置（含 rv32im/rv64im/rv32imfdc_zicsr）
+  跑同一段 10 条/圈 ALU 程序，
   3 遍×2 轮、正反序交错取最小（单遍连续测会有 10%+ 抖动，别直接下结论）。结论：
   **zicsr/f/d 与 XLEN 对热路径零开销**——无 C 的 7 个配置都在 3.44~3.55 ns（±3%），
   尽管表从 18 KB 涨到 270 KB、vcpu 从 132 B 涨到 472 B；**启用 C 是唯一有代价的开关**
