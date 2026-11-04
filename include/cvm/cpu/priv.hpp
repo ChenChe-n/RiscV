@@ -77,15 +77,15 @@ namespace cvm::detail::privilege {
         std::uint64_t tval  = 0;
     };
 
-    inline decoded decode(const trap& t, std::uint64_t pc, vram::priv level) noexcept {
+    inline decoded decode(const trap& t, std::uint64_t pc, mode level) noexcept {
         if (const auto* e = std::get_if<illegal_instruction>(&t))
             return {cause::illegal, e->inst};
         if (const auto* e = std::get_if<environment_call>(&t)) {
             // 断点把出错地址交给 mtval，环境调用不交——它的语义是「主动请求」
             if (e->kind == environment_call::type::ebreak)
                 return {cause::breakpoint, pc};
-            const std::uint32_t c = level == vram::priv::user ? cause::ecall_u
-                                    : level == vram::priv::supervisor ? cause::ecall_s
+            const std::uint32_t c = level == mode_u ? cause::ecall_u
+                                    : level == mode_s ? cause::ecall_s
                                                                       : cause::ecall_m;
             return {c, 0};
         }

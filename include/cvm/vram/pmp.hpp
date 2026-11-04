@@ -84,20 +84,20 @@ namespace cvm::detail::vram {
         }
 
         /// pa 处的这一类访问在 p 级是否允许
-        bool check(std::uint64_t pa, pmp_access acc, priv p) const noexcept {
+        bool check(std::uint64_t pa, pmp_access acc, mode p) const noexcept {
             if (live_ == 0)
-                return p == priv::machine;
+                return p == mode_m;
 
             for (unsigned i = 0; i < pmp_entries; ++i) {
                 const std::uint8_t c = cfg_[i];
                 if ((c & a_mask) == a_off || !hit(i, pa))
                     continue;
                 // 命中即定论：机器模式只被锁定条目约束
-                if (p == priv::machine && (c & l) == 0)
+                if (p == mode_m && (c & l) == 0)
                     return true;
                 return (c & need(acc)) != 0;
             }
-            return p == priv::machine;
+            return p == mode_m;
         }
 
     private:
@@ -164,7 +164,7 @@ namespace cvm::detail::vram {
             return file_;
         }
 
-        void set_priv(priv code, priv data) noexcept {
+        void set_priv(mode code, mode data) noexcept {
             code_ = code;
             data_ = data;
         }
@@ -176,8 +176,8 @@ namespace cvm::detail::vram {
 
     private:
         pmp_file file_{};
-        priv     code_ = priv::machine;
-        priv     data_ = priv::machine;
+        mode     code_ = mode_m;
+        mode     data_ = mode_m;
     };
 
 } // namespace cvm::detail::vram

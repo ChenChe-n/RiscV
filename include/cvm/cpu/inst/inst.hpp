@@ -94,8 +94,8 @@ namespace cvm::cpu::inst {
         /// 特权指令只在监督或用户模式启用时进表；两者都关掉就没有这几条编码
         template <std::uint32_t Xlen, class... Isa>
         constexpr auto privilege_of() {
-            if constexpr (has_isa<::cvm::detail::isa::s, Isa...> ||
-                          has_isa<::cvm::detail::isa::u, Isa...>)
+            if constexpr (has_isa<::cvm::detail::isa::mode_s, Isa...> ||
+                          has_isa<::cvm::detail::isa::mode_u, Isa...>)
                 return priv_set<Xlen>::value;
             else
                 return bundle<>{};

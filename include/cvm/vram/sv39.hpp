@@ -109,7 +109,7 @@ namespace cvm::detail::vram {
 
         /// 虚拟地址转物理地址，不动内存。保留集按物理地址记账，靠它取翻译结果
         phys_result phys_of(std::uint64_t va, page_fault::access acc) const {
-            const priv who = acc == page_fault::access::instruction ? ctx_.current() : ctx_.accessor();
+            const mode who = acc == page_fault::access::instruction ? ctx_.current() : ctx_.accessor();
             if (!translates(who))
                 return ok_phys(va);
             return translate(va, acc);
@@ -153,8 +153,8 @@ namespace cvm::detail::vram {
 
         /// 这一级访存要不要翻译：模式开着，而且不在机器模式。
         /// 机器模式置起 MPRV 时数据一侧会降到 MPP，判定因此要按「哪一侧」分开问
-        bool translates(priv who) const noexcept {
-            return mode_ok_ && who != priv::machine;
+        bool translates(mode who) const noexcept {
+            return mode_ok_ && who != mode_m;
         }
 
         /// 跨页访问：两页各自翻译，逐字节搬。非原子是规范允许的
@@ -209,11 +209,11 @@ namespace cvm::detail::vram {
 
             const bool u_page = (pte & pte_u) != 0;
             // 取指按当前级判，数据按有效级判：MPRV 生效时两者会分叉
-            const priv who = acc == page_fault::access::instruction ? ctx_.current() : ctx_.accessor();
-            if (who == priv::user) {
+            const mode who = acc == page_fault::access::instruction ? ctx_.current() : ctx_.accessor();
+            if (who == mode_u) {
                 if (!u_page)
                     return make_trap(page_fault{va, acc});
-            } else if (who == priv::supervisor) {
+            } else if (who == mode_s) {
                 // 监督模式访问用户页：取指一律禁止，数据访问要看允许位
                 if (u_page && (acc == page_fault::access::instruction || !ctx_.sum))
                     return make_trap(page_fault{va, acc});

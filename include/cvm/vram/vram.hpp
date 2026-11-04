@@ -28,8 +28,8 @@ namespace cvm {
     /// 保护策略由扩展列表唯一确定：没有监督 / 用户模式就没有被保护的对象，
     /// 条目与判定一起消失
     template <class... Ext>
-    using protect_of = std::conditional_t<detail::isa::has<detail::isa::s, Ext...> ||
-                                              detail::isa::has<detail::isa::u, Ext...>,
+    using protect_of = std::conditional_t<detail::isa::has<detail::isa::mode_s, Ext...> ||
+                                              detail::isa::has<detail::isa::mode_u, Ext...>,
                                           detail::vram::protect, detail::vram::no_protect>;
 
     /// 地址翻译策略由扩展列表唯一确定

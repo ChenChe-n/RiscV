@@ -14,10 +14,14 @@ namespace {
 
     namespace isa = cvm::detail::isa;
     namespace enc = cvm::inst;
-    namespace vr  = cvm::detail::vram;
+
+    using cvm::detail::mode;
+    using cvm::detail::mode_m;
+    using cvm::detail::mode_s;
+    using cvm::detail::mode_u;
 
     using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr, isa::zifencei,
-                         isa::s, isa::u, isa::sv39>;
+                         isa::mode_s, isa::mode_u, isa::sv39>;
 
     int g_fails = 0;
 
@@ -193,7 +197,7 @@ namespace {
 
     /// 从机器模式用 MRET 进入目标特权级
     template <class VM>
-    void enter(VM& m, vr::priv target, std::uint64_t pc, std::uint64_t traps) {
+    void enter(VM& m, mode target, std::uint64_t pc, std::uint64_t traps) {
         allow_all(m);
         set_csr(m, csr_mtvec, traps);
         set_csr(m, csr_mepc, pc);
@@ -226,7 +230,7 @@ namespace {
         check(((status >> 13) & 3) == 0, "没有 F 时 FS 应为 0");
         check(((status >> 9) & 3) == 0, "没有 V 时 VS 应为 0");
         check((status >> 63) == 0, "没有 F / V 时 SD 不该置起");
-        check(m.regs().csr.level() == vr::priv::machine, "复位后应为机器模式");
+        check(m.regs().csr.level() == mode_m, "复位后应为机器模式");
         check(((status >> 11) & 3) == 0, "复位时 MPP 是最低权限级");
 
         // 有 F 时浮点状态恒报脏，SD 随之置起；RV32 的 SD 落在 bit 31
@@ -241,25 +245,25 @@ namespace {
         check(((st32 >> 32) & 3) == 0, "RV32 不该有 UXL");
 
         // 32 位机器没有 UXL 字段
-        cvm::vm<isa::rv32i, isa::zicsr, isa::s, isa::u> m32{mem_size};
+        cvm::vm<isa::rv32i, isa::zicsr, isa::mode_s, isa::mode_u> m32{mem_size};
         check(((get_csr(m32, csr_mstatus) >> 32) & 3) == 0, "RV32 不该有 UXL");
     }
 
     void mret_and_levels() {
         std::printf("-- MRET 与特权级 --\n");
         vm_t m = machine();
-        check(m.regs().csr.level() == vr::priv::machine, "复位后应为机器模式");
+        check(m.regs().csr.level() == mode_m, "复位后应为机器模式");
 
         put(m, u_code, {addi(5, 0, 7)});
-        enter(m, vr::priv::supervisor, u_code, s_trap);
-        check(m.regs().csr.level() == vr::priv::supervisor, "MRET 应进入监督模式");
+        enter(m, mode_s, u_code, s_trap);
+        check(m.regs().csr.level() == mode_s, "MRET 应进入监督模式");
         check(m.pc() == u_code, "MRET 应跳到 mepc");
 
         m.step();
         check(m.regs().x.ld(5) == 7, "监督模式下指令应正常执行");
 
         // 回到机器模式的那一位：MPP 在 MRET 之后应清成最低特权级
-        check(m.regs().csr.data_level() == vr::priv::supervisor, "MRET 之后的有效特权级应是监督模式");
+        check(m.regs().csr.data_level() == mode_s, "MRET 之后的有效特权级应是监督模式");
         // 回到监督模式时 MPRV 一并清掉（原本就是 0，这里只确认没有被误置）
         check(!m.regs().csr.mprv(), "MPRV 不该被 MRET 置起");
     }
@@ -277,13 +281,13 @@ namespace {
         put(m, u_code, {csrrs(6, csr_sstatus, 0), csrrw(0, csr_mstatus, 0)});
         m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
         m.step();
-        check(m.regs().csr.level() == vr::priv::supervisor, "应已进入监督模式");
+        check(m.regs().csr.level() == mode_s, "应已进入监督模式");
 
         m.step();
         check(m.regs().x.ld(6) != 0 || true, "监督模式读 sstatus 应合法");
         const cvm::trap_ptr none = m.step();
         check(!none, "陷入由机器自行交付，不该交给宿主");
-        check(m.regs().csr.level() == vr::priv::machine, "陷入后应回到机器模式");
+        check(m.regs().csr.level() == mode_m, "陷入后应回到机器模式");
         check(get_csr(m, csr_mcause) == 2, "写机器模式寄存器应报非法指令");
         check(get_csr(m, csr_mepc) == u_code + 4, "mepc 应落在出错的那条指令上");
         check(m.pc() == m_trap, "pc 应指向 mtvec");
@@ -299,7 +303,7 @@ namespace {
         put(u, u_code, {csrrs(6, csr_sstatus, 0)});
         u.regs().pc = static_cast<decltype(u.regs().pc)>(m_code);
         u.step();
-        check(u.regs().csr.level() == vr::priv::user, "MPP=0 的 MRET 应进入用户模式");
+        check(u.regs().csr.level() == mode_u, "MPP=0 的 MRET 应进入用户模式");
         u.step();
         check(get_csr(u, csr_mcause) == 2, "用户模式读监督寄存器应报非法指令");
     }
@@ -316,11 +320,11 @@ namespace {
         put(m, u_code, {ecall_inst});
         m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
         m.step();
-        check(m.regs().csr.level() == vr::priv::user, "应进入用户模式");
+        check(m.regs().csr.level() == mode_u, "应进入用户模式");
 
         const cvm::trap_ptr none = m.step();
         check(!none, "已委派的陷入不该交给宿主");
-        check(m.regs().csr.level() == vr::priv::supervisor, "委派后应进监督模式");
+        check(m.regs().csr.level() == mode_s, "委派后应进监督模式");
         check(get_csr(m, csr_scause) == 8, "用户模式环境调用的原因号应为 8");
         check(get_csr(m, csr_sepc) == u_code, "sepc 应停在 ecall 上");
         check(get_csr(m, csr_stval) == 0, "环境调用不写 stval");
@@ -337,7 +341,7 @@ namespace {
         n.regs().pc = static_cast<decltype(n.regs().pc)>(m_code);
         n.step();
         n.step();
-        check(n.regs().csr.level() == vr::priv::machine, "未委派时陷入应进机器模式");
+        check(n.regs().csr.level() == mode_m, "未委派时陷入应进机器模式");
         check(get_csr(n, csr_mcause) == 8, "mcause 应为用户模式环境调用");
         check(n.pc() == m_trap, "pc 应指向 mtvec");
     }
@@ -374,7 +378,7 @@ namespace {
         m.regs().x.st(8, va_hole);
         m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
         m.step();
-        check(m.regs().csr.level() == vr::priv::user, "应进入用户模式");
+        check(m.regs().csr.level() == mode_u, "应进入用户模式");
 
         // 0x8000 有映射：ld 读到物理页里的值
         put(m, u_code, {ld(9, 7, 0)});
@@ -386,7 +390,7 @@ namespace {
         m.regs().pc = static_cast<decltype(m.regs().pc)>(u_code);
         const cvm::trap_ptr t = m.step();
         check(!t, "已委派的缺页不该交给宿主");
-        check(m.regs().csr.level() == vr::priv::supervisor, "缺页应进监督模式");
+        check(m.regs().csr.level() == mode_s, "缺页应进监督模式");
         check(get_csr(m, csr_scause) == 13, "读缺页的原因号应为 13");
         check(get_csr(m, csr_stval) == va_hole, "stval 应为出错的虚拟地址");
         check(get_csr(m, csr_sepc) == u_code, "sepc 应停在出错的指令上");
@@ -418,7 +422,7 @@ namespace {
 
             if (sum) {
                 check(m.regs().x.ld(9) == 0xAA, "SUM=1 时监督模式应能读用户页");
-                check(m.regs().csr.level() == vr::priv::supervisor, "SUM=1 不该陷入");
+                check(m.regs().csr.level() == mode_s, "SUM=1 不该陷入");
             } else {
                 check(get_csr(m, csr_scause) == 13, "SUM=0 时监督模式读用户页应缺页");
                 check(m.pc() == s_trap, "pc 应指向 stvec");
@@ -464,7 +468,7 @@ namespace {
             m.step();
             m.step();
             check(m.regs().x.ld(9) == 0x5A, "条目放行后监督模式应能读");
-            check(m.regs().csr.level() == vr::priv::supervisor, "不该陷入");
+            check(m.regs().csr.level() == mode_s, "不该陷入");
         }
         // 只给执行权：读被拦；机器模式不受未锁定条目约束
         {
@@ -529,8 +533,8 @@ namespace {
         m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
         m.step();
         check(m.regs().x.ld(9) == 0x1234, "MPRV=1 时数据访问应按 MPP 翻译");
-        check(m.regs().csr.level() == vr::priv::machine, "MPRV 不改变当前特权级");
-        check(m.regs().csr.data_level() == vr::priv::user, "有效数据特权级应是 MPP");
+        check(m.regs().csr.level() == mode_m, "MPRV 不改变当前特权级");
+        check(m.regs().csr.data_level() == mode_u, "有效数据特权级应是 MPP");
 
         // 取指仍按当前级：机器模式取指不翻译，m_code 上的指令照常执行
         check(m.pc() == m_code + 4, "MPRV 不该影响取指");
@@ -557,18 +561,18 @@ namespace {
         put(m, u_code, {addi(5, 0, 1)});
         m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
         m.step();
-        check(m.regs().csr.level() == vr::priv::supervisor, "应进入监督模式");
+        check(m.regs().csr.level() == mode_s, "应进入监督模式");
 
         m.step();
         check(m.regs().x.ld(5) == 1, "未到点时不该被中断");
-        check(m.regs().csr.level() == vr::priv::supervisor, "未到点时应留在监督模式");
+        check(m.regs().csr.level() == mode_s, "未到点时应留在监督模式");
 
         m.regs().ctr.time_base = 1002; // 越过比较值
         set_csr(m, csr_stimecmp, 1001);
         m.regs().pc = static_cast<decltype(m.regs().pc)>(u_code);
         const cvm::trap_ptr t = m.step();
         check(!t, "中断由机器自行交付");
-        check(m.regs().csr.level() == vr::priv::supervisor, "中断应落在监督模式");
+        check(m.regs().csr.level() == mode_s, "中断应落在监督模式");
         check(get_csr(m, csr_scause) == (0x8000'0000ull | 5), "监督定时器中断的原因号应为 5");
         check(m.pc() == s_trap, "pc 应指向 stvec");
         check((get_csr(m, csr_sstatus) & st_sie) == 0, "陷入应关掉监督模式中断使能");
@@ -586,7 +590,7 @@ namespace {
         put(n, u_code, {addi(5, 0, 1)});
         n.regs().pc = static_cast<decltype(n.regs().pc)>(u_code);
         n.step();
-        check(n.regs().csr.level() == vr::priv::machine, "机器定时器中断应落在机器模式");
+        check(n.regs().csr.level() == mode_m, "机器定时器中断应落在机器模式");
         check(get_csr(n, csr_mcause) == (0x8000'0000ull | 7), "机器定时器中断的原因号应为 7");
     }
 
@@ -631,7 +635,7 @@ namespace {
             m.step();
             set_csr(m, csr_sepc, m_code);
             m.step();
-            check(m.regs().csr.level() == vr::priv::user, "SPP=0 时 SRET 应回到用户模式");
+            check(m.regs().csr.level() == mode_u, "SPP=0 时 SRET 应回到用户模式");
             check(m.pc() == m_code, "SRET 应跳到 sepc");
         }
         // TVM 置起时监督模式不能执行 SFENCE.VMA；机器模式照常

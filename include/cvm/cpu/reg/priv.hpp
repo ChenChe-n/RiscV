@@ -2,7 +2,7 @@
 
 /// 特权级状态与机器级 / 监督级控制状态寄存器。
 ///
-/// 一份文件装两级：机器级的字段总在；监督级那一半随 isa::s 出现，
+/// 一份文件装两级：机器级的字段总在；监督级那一半随 isa::mode_s 出现，
 /// 未启用时连字段都不存在，读那些地址就是非法指令。当前特权级也在这里——
 /// 它既是 CSR 权限的判据（地址高位编码了可见级），也是陷入层与地址翻译的唯一来源。
 ///
@@ -20,8 +20,6 @@
 #include "cvm/vram/mmu.hpp"
 
 namespace cvm::detail::reg {
-
-    using ::cvm::detail::vram::priv;
 
     namespace csr_addr {
         // ---- 监督级 ----
@@ -117,7 +115,7 @@ namespace cvm::detail::reg {
         return ((addr >> 10) & 3u) != 3u;
     }
 
-    /// 监督级状态。未启用 isa::s 时整块不存在
+    /// 监督级状态。未启用 isa::mode_s 时整块不存在
     struct s_csr {        std::uint64_t stvec      = 0;
         std::uint64_t scounteren = 0;
         std::uint64_t senvcfg    = 0;
@@ -132,7 +130,7 @@ namespace cvm::detail::reg {
     /// 特权状态的整套寄存器。三个模板参数都由扩展列表算出：
     /// XLEN 决定 UXL 与对齐约束，HasS 决定监督级那一半在不在，Misa 是算好的只读值
     template <std::uint32_t Xlen, bool HasS, std::uint64_t Misa>
-    struct priv_csr : std::conditional_t<HasS, s_csr, empty<isa::s>> {
+    struct priv_csr : std::conditional_t<HasS, s_csr, empty<isa::mode_s>> {
         static constexpr bool has_s = HasS;
         /// 中断原因的最高位
         static constexpr std::uint32_t interrupt_flag = 1u << 31;
@@ -145,18 +143,18 @@ namespace cvm::detail::reg {
 
         // ---------------------------------------------------------- 特权级
 
-        priv level() const noexcept {
-            return static_cast<priv>(level_);
+        mode level() const noexcept {
+            return static_cast<mode>(level_);
         }
 
-        void set_level(priv p) noexcept {
+        void set_level(mode p) noexcept {
             level_ = static_cast<std::uint8_t>(p);
         }
 
         /// 数据访存的有效级：机器模式置起 MPRV 时降到 MPP，取指仍按当前级
-        priv data_level() const noexcept {
-            if (level_ == static_cast<std::uint8_t>(priv::machine) && (status_ & status_bits::mprv))
-                return static_cast<priv>(mpp_of(status_));
+        mode data_level() const noexcept {
+            if (level_ == static_cast<std::uint8_t>(mode_m) && (status_ & status_bits::mprv))
+                return static_cast<mode>(mpp_of(status_));
             return level();
         }
 
@@ -215,13 +213,13 @@ namespace cvm::detail::reg {
 
         /// 读计数器要先过 mcounteren，用户态再过分级时的 scounteren
         bool counter_ok(unsigned idx) const noexcept {
-            if (level_ == static_cast<std::uint8_t>(priv::machine))
+            if (level_ == static_cast<std::uint8_t>(mode_m))
                 return true;
             const std::uint64_t bit = std::uint64_t{1} << idx;
             if ((mcounteren_ & bit) == 0)
                 return false;
             if constexpr (HasS) {
-                if (level_ == static_cast<std::uint8_t>(priv::supervisor))
+                if (level_ == static_cast<std::uint8_t>(mode_s))
                     return true;
                 return (this->scounteren & bit) != 0;
             }
@@ -333,7 +331,7 @@ namespace cvm::detail::reg {
             if constexpr (!HasS) {
                 return false;
             } else {
-                if (level_ == static_cast<std::uint8_t>(priv::machine))
+                if (level_ == static_cast<std::uint8_t>(mode_m))
                     return false;
                 const std::uint32_t idx  = cause & ~interrupt_flag;
                 const std::uint64_t mask = interrupt ? mideleg_ : medeleg_;
@@ -349,12 +347,12 @@ namespace cvm::detail::reg {
                     this->scause = cause;
                     this->stval  = tval;
                     std::uint64_t s = status_ & ~(status_bits::spp | status_bits::spie | status_bits::sie);
-                    if (level_ == static_cast<std::uint8_t>(priv::supervisor))
+                    if (level_ == static_cast<std::uint8_t>(mode_s))
                         s |= status_bits::spp;
                     if ((status_ & status_bits::sie) != 0)
                         s |= status_bits::spie;
                     status_ = normalize(s);
-                    level_  = static_cast<std::uint8_t>(priv::supervisor);
+                    level_  = static_cast<std::uint8_t>(mode_s);
                     return;
                 }
             }
@@ -366,7 +364,7 @@ namespace cvm::detail::reg {
             if ((status_ & status_bits::mie) != 0)
                 s |= status_bits::mpie;
             status_ = normalize(s);
-            level_  = static_cast<std::uint8_t>(priv::machine);
+            level_  = static_cast<std::uint8_t>(mode_m);
         }
 
         /// 陷入向量：低两位是模式。中断可以按原因号摊开，异常一律用基址
@@ -384,12 +382,12 @@ namespace cvm::detail::reg {
 
         /// MRET：回到 MPP，恢复中断使能；回到非机器模式时 MPRV 一并清掉
         std::uint64_t leave_machine() noexcept {
-            const priv    to = static_cast<priv>(mpp_of(status_));
+            const mode    to = static_cast<mode>(mpp_of(status_));
             std::uint64_t s  = status_ & ~(status_bits::mie | status_bits::mpie | status_bits::mpp);
             if ((status_ & status_bits::mpie) != 0)
                 s |= status_bits::mie;
             s |= status_bits::mpie;
-            if (to != priv::machine)
+            if (to != mode_m)
                 s &= ~status_bits::mprv;
             status_ = normalize(s);
             level_  = static_cast<std::uint8_t>(to);
@@ -409,7 +407,7 @@ namespace cvm::detail::reg {
                 if (!back_to_s)
                     s &= ~status_bits::mprv;
                 status_ = normalize(s);
-                level_  = static_cast<std::uint8_t>(back_to_s ? priv::supervisor : priv::user);
+                level_  = static_cast<std::uint8_t>(back_to_s ? mode_s : mode_u);
                 return this->sepc & epc_mask;
             }
         }
@@ -430,9 +428,9 @@ namespace cvm::detail::reg {
             if (live == 0)
                 return 0;
 
-            const bool in_m = level_ == static_cast<std::uint8_t>(priv::machine);
+            const bool in_m = level_ == static_cast<std::uint8_t>(mode_m);
             const bool m_on = !in_m || (status_ & status_bits::mie) != 0;
-            const bool s_on = level_ != static_cast<std::uint8_t>(priv::supervisor) ||
+            const bool s_on = level_ != static_cast<std::uint8_t>(mode_s) ||
                               (status_ & status_bits::sie) != 0;
 
             // 规范给的优先级：外部 > 软件 > 定时器，同级里机器模式优先
@@ -504,7 +502,7 @@ namespace cvm::detail::reg {
             }
         }
 
-        std::uint8_t  level_      = static_cast<std::uint8_t>(priv::machine);
+        std::uint8_t  level_      = static_cast<std::uint8_t>(mode_m);
         std::uint64_t status_     = 0;
         std::uint64_t medeleg_    = 0;
         std::uint64_t mideleg_    = 0;

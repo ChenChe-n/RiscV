@@ -26,7 +26,7 @@ namespace cvm::cpu::inst {
 
             template <class Regs>
             inline constexpr bool in_machine(Regs& c) noexcept {
-                return c.csr.level() == ::cvm::detail::vram::priv::machine;
+                return c.csr.level() == ::cvm::detail::mode_m;
             }
 
             /// MRET / SRET 之后要立刻把新的特权级下发给内存侧：返回指令落地的那一刻，
@@ -67,7 +67,7 @@ namespace cvm::cpu::inst {
                     else {
                         // 用户模式执行 SRET 是非法指令；监督模式在 TSR 置起时也不行
                         if (!detail::in_machine(c) &&
-                            (c.csr.level() == ::cvm::detail::vram::priv::user || c.csr.tsr()))
+                            (c.csr.level() == ::cvm::detail::mode_u || c.csr.tsr()))
                             return make_trap(illegal_instruction{raw});
                         return detail::resume(c, mem, c.csr.leave_supervisor());
                     }

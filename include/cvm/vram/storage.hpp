@@ -70,7 +70,7 @@ namespace cvm::detail::vram {
 
         /// 有效特权级：取指与数据可能不同（MPRV），由控制状态寄存器一侧同步进来。
         /// 只影响保护判定，不影响翻译——翻译的上下文在分页策略里另有一份
-        void set_priv(priv code, priv data) noexcept
+        void set_priv(mode code, mode data) noexcept
             requires guarded
         {
             prot_.set_priv(code, data);

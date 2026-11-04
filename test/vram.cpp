@@ -208,7 +208,7 @@ namespace {
 
         cvm::detail::vram::mmu_ctx ctx{};
         ctx.satp  = (1u << 31) | 1u; // MODE = Sv32，根 PPN = 1
-        ctx.level = static_cast<std::uint8_t>(cvm::detail::vram::priv::supervisor);
+        ctx.level = cvm::detail::mode_s;
         mem.set_ctx(ctx);
         check(mem.paging(), "satp.MODE = 1 之后开始翻译");
 
@@ -261,7 +261,7 @@ namespace {
 
         cvm::detail::vram::mmu_ctx ctx{};
         ctx.satp  = (8ull << 60) | 1ull; // MODE = Sv39，根 PPN = 1
-        ctx.level = static_cast<std::uint8_t>(cvm::detail::vram::priv::supervisor);
+        ctx.level = cvm::detail::mode_s;
         mem.set_ctx(ctx);
         check(mem.paging(), "satp.MODE = 8 之后开始翻译");
 
@@ -310,7 +310,7 @@ namespace {
 
         cvm::detail::vram::mmu_ctx ctx{};
         ctx.satp  = (1u << 31) | 1u;
-        ctx.level = static_cast<std::uint8_t>(cvm::detail::vram::priv::supervisor);
+        ctx.level = cvm::detail::mode_s;
         mem.set_ctx(ctx);
 
         constexpr auto load_acc  = cvm::page_fault::access::load;

@@ -35,6 +35,10 @@ namespace {
     using cpu32a   = cvm::vcpu<rv32, isa::a>;
     using cpu64    = cvm::vcpu<rv64>;
     using cpu64a   = cvm::vcpu<rv64, isa::a>;
+    /// 只写机器模式标签：机器级恒在，这一档不该改变任何东西
+    using cpu32mm = cvm::vcpu<rv32, isa::mode_m>;
+    using cpu32s  = cvm::vcpu<rv32, isa::zicsr, isa::mode_s>;
+    using cpu32u  = cvm::vcpu<rv32, isa::zicsr, isa::mode_u>;
     using regs32    = cpu32::regs_t;
     using regs32c   = cpu32c::regs_t;
     using regs32z   = cpu32z::regs_t;
@@ -67,6 +71,13 @@ namespace {
     struct has_ctr : std::false_type {};
     template <class R>
     struct has_ctr<R, std::void_t<decltype(std::declval<R&>().ctr)>> : std::true_type {};
+
+    /// 寄存器组有没有特权级可分，由控制状态寄存器组按扩展清单给出
+    template <class R, class = void>
+    struct has_privilege : std::false_type {};
+    template <class R>
+    struct has_privilege<R, std::void_t<decltype(R::has_privilege)>>
+        : std::bool_constant<R::has_privilege> {};
 
     template <class T, class = void>
     struct has_quadrant : std::false_type {};
@@ -141,8 +152,26 @@ namespace {
 
         check(!cpu32::compressed && cpu32c::compressed, "vcpu::compressed 应随 isa::c 变化");
         check(!decltype(cpu32::inst_map)::has_compressed, "表自身的 has_compressed 应一致");
+
+        // 特权模式：机器级恒在，标签只是把它写进清单；后两档才带来状态
+        check(sizeof(cpu32mm::regs_t) == sizeof(regs32), "isa::mode_m 不应增加寄存器组大小");
+        check(sizeof(cpu32mm::vram_t) == sizeof(cpu32::vram_t), "isa::mode_m 不应改变内存子系统");
+        check(sizeof(cpu32mm::inst_map) == sizeof(cpu32::inst_map), "isa::mode_m 不应改变分派表");
+        check(!has_privilege<cpu32mm::regs_t>::value, "只写机器模式标签不构成可切换的特权级");
+
+        check(has_privilege<cpu32s::regs_t>::value, "启用监督模式后应有特权级");
+        check(sizeof(cpu32s::regs_t) > sizeof(regs32z), "监督模式应带出监督级那半寄存器");
+        check(sizeof(cpu32s::vram_t) > sizeof(cpu32z::vram_t), "监督模式应带出物理内存保护");
+        check(sizeof(cpu32s::inst_map) > sizeof(cpu32z::inst_map), "监督模式应带出特权指令");
+
+        check(has_privilege<cpu32u::regs_t>::value, "只启用用户模式也应有特权级");
+        check(sizeof(cpu32u::regs_t) < sizeof(cpu32s::regs_t), "用户模式比监督模式少半套寄存器");
+        check(sizeof(cpu32u::vram_t) == sizeof(cpu32s::vram_t), "保护条目随特权级出现，与级数无关");
+
         std::printf("  vcpu<rv32i>=%zu B  vcpu<rv32i,c>=%zu B  vcpu<rv32i,zicsr>=%zu B\n",
                     sizeof(cpu32), sizeof(cpu32c), sizeof(cpu32z));
+        std::printf("  vcpu<rv32i,zicsr,s>=%zu B  vcpu<rv32i,zicsr,u>=%zu B\n",
+                    sizeof(cpu32s), sizeof(cpu32u));
         std::printf("  表 rv32i=%zu B  rv32i+c=%zu B\n", sizeof(cpu32::inst_map),
                     sizeof(cpu32c::inst_map));
     }

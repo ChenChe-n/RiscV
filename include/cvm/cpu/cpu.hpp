@@ -31,7 +31,7 @@ namespace cvm {
         static_assert(!has<detail::isa::d> || has<detail::isa::f>,
                       "vcpu: d 复用 f 的浮点寄存器组，须同时启用 f");
         // 特权级的一切都要经控制状态寄存器：没有它，模式切换与陷入无从落地
-        static_assert((!has<detail::isa::s> && !has<detail::isa::u>) || has<detail::isa::zicsr>,
+        static_assert((!has<detail::isa::mode_s> && !has<detail::isa::mode_u>) || has<detail::isa::zicsr>,
                       "vcpu: s / u 依赖 zicsr");
 
         static constexpr std::size_t   count = sizeof...(Ext);

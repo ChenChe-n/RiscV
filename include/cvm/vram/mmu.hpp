@@ -6,40 +6,34 @@
 /// 不需要认识那些寄存器。
 
 #include <cstdint>
+#include <optional>
+
+#include "cvm/mode.hpp"
 
 namespace cvm::detail::vram {
 
-    /// 特权级编码与 mstatus.MPP 一致
-    enum class priv : std::uint8_t {
-        user       = 0,
-        supervisor = 1,
-        machine    = 3,
-    };
-
     struct mmu_ctx {
-        /// 数据一侧「与当前级相同」的标记：常态下不另存第二份真值
-        static constexpr std::uint8_t follow = 0xFF;
+        std::uint64_t     satp  = 0;      ///< 根页表基址与模式
+        mode              level = mode_m; ///< 当前特权级：取指、控制状态寄存器权限、陷入判定
+        /// 数据访存的分叉：只有机器模式置起降权位时才有值，常态与当前级同源，
+        /// 因此这里不存第二份副本，空就表示「跟随当前级」
+        std::optional<mode> data{};
+        bool sum = false; ///< 监督模式允许读写用户页
+        bool mxr = false; ///< 可执行页也算可读
 
-        std::uint64_t satp  = 0;     ///< 根页表基址与模式
-        std::uint8_t  level = 3;     ///< 当前特权级：取指、控制状态寄存器权限、陷入判定
-        std::uint8_t  data  = follow; ///< 数据访存的有效特权级；MPRV 生效时是 mstatus.MPP
-        bool          sum   = false; ///< 监督模式允许读写用户页
-        bool          mxr   = false; ///< 可执行页也算可读
-
-        /// 取指与数据共用同一个「当前级」，只有在机器模式置起 MPRV 时才分叉：
-        /// 数据一侧降到 MPP，取指仍按当前级。两者都只由这一个入口同步
-        void set_level(priv current, priv accessor) noexcept {
-            level = static_cast<std::uint8_t>(current);
-            data  = accessor == current ? follow : static_cast<std::uint8_t>(accessor);
+        /// 取指与数据共用同一个当前级，只有降权时才分叉。两者都只由这一个入口同步
+        void set_level(mode current, mode accessor) noexcept {
+            level = current;
+            data  = accessor == current ? std::nullopt : std::optional<mode>{accessor};
         }
 
-        priv current() const noexcept {
-            return static_cast<priv>(level);
+        mode current() const noexcept {
+            return level;
         }
 
-        /// 数据访存按这一级查权限，与 current() 的区别只在 MPRV
-        priv accessor() const noexcept {
-            return data == follow ? current() : static_cast<priv>(data);
+        /// 数据访存按这一级查权限，与 current() 的区别只在降权
+        mode accessor() const noexcept {
+            return data.value_or(level);
         }
     };
 

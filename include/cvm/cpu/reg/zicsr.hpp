@@ -3,7 +3,7 @@
 /// 控制状态寄存器组：把特权寄存器文件挂到扩展列表上。
 ///
 /// 这一层只做两件事——按扩展列表算出 misa 的字母位，再把整个列表交给
-/// 寄存器组的组装逻辑。S 模式那一半是否出现，由 isa::s 决定。
+/// 寄存器组的组装逻辑。S 模式那一半是否出现，由 isa::mode_s 决定。
 
 #include <cstdint>
 
@@ -24,8 +24,8 @@ namespace cvm::detail::reg {
         | (isa::has<isa::d, Ext...> ? 1ull << 3 : 0ull)                                     // D
         | (isa::has<isa::c, Ext...> ? 1ull << 2 : 0ull)                                     // C
         | (isa::has<isa::v, Ext...> ? 1ull << 21 : 0ull)                                    // V
-        | (isa::has<isa::s, Ext...> ? 1ull << 18 : 0ull)                                    // S
-        | (isa::has<isa::u, Ext...> ? 1ull << 20 : 0ull)                                    // U
+        | (isa::has<isa::mode_s, Ext...> ? 1ull << 18 : 0ull)                                    // S
+        | (isa::has<isa::mode_u, Ext...> ? 1ull << 20 : 0ull)                                    // U
         | ((isa::has<isa::zba, Ext...> && isa::has<isa::zbb, Ext...> && isa::has<isa::zbs, Ext...>)
                ? 1ull << 1
                : 0ull)                                                // B
@@ -36,8 +36,8 @@ namespace cvm::detail::reg {
         static constexpr bool present = true;
         /// 有没有特权级可分：监督或用户模式任一启用即可。
         /// 陷入层与翻译上下文同步都靠它决定要不要生成代码
-        static constexpr bool has_privilege = isa::has<isa::s, Ext...> || isa::has<isa::u, Ext...>;
-        priv_csr<::cvm::detail::xlen_v<Ext...>, isa::has<isa::s, Ext...>, misa_value<Ext...>> csr;
+        static constexpr bool has_privilege = isa::has<isa::mode_s, Ext...> || isa::has<isa::mode_u, Ext...>;
+        priv_csr<::cvm::detail::xlen_v<Ext...>, isa::has<isa::mode_s, Ext...>, misa_value<Ext...>> csr;
     };
 
 } // namespace cvm::detail::reg
