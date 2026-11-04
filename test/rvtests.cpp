@@ -182,11 +182,12 @@ namespace {
                     r.note = std::format("超出 {} 步仍未到 test_end", kMaxSteps);
                     break;
                 }
+                // 这里绕开了 vm::step，手动复刻它的计数：周期先走，成功才退休
+                cvm::detail::reg::tick_cycle(regs);
                 cvm::cpu::inst::execute(tab, regs, machine.mem(), machine.io(),
                                         cvm::cpu::inst::fetch<Tab::has_compressed>(machine.mem(),
                                                                                   machine.pc()));
-                // 这里绕开了 vm::step，手动补上与它一致的已提交指令计数
-                cvm::detail::reg::tick_counters(regs);
+                cvm::detail::reg::tick_instret(regs);
             }
             r.verdict = r.note.empty() ? Verdict::pass : Verdict::fail;
         } catch (const cvm::illegal_instruction& e) {

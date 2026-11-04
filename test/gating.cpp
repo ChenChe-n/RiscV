@@ -6,7 +6,8 @@
 //   3. 未启用 M：乘除编码不在表里、执行即非法指令，且启用后也不增加寄存器状态；
 //   4. 未启用 Zifencei：fence.i 不在表里；FENCE 仍属于 I；
 //   5. C 的浮点压缩访存只在 C 与 F/D 同时启用时注册，RV64 的 Q0/3 仍是 C.LD；
-//   6. 未启用 Zicntr：没有计数器槽、cycle 地址非法；启用后随已提交指令递增；
+//   6. 未启用 Zicntr：没有计数器槽、cycle 地址非法；启用后 CYCLE 数模拟周期、
+//      INSTRET 数退休指令，陷入时前者继续走、后者不动；
 //   7. 启用后行为正确（C 走 16 位、zicsr 能读能写、M 能算乘积）。
 //
 // 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include test/gating.cpp
@@ -248,12 +249,17 @@ namespace {
         constexpr std::uint32_t csrr_cycle  = enc::I::encode(0x73, 6, 2, 0, 0xC00);
         constexpr std::uint32_t csrr_time   = enc::I::encode(0x73, 7, 2, 0, 0xC01);
         constexpr std::uint32_t csrr_high   = enc::I::encode(0x73, 8, 2, 0, 0xC80);
+        constexpr std::uint32_t csrr_timeh  = enc::I::encode(0x73, 9, 2, 0, 0xC81);
+        constexpr std::uint32_t csrr_insth  = enc::I::encode(0x73, 10, 2, 0, 0xC82);
         constexpr std::uint32_t csrrw_cycle = enc::I::encode(0x73, 0, 1, 0, 0xC00);
         check(steps_to_trap<cvm::illegal_instruction, rv32, isa::zicsr>(base, csrr_cycle, 4),
               "未启用 Zicntr：读 cycle 应报非法指令");
         check(steps_to_trap<cvm::illegal_instruction, rv64, isa::zicsr, isa::zicntr>(
                   base, csrr_high, 4),
               "RV64 上 cycleh 是保留地址，应报非法指令");
+        check(steps_to_trap<cvm::illegal_instruction, rv64, isa::zicsr, isa::zicntr>(
+                  base, csrr_timeh, 4),
+              "RV64 上 timeh 是保留地址，应报非法指令");
         {
             cvm::vm<rv32, isa::zicsr, isa::zicntr> machine{mem_size};
             const std::uint32_t addi0 = enc::I::encode(0x13, 0, 0, 0, 0);
@@ -263,7 +269,7 @@ namespace {
                 machine.step();
             }
             check(machine.regs().ctr.cycle == 10 && machine.regs().ctr.instret == 10,
-                  "10 条已提交指令应推进 10 个计数");
+                  "10 个模拟周期 + 10 条成功退休（理想 CPI=1 时两者相等）");
 
             const auto read_csr = [&](std::uint32_t inst, std::uint8_t id) {
                 machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
@@ -271,12 +277,26 @@ namespace {
                 machine.step();
                 return static_cast<std::uint64_t>(machine.regs().x.ld(id));
             };
-            check(read_csr(csrr_cycle, 6) == 10, "csrrs 应读到 cycle");
-            check(read_csr(csrr_time, 7) == 1, "虚拟 time 应为 cycle/8");
+            // CYCLE 在周期开始推进，rdcycle 读到的是含当前周期的计数
+            check(read_csr(csrr_cycle, 6) == 11, "csrrs 应读到含当前周期的 cycle");
+            // TIME 是独立的真实时钟：注入基值并冻结后应读到确定的 64 位值
+            machine.regs().ctr.time_frozen = true;
+            machine.regs().ctr.time_base   = 0x1'0000'0042ull;
+            check(read_csr(csrr_time, 7) == 0x42u, "RV32 的 time 应读到低 32 位");
+            check(read_csr(csrr_timeh, 9) == 1u, "RV32 的 timeh 应读到高 32 位");
+            machine.regs().ctr.time_frozen = false;
+            const auto t0 = machine.regs().ctr.time_now();
+            const auto t1 = machine.regs().ctr.time_now();
+            check(t1 >= t0, "未冻结时 TIME 应按固定频率单调不减");
             machine.regs().ctr.cycle = 0x1'0000'0042ull;
             check(read_csr(csrr_high, 8) == 1, "RV32 cycleh 应读到高 32 位");
+            machine.regs().ctr.instret = 0x1'0000'0042ull;
+            check(read_csr(csrr_insth, 10) == 1u, "RV32 instreth 应读到高 32 位");
 
-            const auto before = machine.regs().ctr.cycle;
+            // 异常穿透：时钟照走，但没有指令退休，两个计数器从此不再相等
+            const auto cycle_before   = machine.regs().ctr.cycle;
+            const auto instret_before = machine.regs().ctr.instret;
+            const auto gap_before     = cycle_before - instret_before;
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.mem().template store<std::uint32_t>(base, csrrw_cycle);
             bool trapped = false;
@@ -286,11 +306,47 @@ namespace {
                 trapped = true;
             }
             check(trapped, "写只读计数器应报非法指令");
-            check(machine.regs().ctr.cycle == before, "异常指令不应计入已提交数");
+            check(machine.regs().ctr.cycle == cycle_before + 1,
+                  "异常周期仍应推进 CYCLE（时钟不停）");
+            check(machine.regs().ctr.instret == instret_before, "异常指令不算退休");
+            check(machine.regs().ctr.cycle - machine.regs().ctr.instret == gap_before + 1,
+                  "每次陷入都应拉开 CYCLE 与 INSTRET 的差");
+
+            // 连续陷入、取指不对齐、访存越界三类异常同样只推进 CYCLE
+            const auto gap = machine.regs().ctr.cycle - machine.regs().ctr.instret;
+            for (int i = 0; i < 3; ++i) {
+                try {
+                    machine.step();
+                } catch (const cvm::illegal_instruction&) {
+                }
+            }
+            machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base + 2);
+            try {
+                machine.step();
+            } catch (const cvm::misaligned_fetch&) {
+            }
+            machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
+            machine.mem().template store<std::uint32_t>(base, enc::I::encode(0x03, 5, 2, 1, 0));
+            machine.regs().x.st(1, 0xFFFF'FFF0u);
+            try {
+                machine.step();
+            } catch (const cvm::memory_fault&) {
+            }
+            check(machine.regs().ctr.cycle - machine.regs().ctr.instret == gap + 5,
+                  "3 次非法 + 1 次不对齐 + 1 次访存越界应共 5 个无退休周期");
+
+            // 宿主可为访存等待、陷入惩罚额外注入周期，不影响 INSTRET
+            const auto c = machine.regs().ctr.cycle;
+            const auto i = machine.regs().ctr.instret;
+            machine.regs().ctr.advance_cycles(7);
+            check(machine.regs().ctr.cycle == c + 7 && machine.regs().ctr.instret == i,
+                  "advance_cycles 只推进 CYCLE");
 
             machine.reset();
             check(machine.regs().ctr.cycle == 0 && machine.regs().ctr.instret == 0,
                   "reset 应清零计数器");
+            check(machine.regs().ctr.time_base == 0 && !machine.regs().ctr.time_frozen,
+                  "reset 应重建 TIME 的纪元与基值");
         }
         // 计数器是 per-hart 状态，两台机器互不干扰
         {
@@ -303,6 +359,17 @@ namespace {
             }
             check(a.regs().ctr.cycle == 3 && b.regs().ctr.cycle == 1,
                   "计数器应按 hart 隔离");
+        }
+        // RV64 的 rdtime 直接给出完整 64 位，不需要 *h
+        {
+            cvm::vm<rv64, isa::zicsr, isa::zicntr> machine{mem_size};
+            machine.regs().ctr.time_frozen = true;
+            machine.regs().ctr.time_base   = 0x1'0000'0042ull;
+            machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
+            machine.mem().template store<std::uint32_t>(base, csrr_time);
+            machine.step();
+            check(machine.regs().x.ld(7) == 0x1'0000'0042ull,
+                  "RV64 的 time 应读到完整 64 位");
         }
     }
 

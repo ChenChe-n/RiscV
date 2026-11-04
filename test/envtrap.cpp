@@ -148,8 +148,11 @@ namespace {
             m.regs().pc = static_cast<decltype(m.regs().pc)>(e.resume_pc());
         }
         check(m.regs().ctr.instret == 0, "陷入指令不计入已提交数");
+        check(m.regs().ctr.cycle == 1, "陷入也消耗一个模拟周期，CYCLE 不停");
+        check(m.regs().ctr.cycle > m.regs().ctr.instret, "CYCLE 与 INSTRET 应已解耦");
         m.step();
         check(m.regs().ctr.instret == 1, "宿主推进后正常指令才计入");
+        check(m.regs().ctr.cycle == 2, "正常指令再推进一个周期");
     }
 
 } // namespace

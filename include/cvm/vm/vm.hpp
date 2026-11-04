@@ -27,12 +27,14 @@ namespace cvm {
             cpu_ = cpu_t{};
         }
 
-        /// 执行一条指令：取指 → 查表 → 分派；非法指令与访存越界以异常穿透。
-        /// 计数只在指令提交后推进；未启用 Zicntr 时是编译期空操作
+        /// 一次 step 就是一个模拟周期：周期先走时钟，再取指 → 查表 → 分派。
+        /// CYCLE 与时钟同走（异常穿透也不停），INSTRET 只有指令退休才走；
+        /// 未启用 Zicntr 时两处都是编译期空操作
         void step() {
+            detail::reg::tick_cycle(regs());
             cpu::inst::execute(cpu_t::inst_map, regs(), mem_, io_,
                                cpu::inst::fetch<cpu_t::compressed>(mem_, pc()));
-            detail::reg::tick_counters(regs());
+            detail::reg::tick_instret(regs());
         }
 
         cpu_t& cpu() noexcept {
