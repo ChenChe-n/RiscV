@@ -21,10 +21,14 @@ namespace cvm::cpu::inst {
             return tab.by_quadrant[quadrant_of(inst)][compressed_funct3_of(inst)].fn;
         }
 
-        /// 32 位指令：opcode → funct3，需要区分 funct7 的再加一级
+        /// 32 位指令：opcode → funct3，需要区分 funct7 的再加一级。
+        /// opcode_of 丢掉了低两位，故 32 位指令恒为 0b11 是这张表成立的前提：
+        /// 低两位非 0b11 的编码绝不能进来，否则会撞上合法 opcode（如 0x01 撞 LOAD）。
         template <class Regs, std::size_t NFunct7Rows, bool HasC>
         constexpr handler_fn<Regs> resolve_wide(const table<Regs, NFunct7Rows, HasC>& tab,
                                                 std::uint32_t                      inst) noexcept {
+            if (is_compressed(inst))
+                return nullptr;
             const cell<Regs>& slot = tab.by_opcode[opcode_of(inst)][funct3_of(inst)];
             if (slot.is_end())
                 return slot.fn;
@@ -36,17 +40,15 @@ namespace cvm::cpu::inst {
     /// 两条并列的解码路径，各自 2~3 级：
     ///   16 位：by_quadrant[quadrant][cfunct3]                     固定两级
     ///   32 位：by_opcode[opcode][funct3] → 需要时再 by_funct7       两到三级
-    /// 未启用 C 时 16 位那条整段不存在，且 16 位编码一律视为未注册——
-    /// 否则 inst[6:2] 会与 32 位 opcode 撞格（如 0x01 撞上 LOAD）。
+    /// 判据只有 inst[1:0]：非 0b11 必是 16 位编码，启用 C 才查压缩表；
+    /// 未启用 C 时它没有处理器，resolve_wide 也拒绝它 → nullptr → illegal_instruction。
     /// 返回 nullptr 表示该编码未注册；执行路径不走这个返回值，见 execute
     template <class Regs, std::size_t NFunct7Rows, bool HasC>
     constexpr handler_fn<Regs> lookup(const table<Regs, NFunct7Rows, HasC>& tab,
                                       std::uint32_t                        inst) noexcept {
-        if (is_compressed(inst)) {
-            if constexpr (HasC)
+        if constexpr (HasC) {
+            if (is_compressed(inst))
                 return detail::resolve_compressed(tab, inst);
-            else
-                return nullptr;
         }
         return detail::resolve_wide(tab, inst);
     }

@@ -751,6 +751,11 @@ namespace {
     static_assert(cvm::cpu::inst::lookup(table_rv32i, 0x0000'0001u) == nullptr); // c.nop
     static_assert(cvm::cpu::inst::lookup(table_rv32ic, 0x0000'0001u) != nullptr);
     static_assert(cvm::cpu::inst::lookup(table_rv32i, 0x0000'0093u) != nullptr); // addi x1
+    // 判据纯粹是 inst[1:0]：同一个编码把低两位置成 0b11 就是合法的 32 位 lb
+    constexpr cvm::cpu::inst::handler_fn<regs32> lb_handler =
+        &cvm::cpu::inst::thunk<regs32, cvm::cpu::inst::rv32i::lb>;
+    static_assert(cvm::cpu::inst::lookup(table_rv32i, 0x0000'0003u) == lb_handler);
+    static_assert(cvm::cpu::inst::lookup(table_rv32ic, 0x0000'0003u) == lb_handler);
 
     /// 段地址与 C++ 侧共用同一组常量，避免两边各写一份
     std::string run_script() {
