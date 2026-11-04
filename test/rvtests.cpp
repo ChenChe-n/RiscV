@@ -146,6 +146,8 @@ namespace {
     using isa_c = cvm::detail::isa::c;
     using isa_zicsr = cvm::detail::isa::zicsr;
     using isa_m = cvm::detail::isa::m;
+    using isa_f = cvm::detail::isa::f;
+    using isa_d = cvm::detail::isa::d;
     // p 系列的链接骨架里有 fence.i，Zifencei 独立后每个配置都得挂上
     using isa_zifencei = cvm::detail::isa::zifencei;
 
@@ -157,6 +159,11 @@ namespace {
     using cpu64m  = cvm::vcpu<isa64, isa_m, isa_zifencei>;
     using cpu32z  = cvm::vcpu<isa32, isa_zicsr, isa_zifencei>;
     using cpu64z  = cvm::vcpu<isa64, isa_zicsr, isa_zifencei>;
+    // F/D 套件的 init 要 csrs mstatus / csrwi fcsr，宏里也要 fsflags，故必带 Zicsr
+    using cpu32f  = cvm::vcpu<isa32, isa_f, isa_zicsr, isa_zifencei>;
+    using cpu32d  = cvm::vcpu<isa32, isa_f, isa_d, isa_zicsr, isa_zifencei>;
+    using cpu64f  = cvm::vcpu<isa64, isa_f, isa_zicsr, isa_zifencei>;
+    using cpu64d  = cvm::vcpu<isa64, isa_f, isa_d, isa_zicsr, isa_zifencei>;
 
     template <class... Isa, class Tab>
     Result run_cvm(const Image& img, const Tab& tab) {
@@ -244,7 +251,10 @@ namespace {
 
     // ---------------- 用例表 ----------------
 
-    enum class IsaKind { rv32i, rv32ic, rv64i, rv64ic, rv32im, rv64im, rv32zicsr, rv64zicsr };
+    enum class IsaKind {
+        rv32i, rv32ic, rv64i, rv64ic, rv32im, rv64im, rv32zicsr, rv64zicsr,
+        rv32f, rv32d, rv64f, rv64d
+    };
 
     struct Suite {
         const char* dir;
@@ -252,12 +262,15 @@ namespace {
         const char* mabi;
         const char* arch;
         IsaKind     kind;
-        bool        local = false; // 用例来自 test/rvtests/isa，而非 riscv-tests 仓库
+        bool        local = false;   // 用例来自 test/rvtests/isa，而非 riscv-tests 仓库
+        const char* skip = nullptr;  // 上游自身在该 XLEN 下无法汇编的用例
     };
 
     // rv32ua / rv64ua 仍挂在纯 I 的表上：cvm 尚未实现 A，
     // 跑出来会如实报「非法指令」，这正是要测的边界。
     // 所有配置都挂 Zifencei：fence.i 已拆出 I，march 里的 _zifencei 与表一致。
+    // UF/UD 用上游原版用例源码，只有 env 的启动骨架做了 cvm/qemu 两侧对齐；
+    // 上游 isa/Makefile 的 march 是 rv32g/rv64g，这里按 cvm 的 ISA 标签拆开写。
     // 最后两组是本仓库自带的 CSR 用例：qemu-user 见到 M 模式 CSR 直接 SIGILL，
     // 只能走 qemu-system 这条链路。
     inline constexpr Suite kSuites[] = {
@@ -269,6 +282,11 @@ namespace {
         {"rv64uc", "rv64ic_zifencei", "lp64",  "riscv64", IsaKind::rv64ic},
         {"rv64um", "rv64im",          "lp64",  "riscv64", IsaKind::rv64im},
         {"rv64ua", "rv64ia",          "lp64",  "riscv64", IsaKind::rv64i},
+        {"rv32uf", "rv32if_zicsr_zifencei",   "ilp32", "riscv32", IsaKind::rv32f},
+        // rv32ud/move.S 上游自带 TODO（用了仅 RV64 的 fmv.d.x/fmv.x.d），RV32 汇编不过
+        {"rv32ud", "rv32ifd_zicsr_zifencei", "ilp32", "riscv32", IsaKind::rv32d, false, "move"},
+        {"rv64uf", "rv64if_zicsr_zifencei",   "lp64f", "riscv64", IsaKind::rv64f},
+        {"rv64ud", "rv64ifd_zicsr_zifencei", "lp64d", "riscv64", IsaKind::rv64d},
         {"rv32zicsr", "rv32i_zicsr",  "ilp32", "riscv32", IsaKind::rv32zicsr, true},
         {"rv64zicsr", "rv64i_zicsr",  "lp64",  "riscv64", IsaKind::rv64zicsr, true},
     };
@@ -291,6 +309,14 @@ namespace {
             return run_cvm<isa32, isa_zicsr, isa_zifencei>(img, cpu32z::inst_map);
         case IsaKind::rv64zicsr:
             return run_cvm<isa64, isa_zicsr, isa_zifencei>(img, cpu64z::inst_map);
+        case IsaKind::rv32f:
+            return run_cvm<isa32, isa_f, isa_zicsr, isa_zifencei>(img, cpu32f::inst_map);
+        case IsaKind::rv32d:
+            return run_cvm<isa32, isa_f, isa_d, isa_zicsr, isa_zifencei>(img, cpu32d::inst_map);
+        case IsaKind::rv64f:
+            return run_cvm<isa64, isa_f, isa_zicsr, isa_zifencei>(img, cpu64f::inst_map);
+        case IsaKind::rv64d:
+            return run_cvm<isa64, isa_f, isa_d, isa_zicsr, isa_zifencei>(img, cpu64d::inst_map);
         }
         throw std::logic_error("未知 ISA 组合");
     }
@@ -372,13 +398,14 @@ int main(int argc, char** argv) {
         std::vector<std::string> names;
         const std::string        isa_root = s.local ? "test/rvtests/isa" : rt + "/isa";
         for (const auto& e : std::filesystem::directory_iterator(isa_root + "/" + s.dir))
-            if (e.path().extension() == ".S")
+            if (e.path().extension() == ".S" && !(s.skip != nullptr && e.path().stem() == s.skip))
                 names.push_back(e.path().stem().string());
         std::sort(names.begin(), names.end());
 
         std::filesystem::create_directories(out + "/" + s.dir);
 
-        std::printf("\n[%s] %zu 个用例（-march=%s）\n", s.dir, names.size(), s.march);
+        std::printf("\n[%s] %zu 个用例（-march=%s%s）\n", s.dir, names.size(), s.march,
+                    s.skip != nullptr ? std::format("，跳过上游不可汇编的 {}", s.skip).c_str() : "");
 
         // 每个用例要起一次 qemu + gdb，串行时九成时间在等进程；
         // 用例之间完全独立，按硬件线程数并发，端口逐一分配避免撞车。

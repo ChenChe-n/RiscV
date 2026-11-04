@@ -4,9 +4,12 @@
 //
 // 与上游 env/p/riscv_test.h 的差别只有两处，都在启动/结束骨架上：
 //   1. reset_vector 去掉 INIT_PMP / INIT_SATP / mtvec / medeleg / mstatus / mret
-//      —— cvm 还没有 CSR 与特权级，这些指令会直接非法；
+//      —— cvm 还没有特权级，这些初始化在两侧都无意义；
 //   2. PASS / FAIL 不再 ecall 退出，改为跳到代码末尾的 test_end 自旋
-//      —— cvm 还没有陷入机制，ecall 目前只推进 pc。
+//      —— cvm 的 ecall 会抛 environment_call，测试骨架不接陷入处理。
+//
+// 浮点套件的 RVTEST_FP_ENABLE 必须保留：qemu 复位时 mstatus.FS=0，
+// 不开 FS 第一条浮点指令就会陷入非法指令，两侧都到不了 test_end。
 //
 // 这两处改动不改变任何一条被测指令的语义：测试本体（isa/**/*.S）与
 // isa/macros/scalar/test_macros.h 一律取自上游，不做修改。
@@ -27,8 +30,14 @@
 #define RVTEST_RV64U  .macro init; .endm
 #define RVTEST_RV32M  .macro init; .endm
 #define RVTEST_RV64M  .macro init; .endm
-#define RVTEST_RV32UF .macro init; .endm
-#define RVTEST_RV64UF .macro init; .endm
+// 上游 env/p/riscv_test.h 的 RVTEST_FP_ENABLE，供 F/D 套件的 init 钩子调用
+#define RVTEST_FP_ENABLE                                                \
+  li a0, MSTATUS_FS & (MSTATUS_FS >> 1);                                \
+  csrs mstatus, a0;                                                     \
+  csrwi fcsr, 0
+
+#define RVTEST_RV32UF .macro init; RVTEST_FP_ENABLE; .endm
+#define RVTEST_RV64UF .macro init; RVTEST_FP_ENABLE; .endm
 #define RVTEST_RV32UV .macro init; .endm
 #define RVTEST_RV64UV .macro init; .endm
 #define RVTEST_RV32S  .macro init; .endm

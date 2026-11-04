@@ -130,7 +130,8 @@
 
 ## RVGC 差距（Zifencei / C 浮点压缩 / Zicntr 补齐后）
 - G = I M A F D + Zicsr + Zifencei，RV64GC = G + C。I/M/F/D/Zicsr/Zifencei/Zicntr、
-  C 的整数与浮点压缩访存均已实现并差分验收。**非特权指令主集只差 A**（11 条 AMO +
+  C 的整数与浮点压缩访存均已实现并差分验收；**原版 riscv-tests 的 i/m/f/d/c 32/64
+  全部跑通**（PASS 165）。**非特权指令主集只差 A**（11 条 AMO +
   LR/SC，riscv-tests 剩 29 个未实现全是它）；`ecall`/`ebreak`（含 C.EBREAK）已按精确异常
   交给宿主处理，不再只是推 pc。
 - 完整 GC 还缺整套特权架构：mret/sret/wfi/sfence.vma、M/S/U 级、陷入与异常委托、
@@ -155,10 +156,20 @@
 - **riscv-tests（`make rvtests`）**：上游 p 系列，依赖 qemu-system-misc/gdb-multiarch/仓库副本
   （默认 `~/tools/riscv-tests`，`RISCV_TESTS` 覆盖）。统一停靠 `test_end`（cvm 看 pc、qemu 用 gdb
   `break test_end` + `monitor pmemsave [0x8000_0000,+64 KiB)`）；定制 env 只动启动/结束骨架。
-  判据 PASS/FAIL/N/A（cvm 抛异常）。**基线 PASS 121 / FAIL 0 / 未实现 29**（只剩 A；
-  M 落地前是 100/0/50，rv32um/rv64um 改挂 `IsaKind::rv32im/rv64im` 后 21 例转绿）；
-  套件内按 `hardware_concurrency` 并发 94s→11s。自测用例放 `test/rvtests/isa/<套件>/`
-  （`Suite::local`）。所有 `IsaKind` 都挂 `isa::zifencei`（march 带 `_zifencei`）；
+  判据 PASS/FAIL/N/A（cvm 抛异常）。**基线 PASS 165 / FAIL 0 / 未实现 29**（只剩 A；
+  历史 100/0/50 → M 后 121/0/29 → F/D 官方套件接入后 165/0/29）。
+  官方 i/m/f/d/c 的 32/64 全覆盖：rv32ui 42、rv32uc 1、rv32um 8、rv32uf 11、rv32ud 10、
+  rv64ui 54、rv64uc 1、rv64um 13、rv64uf 11、rv64ud 12，加自测 zicsr 2；
+  A 的 rv32ua 10 / rv64ua 19 全 N/A。
+  **F/D 套件的三个前提**：①定制 env 必须保留上游 `RVTEST_FP_ENABLE`（`csrs mstatus` 置 FS
+  + `csrwi fcsr,0`），qemu 复位 FS=0 会让首条浮点指令陷入、gdb 永远断不到 `test_end`；
+  ②`IsaKind` 要同时挂 `isa::f`/`isa::d` + `isa::zicsr` + `isa::zifencei`（init 与宏里的
+  `fsflags` 都是 CSR 指令）；③march 写 `rv32ifd_zicsr_zifencei` 等，**别写成 `rv32ifdc`**——
+  末尾的 `c` 是压缩扩展，会让汇编器生成 16 位指令而 cvm 表没启用 C，全表 N/A。
+  `rv32ud/move.S` 是上游自带 TODO（用了仅 RV64 的 `fmv.d.x`/`fmv.x.d`），RV32 汇编不过，
+  `Suite::skip` 显式跳过并在标题注明。套件内按 `hardware_concurrency` 并发 94s→11s。
+  自测用例放 `test/rvtests/isa/<套件>/`（`Suite::local`）。
+  所有 `IsaKind` 都挂 `isa::zifencei`（march 带 `_zifencei`）；
   `run_cvm` 绕开 `vm::step`，循环里要手动 `tick_counters(regs)` 与 step 语义一致。
   qemu 7.2 不强制 `mepc[0]=0`（比规范宽松）。
 
@@ -207,6 +218,18 @@
   -O2/-O3 汇编一致，别拿它单独下结论。建议正确性测试与基准都用 -O2，禁用 -Os/-Ofast。
 
 ## 踩过的坑
+- **官方 F/D 套件暴露的 4 个浮点语义 bug**（自建 fptest 157 条全没覆盖，说明差分用例
+  不能替代官方套件）：
+  ①`cast_to` 对 NaN 曾按符号返回 min/max，规范是**一律 max**（负 NaN 也要 0x7fffffff），
+  只有 -inf 才给 min → rv32uf/fcvt_w test 42；
+  ②`FCVT.WU.*` 在 RV64 必须把 32 位结果**符号扩展**到 XLEN（用 `sext_to<Regs>`），
+  零扩展只在 RV32 碰巧对 → rv64uf/fcvt_w test 19（宏里 `lw a3` 本身会符号扩展）；
+  ③跨格式 `FCVT.S.D/FCVT.D.S` **不传播 NaN 载荷**，输入 NaN 一律给目标格式的规范 NaN，
+  `fix_nan` 的「qNaN 输入放行载荷」只对同格式算术成立 → rv64ud/fcvt test 12；
+  ④`FSGNJ/SGNJN/SGNJX` 直接 `bits_of` 取低位是错的，**两个操作数都要走 `V::load`**
+  吃单精度 NaN-box 检查（高位非全 1 → 规范 NaN，连符号位也取规范 NaN 的），
+  否则未装箱的 D 值会被当成普通 float → rv64ud/move test 40、50。
+  `FMV.X.S/FMV.X.D` 反过来必须保持位搬移语义，不能做 box 检查。
 - `select_extract_bits` 的 Spans **必须低位到高位**（结果 bit0 来自 Spans[0]）；C 立即数按规范
   书写顺序填会整段位序反。新增时先写「结果第 0 位来自 inst 哪一位」。Spans 不能有重叠位
   （旧 `cimm::fldsp` 就重叠了 inst[4:3]）。**C.LDSP/C.FLDSP 的位段靠 objdump 反推**：

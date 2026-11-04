@@ -311,8 +311,9 @@ namespace cvm::cpu::inst {
                 const T bound  = std::ldexp(T(1), limits::digits);
 
                 if (std::isnan(v)) {
+                    // 规范：NaN 一律饱和到最大值，不看符号；只有 -inf 才给最小值
                     fl |= nv;
-                    return std::signbit(v) ? limits::min() : limits::max();
+                    return limits::max();
                 }
                 const T r = round_to_int(v, rm);
                 if (r >= bound) {
@@ -468,17 +469,20 @@ namespace cvm::cpu::inst {
                     if (m > 2)
                         throw illegal_instruction(raw, c.pc);
 
-                    regs_type&  r = regs_of(c);
-                    auto        a = V::bits_of(r, d.rs1);
-                    const auto  b = V::bits_of(r, d.rs2);
-                    auto        s = static_cast<decltype(a)>(0);
+                    regs_type& r = regs_of(c);
+                    using U      = decltype(V::bits_of(r, d.rs1));
+                    // 两个操作数都要走 load 吃单精度的 NaN-box 检查：
+                    // 高位非全 1 时读作规范 NaN，连符号位也取规范 NaN 的
+                    const U     a = std::bit_cast<U>(V::load(r, d.rs1));
+                    const U     b = std::bit_cast<U>(V::load(r, d.rs2));
+                    auto        s = static_cast<U>(0);
                     if (m == 0)
-                        s = static_cast<decltype(a)>(b & V::sign_mask);
+                        s = static_cast<U>(b & V::sign_mask);
                     else if (m == 1)
-                        s = static_cast<decltype(a)>(~b & V::sign_mask);
+                        s = static_cast<U>(~b & V::sign_mask);
                     else
-                        s = static_cast<decltype(a)>((a ^ b) & V::sign_mask);
-                    V::store_bits(r, d.rd, static_cast<decltype(a)>((a & V::mag_mask) | s));
+                        s = static_cast<U>((a ^ b) & V::sign_mask);
+                    V::store_bits(r, d.rd, static_cast<U>((a & V::mag_mask) | s));
                     c.pc += 4;
                 }
             };
@@ -605,7 +609,12 @@ namespace cvm::cpu::inst {
 
                     switch (d.rs2) {
                     case 0: out = static_cast<xreg_t<Regs>>(cast_to<std::int32_t>(v, rm, fl)); break;
-                    case 1: out = static_cast<xreg_t<Regs>>(cast_to<std::uint32_t>(v, rm, fl)); break;
+                    case 1: {
+                        // WU 的 32 位结果在 RV64 里同样要符号扩展到 XLEN
+                        const std::uint32_t u = cast_to<std::uint32_t>(v, rm, fl);
+                        out                   = sext_to<Regs>(u);
+                        break;
+                    }
                     case 2:
                         if constexpr (xlen_of<Regs> > 32)
                             out = static_cast<xreg_t<Regs>>(cast_to<std::int64_t>(v, rm, fl));
@@ -697,8 +706,15 @@ namespace cvm::cpu::inst {
                                           static_cast<float_t<To>>(static_cast<long double>(a) -
                                                                    static_cast<long double>(out)));
                     r.fcsr |= fl;
-                    fix_nan<To>(out, static_cast<float_t<To>>(a));
-                    VTo::store(r, d.rd, out);
+                    if (std::isnan(a)) {
+                        // 跨格式转换不传播 NaN 载荷，一律给目标格式的规范 NaN
+                        if (is_snan<From>(a))
+                            r.fcsr |= nv;
+                        VTo::store(r, d.rd, canonical_nan<To>());
+                    } else {
+                        fix_nan<To>(out, static_cast<float_t<To>>(a));
+                        VTo::store(r, d.rd, out);
+                    }
                     c.pc += 4;
                 }
             };
