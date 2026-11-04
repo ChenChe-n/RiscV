@@ -192,6 +192,19 @@
   fix_nan/min_max/残差里的 `ucomiss` 污染（qNaN 置 IE）。
 - 手写浮点编码：`funct5` 要左移 2 位才是 funct7（FMUL=0x08、FDIV=0x0C，不是 0x10/0x18），
   错了会静默落到 fsgnj.s 或直接非法。
+- `make bench-flags`（`test/flagbench.sh` + `.cpp`）：16 组编译参数横比
+  （`-O0/O1/O2/O3/Os/Ofast`、`-march=native`、`-mtune=native`、`-flto`、`-no-pie`、
+  `-fno-inline`、clang O2/O3）；先全编译再 3 遍正反序取最小。
+  **只有「是否内联」是数量级开关**：gcc -O2 3.28 / -O1 3.31 / -O3 3.19 / -Ofast 3.18 /
+  -march 3.15 / -flto 3.12 ns（3~5% 排序不稳定，同批二进制重测 5 次会换序 = 代码布局噪声）；
+  -O0 117.9、-Os 8.33、-O2 -fno-inline 45.1 ns。
+  `-O2 -fno-align-*` 掉到 3.51（布局约占 8%）；给 -Os 补 `-finline-functions` 或对齐选项
+  都救不回（8.40 / 8.75），是常量传播/内联 pass 层面差异，不是单一开关。
+  **clang 慢 11~20%**（clang-O2 3.96 vs gcc-O2 3.28；clang-O3-march 3.50 差距最小）。
+  浮点 14.6~16.3 ns 几乎不动（~14 ns 是 MXCSR 地板），只有 -Ofast 快 8%，但**实证破坏
+  正确性**：fptest 挂 60+ 条（fflags 恒 0、NaN 变 0xFFC00000、RMM 平局失效）。
+  取指微基准 0.25 / 0.52 ns 是 1 / 2 周期布局二值跳变，不随 -O 级别单调；最小循环体
+  -O2/-O3 汇编一致，别拿它单独下结论。建议正确性测试与基准都用 -O2，禁用 -Os/-Ofast。
 
 ## 踩过的坑
 - `select_extract_bits` 的 Spans **必须低位到高位**（结果 bit0 来自 Spans[0]）；C 立即数按规范

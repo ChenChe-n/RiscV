@@ -15,7 +15,7 @@ WSL    := wsl.exe -e bash -lc
 
 .PHONY: all test test-clang difftest difftest-clang fptest fptest-clang gating gating-clang \
 	multihart multihart-clang envtrap envtrap-clang \
-	rvtests bench bench-clang bench-fp bench-isa qemu-ref clean
+	rvtests bench bench-clang bench-fp bench-isa bench-flags qemu-ref clean
 
 all: test
 
@@ -109,6 +109,10 @@ bench-isa:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		g++ $(CXXFLAGS) -O2 test/isabench.cpp -o $(BUILD)/isabench && \
 		$(BUILD)/isabench"
+
+# 编译参数矩阵：-O / -march / -mtune / LTO / PIE 与 GCC、clang 的吞吐横比
+bench-flags:
+	$(WSL) "cd $(WSLDIR) && bash test/flagbench.sh"
 
 # QEMU 对照：同一段 RV32I 循环分别跑 TCG JIT 与 -singlestep（近似解释执行）
 qemu-ref:
