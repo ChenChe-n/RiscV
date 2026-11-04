@@ -8,6 +8,7 @@
 
 #include "cvm/cpu/inst/core.hpp"
 #include "cvm/cpu/inst/handler.hpp"
+#include "cvm/cpu/reg/a.hpp"
 #include "cvm/inst/inst.hpp"
 #include "cvm/tools/tools.hpp"
 #include "cvm/trap.hpp"
@@ -59,6 +60,23 @@ namespace cvm::cpu::inst {
 
     // ---------------------------------------------------------------- 骨架
 
+    /// 通知共享写监视表（SC 的判据靠它）。未启用 A 时与不调用完全同字节码；
+    /// Regs 只用来在编译期取这个开关，值本身不参与。
+    /// AMO 与 SC 的写不经过 store_mem，但同样要通知，所以单独抽出来
+    template <class Regs>
+    [[gnu::always_inline]] inline void note_write(vio& io, std::uint64_t addr, std::uint64_t len) {
+        if constexpr (::cvm::detail::reg::has_a<Regs>::value)
+            if (!io.resv().idle()) [[unlikely]]
+                io.resv().note_store(addr, len);
+    }
+
+    /// 写内存：所有客户机写的唯一出口
+    template <class Regs, class T>
+    [[gnu::always_inline]] inline void store_mem(vram& mem, vio& io, std::uint64_t addr, T value) {
+        note_write<Regs>(io, addr, sizeof(T));
+        mem.store<T>(addr, value);
+    }
+
     /// I 型算术：op 吃 (rs1, sext(imm))
     template <class Regs, class Op>
     void exec_i(Regs& c, std::uint32_t raw, Op op) {
@@ -108,9 +126,10 @@ namespace cvm::cpu::inst {
 
     /// 存储：把 rs2 的低位按 U 的宽度写入内存
     template <class Regs, class U>
-    void exec_store(Regs& c, vram& mem, std::uint32_t raw) {
+    void exec_store(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
         const enc::S::decoded d = enc::S::decode(raw);
-        mem.store<U>(address_of(c, d.rs1, d.imm), static_cast<U>(c.x.ld(d.rs2)));
+        store_mem<Regs>(mem, io, address_of(c, d.rs1, d.imm),
+                        static_cast<U>(c.x.ld(d.rs2)));
         c.pc += 4;
     }
 

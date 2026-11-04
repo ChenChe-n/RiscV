@@ -14,17 +14,17 @@ WSLDIR := /mnt/$(shell echo '$(CURDIR)' | sed -E 's|^([A-Za-z]):/|\L\1/|')
 WSL    := wsl.exe -e bash -lc
 
 .PHONY: all test test-clang difftest difftest-clang fptest fptest-clang gating gating-clang \
-	multihart multihart-clang envtrap envtrap-clang \
+	amo amo-clang multihart multihart-clang envtrap envtrap-clang \
 	rvtests bench bench-clang bench-fp bench-isa bench-flags qemu-ref clean
 
 all: test
 
 # 差分测试：整数、压缩、CSR 一条条比编码与执行结果；浮点整段跑完再比结果区；
-# gating 检查未启用的扩展是否真的零开销；multihart 钉住多 CPU 的状态契约；
-# envtrap 钉住 ECALL/EBREAK 的精确异常与 pc 归属
-test: difftest fptest gating multihart envtrap
+# gating 检查未启用的扩展是否真的零开销；amo 钉住 LR/SC 的保留与 AMO 的读改写；
+# multihart 钉住多 CPU 的状态契约；envtrap 钉住 ECALL/EBREAK 的精确异常与 pc 归属
+test: difftest fptest gating amo multihart envtrap
 
-test-clang: difftest-clang fptest-clang gating-clang multihart-clang envtrap-clang
+test-clang: difftest-clang fptest-clang gating-clang amo-clang multihart-clang envtrap-clang
 
 difftest:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
@@ -58,6 +58,17 @@ gating-clang:
 		clang++ $(CXXFLAGS) $(STRICT) test/gating.cpp -o $(BUILD)/gating-clang && \
 		$(BUILD)/gating-clang"
 
+# A 扩展：两个 hart 共享同一份 vram/vio，覆盖跨 hart 写、ABA、伪共享与对齐
+amo:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		g++ $(CXXFLAGS) test/amo.cpp -o $(BUILD)/amo && \
+		$(BUILD)/amo"
+
+amo-clang:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		clang++ $(CXXFLAGS) $(STRICT) test/amo.cpp -o $(BUILD)/amo-clang && \
+		$(BUILD)/amo-clang"
+
 # ECALL/EBREAK：异常停在陷入指令，恢复点由宿主自行写回 pc
 envtrap:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
@@ -69,7 +80,8 @@ envtrap-clang:
 		clang++ $(CXXFLAGS) $(STRICT) test/envtrap.cpp -o $(BUILD)/envtrap-clang && \
 		$(BUILD)/envtrap-clang"
 
-# 多 hart 契约：交错与真并行两种调度；-pthread 供 std::thread
+# 多 hart：前段交错与双线程隔离，后段用 basic_vm<N> 跑真并行（LR/SC 独占区、
+# AMO 读改写、自旋锁）与串行轮转对照；-pthread 供 std::thread
 multihart:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		g++ $(CXXFLAGS) -pthread test/multihart.cpp -o $(BUILD)/multihart && \

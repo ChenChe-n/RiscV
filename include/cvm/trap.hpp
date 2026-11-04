@@ -79,6 +79,31 @@ namespace cvm {
         std::uint64_t pc_;
     };
 
+    /// 数据访存地址未自然对齐。普通 load/store 走 memcpy，本实现不做对齐检查；
+    /// LR / SC / AMO 的原子性以自然对齐为前提（保留集也要覆盖寻址字的全部字节），
+    /// 故只有这三类指令拦下
+    class misaligned_access : public trap {
+    public:
+        misaligned_access(std::uint64_t addr, std::uint64_t len, bool store)
+            : trap(store ? "misaligned store" : "misaligned load"),
+              addr_(addr), len_(len), store_(store) {}
+
+        std::uint64_t addr() const noexcept {
+            return addr_;
+        }
+        std::uint64_t len() const noexcept {
+            return len_;
+        }
+        bool store() const noexcept {
+            return store_;
+        }
+
+    private:
+        std::uint64_t addr_;
+        std::uint64_t len_;
+        bool          store_;
+    };
+
     /// 访存越界
     class memory_fault : public trap {
     public:

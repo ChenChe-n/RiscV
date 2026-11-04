@@ -8,6 +8,7 @@
 #include "cvm/vram/vram.hpp"
 
 #include "cvm/cpu/cpu.hpp"
+#include "cvm/cpu/inst/modules/a.hpp"
 #include "cvm/cpu/inst/modules/d.hpp"
 #include "cvm/cpu/inst/modules/f.hpp"
 #include "cvm/cpu/inst/modules/m.hpp"

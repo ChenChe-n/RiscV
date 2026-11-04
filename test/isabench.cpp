@@ -92,6 +92,9 @@ namespace {
     constexpr std::uint32_t bne(std::uint8_t rs1, std::uint8_t rs2, std::int32_t imm) {
         return enc::B::encode(0x63, 0x1, rs1, rs2, imm);
     }
+    constexpr std::uint32_t sw(std::uint8_t rs2, std::uint8_t rs1, std::int32_t imm) {
+        return enc::S::encode(0x23, 0x2, rs1, rs2, imm);
+    }
 
     /// 与 test/bench.cpp 的 prog_alu 逐条相同：8 条算术 + 计数 + 回跳
     std::vector<std::uint32_t> prog_alu() {
@@ -104,6 +107,16 @@ namespace {
             srli(12, 11, 1),
             orr(13, 12, 6),
             sub(14, 13, 5),
+            addi(1, 1, -1),
+            bne(1, 0, -36),
+        };
+    }
+
+    /// 写密度程序：8 条 store + 计数 + 回跳。只用来量 A 的写监视钩子
+    std::vector<std::uint32_t> prog_store() {
+        return {
+            sw(5, 7, 0),  sw(5, 7, 8),  sw(5, 7, 16), sw(5, 7, 24),
+            sw(5, 7, 32), sw(5, 7, 40), sw(5, 7, 48), sw(5, 7, 56),
             addi(1, 1, -1),
             bne(1, 0, -36),
         };
@@ -142,7 +155,7 @@ namespace {
     };
 
     template <class... Ext>
-    Result run(const char* name, int reps) {
+    Result run(const char* name, int reps, const std::vector<std::uint32_t>& code = prog_alu()) {
         using VM  = cvm::vm<Ext...>;
         using Cpu = typename VM::cpu_t;
 
@@ -150,7 +163,7 @@ namespace {
         const std::size_t tab_sz = sizeof(decltype(Cpu::inst_map));
 
         VM vm(mem_size);
-        load(vm, prog_alu());
+        load(vm, code);
         reset(vm);
 
         const Timing t = measure(steps, reps, [&] {
@@ -206,6 +219,7 @@ int main() {
         [](int n) { return run<isa::rv32i, isa::c, isa::f, isa::d, isa::zicsr>("rv32ifdc_zicsr", n); },
         [](int n) { return run<isa::rv64i, isa::c, isa::f, isa::d, isa::zicsr>("rv64ifdc_zicsr", n); },
         [](int n) { return run<isa::rv32i, isa::m>("rv32im", n); },
+        [](int n) { return run<isa::rv32i, isa::a>("rv32ia", n); },
         [](int n) { return run<isa::rv64i, isa::m>("rv64im", n); },
         [](int n) { return run<isa::rv32i, isa::c, isa::m, isa::f, isa::d, isa::zicsr>("rv32imfdc_zicsr", n); },
         // Zifencei 只多一条表项；Zicntr 每步要推进两个 64 位计数，量一下这份代价
@@ -243,6 +257,21 @@ int main() {
     for (const Result& r : rs)
         std::printf("%-20s %9zu %11zu %11.2f %9.3f %8.3f\n", r.name, r.cpu_bytes, r.table_bytes,
                     r.mops, r.ns, base / r.ns);
+
+    // 写路径：A 的钩子是「读一次活跃掩码 + 一个恒不跳的分支」，在写密度程序上量
+    const auto code_store = prog_store();
+    Result     st_off{"rv32i", 0, 0, 1e18, 0};
+    Result     st_on{"rv32ia", 0, 0, 1e18, 0};
+    for (int p = 0; p < passes; ++p) {
+        const Result r_off = run<isa::rv32i>("rv32i", rounds, code_store);
+        const Result r_on  = run<isa::rv32i, isa::a>("rv32ia", rounds, code_store);
+        if (r_off.ns < st_off.ns) st_off = r_off;
+        if (r_on.ns < st_on.ns) st_on = r_on;
+    }
+    std::printf("\n-- 写密度程序（8 store + 计数 + 回跳，%llu 步/轮，交错取最小）--\n",
+                static_cast<unsigned long long>(steps));
+    std::printf("rv32i   %9.3f ns/步\nrv32ia  %9.3f ns/步\n钩子    %+9.3f ns/步\n",
+                st_off.ns, st_on.ns, st_on.ns - st_off.ns);
 
     std::printf("\n-- 取指单独拆解（同一片 32 位代码，20M 次取指，交错取最小）--\n");
     double f_noc = 1e18;

@@ -177,8 +177,8 @@ namespace cvm::cpu::inst {
 
         struct sd {
             template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_store<Regs, std::uint64_t>(c, mem, raw);
+            static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
+                exec_store<Regs, std::uint64_t>(c, mem, io, raw);
             }
         };
 
@@ -228,12 +228,13 @@ namespace cvm::cpu::inst {
 
         struct sd {
             template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+            static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
                 const std::uint8_t  rs1 = creg_of(field_of<cbits::rd3>(raw));
                 const std::uint8_t  rs2 = creg_of(field_of<cbits::rs2_3>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::ld_sd>(raw) << 3;
-                mem.store<std::uint64_t>(address_of(c, rs1, static_cast<std::int32_t>(imm)),
-                                         static_cast<std::uint64_t>(c.x.ld(rs2)));
+                store_mem<Regs>(mem, io,
+                                address_of(c, rs1, static_cast<std::int32_t>(imm)),
+                                static_cast<std::uint64_t>(c.x.ld(rs2)));
                 c.pc += 2;
             }
         };
@@ -333,11 +334,11 @@ namespace cvm::cpu::inst {
 
         struct sdsp {
             template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+            static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
                 const std::uint8_t  rs2 = static_cast<std::uint8_t>(field_of<cbits::rs2f>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::sdsp>(raw) << 3;
-                mem.store<std::uint64_t>(address_of(c, 2, static_cast<std::int32_t>(imm)),
-                                         static_cast<std::uint64_t>(c.x.ld(rs2)));
+                store_mem<Regs>(mem, io, address_of(c, 2, static_cast<std::int32_t>(imm)),
+                                static_cast<std::uint64_t>(c.x.ld(rs2)));
                 c.pc += 2;
             }
         };

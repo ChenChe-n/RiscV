@@ -95,12 +95,13 @@ namespace cvm::cpu::inst {
         if constexpr (HasC) {
             if ((pc & 1u) != 0)
                 throw misaligned_fetch(pc);
-            const std::uint16_t half = mem.load<std::uint16_t>(pc);
+            // 半字一定对齐（上面刚查过）；整字可能与 4 的对齐差 2，规整走通用路径
+            const std::uint16_t half = mem.load_aligned<std::uint16_t>(pc);
             return is_compressed(half) ? std::uint32_t{half} : mem.load<std::uint32_t>(pc);
         } else {
             if ((pc & 3u) != 0)
                 throw misaligned_fetch(pc);
-            return mem.load<std::uint32_t>(pc);
+            return mem.load_aligned<std::uint32_t>(pc);
         }
     }
 

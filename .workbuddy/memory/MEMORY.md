@@ -30,7 +30,8 @@
   `environment_call`。**精确异常抛出前都不改 pc**；ECALL/EBREAK 也不推进，宿主 catch 后自行写
   `pc = e.resume_pc()`，库绝不代写（不写就重放）。
 - `vram` 整块连续 + memcpy，越界抛 `memory_fault`；`in_range` 先判 `addr<=size_` 再减；
-  mmap MAP_NORESERVE / VirtualAlloc 按需提交（代码段在 0x8000_0000），故 move-only。`vio` 空类。
+  mmap MAP_NORESERVE / VirtualAlloc 按需提交（代码段在 0x8000_0000），故 move-only。
+  `vio` 是机器级共享状态（目前只有 A 的写监视表，见下）。
 - `vm/vm.hpp`：`step()` = `tick_cycle` → `execute(inst_map, regs(), mem_, io_, fetch<compressed>(...))`
   → `tick_instret`；只提供单步。`cvm.hpp` 统一入口。
 
@@ -90,24 +91,58 @@
   特化，未启用即不存在；`zifencei` 零状态表大小不变；`m` 零状态但每注册一条 +1 KB funct7 行。
 - `test/gating.cpp` 固化结构 + 行为断言；`difftest.cpp` 另有 14 条编译期 static_assert。
 
-## 多 CPU / A 扩展
+## 多 hart（真并行，已实现）
 - 库内**没有任何可变全局或静态数据成员**：`inst_map` 是 `static constexpr` 只读表，`vcpu` 无实例成员，
-  状态全在 `bank`；handler 显式传全部状态。双 hart 共享 vram、各自 regs_t，交错与双线程均验证不串。
-- 隐式全局只有**宿主线程级 fenv/MXCSR**（`with_round_fenv` 用 `fegetround()` 真值 + RAII，
-  RNE 也不能跳过）和**宿主只读 `steady_clock`**（TIME 时钟源，纪元仍是 per-hart 成员）。
-- 多 hart 还差：`vm` 单份 `cpu_` 且 `step()` 无 hart 参数；`handler_fn` 无 hart 身份；
-  `vram::load/store` 裸 memcpy 非原子。A 的 reservation 放 `reg_groups_of<isa::a>`，
-  跨 hart 写监视挂 `vio`/`vram`，**不用改 handler 签名**。A 编码 opcode 0x2F、funct5 在
-  inst[31:27]，注册须 `funct7_mask=0x7C` + `funct7=funct5<<2`，否则 aq/rl 变体漏注册。
+  状态全在 `bank`；handler 显式传全部状态。隐式全局只有宿主线程级 fenv/MXCSR
+  （`with_round_fenv` 取 `fegetround()` 真值 + RAII）与宿主只读 `steady_clock`（TIME 时钟源）。
+- `basic_vm<Harts, Ext...>`（`vm<Ext...>` = `basic_vm<1, Ext...>`）= `std::array<cpu_t,Harts>`
+  + 一份 vram + 一份 vio；`step(h)`/`regs(h)`/`pc(h)`，无参版本默认 hart 0。
+  **`step(h)` 是唯一线程安全的入口**，绕开它直接 `execute`（rvtests 为控计数）只能单线程用。
+  Harts==1 时停靠检查是 `if constexpr` 整段消失，`std::array<cpu_t,1>` 与裸成员同尺寸。
+- 构造时给每个 hart 分配 `resv.slot = i`、把 TIME 纪元统一到同一时刻（否则 rdtime 差几微秒）。
+  `reset()` 顺带清 `resv()` 与 `excl()`；不得与运行中的 hart 并发。
+- 宿主停止某 hart **必须**调 `halt_hart(h)`（重启 `wake_hart`）：独占区把「已停」当作停靠，
+  否则别人进区会一直等一个再也不会出现的指令边界。`set_concurrent(false)` 供一线程内轮转，
+  默认 `Harts>1` 即真并行。
+
+## 独占区与数据面（真并行）
+- `vio/exclusive.hpp` 的 `exclusive_region`：ticket 排队 + 每 hart 一个停靠位。
+  `step(h)` 顶部只做一次 acquire 读（`free()`），有人占才进 `gate()`；慢路径全 seq_cst——
+  「我停了」与「有人要停」是一对 store-load 交叉，弱序会双双漏看。宽限期 = 其它 hart 都停在
+  指令边界，这一条同时关掉了 `note_store` 的 `live_` 窗口，不需要 epoch/RCU。
+- LR/SC 在独占区里跑（`a::region` RAII，异常穿透也放行），SC 的「读计数 + 写内存」因此原子；
+  **AMO 不进区**，直接 `atomic_ref` 的 fetch_*/CAS——锁密集的客户机不会退化成串行。
+- aq/rl → `atomic_thread_fence(acquire/release)`；`fence`/`fence.i` → `acq_rel` 屏障
+  （x86 上全是纯编译器屏障，零指令）。
+- `vram::load/store`：`access_ok` 把「越界 + 自然对齐」合成一次无分支计算
+  （`(addr & (len-1)) | ((size_-addr-len)>>63)`），热路径一个分支；对齐走
+  `atomic_ref(relaxed)`（x86 一条 mov），未对齐退回 memcpy 按非原子处理（规范允许）。
+  取指走 `load_aligned<T>`（fetch 已保证对齐），少一个分支。`read/write/bytes` 是宿主视图，
+  不得与运行中的 hart 并发。
+
+## A 扩展（已实现）
+- 状态：`reg/a.hpp` 的 `reservation{block, epoch, valid, slot}` 放 `reg_groups_of<isa::a>`，
+  slot 由 `basic_vm` 按 hart 编号分配（手工搭 regs 的宿主须自己配，否则只会互相顶掉槽）。
+- 共享：`vio/reservation.hpp` 的 `reservation_monitor`——每 hart 一个槽（块基址 + 写事件计数）、
+  `live_` 位掩码做门控。保留集 = 含寻址字的 **8 字节自然对齐块**（严于规范的「含全部字节」），
+  计数是事件数故 ABA 也抓得到；无哈希 → 块外写绝不伪失败。
+- 写路径：所有客户机写走 `store_mem<Regs>(mem, io, ...)`，`has_a` 时先
+  `if (!resv().idle()) resv().note_store(...)`。**`note_write`/`store_mem` 必须
+  `[[gnu::always_inline]] inline`、`note_store` 必须 `CVM_NOINLINE`**：钩子一旦整体内联进 handler，
+  sw/fsw/c.sw 就失去叶子资格（写密度实测钩子 +0.8~1.2 ns/步；这个组合 +0.3）。
+- 注册：opcode 0x2F，**funct7=any**（aq/rl 因此不参与匹配），funct3 分宽度（2=.W、3=.D，
+  .D 只在 `inst_set_for<isa::a,64>` 注册）→ 22 条只占 2 格、**0 个 funct7 子表行**。
+  SC 无论成败都清零 valid 并 disarm。
+- 对齐：LR/SC/AMO 强制自然对齐，抛 `misaligned_access`；普通 load/store 仍处理未对齐。
 
 ## RVGC 差距
-- 非特权主集**只差 A**（11 条 AMO + LR/SC，riscv-tests 剩 29 个未实现全是它）；
-  ecall/ebreak 已按精确异常交给宿主。完整 GC 还缺整套特权架构：mret/sret/wfi/sfence.vma、
+- **非特权主集已齐**（I/M/F/D/C/A + Zicsr/Zifencei/Zicntr），riscv-tests p 系列 194/0/0；
+  ecall/ebreak 按精确异常交给宿主。完整 GC 还缺整套特权架构：mret/sret/wfi/sfence.vma、
   M/S/U、陷入委托、mtvec 跳转、mcause/mtval、MMU/PMP、定时器中断；CSR 只有 9 个 M 模式 +
-  3 个 fcsr 视图 + Zicntr。fence/fence.i 是 no-op，上多 hart + A 后需要真实内存屏障。
+  3 个 fcsr 视图 + Zicntr。fence/fence.i 已落成 `acq_rel` 屏障（SMP 前提已满足）。
 
 ## 验证
-- `make test` = `difftest`(233) + `fptest`(169) + `gating` + `multihart` + `envtrap`；
+- `make test` = `difftest`(233) + `fptest`(169) + `gating` + `amo` + `multihart`(含真并行) + `envtrap`；
   `make test-clang` 同理。GCC 14.2 / clang 19.1.7 零告警（clang 加
   `-Wconversion -Wsign-conversion -Wpedantic`）。`difftest` 生成 .s → 交叉汇编、objdump 取权威
   编码、qemu 执行 → 逐字段比对；`fptest` 整段跑完再比结果区（8 B 结果 + 4 B fflags），
@@ -116,7 +151,7 @@
 - **riscv-tests（`make rvtests`）**：上游 p 系列，默认 `~/tools/riscv-tests`（`RISCV_TESTS` 覆盖），
   依赖 qemu-system-misc/gdb-multiarch。统一停靠 `test_end`（cvm 看 pc、qemu 用 gdb 断点 +
   `pmemsave [0x8000_0000,+64 KiB)`）；定制 env 只动启动/结束骨架。
-  **基线 PASS 165 / FAIL 0 / 未实现 29**（全是 A）。F/D 三前提：①保留上游 `RVTEST_FP_ENABLE`
+  **基线 PASS 194 / FAIL 0 / 未实现 0**。F/D 三前提：①保留上游 `RVTEST_FP_ENABLE`
   （qemu 复位 FS=0 会卡死）；②IsaKind 同时挂 f/d + zicsr + zifencei；③march 写
   `rv32ifd_zicsr_zifencei`，**别写 `rv32ifdc`**。`rv32ud/move.S` 上游 TODO，用 `Suite::skip`。
   `run_cvm` 绕开 `vm::step`，循环里手动 `tick_cycle` → `execute` → `tick_instret`。
@@ -124,9 +159,12 @@
 ## 性能基线
 - `make bench`：RV32I GCC -O2 单步 **3.8~4.2 ns ≈ 240~260 Mop/s**（跨时段漂移 ±10~20%，
   同机重复三次才可分辨）；clang 慢 20~35%。每个微基准都要过 `keep()` 编译屏障。
-- `make bench-isa`（17 配置）：**zicsr/f/d 与 XLEN 对热路径零开销**，无 C 的 7 个配置都在
+- `make bench-isa`（18 配置）：**zicsr/f/d/A 与 XLEN 对热路径零开销**，无 C 的 7 个配置都在
   3.3~3.5 ns，尽管表 18 KB→270 KB、vcpu 132 B→472 B；**启用 C 是唯一有代价的开关**
   （+0.4~0.7 ns，`fetch<true>` 的 load→branch→load 依赖链）。绝对值只能表内横比。
+  另有写密度程序（8 store + 计数 + 回跳）专量 A 的钩子：**+0.3 ns/步**（只有这个差值是可信的，
+  它的绝对值在 3.3~5.0 ns 之间随构建漂移 ±1.5 ns——全是 execute 的循环对齐噪声，
+  跨构建比绝对值没有意义）。
 - `make bench-fp`：浮点算术 **15.7~16.4 ns ≈ 62 Mop/s**；现用 MXCSR 直取（`__SSE2__`，
   `-DCVM_NO_MXCSR` 可关），`fcvt.*.from.int` 仍走 x87。剩余 ~14 ns 是「每步读标志」地板；
   不碰 fflags 上限 180 Mop/s，故 **200 Mop/s 在保持 fflags 语义下不可达**。
@@ -150,7 +188,7 @@
   multilib 齐全。故必须 freestanding：`PORT_DIR=barebones`（自带 ee_printf）、自写 crt0.S + link.ld、
   `-nostdlib -nostartfiles -lgcc -mno-relax -fno-builtin -ffreestanding`。
   **`-mno-relax` 是硬要求**：crt0 不初始化 gp，gp 相对寻址会静默读错地址。
-- `cvm` 没有 MMIO（vio 空类、vram 纯内存），输出走约定内存缓冲；计时用 `rdcycle`
+- `cvm` 没有 MMIO（vio 只有 A 的监视表、vram 纯内存），输出走约定内存缓冲；计时用 `rdcycle`
   （须挂 zicsr+zicntr 且必须走 `vm::step()`，否则 ticks 恒 0）；退出用 ecall 抛
   `environment_call`。内核 `include/` 无需改动，只新增 `test/coremark/` + 宿主驱动 + Makefile 目标。
 - 客户机时间用 `rdcycle`/虚拟主频 → 确定性的 CoreMark/MHz（无异常程序里 CYCLE==INSTRET）；

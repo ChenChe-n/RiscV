@@ -757,7 +757,7 @@ namespace cvm::cpu::inst {
             template <int Bits, bool Store, bool Q0>
             struct compressed_memory {
                 template <class Regs>
-                static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
                     using U = std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>;
                     regs_type& r = regs_of(c);
 
@@ -788,7 +788,7 @@ namespace cvm::cpu::inst {
 
                     const std::uint64_t addr = address_of(c, base, static_cast<std::int32_t>(imm));
                     if constexpr (Store)
-                        mem.template store<U>(addr, static_cast<U>(r.ld(fr)));
+                        store_mem<Regs>(mem, io, addr, static_cast<U>(r.ld(fr)));
                     else if constexpr (Bits == 32)
                         r.st(fr, box | mem.load<std::uint32_t>(addr)); // FLW 也要 NaN-box
                     else
@@ -801,13 +801,14 @@ namespace cvm::cpu::inst {
             template <int Bits, bool Store>
             struct memory {
                 template <class Regs>
-                static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
                     using U = std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>;
                     regs_type& r = regs_of(c);
 
                     if constexpr (Store) {
                         const enc::S::decoded s = enc::S::decode(raw);
-                        mem.store<U>(address_of(c, s.rs1, s.imm), static_cast<U>(r.ld(s.rs2)));
+                        store_mem<Regs>(mem, io, address_of(c, s.rs1, s.imm),
+                                        static_cast<U>(r.ld(s.rs2)));
                     } else {
                         const enc::I::decoded d = enc::I::decode(raw);
                         const U               v = mem.load<U>(address_of(c, d.rs1, d.imm));

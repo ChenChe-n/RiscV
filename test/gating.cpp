@@ -8,7 +8,9 @@
 //   5. C 的浮点压缩访存只在 C 与 F/D 同时启用时注册，RV64 的 Q0/3 仍是 C.LD；
 //   6. 未启用 Zicntr：没有计数器槽、cycle 地址非法；启用后 CYCLE 数模拟周期、
 //      INSTRET 数退休指令，陷入时前者继续走、后者不动；
-//   7. 启用后行为正确（C 走 16 位、zicsr 能读能写、M 能算乘积）。
+//   7. 未启用 A：没有保留槽、opcode 0x2F 非法；启用后按宽度只占一格，
+//      不进 funct7 子表（表大小不变），.D 只在 RV64 注册；
+//   8. 启用后行为正确（C 走 16 位、zicsr 能读能写、M 能算乘积、AMO 能读改写）。
 //
 // 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include test/gating.cpp
 
@@ -37,12 +39,16 @@ namespace {
     using cpu32fdc = cvm::vcpu<rv32, isa::f, isa::d, isa::c>;
     using cpu64fdc = cvm::vcpu<rv64, isa::f, isa::d, isa::c>;
     using cpu32ctr = cvm::vcpu<rv32, isa::zicsr, isa::zicntr>;
+    using cpu32a   = cvm::vcpu<rv32, isa::a>;
+    using cpu64    = cvm::vcpu<rv64>;
+    using cpu64a   = cvm::vcpu<rv64, isa::a>;
     using regs32    = cpu32::regs_t;
     using regs32c   = cpu32c::regs_t;
     using regs32z   = cpu32z::regs_t;
     using regs32m   = cpu32m::regs_t;
     using regs32zif = cpu32zif::regs_t;
     using regs32ctr = cpu32ctr::regs_t;
+    using regs32a   = cpu32a::regs_t;
 
     int g_fails = 0;
 
@@ -63,6 +69,11 @@ namespace {
     struct has_freg : std::false_type {};
     template <class R>
     struct has_freg<R, std::void_t<decltype(std::declval<R&>().f)>> : std::true_type {};
+
+    template <class R, class = void>
+    struct has_resv : std::false_type {};
+    template <class R>
+    struct has_resv<R, std::void_t<decltype(std::declval<R&>().resv)>> : std::true_type {};
 
     template <class R, class = void>
     struct has_ctr : std::false_type {};
@@ -128,6 +139,15 @@ namespace {
         check(!has_ctr<regs32z>::value, "只启用 Zicsr 不应带来计数器槽");
         check(has_ctr<regs32ctr>::value, "启用 Zicntr 后应有计数器槽");
         check(sizeof(regs32ctr) > sizeof(regs32z), "启用 Zicntr 后寄存器组应变大");
+
+        // A：只在启用后才有保留槽；编码按宽度各占一格，不引入 funct7 子表行
+        check(!has_resv<regs32>::value, "未启用 A 时不应有保留槽");
+        check(has_resv<regs32a>::value, "启用 A 后应有保留槽");
+        check(sizeof(regs32a) > sizeof(regs32), "启用 A 后寄存器组应变大");
+        check(sizeof(cpu32a::inst_map) == sizeof(cpu32::inst_map),
+              "A 按宽度只占一格，不该新增 funct7 子表行");
+        check(sizeof(cpu64a::inst_map) == sizeof(cpu64::inst_map),
+              "RV64 的 .D 也只占一格");
 
         check(!cpu32::compressed && cpu32c::compressed, "vcpu::compressed 应随 isa::c 变化");
         check(!decltype(cpu32::inst_map)::has_compressed, "表自身的 has_compressed 应一致");
@@ -243,6 +263,38 @@ namespace {
             machine.step();
             check(machine.regs().x.ld(8) == 0x1122'3344'5566'7788ull,
                   "RV64 的 Q0/3 应执行 C.LD 而不是 C.FLW");
+        }
+
+        // ------------------------------------------------ A
+        const std::uint32_t amoadd_w = enc::R::encode(0x2F, 7, 2, 5, 6, 0x00);
+        const std::uint32_t amoadd_d = enc::R::encode(0x2F, 7, 3, 5, 6, 0x00);
+        check(steps_to_trap<cvm::illegal_instruction, rv32>(base, amoadd_w, 4),
+              "未启用 A：amoadd.w 应报非法指令");
+        check(steps_to_trap<cvm::illegal_instruction, rv32, isa::a>(base, amoadd_d, 4),
+              "RV32 启用 A：amoadd.d 仍应非法（只有 RV64 注册）");
+
+        {
+            cvm::vm<rv32, isa::a> machine{mem_size};
+            machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
+            machine.regs().x.st(5, 0x100);
+            machine.regs().x.st(6, 5);
+            machine.mem().template store<std::uint32_t>(base, amoadd_w);
+            machine.mem().template store<std::uint32_t>(0x100, 0x37);
+            machine.step();
+            check(machine.regs().x.ld(7) == 0x37 && machine.mem().template load<std::uint32_t>(0x100) == 0x3C,
+                  "启用 A：amoadd.w 应返回旧值并写回新值");
+
+            // 原子指令要求自然对齐
+            machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
+            machine.regs().x.st(5, 0x102);
+            machine.mem().template store<std::uint32_t>(base, amoadd_w);
+            bool trapped = false;
+            try {
+                machine.step();
+            } catch (const cvm::misaligned_access&) {
+                trapped = true;
+            }
+            check(trapped, "启用 A：未对齐的 amoadd.w 应报 misaligned_access");
         }
 
         // ------------------------------------------------ Zicntr

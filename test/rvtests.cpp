@@ -148,6 +148,7 @@ namespace {
     using isa_m = cvm::detail::isa::m;
     using isa_f = cvm::detail::isa::f;
     using isa_d = cvm::detail::isa::d;
+    using isa_a = cvm::detail::isa::a;
     // p 系列的链接骨架里有 fence.i，Zifencei 独立后每个配置都得挂上
     using isa_zifencei = cvm::detail::isa::zifencei;
 
@@ -159,6 +160,8 @@ namespace {
     using cpu64m  = cvm::vcpu<isa64, isa_m, isa_zifencei>;
     using cpu32z  = cvm::vcpu<isa32, isa_zicsr, isa_zifencei>;
     using cpu64z  = cvm::vcpu<isa64, isa_zicsr, isa_zifencei>;
+    using cpu32a  = cvm::vcpu<isa32, isa_a, isa_zifencei>;
+    using cpu64a  = cvm::vcpu<isa64, isa_a, isa_zifencei>;
     // F/D 套件的 init 要 csrs mstatus / csrwi fcsr，宏里也要 fsflags，故必带 Zicsr
     using cpu32f  = cvm::vcpu<isa32, isa_f, isa_zicsr, isa_zifencei>;
     using cpu32d  = cvm::vcpu<isa32, isa_f, isa_d, isa_zicsr, isa_zifencei>;
@@ -196,6 +199,10 @@ namespace {
         } catch (const cvm::memory_fault& e) {
             r.note    = std::format("{} 访问 {:#x} 长 {}",
                                     e.store() ? "写" : "读", e.addr(), e.len());
+            r.verdict = Verdict::unsupported;
+        } catch (const cvm::misaligned_access& e) {
+            r.note    = std::format("{} 地址 {:#x} 未对齐",
+                                    e.store() ? "写" : "读", e.addr());
             r.verdict = Verdict::unsupported;
         }
 
@@ -253,8 +260,8 @@ namespace {
     // ---------------- 用例表 ----------------
 
     enum class IsaKind {
-        rv32i, rv32ic, rv64i, rv64ic, rv32im, rv64im, rv32zicsr, rv64zicsr,
-        rv32f, rv32d, rv64f, rv64d
+        rv32i, rv32ic, rv64i, rv64ic, rv32im, rv64im, rv32ia, rv64ia,
+        rv32zicsr, rv64zicsr, rv32f, rv32d, rv64f, rv64d
     };
 
     struct Suite {
@@ -267,8 +274,6 @@ namespace {
         const char* skip = nullptr;  // 上游自身在该 XLEN 下无法汇编的用例
     };
 
-    // rv32ua / rv64ua 仍挂在纯 I 的表上：cvm 尚未实现 A，
-    // 跑出来会如实报「非法指令」，这正是要测的边界。
     // 所有配置都挂 Zifencei：fence.i 已拆出 I，march 里的 _zifencei 与表一致。
     // UF/UD 用上游原版用例源码，只有 env 的启动骨架做了 cvm/qemu 两侧对齐；
     // 上游 isa/Makefile 的 march 是 rv32g/rv64g，这里按 cvm 的 ISA 标签拆开写。
@@ -278,11 +283,11 @@ namespace {
         {"rv32ui", "rv32i_zifencei",  "ilp32", "riscv32", IsaKind::rv32i},
         {"rv32uc", "rv32ic_zifencei", "ilp32", "riscv32", IsaKind::rv32ic},
         {"rv32um", "rv32im",          "ilp32", "riscv32", IsaKind::rv32im},
-        {"rv32ua", "rv32ia",          "ilp32", "riscv32", IsaKind::rv32i},
+        {"rv32ua", "rv32ia",          "ilp32", "riscv32", IsaKind::rv32ia},
         {"rv64ui", "rv64i_zifencei",  "lp64",  "riscv64", IsaKind::rv64i},
         {"rv64uc", "rv64ic_zifencei", "lp64",  "riscv64", IsaKind::rv64ic},
         {"rv64um", "rv64im",          "lp64",  "riscv64", IsaKind::rv64im},
-        {"rv64ua", "rv64ia",          "lp64",  "riscv64", IsaKind::rv64i},
+        {"rv64ua", "rv64ia",          "lp64",  "riscv64", IsaKind::rv64ia},
         {"rv32uf", "rv32if_zicsr_zifencei",   "ilp32", "riscv32", IsaKind::rv32f},
         // rv32ud/move.S 上游自带 TODO（用了仅 RV64 的 fmv.d.x/fmv.x.d），RV32 汇编不过
         {"rv32ud", "rv32ifd_zicsr_zifencei", "ilp32", "riscv32", IsaKind::rv32d, false, "move"},
@@ -306,6 +311,10 @@ namespace {
             return run_cvm<isa32, isa_m, isa_zifencei>(img, cpu32m::inst_map);
         case IsaKind::rv64im:
             return run_cvm<isa64, isa_m, isa_zifencei>(img, cpu64m::inst_map);
+        case IsaKind::rv32ia:
+            return run_cvm<isa32, isa_a, isa_zifencei>(img, cpu32a::inst_map);
+        case IsaKind::rv64ia:
+            return run_cvm<isa64, isa_a, isa_zifencei>(img, cpu64a::inst_map);
         case IsaKind::rv32zicsr:
             return run_cvm<isa32, isa_zicsr, isa_zifencei>(img, cpu32z::inst_map);
         case IsaKind::rv64zicsr:

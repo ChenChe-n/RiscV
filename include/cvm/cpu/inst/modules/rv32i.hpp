@@ -9,6 +9,8 @@
 #include "cvm/cpu/inst/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
 
+#include <atomic>
+
 namespace cvm::cpu::inst {
 
     // ================================================================ RV32I
@@ -334,31 +336,35 @@ namespace cvm::cpu::inst {
 
         struct sb {
             template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_store<Regs, std::uint8_t>(c, mem, raw);
+            static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
+                exec_store<Regs, std::uint8_t>(c, mem, io, raw);
             }
         };
 
         struct sh {
             template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_store<Regs, std::uint16_t>(c, mem, raw);
+            static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
+                exec_store<Regs, std::uint16_t>(c, mem, io, raw);
             }
         };
 
         struct sw {
             template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_store<Regs, std::uint32_t>(c, mem, raw);
+            static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
+                exec_store<Regs, std::uint32_t>(c, mem, io, raw);
             }
         };
 
         // -------------------------------------------------- 内存序 / 环境
 
-        /// FENCE：单核顺序执行，无需额外动作
+        /// FENCE：全序屏障，前序访存不得越过后序访存。
+        /// 单 hart 顺序执行时本可省，多 hart 并行时不能省——RISC-V 的弱序允许的乱序，
+        /// 宿主未必禁止。acq_rel 正是「前后的读写都排开」，不要求 seq_cst 的单一总序，
+        /// x86 上编译成纯编译器屏障，零指令
         struct fence {
             template <class Regs>
             static void exec(Regs& c, vram&, vio&, std::uint32_t) {
+                std::atomic_thread_fence(std::memory_order_acq_rel);
                 c.pc += 4;
             }
         };
@@ -410,12 +416,13 @@ namespace cvm::cpu::inst {
 
         struct sw {
             template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+            static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
                 const std::uint8_t  rs1 = creg_of(field_of<cbits::rd3>(raw));
                 const std::uint8_t  rs2 = creg_of(field_of<cbits::rs2_3>(raw));
                 const std::uint32_t imm = cimm_of<5, cimm::lw_sw>(raw) << 2;
-                mem.store<std::uint32_t>(address_of(c, rs1, static_cast<std::int32_t>(imm)),
-                                         static_cast<std::uint32_t>(c.x.ld(rs2)));
+                store_mem<Regs>(mem, io,
+                                address_of(c, rs1, static_cast<std::int32_t>(imm)),
+                                static_cast<std::uint32_t>(c.x.ld(rs2)));
                 c.pc += 2;
             }
         };
@@ -575,11 +582,12 @@ namespace cvm::cpu::inst {
 
         struct swsp {
             template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+            static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
                 const std::uint8_t  rs2 = static_cast<std::uint8_t>(field_of<cbits::rs2f>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::swsp>(raw) << 2;
-                mem.store<std::uint32_t>(address_of(c, 2, static_cast<std::int32_t>(imm)),
-                                         static_cast<std::uint32_t>(c.x.ld(rs2)));
+                store_mem<Regs>(mem, io,
+                                address_of(c, 2, static_cast<std::int32_t>(imm)),
+                                static_cast<std::uint32_t>(c.x.ld(rs2)));
                 c.pc += 2;
             }
         };
