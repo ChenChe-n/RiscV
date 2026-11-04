@@ -5,6 +5,7 @@
 /// 命名空间即扩展名：rv32i::addi 是 RV32I 的 ADDI，rv32i_c::addi 是 C.ADDI。
 
 #include "cvm/cpu/inst/inst.hpp"
+#include "cvm/cpu/inst/modules/c.hpp"
 #include "cvm/cpu/inst/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
 

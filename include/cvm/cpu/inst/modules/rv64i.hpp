@@ -1,11 +1,15 @@
 #pragma once
 
 /// RV64I 及其内嵌的 RV64C。
-/// 与 RV32 的差异：移位量 6 位、多一组 *W 指令、访存多 8 字节宽度、
-/// C 扩展的 Q1 funct3=1 是 C.ADDIW（RV32 那里是 C.JAL）。
-/// 指令实现与注册表都在本文件；基础表与 C 表分开导出。
+/// 与 RV32 的差异只有 12 条整数指令（*W / ld / sd / lwu）与 6 个 C 编码位置
+/// （C.LD / C.SD / C.ADDIW / C.LDSP / C.SDSP / 带 ADDW·SUBW 的 shift_logic）；
+/// 其余 40 条整数指令与 13 条压缩指令的实现在 rv32i 里，这里直接引用同一个类型，
+/// 行为差异全部由 xlen（经 shamt_width / xreg_t）在实例化时决定。
+/// 注册表仍然各自独立——共享的是实现，不是指令表的归属。
 
 #include "cvm/cpu/inst/inst.hpp"
+#include "cvm/cpu/inst/modules/c.hpp"
+#include "cvm/cpu/inst/modules/rv32i.hpp"
 #include "cvm/cpu/inst/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
 
@@ -15,188 +19,54 @@ namespace cvm::cpu::inst {
 
     namespace rv64i {
 
-        // -------------------------------------------------- I 型算术 / 逻辑
+        // ---------------------------------- 与 RV32I 完全同构，直接引用
 
-        struct addi {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(a + b);
-                });
-            }
-        };
+        using rv32i::addi;
+        using rv32i::slti;
+        using rv32i::sltiu;
+        using rv32i::xori;
+        using rv32i::ori;
+        using rv32i::andi;
+        using rv32i::slli;
+        using rv32i::srli;
+        using rv32i::srai;
 
-        struct slti {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(a) <
-                                                     static_cast<sreg_t<Regs>>(b));
-                });
-            }
-        };
+        using rv32i::add;
+        using rv32i::sub;
+        using rv32i::sll;
+        using rv32i::slt;
+        using rv32i::sltu;
+        using rv32i::xor_;
+        using rv32i::srl;
+        using rv32i::sra;
+        using rv32i::or_;
+        using rv32i::and_;
 
-        struct sltiu {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(a < b);
-                });
-            }
-        };
+        using rv32i::lui;
+        using rv32i::auipc;
+        using rv32i::jal;
+        using rv32i::jalr;
 
-        struct xori {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(a ^ b);
-                });
-            }
-        };
+        using rv32i::beq;
+        using rv32i::bne;
+        using rv32i::blt;
+        using rv32i::bge;
+        using rv32i::bltu;
+        using rv32i::bgeu;
 
-        struct ori {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(a | b);
-                });
-            }
-        };
+        using rv32i::lb;
+        using rv32i::lh;
+        using rv32i::lw;
+        using rv32i::lbu;
+        using rv32i::lhu;
 
-        struct andi {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(a & b);
-                });
-            }
-        };
+        using rv32i::sb;
+        using rv32i::sh;
+        using rv32i::sw;
 
-        struct slli {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const enc::I::decoded d = enc::I::decode(raw);
-                c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.x.ld(d.rs1) << imm_shamt<Regs>(d.imm)));
-                c.pc += 4;
-            }
-        };
-
-        struct srli {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const enc::I::decoded d = enc::I::decode(raw);
-                c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.x.ld(d.rs1) >> imm_shamt<Regs>(d.imm)));
-                c.pc += 4;
-            }
-        };
-
-        struct srai {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const enc::I::decoded d = enc::I::decode(raw);
-                c.x.st(d.rd,
-                       static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(c.x.ld(d.rs1)) >>
-                                                 imm_shamt<Regs>(d.imm)));
-                c.pc += 4;
-            }
-        };
-
-        // ------------------------------------------------------ R 型算术
-
-        struct add {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(a + b);
-                });
-            }
-        };
-
-        struct sub {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(a - b);
-                });
-            }
-        };
-
-        struct sll {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const enc::R::decoded d = enc::R::decode(raw);
-                c.x.st(d.rd,
-                       static_cast<xreg_t<Regs>>(c.x.ld(d.rs1) << shift_amount<Regs>(c, d.rs2)));
-                c.pc += 4;
-            }
-        };
-
-        struct slt {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(a) <
-                                                     static_cast<sreg_t<Regs>>(b));
-                });
-            }
-        };
-
-        struct sltu {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(a < b);
-                });
-            }
-        };
-
-        struct xor_ {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(a ^ b);
-                });
-            }
-        };
-
-        struct srl {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const enc::R::decoded d = enc::R::decode(raw);
-                c.x.st(d.rd,
-                       static_cast<xreg_t<Regs>>(c.x.ld(d.rs1) >> shift_amount<Regs>(c, d.rs2)));
-                c.pc += 4;
-            }
-        };
-
-        struct sra {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const enc::R::decoded d = enc::R::decode(raw);
-                c.x.st(d.rd,
-                       static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(c.x.ld(d.rs1)) >>
-                                                 shift_amount<Regs>(c, d.rs2)));
-                c.pc += 4;
-            }
-        };
-
-        struct or_ {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(a | b);
-                });
-            }
-        };
-
-        struct and_ {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<xreg_t<Regs>>(a & b);
-                });
-            }
-        };
+        using rv32i::fence;
+        using rv32i::fence_i;
+        using rv32i::env;
 
         // ------------------------------------------ *W：只保留低 32 位
 
@@ -297,170 +167,12 @@ namespace cvm::cpu::inst {
             }
         };
 
-        // -------------------------------------- 高位立即数 / 跳转 / 分支
-
-        struct lui {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const enc::U::decoded d = enc::U::decode(raw);
-                c.x.st(d.rd, static_cast<xreg_t<Regs>>(d.imm));
-                c.pc += 4;
-            }
-        };
-
-        struct auipc {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const enc::U::decoded d = enc::U::decode(raw);
-                c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(d.imm)));
-                c.pc += 4;
-            }
-        };
-
-        struct jal {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const enc::J::decoded d = enc::J::decode(raw);
-                c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.pc + 4));
-                c.pc = static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(d.imm));
-            }
-        };
-
-        struct jalr {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const enc::I::decoded d      = enc::I::decode(raw);
-                xreg_t<Regs>          target = c.x.ld(d.rs1) + static_cast<xreg_t<Regs>>(d.imm);
-                tools::insert_bits<xreg_t<Regs>, xreg_t<Regs>, tools::bit_span{0, 1}>(
-                    target, xreg_t<Regs>{0});
-                c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.pc + 4));
-                c.pc = target;
-            }
-        };
-
-        struct beq {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return a == b;
-                });
-            }
-        };
-
-        struct bne {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return a != b;
-                });
-            }
-        };
-
-        struct blt {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<sreg_t<Regs>>(a) < static_cast<sreg_t<Regs>>(b);
-                });
-            }
-        };
-
-        struct bge {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return static_cast<sreg_t<Regs>>(a) >= static_cast<sreg_t<Regs>>(b);
-                });
-            }
-        };
-
-        struct bltu {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return a < b;
-                });
-            }
-        };
-
-        struct bgeu {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
-                    return a >= b;
-                });
-            }
-        };
-
-        // ------------------------------------------------------------ 访存
-
-        struct lb {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_load<Regs, std::uint8_t, true>(c, mem, raw);
-            }
-        };
-
-        struct lh {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_load<Regs, std::uint16_t, true>(c, mem, raw);
-            }
-        };
-
-        struct lw {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_load<Regs, std::uint32_t, true>(c, mem, raw);
-            }
-        };
+        // ------------------------------------------------------- 宽访存
 
         struct ld {
             template <class Regs>
             static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
                 exec_load<Regs, std::uint64_t, true>(c, mem, raw);
-            }
-        };
-
-        struct lbu {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_load<Regs, std::uint8_t, false>(c, mem, raw);
-            }
-        };
-
-        struct lhu {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_load<Regs, std::uint16_t, false>(c, mem, raw);
-            }
-        };
-
-        struct lwu {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_load<Regs, std::uint32_t, false>(c, mem, raw);
-            }
-        };
-
-        struct sb {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_store<Regs, std::uint8_t>(c, mem, raw);
-            }
-        };
-
-        struct sh {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_store<Regs, std::uint16_t>(c, mem, raw);
-            }
-        };
-
-        struct sw {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                exec_store<Regs, std::uint32_t>(c, mem, raw);
             }
         };
 
@@ -471,27 +183,11 @@ namespace cvm::cpu::inst {
             }
         };
 
-        // -------------------------------------------------- 内存序 / 环境
-
-        struct fence {
+        /// 32 位加载后零扩展，与 lw 的区别只在这里
+        struct lwu {
             template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t) {
-                c.pc += 4;
-            }
-        };
-
-        struct fence_i {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t) {
-                c.pc += 4;
-            }
-        };
-
-        /// 陷入机制尚未建立，暂时只推进 pc
-        struct env {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t) {
-                c.pc += 4;
+            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                exec_load<Regs, std::uint32_t, false>(c, mem, raw);
             }
         };
 
@@ -501,28 +197,21 @@ namespace cvm::cpu::inst {
 
     namespace rv64i_c {
 
-        struct addi4spn {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const std::uint8_t  rd  = creg_of(field_of<cbits::rs2_3>(raw));
-                const std::uint32_t imm = cimm_of<4, cimm::addi4spn>(raw) << 2;
-                c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(2) + static_cast<xreg_t<Regs>>(imm)));
-                c.pc += 2;
-            }
-        };
+        // ---------------------------------- 与 RV32C 完全同构，直接引用
 
-        struct lw {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                const std::uint8_t  rd  = creg_of(field_of<cbits::rs2_3>(raw));
-                const std::uint8_t  rs1 = creg_of(field_of<cbits::rd3>(raw));
-                const std::uint32_t imm = cimm_of<5, cimm::lw_sw>(raw) << 2;
-                c.x.st(rd,
-                       sext_to<Regs>(mem.load<std::uint32_t>(
-                           address_of(c, rs1, static_cast<std::int32_t>(imm)))));
-                c.pc += 2;
-            }
-        };
+        using rv32i_c::addi4spn;
+        using rv32i_c::lw;
+        using rv32i_c::sw;
+        using rv32i_c::addi;
+        using rv32i_c::li;
+        using rv32i_c::addi16sp_lui;
+        using rv32i_c::j;
+        using rv32i_c::beqz;
+        using rv32i_c::bnez;
+        using rv32i_c::slli;
+        using rv32i_c::lwsp;
+        using rv32i_c::swsp;
+        using rv32i_c::stack;
 
         /// 位段与 C.LW 相同，仅宽度与 Q0 的 funct3 不同
         struct ld {
@@ -534,18 +223,6 @@ namespace cvm::cpu::inst {
                 c.x.st(rd,
                        static_cast<xreg_t<Regs>>(mem.load<std::uint64_t>(
                            address_of(c, rs1, static_cast<std::int32_t>(imm)))));
-                c.pc += 2;
-            }
-        };
-
-        struct sw {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                const std::uint8_t  rs1 = creg_of(field_of<cbits::rd3>(raw));
-                const std::uint8_t  rs2 = creg_of(field_of<cbits::rs2_3>(raw));
-                const std::uint32_t imm = cimm_of<5, cimm::lw_sw>(raw) << 2;
-                mem.store<std::uint32_t>(address_of(c, rs1, static_cast<std::int32_t>(imm)),
-                                         static_cast<std::uint32_t>(c.x.ld(rs2)));
                 c.pc += 2;
             }
         };
@@ -562,17 +239,7 @@ namespace cvm::cpu::inst {
             }
         };
 
-        struct addi {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const std::uint8_t rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
-                const std::int32_t imm = c_simm6(cimm_of<2, cimm::ci>(raw));
-                c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) + static_cast<xreg_t<Regs>>(imm)));
-                c.pc += 2;
-            }
-        };
-
-        /// C.ADDIW：32 位结果符号扩展，rd 不得为 x0
+        /// C.ADDIW：32 位结果符号扩展，rd 不得为 x0（RV32 的同一编码位置是 C.JAL）
         struct addiw {
             template <class Regs>
             static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
@@ -581,32 +248,6 @@ namespace cvm::cpu::inst {
                 c.x.st(rd,
                        sext_to<Regs>(
                            static_cast<std::uint32_t>(c.x.ld(rd) + static_cast<xreg_t<Regs>>(imm))));
-                c.pc += 2;
-            }
-        };
-
-        struct li {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const std::uint8_t rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
-                const std::int32_t imm = c_simm6(cimm_of<2, cimm::ci>(raw));
-                c.x.st(rd, static_cast<xreg_t<Regs>>(imm));
-                c.pc += 2;
-            }
-        };
-
-        struct addi16sp_lui {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const std::uint8_t rd = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
-                if (rd == 2) {
-                    const std::int32_t imm = sext_shl<6, 4>(cimm_of<5, cimm::addi16sp>(raw));
-                    c.x.st(2,
-                           static_cast<xreg_t<Regs>>(c.x.ld(2) + static_cast<xreg_t<Regs>>(imm)));
-                } else {
-                    const std::int32_t imm = sext_shl<6, 12>(cimm_of<2, cimm::ci>(raw));
-                    c.x.st(rd, static_cast<xreg_t<Regs>>(imm));
-                }
                 c.pc += 2;
             }
         };
@@ -678,58 +319,6 @@ namespace cvm::cpu::inst {
             }
         };
 
-        struct j {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const std::int32_t imm = sext_shl<11, 1>(cimm_of<8, cimm::cj>(raw));
-                c.pc = static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(imm));
-            }
-        };
-
-        struct beqz {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const std::uint8_t rs1 = creg_of(field_of<cbits::rd3>(raw));
-                const std::int32_t imm = sext_shl<8, 1>(cimm_of<5, cimm::cb>(raw));
-                c.pc = c.x.ld(rs1) == 0
-                           ? static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(imm))
-                           : static_cast<xreg_t<Regs>>(c.pc + 2);
-            }
-        };
-
-        struct bnez {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const std::uint8_t rs1 = creg_of(field_of<cbits::rd3>(raw));
-                const std::int32_t imm = sext_shl<8, 1>(cimm_of<5, cimm::cb>(raw));
-                c.pc = c.x.ld(rs1) != 0
-                           ? static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(imm))
-                           : static_cast<xreg_t<Regs>>(c.pc + 2);
-            }
-        };
-
-        struct slli {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const std::uint8_t  rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
-                const std::uint32_t imm = cimm_of<2, cimm::ci>(raw);
-                c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) << c_shamt<Regs>(imm)));
-                c.pc += 2;
-            }
-        };
-
-        struct lwsp {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                const std::uint8_t  rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
-                const std::uint32_t imm = cimm_of<3, cimm::lwsp>(raw) << 2;
-                c.x.st(rd,
-                       sext_to<Regs>(mem.load<std::uint32_t>(
-                           address_of(c, 2, static_cast<std::int32_t>(imm)))));
-                c.pc += 2;
-            }
-        };
-
         /// 位段与 C.LWSP 相同，仅移位量与宽度不同
         struct ldsp {
             template <class Regs>
@@ -743,17 +332,6 @@ namespace cvm::cpu::inst {
             }
         };
 
-        struct swsp {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
-                const std::uint8_t  rs2 = static_cast<std::uint8_t>(field_of<cbits::rs2f>(raw));
-                const std::uint32_t imm = cimm_of<2, cimm::swsp>(raw) << 2;
-                mem.store<std::uint32_t>(address_of(c, 2, static_cast<std::int32_t>(imm)),
-                                         static_cast<std::uint32_t>(c.x.ld(rs2)));
-                c.pc += 2;
-            }
-        };
-
         struct sdsp {
             template <class Regs>
             static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
@@ -761,42 +339,6 @@ namespace cvm::cpu::inst {
                 const std::uint32_t imm = cimm_of<2, cimm::sdsp>(raw) << 3;
                 mem.store<std::uint64_t>(address_of(c, 2, static_cast<std::int32_t>(imm)),
                                          static_cast<std::uint64_t>(c.x.ld(rs2)));
-                c.pc += 2;
-            }
-        };
-
-        struct stack {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
-                const std::uint8_t rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
-                const std::uint8_t rs2 = static_cast<std::uint8_t>(field_of<cbits::rs2f>(raw));
-                const bool         b12 = field_of<cbits::bit12>(raw) != 0;
-
-                if (!b12) {
-                    if (rs2 == 0) { // C.JR
-                        xreg_t<Regs> target = c.x.ld(rd);
-                        tools::insert_bits<xreg_t<Regs>, xreg_t<Regs>, tools::bit_span{0, 1}>(
-                            target, xreg_t<Regs>{0});
-                        c.pc = target;
-                    } else { // C.MV
-                        c.x.st(rd, c.x.ld(rs2));
-                        c.pc += 2;
-                    }
-                    return;
-                }
-
-                if (rs2 == 0) {
-                    if (rd == 0) { // C.EBREAK
-                        c.pc += 2;
-                    } else { // C.JALR
-                        const xreg_t<Regs> target = c.x.ld(rd);
-                        c.x.st(1, static_cast<xreg_t<Regs>>(c.pc + 2));
-                        c.pc = target;
-                    }
-                    return;
-                }
-
-                c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) + c.x.ld(rs2)));
                 c.pc += 2;
             }
         };
