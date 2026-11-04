@@ -14,7 +14,7 @@ WSLDIR := /mnt/$(shell echo '$(CURDIR)' | sed -E 's|^([A-Za-z]):/|\L\1/|')
 WSL    := wsl.exe -e bash -lc
 
 .PHONY: all test test-clang difftest difftest-clang fptest fptest-clang gating gating-clang \
-	rvtests bench bench-clang bench-fp qemu-ref clean
+	rvtests bench bench-clang bench-fp bench-isa qemu-ref clean
 
 all: test
 
@@ -79,6 +79,12 @@ bench-fp:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		g++ $(CXXFLAGS) -O2 test/fpbench.cpp -o $(BUILD)/fpbench && \
 		$(BUILD)/fpbench"
+
+# ISA 开关组合：同一段程序在 11 种配置下跑，量化裁切与 C 取指代价
+bench-isa:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		g++ $(CXXFLAGS) -O2 test/isabench.cpp -o $(BUILD)/isabench && \
+		$(BUILD)/isabench"
 
 # QEMU 对照：同一段 RV32I 循环分别跑 TCG JIT 与 -singlestep（近似解释执行）
 qemu-ref:

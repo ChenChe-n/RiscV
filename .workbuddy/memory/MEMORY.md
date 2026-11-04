@@ -102,6 +102,14 @@
   会漂移 20%，同机重复三次可分辨）；拆段取指 0.9 / 查表 1.5 / handler 1.5（不可相加）。
   clang 慢 20~35%；比 qemu `-singlestep` 快 1.5~1.9 倍，比 TCG JIT 慢 20~40 倍。
 - `test/bench.cpp` 每个微基准都要过 `keep()` 编译屏障，否则 clang 把 lookup/fence 折叠成 0 ns。
+- `make bench-isa`（`test/isabench.cpp`）：11 种 ISA 配置跑同一段 10 条/圈 ALU 程序，
+  3 遍×2 轮、正反序交错取最小（单遍连续测会有 10%+ 抖动，别直接下结论）。结论：
+  **zicsr/f/d 与 XLEN 对热路径零开销**——无 C 的 7 个配置都在 3.44~3.55 ns（±3%），
+  尽管表从 18 KB 涨到 270 KB、vcpu 从 132 B 涨到 472 B；**启用 C 是唯一有代价的开关**
+  （rv32ic 3.95、rv64ic 4.20 ns，+0.4~0.7 ns）：`fetch<true>` 每步先读半字判长度，
+  完整 step 里形成 load→branch→load 依赖链；单独量 fetch 只差 0.15 ns，因微基准里那条
+  分支被优化得更干净。体积印证裁切：+c 恰好 +512 B 且 vcpu 不变，+d 表翻倍但寄存器 0 B。
+  绝对值比 `make bench` 快约 10%（框架、取最小次数、代码布局不同），**只能表内横比**。
 - `make bench-fp`（`test/fpbench.cpp`）：浮点算术 **15.7~16.4 ns ≈ 62 Mop/s**（整数 1/4）；
   flw/fsw 3.6、fmv.x.w 1.3、fld 1.8、fcvt.*.from.int 85 ns。
   历史 fenv 版 68~70 ns / 14.5 Mop/s：`feclearexcept` 单条 68 ns（glibc x86 走 x87
