@@ -404,11 +404,10 @@ namespace {
         machine.regs().pc = kBase;
 
         for (std::uint64_t i = 0; i < 4'000'000 && machine.pc() != end_pc; ++i) {
-            try {
-                machine.step();
-            } catch (const cvm::illegal_instruction& e) {
-                std::printf("  未实现指令 inst=0x%08x pc=0x%llx\n", e.inst(),
-                            static_cast<unsigned long long>(e.pc()));
+            if (cvm::trap_ptr t = machine.step()) {
+                if (const auto* e = std::get_if<cvm::illegal_instruction>(t.get()))
+                    std::printf("  未实现指令 inst=0x%08x pc=0x%llx\n", e->inst,
+                                static_cast<unsigned long long>(machine.pc()));
                 break;
             }
         }

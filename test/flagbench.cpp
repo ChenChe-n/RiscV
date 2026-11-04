@@ -130,12 +130,11 @@ namespace {
         load(vm, code);
         return measure([&] {
             reset(vm);
-            try {
-                for (std::uint64_t i = 0; i < steps; ++i)
-                    vm.step();
-            } catch (const cvm::trap&) {
-                g_error = true;
-            }
+            for (std::uint64_t i = 0; i < steps; ++i)
+                if (vm.step()) {
+                    g_error = true;
+                    break;
+                }
             std::uint64_t acc = vm.regs().x.ld(5);
             keep(acc);
             g_sink += acc;
@@ -149,7 +148,7 @@ namespace {
         return measure([&] {
             std::uint64_t acc = 0;
             for (std::uint64_t i = 0; i < steps; ++i) {
-                acc += ci::fetch<false>(vm.mem(), code_base + (i & 15u) * 4u);
+                acc += ci::fetch<false>(vm.mem(), code_base + (i & 15u) * 4u).inst;
                 keep(acc);
             }
             g_sink += acc;

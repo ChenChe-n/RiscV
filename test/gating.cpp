@@ -149,7 +149,7 @@ namespace {
 
     // ---------------------------------------------------------------- 行为
 
-    /// 在给定 pc 上放一条指令并单步；返回是否抛出 Ex
+    /// 在给定 pc 上放一条指令并单步；返回是否得到指定类型的陷入
     template <class Ex, class... Ext>
     bool steps_to_trap(std::uint64_t pc, std::uint32_t inst, std::uint16_t width) {
         cvm::vm<Ext...> machine{mem_size};
@@ -158,14 +158,8 @@ namespace {
             machine.mem().template store<std::uint16_t>(base, static_cast<std::uint16_t>(inst));
         else
             machine.mem().template store<std::uint32_t>(base, inst);
-        try {
-            machine.step();
-        } catch (const Ex&) {
-            return true;
-        } catch (...) {
-            return false;
-        }
-        return false;
+        const cvm::trap_ptr t = machine.step();
+        return t && std::holds_alternative<Ex>(*t);
     }
 
     /// 放一条指令单步后取 pc；抛异常返回 0
@@ -271,20 +265,16 @@ namespace {
             machine.mem().template store<std::uint32_t>(base, amoadd_w);
             machine.mem().template store<std::uint32_t>(0x100, 0x37);
             machine.step();
-            check(machine.regs().x.ld(7) == 0x37 && machine.mem().template load<std::uint32_t>(0x100) == 0x3C,
+            check(machine.regs().x.ld(7) == 0x37 && machine.mem().template load<std::uint32_t>(0x100).value == 0x3C,
                   "启用 A：amoadd.w 应返回旧值并写回新值");
 
             // 原子指令要求自然对齐
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.regs().x.st(5, 0x102);
             machine.mem().template store<std::uint32_t>(base, amoadd_w);
-            bool trapped = false;
-            try {
-                machine.step();
-            } catch (const cvm::misaligned_access&) {
-                trapped = true;
-            }
-            check(trapped, "启用 A：未对齐的 amoadd.w 应报 misaligned_access");
+            const cvm::trap_ptr t = machine.step();
+            check(t && std::holds_alternative<cvm::misaligned_access>(*t),
+                  "启用 A：未对齐的 amoadd.w 应报 misaligned_access");
         }
 
         // ------------------------------------------------ Zicntr
@@ -341,13 +331,9 @@ namespace {
             const auto gap_before     = cycle_before - instret_before;
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.mem().template store<std::uint32_t>(base, csrrw_cycle);
-            bool trapped = false;
-            try {
-                machine.step();
-            } catch (const cvm::illegal_instruction&) {
-                trapped = true;
-            }
-            check(trapped, "写只读计数器应报非法指令");
+            const cvm::trap_ptr ro = machine.step();
+            check(ro && std::holds_alternative<cvm::illegal_instruction>(*ro),
+                  "写只读计数器应报非法指令");
             check(machine.regs().ctr.cycle == cycle_before + 1,
                   "异常周期仍应推进周期计数");
             check(machine.regs().ctr.instret == instret_before, "异常指令不算退休");
@@ -356,24 +342,14 @@ namespace {
 
             // 连续陷入、取指不对齐、访存越界三类异常同样只推进 CYCLE
             const auto gap = machine.regs().ctr.cycle - machine.regs().ctr.instret;
-            for (int i = 0; i < 3; ++i) {
-                try {
-                    machine.step();
-                } catch (const cvm::illegal_instruction&) {
-                }
-            }
+            for (int i = 0; i < 3; ++i)
+                (void)machine.step();
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base + 2);
-            try {
-                machine.step();
-            } catch (const cvm::misaligned_fetch&) {
-            }
+            (void)machine.step();
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.mem().template store<std::uint32_t>(base, enc::I::encode(0x03, 5, 2, 1, 0));
             machine.regs().x.st(1, 0xFFFF'FFF0u);
-            try {
-                machine.step();
-            } catch (const cvm::memory_fault&) {
-            }
+            (void)machine.step();
             check(machine.regs().ctr.cycle - machine.regs().ctr.instret == gap + 5,
                   "3 次非法 + 1 次不对齐 + 1 次访存越界应共 5 个无退休周期");
 

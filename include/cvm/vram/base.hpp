@@ -22,25 +22,25 @@ namespace cvm::detail::vram {
 
         template <class T>
             requires std::is_trivially_copyable_v<T>
-        T load(std::uint64_t va) const {
+        load_result<T> load(std::uint64_t va) const {
             return load_phys<T>(va);
         }
 
         template <class T>
             requires std::is_trivially_copyable_v<T>
-        [[gnu::always_inline]] void store(std::uint64_t va, T value) {
-            store_phys<T>(va, value);
+        [[gnu::always_inline]] trap_ptr store(std::uint64_t va, T value) {
+            return store_phys<T>(va, value);
         }
 
         template <class T>
             requires std::is_trivially_copyable_v<T>
-        T fetch(std::uint64_t va) const {
+        load_result<T> fetch(std::uint64_t va) const {
             return load_phys<T>(va);
         }
 
         /// 虚拟地址转物理地址，不动内存。裸模式下恒等；保留集按物理地址记账，靠它取值
-        static constexpr std::uint64_t phys_of(std::uint64_t va, page_fault::access) noexcept {
-            return va;
+        static constexpr phys_result phys_of(std::uint64_t va, page_fault::access) noexcept {
+            return ok_phys(va);
         }
     };
 

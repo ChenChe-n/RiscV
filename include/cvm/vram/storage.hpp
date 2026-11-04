@@ -64,40 +64,41 @@ namespace cvm::detail::vram {
 
         template <class T>
             requires std::is_trivially_copyable_v<T>
-        T load_phys(std::uint64_t pa) const {
+        load_result<T> load_phys(std::uint64_t pa) const {
             if (!access_ok(pa, sizeof(T))) [[unlikely]]
                 return load_slow<T>(pa);
             const page_ref* r = find(pa);
             if (r == nullptr) [[unlikely]]
-                return T{};
+                return {T{}, {}};
             T v;
             std::memcpy(&v, r->ptr + (pa & (page_size - 1)), sizeof(T));
-            return v;
+            return {v, {}};
         }
 
         template <class T>
             requires std::is_trivially_copyable_v<T>
-        [[gnu::always_inline]] void store_phys(std::uint64_t pa, T value) {
-            if (!access_ok(pa, sizeof(T))) [[unlikely]] {
-                store_slow(pa, value);
-                return;
-            }
-            const page_ref& r = page_for_write(pa, sizeof(T));
+        [[gnu::always_inline]] trap_ptr store_phys(std::uint64_t pa, T value) {
+            if (!access_ok(pa, sizeof(T))) [[unlikely]]
+                return store_slow(pa, value);
+            const page_ref& r = page_for_write(pa);
+            if (r.readonly) [[unlikely]]
+                return make_trap(memory_fault{pa, sizeof(T), true});
             std::memcpy(r.ptr + (pa & (page_size - 1)), &value, sizeof(T));
+            return nullptr;
         }
 
         /// 任意长度的字节块；宿主视图
-        void read(std::uint64_t pa, void* buf, std::uint64_t len) const;
-        /// 任意长度的字节块；宿主视图。落在只读区域时抛 memory_fault
-        void write(std::uint64_t pa, const void* buf, std::uint64_t len);
+        trap_ptr read(std::uint64_t pa, void* buf, std::uint64_t len) const;
+        /// 任意长度的字节块；宿主视图。落在只读区域时返回原因
+        trap_ptr write(std::uint64_t pa, const void* buf, std::uint64_t len);
 
         /// 块映射：把 [pa, pa + len) 挂到宿主缓冲上，不拷贝、不拥有。
         /// host 可任意对齐——登记项减掉了页内偏移。覆盖已有映射时旧页留
         /// 在页池里不复用；host 的生命周期须覆盖整个映射期
-        void map_borrowed(std::uint64_t pa, std::byte* host, std::uint64_t len, bool readonly);
+        trap_ptr map_borrowed(std::uint64_t pa, std::byte* host, std::uint64_t len, bool readonly);
 
         /// 解除映射；块映射的宿主缓冲仍归调用方
-        void unmap(std::uint64_t pa, std::uint64_t len);
+        trap_ptr unmap(std::uint64_t pa, std::uint64_t len);
 
         /// 页池已切出的页数与二级表数，供诊断与占用测试
         std::size_t pages() const noexcept {
@@ -116,15 +117,13 @@ namespace cvm::detail::vram {
         }
 
         /// 页登记项；未映射则分配一页。只读检查留给调用方——它才知道访问宽度
-        [[gnu::always_inline]] page_ref& page_for_write(std::uint64_t pa, std::uint64_t len) {
+        [[gnu::always_inline]] page_ref& page_for_write(std::uint64_t pa) {
             auto& tab = index_[pa >> span_bits];
             if (!tab) [[unlikely]]
                 tab = add_table();
             page_ref& r = tab[(pa >> page_bits) & index_mask];
             if (r.ptr == nullptr) [[unlikely]]
                 r.ptr = add_page();
-            if (r.readonly) [[unlikely]]
-                throw memory_fault(pa, len, true);
             return r;
         }
 
@@ -138,24 +137,24 @@ namespace cvm::detail::vram {
 
     private:
         template <class T>
-        T load_slow(std::uint64_t pa) const {
+        load_result<T> load_slow(std::uint64_t pa) const {
             if (!in_range(pa, sizeof(T))) [[unlikely]]
-                throw memory_fault(pa, sizeof(T), false);
+                return {T{}, make_trap(memory_fault{pa, sizeof(T), false})};
             T v;
             copy_out(pa, &v, sizeof(T));
-            return v;
+            return {v, {}};
         }
 
         template <class T>
-        void store_slow(std::uint64_t pa, T value) {
+        trap_ptr store_slow(std::uint64_t pa, T value) {
             if (!in_range(pa, sizeof(T))) [[unlikely]]
-                throw memory_fault(pa, sizeof(T), true);
-            copy_in(pa, &value, sizeof(T));
+                return make_trap(memory_fault{pa, sizeof(T), true});
+            return copy_in(pa, &value, sizeof(T));
         }
 
         /// 逐页拷贝：跨页时每页分别取，未映射的页按零处理
         void copy_out(std::uint64_t pa, void* dst, std::uint64_t len) const;
-        void copy_in(std::uint64_t pa, const void* src, std::uint64_t len);
+        trap_ptr copy_in(std::uint64_t pa, const void* src, std::uint64_t len);
 
         std::unique_ptr<page_ref[]> add_table();
         std::byte*                  add_page();
@@ -195,12 +194,12 @@ namespace cvm::detail::vram {
         return slabs_.back().get() + (idx % slab_pages) * page_size;
     }
 
-    inline void storage::map_borrowed(std::uint64_t pa, std::byte* host, std::uint64_t len,
-                                      bool readonly) {
+    inline trap_ptr storage::map_borrowed(std::uint64_t pa, std::byte* host, std::uint64_t len,
+                                          bool readonly) {
         if (len == 0)
-            return;
+            return nullptr;
         if (!in_range(pa, len)) [[unlikely]]
-            throw memory_fault(pa, len, true);
+            return make_trap(memory_fault{pa, len, true});
 
         const std::uint64_t off   = pa & (page_size - 1);
         std::uint64_t       first = pa - off;
@@ -212,13 +211,14 @@ namespace cvm::detail::vram {
             first += page_size;
             p += page_size;
         }
+        return nullptr;
     }
 
-    inline void storage::unmap(std::uint64_t pa, std::uint64_t len) {
+    inline trap_ptr storage::unmap(std::uint64_t pa, std::uint64_t len) {
         if (len == 0)
-            return;
+            return nullptr;
         if (!in_range(pa, len)) [[unlikely]]
-            throw memory_fault(pa, len, false);
+            return make_trap(memory_fault{pa, len, false});
 
         std::uint64_t first = pa & ~(page_size - 1);
         for (std::uint64_t left = len + (pa & (page_size - 1)); left != 0;
@@ -228,18 +228,20 @@ namespace cvm::detail::vram {
                 index_[i1][(first >> page_bits) & index_mask] = page_ref{};
             first += page_size;
         }
+        return nullptr;
     }
 
-    inline void storage::read(std::uint64_t pa, void* buf, std::uint64_t len) const {
+    inline trap_ptr storage::read(std::uint64_t pa, void* buf, std::uint64_t len) const {
         if (!in_range(pa, len)) [[unlikely]]
-            throw memory_fault(pa, len, false);
+            return make_trap(memory_fault{pa, len, false});
         copy_out(pa, buf, len);
+        return nullptr;
     }
 
-    inline void storage::write(std::uint64_t pa, const void* buf, std::uint64_t len) {
+    inline trap_ptr storage::write(std::uint64_t pa, const void* buf, std::uint64_t len) {
         if (!in_range(pa, len)) [[unlikely]]
-            throw memory_fault(pa, len, true);
-        copy_in(pa, buf, len);
+            return make_trap(memory_fault{pa, len, true});
+        return copy_in(pa, buf, len);
     }
 
     inline void storage::copy_out(std::uint64_t pa, void* dst, std::uint64_t len) const {
@@ -259,18 +261,21 @@ namespace cvm::detail::vram {
         }
     }
 
-    inline void storage::copy_in(std::uint64_t pa, const void* src, std::uint64_t len) {
+    inline trap_ptr storage::copy_in(std::uint64_t pa, const void* src, std::uint64_t len) {
         auto* in = static_cast<const std::byte*>(src);
         while (len != 0) {
             const std::uint64_t off  = pa & (page_size - 1);
             const std::uint64_t room = page_size - off;
             const std::uint64_t n    = room < len ? room : len;
-            const page_ref&     r    = page_for_write(pa, n);
+            const page_ref&     r    = page_for_write(pa);
+            if (r.readonly) [[unlikely]]
+                return make_trap(memory_fault{pa, n, true});
             std::memcpy(r.ptr + off, in, static_cast<std::size_t>(n));
             in += n;
             pa += n;
             len -= n;
         }
+        return nullptr;
     }
 
 } // namespace cvm::detail::vram

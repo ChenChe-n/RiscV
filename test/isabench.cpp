@@ -190,7 +190,7 @@ namespace {
             std::uint64_t acc = 0;
             for (std::uint64_t i = 0; i < steps; ++i) {
                 const std::uint64_t a = code_base + (i & 15u) * 4u;
-                acc += ci::fetch<HasC>(vm.mem(), a);
+                acc += ci::fetch<HasC>(vm.mem(), a).inst;
                 keep(acc);
             }
             g_sink += acc;
@@ -232,8 +232,7 @@ int main() {
     };
 
     std::vector<Result> rs;
-    try {
-        // 一遍正序初始化，之后正反序交替，每个配置取自己历遍的最小值
+    // 一遍正序初始化，之后正反序交替，每个配置取自己历遍的最小值
         for (const Job& j : jobs)
             rs.push_back(j(rounds));
         for (int pass = 1; pass < passes; ++pass) {
@@ -247,10 +246,6 @@ int main() {
                 }
             }
         }
-    } catch (const cvm::trap& e) {
-        std::printf("异常：%s\n", e.what());
-        return 1;
-    }
 
     const double base = rs.front().ns;
     std::printf("%-20s %9s %11s %11s %9s %8s\n", "配置", "vcpu B", "inst_map B", "Mop/s", "ns/op", "相对");

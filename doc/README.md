@@ -15,7 +15,7 @@
 | isa-extensions.md | 扩展清单与各扩展的实现状态 |
 | registers.md | 寄存器组、控制状态寄存器、计数器 |
 | memory.md | 稀疏存储、三种地址模式、保留集 |
-| traps.md | 异常与陷入的契约 |
+| traps.md | 失败与陷入的契约 |
 | machine.md | 虚拟机与设备总线 |
 | testing.md | 验证体系与验收标准 |
 | performance.md | 性能基线与取舍原则 |

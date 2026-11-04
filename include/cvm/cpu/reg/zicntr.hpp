@@ -1,7 +1,7 @@
 #pragma once
 
 /// 三个 64 位只读计数器：周期、时间、退休指令；32 位机器另有高半部视图。
-/// 三者互不相干：周期数模拟周期（一步一格，异常与故障时照走）、
+/// 三者互不相干：周期数模拟周期（一步一格，失败时照走）、
 /// 退休数只数执行完的指令、时间按宿主单调时钟以固定频率递增。
 /// 时钟源只读，纪元与基值都在机器状态里，库内没有可变的全局。
 
@@ -71,14 +71,14 @@ namespace cvm::detail::reg {
     template <class Regs>
     struct has_counters<Regs, std::void_t<decltype(std::declval<Regs&>().ctr)>> : std::true_type {};
 
-    /// 一个模拟周期推进一次周期计数；须在取指与分派之前，异常穿透时同样成立
+    /// 一个模拟周期推进一次周期计数；须在取指与分派之前，失败返回时同样成立
     template <class Regs>
     constexpr void tick_cycle(Regs& r) noexcept {
         if constexpr (has_counters<Regs>::value)
             ++r.ctr.cycle;
     }
 
-    /// 只有执行到底（未抛异常）的指令才退休；异常穿透时调用方走不到这里
+    /// 只有执行到底（没有返回失败）的指令才退休；失败时调用方走不到这里
     template <class Regs>
     constexpr void tick_instret(Regs& r) noexcept {
         if constexpr (has_counters<Regs>::value)

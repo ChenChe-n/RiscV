@@ -59,9 +59,10 @@ namespace cvm::cpu::inst {
 
         /// 原子指令要求自然对齐：保留集要覆盖寻址字的全部字节，读改写的原子性也以此为前提
         template <class U>
-        void require_aligned(std::uint64_t addr, bool store) {
+        trap_ptr require_aligned(std::uint64_t addr, bool store) {
             if ((addr & (sizeof(U) - 1)) != 0)
-                throw misaligned_access(addr, sizeof(U), store);
+                return make_trap(misaligned_access{addr, sizeof(U), store});
+            return nullptr;
         }
 
         /// 按操作宽度写回 XLEN：32 位结果符号扩展，64 位直接搬
@@ -94,12 +95,16 @@ namespace cvm::cpu::inst {
 
         /// 读改写：目标寄存器得旧值，写回走统一写路径，保留集因此自动失效
         template <class Regs, class Mem, class Io, class U>
-        void amo(Regs& c, Mem& mem, Io& io, std::uint32_t raw, std::uint32_t funct5) {
+        trap_ptr amo(Regs& c, Mem& mem, Io& io, std::uint32_t raw, std::uint32_t funct5) {
             const enc::R::decoded d    = enc::R::decode(raw);
             const std::uint64_t   addr = static_cast<std::uint64_t>(c.x.ld(d.rs1));
-            require_aligned<U>(addr, true);
+            if (auto e = require_aligned<U>(addr, true)) [[unlikely]]
+                return e;
 
-            const U old = mem.template load<U>(addr);
+            load_result<U> r = mem.template load<U>(addr);
+            if (r.err) [[unlikely]]
+                return std::move(r.err);
+            const U old = r.value;
             const U rhs = static_cast<U>(c.x.ld(d.rs2));
 
             fence_rl(raw);
@@ -115,64 +120,78 @@ namespace cvm::cpu::inst {
             case f5_amomax: nv = max_signed(old, rhs); break;
             case f5_amominu: nv = min_unsigned(old, rhs); break;
             case f5_amomaxu: nv = max_unsigned(old, rhs); break;
-            default: throw illegal_instruction(raw, c.pc);
+            default: return make_trap(illegal_instruction{raw});
             }
 
-            store_mem(mem, io, addr, nv);
+            if (auto e = store_mem(mem, io, addr, nv)) [[unlikely]]
+                return e;
 
             fence_aq(raw);
             c.x.st(d.rd, widen<Regs>(old));
             c.pc += 4;
+            return nullptr;
         }
 
         /// 加载保留：先翻译、读物理地址，读成功再登记保留。
         /// 顺序不能反——读失败（越界、不对齐）不该留下活跃保留
         template <class Regs, class Mem, class Io, class U>
-        void load_reserved(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+        trap_ptr load_reserved(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
             const enc::R::decoded d    = enc::R::decode(raw);
             const std::uint64_t   addr = static_cast<std::uint64_t>(c.x.ld(d.rs1));
-            require_aligned<U>(addr, false);
+            if (auto e = require_aligned<U>(addr, false)) [[unlikely]]
+                return e;
 
-            const std::uint64_t pa = mem.phys_of(addr, page_fault::access::load);
-            const U             v  = mem.template load_phys<U>(pa);
+            phys_result p = mem.phys_of(addr, page_fault::access::load);
+            if (p.err) [[unlikely]]
+                return std::move(p.err);
+            load_result<U> r = mem.template load_phys<U>(p.pa);
+            if (r.err) [[unlikely]]
+                return std::move(r.err);
             fence_aq(raw);
 
-            mem.resv().arm(pa);
+            mem.resv().arm(p.pa);
 
-            c.x.st(d.rd, widen<Regs>(v));
+            c.x.st(d.rd, widen<Regs>(r.value));
             c.pc += 4;
+            return nullptr;
         }
 
         /// 条件存储：保留仍覆盖寻址字才写入，无论成败都解除保留。
         /// 成功写零，失败写一
         template <class Regs, class Mem, class Io, class U>
-        void store_conditional(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+        trap_ptr store_conditional(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
             const enc::R::decoded d    = enc::R::decode(raw);
             const std::uint64_t   addr = static_cast<std::uint64_t>(c.x.ld(d.rs1));
-            require_aligned<U>(addr, true);
+            if (auto e = require_aligned<U>(addr, true)) [[unlikely]]
+                return e;
 
             // 没有活跃保留时不必翻译也不必碰内存，直接失败——规范允许伪失败
             if (mem.resv().idle()) {
                 c.x.st(d.rd, 1);
                 c.pc += 4;
-                return;
+                return nullptr;
             }
 
-            const std::uint64_t pa = mem.phys_of(addr, page_fault::access::store);
-            const bool          ok = mem.resv().commit(pa);
+            phys_result p = mem.phys_of(addr, page_fault::access::store);
+            if (p.err) [[unlikely]]
+                return std::move(p.err);
+            const bool ok = mem.resv().commit(p.pa);
 
             fence_rl(raw);
             // 走物理写：保留已解除，不必再经统一写路径的监视
             if (ok)
-                mem.template store_phys<U>(pa, static_cast<U>(c.x.ld(d.rs2)));
+                if (auto e = mem.template store_phys<U>(p.pa, static_cast<U>(c.x.ld(d.rs2))))
+                    [[unlikely]]
+                    return e;
             fence_aq(raw);
             c.x.st(d.rd, static_cast<xreg_t<Regs>>(ok ? 0 : 1));
             c.pc += 4;
+            return nullptr;
         }
 
         /// 一个宽度上的全部原子指令：操作字段选动作，其余编码非法
         template <class Regs, class Mem, class Io, class U>
-        void dispatch(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+        trap_ptr dispatch(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
             const std::uint32_t funct5 = field_of<funct5_span>(raw);
             switch (funct5) {
             case f5_lr: return load_reserved<Regs, Mem, Io, U>(c, mem, io, raw);
@@ -184,19 +203,19 @@ namespace cvm::cpu::inst {
         /// 单字宽
         struct word {
             template <class Regs, class Mem, class Io>
-            static void exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
-                dispatch<Regs, Mem, Io, std::uint32_t>(c, mem, io, raw);
+            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+                return dispatch<Regs, Mem, Io, std::uint32_t>(c, mem, io, raw);
             }
         };
 
         /// 双字宽，只在 64 位上注册
         struct dword {
             template <class Regs, class Mem, class Io>
-            static void exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 if constexpr (xlen_of<Regs> > 32)
-                    dispatch<Regs, Mem, Io, std::uint64_t>(c, mem, io, raw);
+                    return dispatch<Regs, Mem, Io, std::uint64_t>(c, mem, io, raw);
                 else
-                    throw illegal_instruction(raw, c.pc);
+                    return make_trap(illegal_instruction{raw});
             }
         };
 

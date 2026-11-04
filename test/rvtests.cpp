@@ -179,32 +179,40 @@ namespace {
         for (const auto& s : img.segs)
             machine.mem().write(s.addr, img.bytes.data() + s.offset, s.filesz);
 
-        try {
-            while (static_cast<std::uint64_t>(machine.pc()) != img.test_end) {
-                if (++r.steps > kMaxSteps) {
-                    r.note = std::format("超出 {} 步仍未到 test_end", kMaxSteps);
-                    break;
-                }
-                // 这里绕开了 vm::step，手动复刻它的计数：周期先走，成功才退休
-                cvm::detail::reg::tick_cycle(regs);
-                cvm::cpu::inst::execute(tab, regs, machine.mem(), machine.io(),
-                                        cvm::cpu::inst::fetch<Tab::has_compressed>(machine.mem(),
-                                                                                  machine.pc()));
-                cvm::detail::reg::tick_instret(regs);
+        while (static_cast<std::uint64_t>(machine.pc()) != img.test_end) {
+            if (++r.steps > kMaxSteps) {
+                r.note = std::format("超出 {} 步仍未到 test_end", kMaxSteps);
+                break;
             }
-            r.verdict = r.note.empty() ? Verdict::pass : Verdict::fail;
-        } catch (const cvm::illegal_instruction& e) {
-            r.note    = std::format("非法指令 {:#010x} @ {:#x}", e.inst(), e.pc());
-            r.verdict = Verdict::unsupported;
-        } catch (const cvm::memory_fault& e) {
-            r.note    = std::format("{} 访问 {:#x} 长 {}",
-                                    e.store() ? "写" : "读", e.addr(), e.len());
-            r.verdict = Verdict::unsupported;
-        } catch (const cvm::misaligned_access& e) {
-            r.note    = std::format("{} 地址 {:#x} 未对齐",
-                                    e.store() ? "写" : "读", e.addr());
-            r.verdict = Verdict::unsupported;
+            // 这里绕开了 vm::step，手动复刻它的顺序：周期先走，成功才退休
+            cvm::detail::reg::tick_cycle(regs);
+            auto f = cvm::cpu::inst::fetch<Tab::has_compressed>(machine.mem(), machine.pc());
+            cvm::trap_ptr err =
+                f.err ? std::move(f.err)
+                      : cvm::cpu::inst::execute(tab, regs, machine.mem(), machine.io(), f.inst);
+            if (err) {
+                if (const auto* e = std::get_if<cvm::illegal_instruction>(err.get()))
+                    r.note = std::format("非法指令 {:#010x} @ {:#x}", e->inst, machine.pc());
+                else if (const auto* e = std::get_if<cvm::memory_fault>(err.get()))
+                    r.note = std::format("{} 访问 {:#x} 长 {}", e->store ? "写" : "读", e->addr,
+                                         e->len);
+                else if (const auto* e = std::get_if<cvm::misaligned_access>(err.get()))
+                    r.note = std::format("{} 地址 {:#x} 未对齐", e->store ? "写" : "读", e->addr);
+                else if (const auto* e = std::get_if<cvm::page_fault>(err.get()))
+                    r.note = std::format("页错误 @ {:#x}", e->vaddr);
+                else if (const auto* e = std::get_if<cvm::environment_call>(err.get()))
+                    r.note = std::format("主动陷入 长度 {}", e->len);
+                else
+                    r.note = "取指地址未对齐";
+                r.verdict = Verdict::unsupported;
+                break;
+            }
+            cvm::detail::reg::tick_instret(regs);
         }
+        if (r.note.empty())
+            r.verdict = Verdict::pass;
+        else if (r.verdict != Verdict::unsupported)
+            r.verdict = Verdict::fail;
 
         r.testnum = regs.x.x[3]; // TESTNUM = gp
         machine.mem().read(kBase, r.mem.data(), kDumpSize);

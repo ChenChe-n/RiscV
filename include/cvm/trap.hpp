@@ -1,161 +1,105 @@
 #pragma once
 
+/// 客户机陷入：以返回值传递，不用 C++ 异常。
+/// 正常路径一律空指针，不分配内存；只有真的出错才构造一次对象。
+///
+/// 异常对象只存字段，不带格式化文本——原因由宿主或陷入层按编号与现场自行组织。
+/// 也不存出错指令的地址：精确异常保证陷入时 pc 停在出错指令上，
+/// 地址只有寄存器组一个来源，异常里再抄一份只会造出第二个真值。
+
 #include <cstdint>
-#include <stdexcept>
+#include <memory>
+#include <utility>
+#include <variant>
 
 namespace cvm {
 
-    /// 客户机陷入；宿主捕获后决定停机还是继续
-    class trap : public std::runtime_error {
-    public:
-        explicit trap(const char* what)
-            : std::runtime_error(what) {}
+    /// 未注册编码，或半合法编码里的非法取值；字段是指令编码本身
+    struct illegal_instruction {
+        std::uint32_t inst;
     };
 
-    /// 未注册编码：既可能是非法指令，也可能是所需扩展未启用
-    class illegal_instruction : public trap {
-    public:
-        illegal_instruction(std::uint32_t inst, std::uint64_t pc)
-            : trap("illegal instruction"), inst_(inst), pc_(pc) {}
-
-        std::uint32_t inst() const noexcept {
-            return inst_;
-        }
-        std::uint64_t pc() const noexcept {
-            return pc_;
-        }
-
-    private:
-        std::uint32_t inst_;
-        std::uint64_t pc_;
-    };
-
-    /// ECALL / EBREAK：主动陷入，交由宿主处理。
-    /// 精确异常语义：pc 停在陷入指令本身，库不推进 pc，恢复点由宿主决定
-    class environment_call : public trap {
-    public:
+    /// 主动陷入。长度用于算「跳过本条之后的地址」，它是唯一需要从 pc 派生的量
+    struct environment_call {
         enum class type : std::uint8_t { ecall, ebreak };
 
-        environment_call(type t, std::uint32_t inst, std::uint8_t len, std::uint64_t pc)
-            : trap(t == type::ebreak ? "breakpoint" : "environment call"),
-              type_(t), len_(len), inst_(inst), pc_(pc) {}
-
-        type kind() const noexcept {
-            return type_;
-        }
-        std::uint32_t inst() const noexcept {
-            return inst_;
-        }
-        std::uint8_t length() const noexcept {
-            return len_;
-        }
-        std::uint64_t pc() const noexcept {
-            return pc_;
-        }
-
-        /// 宿主选择「跳过陷入指令」时的恢复点；只给值，不写回寄存器
-        std::uint64_t resume_pc() const noexcept {
-            return pc_ + len_;
-        }
-
-    private:
-        type          type_;
-        std::uint8_t  len_;
-        std::uint32_t inst_;
-        std::uint64_t pc_;
+        type          kind;
+        std::uint32_t inst;
+        std::uint8_t  len;
     };
 
-    /// 取指地址未满足对齐：未启用 C 时须 4 字节对齐，启用时须 2 字节对齐
-    class misaligned_fetch : public trap {
-    public:
-        explicit misaligned_fetch(std::uint64_t pc)
-            : trap("misaligned fetch"), pc_(pc) {}
+    /// 取指地址未满足对齐。出错地址就是 pc，不另存字段
+    struct misaligned_fetch {};
 
-        std::uint64_t pc() const noexcept {
-            return pc_;
-        }
-
-    private:
-        std::uint64_t pc_;
+    /// 数据访存未自然对齐。只有原子类指令拦下——普通 load / store 按字节搬运，
+    /// 不存在对齐要求
+    struct misaligned_access {
+        std::uint64_t addr;
+        std::uint64_t len;
+        bool          store;
     };
 
-    /// 数据访存地址未自然对齐。普通 load/store 走 memcpy，本实现不做对齐检查；
-    /// LR / SC / AMO 的原子性以自然对齐为前提（保留集也要覆盖寻址字的全部字节），
-    /// 故只有这三类指令拦下
-    class misaligned_access : public trap {
-    public:
-        misaligned_access(std::uint64_t addr, std::uint64_t len, bool store)
-            : trap(store ? "misaligned store" : "misaligned load"),
-              addr_(addr), len_(len), store_(store) {}
-
-        std::uint64_t addr() const noexcept {
-            return addr_;
-        }
-        std::uint64_t len() const noexcept {
-            return len_;
-        }
-        bool store() const noexcept {
-            return store_;
-        }
-
-    private:
-        std::uint64_t addr_;
-        std::uint64_t len_;
-        bool          store_;
+    /// 访存越界：地址落在物理存储之外
+    struct memory_fault {
+        std::uint64_t addr;
+        std::uint64_t len;
+        bool          store;
     };
 
-    /// 访存越界
-    class memory_fault : public trap {
-    public:
-        memory_fault(std::uint64_t addr, std::uint64_t len, bool store)
-            : trap(store ? "store fault" : "load fault"), addr_(addr), len_(len), store_(store) {}
-
-        std::uint64_t addr() const noexcept {
-            return addr_;
-        }
-        std::uint64_t len() const noexcept {
-            return len_;
-        }
-        bool store() const noexcept {
-            return store_;
-        }
-
-    private:
-        std::uint64_t addr_;
-        std::uint64_t len_;
-        bool          store_;
-    };
-
-    /// 地址翻译失败：页表项无效、权限不足，或 Svade 下 A/D 位未置。
-    /// cause 沿用特权规范编号，宿主可直接写进 mcause / scause
-    class page_fault : public trap {
-    public:
+    /// 地址翻译失败：页表项无效、权限不足，或 Svade 下 A / D 位未置
+    struct page_fault {
         enum class access : std::uint32_t {
             instruction = 12,
             load        = 13,
             store       = 15,
         };
 
-        page_fault(std::uint64_t vaddr, access a)
-            : trap(a == access::instruction ? "instruction page fault"
-                                            : (a == access::load ? "load page fault"
-                                                                 : "store page fault"))
-            , vaddr_(vaddr)
-            , access_(a) {}
+        std::uint64_t vaddr;
+        access        kind;
 
-        std::uint64_t vaddr() const noexcept {
-            return vaddr_;
+        constexpr std::uint32_t cause() const noexcept {
+            return static_cast<std::uint32_t>(kind);
         }
-        access kind() const noexcept {
-            return access_;
-        }
-        std::uint32_t cause() const noexcept {
-            return static_cast<std::uint32_t>(access_);
-        }
-
-    private:
-        std::uint64_t vaddr_;
-        access        access_;
     };
+
+    using trap     = std::variant<illegal_instruction,
+                                  environment_call,
+                                  misaligned_fetch,
+                                  misaligned_access,
+                                  memory_fault,
+                                  page_fault>;
+    using trap_ptr = std::unique_ptr<trap>;
+
+    /// 构造一次陷入。只在异常路径调用
+    template <class T>
+    trap_ptr make_trap(T value) {
+        return std::make_unique<trap>(std::move(value));
+    }
+
+    /// 一次读的结果：值与失败原因互斥。正常路径没有分配，只多一个空指针
+    template <class T>
+    struct load_result {
+        T        value{};
+        trap_ptr err;
+
+        explicit operator bool() const noexcept {
+            return static_cast<bool>(err);
+        }
+    };
+
+    /// 一次地址翻译的结果
+    struct phys_result {
+        std::uint64_t pa = 0;
+        trap_ptr      err;
+
+        explicit operator bool() const noexcept {
+            return static_cast<bool>(err);
+        }
+    };
+
+    /// 翻译成功的物理地址
+    inline phys_result ok_phys(std::uint64_t pa) noexcept {
+        return {pa, {}};
+    }
 
 } // namespace cvm

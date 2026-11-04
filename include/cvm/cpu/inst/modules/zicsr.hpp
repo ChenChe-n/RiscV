@@ -53,13 +53,13 @@ namespace cvm::cpu::inst {
             /// 六个 csrr* 的公共动作：校验地址 → 算新值 → 按需写回 → 旧值落 rd。
             /// 本 CSR 文件的读没有副作用，故 rd = x0 时也照读一次，地址校验只留一处。
             template <class Regs>
-            void csr_update(Regs& c, std::uint32_t raw, write_mode mode, std::uint64_t src) {
+            trap_ptr csr_update(Regs& c, std::uint32_t raw, write_mode mode, std::uint64_t src) {
                 const auto addr = static_cast<std::uint16_t>(field_of<csr_addr>(raw));
                 const auto rd   = static_cast<std::uint8_t>(field_of<enc::bits::rd>(raw));
 
                 std::uint64_t old = 0;
                 if (!csr_read(c, addr, old))
-                    throw illegal_instruction(raw, c.pc);
+                    return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t next = mode == write_mode::swap  ? src
                                            : mode == write_mode::set ? (old | src)
@@ -67,11 +67,12 @@ namespace cvm::cpu::inst {
 
                 // csrrs / csrrc 的源为 0 时规范要求整条指令不写
                 if ((mode == write_mode::swap || src != 0) && !csr_write(c, addr, next))
-                    throw illegal_instruction(raw, c.pc);
+                    return make_trap(illegal_instruction{raw});
 
                 if (rd != 0)
                     c.x.st(rd, static_cast<xreg_t<Regs>>(old));
                 c.pc += 4;
+                return nullptr;
             }
 
         } // namespace detail
@@ -80,7 +81,7 @@ namespace cvm::cpu::inst {
         template <detail::write_mode Mode, bool Immediate>
         struct csr_access {
             template <class Regs, class Mem, class Io>
-            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const auto rs1 = static_cast<std::uint8_t>(field_of<enc::bits::rs1>(raw));
 
                 std::uint64_t src = 0;
@@ -89,7 +90,7 @@ namespace cvm::cpu::inst {
                 else
                     src = c.x.ld(rs1);
 
-                detail::csr_update<Regs>(c, raw, Mode, src);
+                return detail::csr_update<Regs>(c, raw, Mode, src);
             }
         };
 

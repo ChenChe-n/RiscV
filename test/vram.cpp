@@ -34,16 +34,26 @@ namespace {
     template <class M>
     concept has_ctx = requires(M& m, cvm::detail::vram::mmu_ctx c) { m.set_ctx(c); };
 
+    /// 把一次访存的结果收敛成「有错就返回原因」，供下面的断言直接判断类型
+    template <class T>
+    cvm::trap_ptr err_of(cvm::load_result<T> r) {
+        return std::move(r.err);
+    }
+    inline cvm::trap_ptr err_of(cvm::trap_ptr e) {
+        return e;
+    }
+
+    /// 读一个必定成功的地址：测试用的地址都已确认在界内
+    template <class T, class M>
+    T ld(const M& m, std::uint64_t pa) {
+        return m.template load<T>(pa).value;
+    }
+
+    /// 表达式是否返回了指定类型的陷入
     template <class E, class F>
     bool throws(F f) {
-        try {
-            f();
-        } catch (const E&) {
-            return true;
-        } catch (...) {
-            return false;
-        }
-        return false;
+        const cvm::trap_ptr t = f();
+        return t && std::holds_alternative<E>(*t);
     }
 
     // 上界要覆盖客户机常用的代码段基址 0x8000'0000，页表本身只占几十 KiB
@@ -56,12 +66,12 @@ namespace {
         check(mem.size() == limit, "size() 报的是地址上界");
         check(mem.pages() == 0, "初始一页未分配");
 
-        check(mem.load<std::uint32_t>(0x8000'0000) == 0, "未写过的页读零");
+        check(ld<std::uint32_t>(mem, 0x8000'0000) == 0, "未写过的页读零");
         check(mem.pages() == 0, "读不分配页");
 
         mem.store<std::uint32_t>(0x8000'0000, 0x1122'3344);
         check(mem.pages() == 1, "写才分配页");
-        check(mem.load<std::uint32_t>(0x8000'0000) == 0x1122'3344, "写后读回");
+        check(ld<std::uint32_t>(mem, 0x8000'0000) == 0x1122'3344, "写后读回");
 
         mem.store<std::uint8_t>(0x8000'0000 + 4096, 0x7F); // 同一 2 MiB span 的第二页
         check(mem.pages() == 2, "同 span 的第二页单独分配");
@@ -72,11 +82,11 @@ namespace {
 
     void bounds() {
         mem_plain mem{limit};
-        check(throws<cvm::memory_fault>([&] { mem.load<std::uint32_t>(limit); }),
+        check(throws<cvm::memory_fault>([&] { return err_of(mem.load<std::uint32_t>(limit)); }),
               "越界读抛 memory_fault");
-        check(throws<cvm::memory_fault>([&] { mem.store<std::uint8_t>(limit, 1); }),
+        check(throws<cvm::memory_fault>([&] { return err_of(mem.store<std::uint8_t>(limit, 1)); }),
               "越界写抛 memory_fault");
-        check(throws<cvm::memory_fault>([&] { mem.write(limit - 1, "ab", 2); }),
+        check(throws<cvm::memory_fault>([&] { return err_of(mem.write(limit - 1, "ab", 2)); }),
               "宿主写跨过末端抛 memory_fault");
         check(mem.in_range(limit - 1, 1) && !mem.in_range(limit, 1), "in_range 边界正确");
 
@@ -87,8 +97,8 @@ namespace {
                                           0x7FFF'FFFF'FFFF'FFFFull};
         bool all_load = true, all_store = true;
         for (std::uint64_t a : huge) {
-            all_load &= throws<cvm::memory_fault>([&] { mem.load<std::uint32_t>(a); });
-            all_store &= throws<cvm::memory_fault>([&] { mem.store<std::uint32_t>(a, 1); });
+            all_load &= throws<cvm::memory_fault>([&] { return err_of(mem.load<std::uint32_t>(a)); });
+            all_store &= throws<cvm::memory_fault>([&] { return err_of(mem.store<std::uint32_t>(a, 1)); });
         }
         check(all_load, "极大地址的读一律抛 memory_fault");
         check(all_store, "极大地址的写一律抛 memory_fault");
@@ -99,8 +109,8 @@ namespace {
     void cross_page() {
         mem_plain mem{limit};
         mem.store<std::uint32_t>(0x0FFE, 0xAABB'CCDD);
-        check(mem.load<std::uint8_t>(0x0FFE) == 0xDD, "跨页写的低字节落在前页");
-        check(mem.load<std::uint8_t>(0x1001) == 0xAA, "跨页写的高字节落在后页");
+        check(ld<std::uint8_t>(mem, 0x0FFE) == 0xDD, "跨页写的低字节落在前页");
+        check(ld<std::uint8_t>(mem, 0x1001) == 0xAA, "跨页写的高字节落在后页");
 
         std::uint32_t back = 0;
         mem.read(0x0FFE, &back, sizeof(back));
@@ -116,11 +126,11 @@ namespace {
             rom[i] = static_cast<std::uint8_t>(i & 0xFF);
 
         mem.map_borrowed(0x2000, reinterpret_cast<std::byte*>(rom.data()), rom.size(), true);
-        check(mem.load<std::uint8_t>(0x2000) == 0, "块映射首字节可读");
-        check(mem.load<std::uint8_t>(0x2000 + 4097) == 1, "块映射跨页仍可读");
+        check(ld<std::uint8_t>(mem, 0x2000) == 0, "块映射首字节可读");
+        check(ld<std::uint8_t>(mem, 0x2000 + 4097) == 1, "块映射跨页仍可读");
         check(mem.pages() == 0, "块映射不占页池");
 
-        check(throws<cvm::memory_fault>([&] { mem.store<std::uint8_t>(0x2000, 0x55); }),
+        check(throws<cvm::memory_fault>([&] { return err_of(mem.store<std::uint8_t>(0x2000, 0x55)); }),
               "只读块映射的写抛 memory_fault");
         check(rom[0] == 0, "只读块的宿主缓冲没被改动");
 
@@ -129,14 +139,14 @@ namespace {
         for (std::size_t i = 0; i < raw.size(); ++i)
             raw[i] = static_cast<std::uint8_t>(i & 0xFF);
         mem.map_borrowed(0x3005, reinterpret_cast<std::byte*>(raw.data()) + 5, 100, false);
-        check(mem.load<std::uint8_t>(0x3005) == raw[5], "未对齐的块映射按偏移对齐");
-        check(mem.load<std::uint8_t>(0x3005 + 99) == raw[5 + 99], "未对齐块映射末端一致");
+        check(ld<std::uint8_t>(mem, 0x3005) == raw[5], "未对齐的块映射按偏移对齐");
+        check(ld<std::uint8_t>(mem, 0x3005 + 99) == raw[5 + 99], "未对齐块映射末端一致");
 
         mem.store<std::uint8_t>(0x3005, 0xEE);
         check(raw[5] == 0xEE, "可写块映射写回宿主缓冲");
 
         mem.unmap(0x2000, 8192);
-        check(mem.load<std::uint8_t>(0x2000) == 0 && mem.pages() == 0, "解除映射后读零");
+        check(ld<std::uint8_t>(mem, 0x2000) == 0 && mem.pages() == 0, "解除映射后读零");
     }
 
     // ---------------------------------------------------------------- 宿主视图
@@ -203,25 +213,25 @@ namespace {
         check(mem.paging(), "satp.MODE = 1 之后开始翻译");
 
         mem.store<std::uint32_t>(va, 0xDEAD'BEEF);
-        check(mem.load_phys<std::uint32_t>(pa) == 0xDEAD'BEEF, "客户机写落在了翻译后的物理页");
-        check(mem.load_phys<std::uint32_t>(va) == 0, "VA 本身在物理空间里仍是空的");
+        check(mem.load_phys<std::uint32_t>(pa).value == 0xDEAD'BEEF, "客户机写落在了翻译后的物理页");
+        check(mem.load_phys<std::uint32_t>(va).value == 0, "VA 本身在物理空间里仍是空的");
 
         // 权限：把叶项改成只读，写就要抛
         mem.store_phys<std::uint32_t>(leaf_tab + vpn0 * 4,
                                       ((pa >> 12) << 10) | (leaf_flags & ~pte_w));
-        check(throws<cvm::page_fault>([&] { mem.store<std::uint8_t>(va, 1); }),
+        check(throws<cvm::page_fault>([&] { return err_of(mem.store<std::uint8_t>(va, 1)); }),
               "只读页的写抛 page_fault");
 
         // 未置 A 位 → Svade 下同样是 page_fault
         mem.store_phys<std::uint32_t>(leaf_tab + vpn0 * 4, ((pa >> 12) << 10) | (leaf_flags & ~pte_a));
-        check(throws<cvm::page_fault>([&] { (void)mem.load<std::uint8_t>(va); }),
+        check(throws<cvm::page_fault>([&] { return err_of(mem.load<std::uint8_t>(va)); }),
               "A 位未置的读抛 page_fault");
 
         // 回到 Bare 就不翻译了
         ctx.satp = 0;
         mem.set_ctx(ctx);
         check(!mem.paging(), "satp.MODE = 0 回到裸模式");
-        check(mem.load<std::uint32_t>(va) == 0, "裸模式下 VA 就是物理地址");
+        check(ld<std::uint32_t>(mem, va) == 0, "裸模式下 VA 就是物理地址");
     }
 
     // ---------------------------------------------------------------- Sv39
@@ -256,15 +266,15 @@ namespace {
         check(mem.paging(), "satp.MODE = 8 之后开始翻译");
 
         mem.store<std::uint64_t>(va, 0x0123'4567'89AB'CDEFull);
-        check(mem.load_phys<std::uint64_t>(pa) == 0x0123'4567'89AB'CDEFull, "三级翻译落到物理页");
+        check(mem.load_phys<std::uint64_t>(pa).value == 0x0123'4567'89AB'CDEFull, "三级翻译落到物理页");
 
         // VA[63:39] 必须等于 VA[38]，否则是垃圾地址
         constexpr std::uint64_t bad = 0x0000'0100'0000'0000ull;
-        check(throws<cvm::page_fault>([&] { (void)mem.load<std::uint8_t>(bad); }),
+        check(throws<cvm::page_fault>([&] { return err_of(mem.load<std::uint8_t>(bad)); }),
               "非规范 VA 抛 page_fault");
 
         // 取指路径同样翻译
-        check(mem.fetch<std::uint32_t>(va) == 0x89AB'CDEFu, "取指走同一条翻译");
+        check(mem.fetch<std::uint32_t>(va).value == 0x89AB'CDEFu, "取指走同一条翻译");
 
         // PTE 的 N（bit 63）、PBMT（62:61）与 60:54 保留位未实现，置位一律 page_fault。
         // 不检查的话它们会被算进 PPN 高位，翻译出一个巨大的物理地址
@@ -272,11 +282,11 @@ namespace {
         bool                    all_high    = true;
         for (std::uint64_t b : high_bits) {
             mem.store_phys<std::uint64_t>(lv0 + vpn0 * 8, ((pa >> 12) << 10) | leaf_flags | b);
-            all_high &= throws<cvm::page_fault>([&] { (void)mem.load<std::uint8_t>(va); });
+            all_high &= throws<cvm::page_fault>([&] { return err_of(mem.load<std::uint8_t>(va)); });
         }
         check(all_high, "PTE 的 N / PBMT / 保留位置位一律 page_fault");
         mem.store_phys<std::uint64_t>(lv0 + vpn0 * 8, ((pa >> 12) << 10) | leaf_flags);
-        check(mem.load<std::uint8_t>(va) == static_cast<std::uint8_t>(0xEF), "清掉高位后恢复可读");
+        check(ld<std::uint8_t>(mem, va) == static_cast<std::uint8_t>(0xEF), "清掉高位后恢复可读");
     }
 
     // ------------------------------------------------------- 保留集的物理地址
@@ -306,22 +316,22 @@ namespace {
         constexpr auto load_acc  = cvm::page_fault::access::load;
         constexpr auto store_acc = cvm::page_fault::access::store;
 
-        check(mem.phys_of(va1, load_acc) == pa && mem.phys_of(va2, load_acc) == pa,
+        check(mem.phys_of(va1, load_acc).pa == pa && mem.phys_of(va2, load_acc).pa == pa,
               "两个 VA 翻译到同一物理页");
 
         mem.store<std::uint32_t>(va1, 0x1111'1111);
-        check(mem.load_phys<std::uint32_t>(pa) == 0x1111'1111, "经 va1 写落在 pa");
+        check(mem.load_phys<std::uint32_t>(pa).value == 0x1111'1111, "经 va1 写落在 pa");
 
-        mem.resv().arm(mem.phys_of(va1, load_acc));
+        mem.resv().arm(mem.phys_of(va1, load_acc).pa);
         check(mem.resv().valid(), "va1 的 LR 登记了保留");
 
         mem.store<std::uint32_t>(va2, 0x2222'2222); // 别名写必须让保留失效
         check(!mem.resv().valid(), "别名 VA 的写让保留失效");
-        check(mem.load<std::uint32_t>(va1) == 0x2222'2222, "两个 VA 读到同一份数据");
+        check(ld<std::uint32_t>(mem, va1) == 0x2222'2222, "两个 VA 读到同一份数据");
 
         // 反方向：保留在 va1，SC 用 va2 兑现——保留集在物理地址上，同一块就该成功
-        mem.resv().arm(mem.phys_of(va1, load_acc));
-        check(mem.resv().commit(mem.phys_of(va2, store_acc)), "同一物理块换个 VA 也能兑现保留");
+        mem.resv().arm(mem.phys_of(va1, load_acc).pa);
+        check(mem.resv().commit(mem.phys_of(va2, store_acc).pa), "同一物理块换个 VA 也能兑现保留");
     }
 
 } // namespace

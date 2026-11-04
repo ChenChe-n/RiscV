@@ -208,7 +208,7 @@ namespace cvm::cpu::inst {
             }
 #endif
 
-            /// 舍入模式是宿主线程级状态：收尾交给 RAII，处理器异常穿透时也要还原。
+            /// 舍入模式是宿主线程级状态：收尾交给 RAII，处理器中途返回时也要还原。
             /// saved 必须取真实值——rm=RNE 时若宿主还停在 RUP，不显式设回 RNE 就会串味。
             struct round_guard {
                 int want;
@@ -360,7 +360,7 @@ namespace cvm::cpu::inst {
             template <int Bits, arith A>
             struct binop {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -385,6 +385,7 @@ namespace cvm::cpu::inst {
                     fix_nan<Bits>(out, a, b);
                     V::store(r, d.rd, out);
                     c.pc += 4;
+                                    return nullptr;
                 }
             };
 
@@ -392,11 +393,11 @@ namespace cvm::cpu::inst {
             template <int Bits>
             struct sqrt_op {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     if (d.rs2 != 0)
-                        throw illegal_instruction(raw, c.pc);
+                        return make_trap(illegal_instruction{raw});
 
                     regs_type&          r  = regs_of(c);
                     const float_t<Bits> a  = V::load(r, d.rs1);
@@ -409,6 +410,7 @@ namespace cvm::cpu::inst {
                     fix_nan<Bits>(out, a);
                     V::store(r, d.rd, out);
                     c.pc += 4;
+                                    return nullptr;
                 }
             };
 
@@ -430,7 +432,7 @@ namespace cvm::cpu::inst {
             template <int Bits, int Kind>
             struct fused {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                    = value<Bits>;
                     const auto rd              = static_cast<std::uint8_t>(field_of<enc::bits::rd>(raw));
                     const auto rs1             = static_cast<std::uint8_t>(field_of<enc::bits::rs1>(raw));
@@ -455,6 +457,7 @@ namespace cvm::cpu::inst {
                     fix_nan<Bits>(out, a, b, cc);
                     V::store(r, rd, out);
                     c.pc += 4;
+                                    return nullptr;
                 }
             };
 
@@ -462,12 +465,12 @@ namespace cvm::cpu::inst {
             template <int Bits>
             struct sign_op {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     const std::uint32_t   m = funct3_of(raw);
                     if (m > 2)
-                        throw illegal_instruction(raw, c.pc);
+                        return make_trap(illegal_instruction{raw});
 
                     regs_type& r = regs_of(c);
                     using U      = decltype(V::bits_of(r, d.rs1));
@@ -484,6 +487,7 @@ namespace cvm::cpu::inst {
                         s = static_cast<U>((a ^ b) & V::sign_mask);
                     V::store_bits(r, d.rd, static_cast<U>((a & V::mag_mask) | s));
                     c.pc += 4;
+                                    return nullptr;
                 }
             };
 
@@ -491,12 +495,12 @@ namespace cvm::cpu::inst {
             template <int Bits>
             struct min_max {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     const std::uint32_t   m = funct3_of(raw);
                     if (m > 1)
-                        throw illegal_instruction(raw, c.pc);
+                        return make_trap(illegal_instruction{raw});
 
                     regs_type&          r   = regs_of(c);
                     const float_t<Bits> a   = V::load(r, d.rs1);
@@ -523,6 +527,7 @@ namespace cvm::cpu::inst {
                     r.fcsr |= fl;
                     V::store(r, d.rd, out);
                     c.pc += 4;
+                                    return nullptr;
                 }
             };
 
@@ -530,12 +535,12 @@ namespace cvm::cpu::inst {
             template <int Bits>
             struct compare {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     const std::uint32_t   m = funct3_of(raw);
                     if (m > 2)
-                        throw illegal_instruction(raw, c.pc);
+                        return make_trap(illegal_instruction{raw});
 
                     regs_type&          r = regs_of(c);
                     const float_t<Bits> a = V::load(r, d.rs1);
@@ -554,6 +559,7 @@ namespace cvm::cpu::inst {
                     r.fcsr |= fl;
                     c.x.st(d.rd, static_cast<xreg_t<Regs>>(res ? 1 : 0));
                     c.pc += 4;
+                                    return nullptr;
                 }
             };
 
@@ -561,7 +567,7 @@ namespace cvm::cpu::inst {
             template <int Bits>
             struct classify {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -590,6 +596,7 @@ namespace cvm::cpu::inst {
 
                     c.x.st(d.rd, static_cast<xreg_t<Regs>>(out));
                     c.pc += 4;
+                                    return nullptr;
                 }
             };
 
@@ -597,7 +604,7 @@ namespace cvm::cpu::inst {
             template <int Bits>
             struct to_int {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -619,20 +626,21 @@ namespace cvm::cpu::inst {
                         if constexpr (xlen_of<Regs> > 32)
                             out = static_cast<xreg_t<Regs>>(cast_to<std::int64_t>(v, rm, fl));
                         else
-                            throw illegal_instruction(raw, c.pc);
+                            return make_trap(illegal_instruction{raw});
                         break;
                     case 3:
                         if constexpr (xlen_of<Regs> > 32)
                             out = static_cast<xreg_t<Regs>>(cast_to<std::uint64_t>(v, rm, fl));
                         else
-                            throw illegal_instruction(raw, c.pc);
+                            return make_trap(illegal_instruction{raw});
                         break;
-                    default: throw illegal_instruction(raw, c.pc);
+                    default: return make_trap(illegal_instruction{raw});
                     }
 
                     r.fcsr |= fl;
                     c.x.st(d.rd, out);
                     c.pc += 4;
+                                    return nullptr;
                 }
             };
 
@@ -640,7 +648,7 @@ namespace cvm::cpu::inst {
             template <int Bits>
             struct from_int {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -658,15 +666,15 @@ namespace cvm::cpu::inst {
                         if constexpr (xlen_of<Regs> > 32)
                             exact = static_cast<std::int64_t>(src);
                         else
-                            throw illegal_instruction(raw, c.pc);
+                            return make_trap(illegal_instruction{raw});
                         break;
                     case 3:
                         if constexpr (xlen_of<Regs> > 32)
                             exact = static_cast<std::uint64_t>(src);
                         else
-                            throw illegal_instruction(raw, c.pc);
+                            return make_trap(illegal_instruction{raw});
                         break;
-                    default: throw illegal_instruction(raw, c.pc);
+                    default: return make_trap(illegal_instruction{raw});
                     }
 
                     const std::uint32_t rm = round_mode(raw, r);
@@ -680,6 +688,7 @@ namespace cvm::cpu::inst {
                     r.fcsr |= fl;
                     V::store(r, d.rd, out);
                     c.pc += 4;
+                                    return nullptr;
                 }
             };
 
@@ -687,12 +696,12 @@ namespace cvm::cpu::inst {
             template <int From, int To>
             struct convert {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using VFrom             = value<From>;
                     using VTo               = value<To>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     if (d.rs2 != (From == 32 ? 0u : 1u))
-                        throw illegal_instruction(raw, c.pc);
+                        return make_trap(illegal_instruction{raw});
 
                     regs_type&            r = regs_of(c);
                     const float_t<From>   a = VFrom::load(r, d.rs1);
@@ -716,6 +725,7 @@ namespace cvm::cpu::inst {
                         VTo::store(r, d.rd, out);
                     }
                     c.pc += 4;
+                                    return nullptr;
                 }
             };
 
@@ -723,7 +733,7 @@ namespace cvm::cpu::inst {
             template <int Bits, bool ToInt>
             struct move {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -734,7 +744,7 @@ namespace cvm::cpu::inst {
                         } else {
                             // FMV.X.D 只在 RV64 存在：RV32 没有 64 位整数寄存器
                             if constexpr (xlen_of<Regs> <= 32)
-                                throw illegal_instruction(raw, c.pc);
+                                return make_trap(illegal_instruction{raw});
                             else
                                 c.x.st(d.rd, static_cast<xreg_t<Regs>>(V::bits_of(r, d.rs1)));
                         }
@@ -743,12 +753,13 @@ namespace cvm::cpu::inst {
                             V::store_bits(r, d.rd, static_cast<std::uint32_t>(c.x.ld(d.rs1)));
                         } else {
                             if constexpr (xlen_of<Regs> <= 32)
-                                throw illegal_instruction(raw, c.pc);
+                                return make_trap(illegal_instruction{raw});
                             else
                                 V::store_bits(r, d.rd, static_cast<std::uint64_t>(c.x.ld(d.rs1)));
                         }
                     }
                     c.pc += 4;
+                                    return nullptr;
                 }
             };
 
@@ -757,7 +768,7 @@ namespace cvm::cpu::inst {
             template <int Bits, bool Store, bool Q0>
             struct compressed_memory {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                     using U = std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>;
                     regs_type& r = regs_of(c);
 
@@ -787,13 +798,21 @@ namespace cvm::cpu::inst {
                         imm = cimm_of<3, cimm::ldsp>(raw) << 3;
 
                     const std::uint64_t addr = address_of(c, base, static_cast<std::int32_t>(imm));
-                    if constexpr (Store)
-                        store_mem(mem, io, addr, static_cast<U>(r.ld(fr)));
-                    else if constexpr (Bits == 32)
-                        r.st(fr, box | mem.template load<std::uint32_t>(addr)); // FLW 也要 NaN-box
-                    else
-                        r.st(fr, mem.template load<std::uint64_t>(addr));
+                    if constexpr (Store) {
+                        if (auto e = store_mem(mem, io, addr, static_cast<U>(r.ld(fr)))) [[unlikely]]
+                            return e;
+                    } else {
+                        load_result<U> m = mem.template load<U>(addr);
+                        if (m.err) [[unlikely]]
+                            return std::move(m.err);
+                        // FLW 读进来的单精度值同样要装箱
+                        if constexpr (Bits == 32)
+                            r.st(fr, box | m.value);
+                        else
+                            r.st(fr, m.value);
+                    }
                     c.pc += 2;
+                    return nullptr;
                 }
             };
 
@@ -801,23 +820,27 @@ namespace cvm::cpu::inst {
             template <int Bits, bool Store>
             struct memory {
                 template <class Regs, class Mem, class Io>
-                static void exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+                static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                     using U = std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>;
                     regs_type& r = regs_of(c);
 
                     if constexpr (Store) {
                         const enc::S::decoded s = enc::S::decode(raw);
-                        store_mem(mem, io, address_of(c, s.rs1, s.imm),
-                                        static_cast<U>(r.ld(s.rs2)));
+                        if (auto e = store_mem(mem, io, address_of(c, s.rs1, s.imm),
+                                               static_cast<U>(r.ld(s.rs2)))) [[unlikely]]
+                            return e;
                     } else {
                         const enc::I::decoded d = enc::I::decode(raw);
-                        const U               v = mem.template load<U>(address_of(c, d.rs1, d.imm));
+                        load_result<U>  m = mem.template load<U>(address_of(c, d.rs1, d.imm));
+                        if (m.err) [[unlikely]]
+                            return std::move(m.err);
                         if constexpr (Bits == 32)
-                            r.st(d.rd, box | v); // FLW 也要 box
+                            r.st(d.rd, box | m.value); // FLW 也要 box
                         else
-                            r.st(d.rd, v);
+                            r.st(d.rd, m.value);
                     }
                     c.pc += 4;
+                    return nullptr;
                 }
             };
 

@@ -41,15 +41,22 @@ namespace cvm {
         }
 
         /// 一次单步就是一个模拟周期：周期先走，再取指、查表、分派。
-        /// 周期计数在异常穿透时照走，退休计数只在正常执行后走；
-        /// 未启用计数器时两处都由编译期分支抹掉
-        void step() {
+        /// 返回空指针表示本条指令已退休；否则是要求宿主处理的原因，
+        /// 此时寄存器组与 pc 都停在这条指令执行前的状态。
+        /// 周期计数在失败时照走，退休计数只在成功退休后走
+        trap_ptr step() {
             // 指令层只认寄存器组，显式取基类引用挡住派生→基类的隐式推导
             regs_t& r = regs_;
             detail::reg::tick_cycle(r);
-            cpu::inst::execute(cpu_t::inst_map, r, mem_, io_,
-                               cpu::inst::fetch<cpu_t::compressed>(mem_, r.pc));
-            detail::reg::tick_instret(r);
+
+            cpu::inst::fetch_result f = cpu::inst::fetch<cpu_t::compressed>(mem_, r.pc);
+            if (f.err) [[unlikely]]
+                return std::move(f.err);
+
+            trap_ptr err = cpu::inst::execute(cpu_t::inst_map, r, mem_, io_, f.inst);
+            if (!err)
+                detail::reg::tick_instret(r);
+            return err;
         }
 
         cpu_t& cpu() noexcept {

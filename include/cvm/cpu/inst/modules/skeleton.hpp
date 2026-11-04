@@ -62,8 +62,8 @@ namespace cvm::cpu::inst {
     /// 写内存：所有客户机写的唯一出口。保留集的写监视挂在内存子系统的写路径上，
     /// 所以读改写与条件存储也自动让保留失效，这里不需要单独通知
     template <class Mem, class Io, class T>
-    [[gnu::always_inline]] inline void store_mem(Mem& mem, Io&, std::uint64_t addr, T value) {
-        mem.template store<T>(addr, value);
+    [[gnu::always_inline]] inline trap_ptr store_mem(Mem& mem, Io&, std::uint64_t addr, T value) {
+        return mem.template store<T>(addr, value);
     }
 
     /// I 型算术：op 吃 (rs1, sext(imm))
@@ -103,23 +103,28 @@ namespace cvm::cpu::inst {
 
     /// 加载：按 U 的宽度读内存，Sign 决定符号扩展还是零扩展
     template <class Regs, class U, bool Sign, class Mem>
-    void exec_load(Regs& c, Mem& mem, std::uint32_t raw) {
+    trap_ptr exec_load(Regs& c, Mem& mem, std::uint32_t raw) {
         const enc::I::decoded d = enc::I::decode(raw);
-        const U               v = mem.template load<U>(address_of(c, d.rs1, d.imm));
+        load_result<U>  r = mem.template load<U>(address_of(c, d.rs1, d.imm));
+        if (r.err) [[unlikely]]
+            return std::move(r.err);
         if constexpr (Sign)
-            c.x.st(d.rd, sext_to<Regs>(v));
+            c.x.st(d.rd, sext_to<Regs>(r.value));
         else
-            c.x.st(d.rd, static_cast<xreg_t<Regs>>(v));
+            c.x.st(d.rd, static_cast<xreg_t<Regs>>(r.value));
         c.pc += 4;
+        return nullptr;
     }
 
     /// 存储：把 rs2 的低位按 U 的宽度写入内存
     template <class Regs, class U, class Mem, class Io>
-    void exec_store(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+    trap_ptr exec_store(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
         const enc::S::decoded d = enc::S::decode(raw);
-        store_mem(mem, io, address_of(c, d.rs1, d.imm),
-                        static_cast<U>(c.x.ld(d.rs2)));
+        if (auto e = store_mem(mem, io, address_of(c, d.rs1, d.imm),
+                               static_cast<U>(c.x.ld(d.rs2)))) [[unlikely]]
+            return e;
         c.pc += 4;
+        return nullptr;
     }
 
     /// R 型移位的移位量：取 rs2 寄存器值的低位，C++ 移位量超出位宽是 UB

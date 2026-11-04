@@ -62,26 +62,22 @@ namespace {
     constexpr std::uint32_t f5_amominu = 0x18;
     constexpr std::uint32_t f5_amomaxu = 0x1C;
 
+    /// 执行一条指令；测试里都由返回值的类型判断结果
     template <class Cpu>
-    void exec1(typename Cpu::regs_t& h, typename Cpu::vram_t& mem, typename Cpu::vio_t& io,
-               std::uint32_t inst) {
-        ci::execute(Cpu::inst_map, h, mem, io, inst);
+    cvm::trap_ptr exec1(typename Cpu::regs_t& h, typename Cpu::vram_t& mem,
+                        typename Cpu::vio_t& io, std::uint32_t inst) {
+        return ci::execute(Cpu::inst_map, h, mem, io, inst);
     }
 
     constexpr std::uint32_t sw(std::uint8_t rs2, std::uint8_t rs1, std::int32_t imm) {
         return enc::S::encode(0x23, 2, rs1, rs2, imm);
     }
 
+    /// 表达式是否返回了指定类型的陷入
     template <class E, class F>
     bool throws(F f) {
-        try {
-            f();
-        } catch (const E&) {
-            return true;
-        } catch (...) {
-            return false;
-        }
-        return false;
+        const cvm::trap_ptr t = f();
+        return t && std::holds_alternative<E>(*t);
     }
 
     // ---------------------------------------------------------------- AMO
@@ -132,7 +128,7 @@ namespace {
                 mem.template store<std::uint32_t>(base, static_cast<std::uint32_t>(old));
             exec1<Cpu>(h, mem, io, amo_encode(c.funct5, width, 7, 5, 6));
 
-            const std::uint64_t got = mem.template load<std::uint64_t>(base);
+            const std::uint64_t got = mem.template load<std::uint64_t>(base).value;
             const bool          old_ok = (static_cast<std::uint64_t>(h.x.ld(7)) & want_mask) ==
                                          (old & want_mask);
             const bool new_ok = (got & want_mask) == (want & want_mask);
@@ -151,12 +147,12 @@ namespace {
             mem.template store<std::uint64_t>(base, 0x1'0000'0000ull);
             exec1<Cpu>(h, mem, io, amo_encode(f5_amoadd, d, 7, 5, 6));
             check(h.x.ld(7) == 0x1'0000'0000ull, "amoadd.d：rd 拿到完整 64 位旧值");
-            check(mem.template load<std::uint64_t>(base) == 0x1'0000'0006ull, "amoadd.d：64 位相加不回绕");
+            check(mem.template load<std::uint64_t>(base).value == 0x1'0000'0006ull, "amoadd.d：64 位相加不回绕");
 
             h.x.st(6, 0xFFFF'FFFF'FFFF'FFFBull); // -5
             mem.template store<std::uint64_t>(base, 3);
             exec1<Cpu>(h, mem, io, amo_encode(f5_amomax, d, 7, 5, 6));
-            check(mem.template load<std::uint64_t>(base) == 3, "amomax.d：按 64 位有符号比较");
+            check(mem.template load<std::uint64_t>(base).value == 3, "amomax.d：按 64 位有符号比较");
         }
     }
 
@@ -175,13 +171,13 @@ namespace {
 
         exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 8, 5, 6));
         check(h.x.ld(8) == 0, "sc.w 成功返回 0");
-        check(mem.template load<std::uint32_t>(base) == 0x1234'5678, "sc.w 写入了新值");
+        check(mem.template load<std::uint32_t>(base).value == 0x1234'5678, "sc.w 写入了新值");
         check(!mem.resv().valid(), "sc.w 之后保留已解除");
 
         h.x.st(6, 0xDEAD'BEEF);
         exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 9, 5, 6));
         check(h.x.ld(9) == 1, "没有 lr 的 sc.w 失败返回 1");
-        check(mem.template load<std::uint32_t>(base) == 0x1234'5678, "失败的 sc.w 没有写入");
+        check(mem.template load<std::uint32_t>(base).value == 0x1234'5678, "失败的 sc.w 没有写入");
     }
 
     /// 保留以 8 字节块为粒度：同块内不同地址仍算命中，跨块即失败
@@ -261,7 +257,7 @@ namespace {
 
         exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 8, 5, 6));
         check(h.x.ld(8) == 1, "宿主写之后的 sc.w 失败");
-        check(mem.template load<std::uint32_t>(base) == 0x4242'4242, "宿主写的内容没被 sc 覆盖");
+        check(mem.template load<std::uint32_t>(base).value == 0x4242'4242, "宿主写的内容没被 sc 覆盖");
 
         exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
         mem.write(other, &patch, sizeof(patch));
@@ -275,19 +271,14 @@ namespace {
         h.x.st(6, 1);
 
         check(throws<cvm::misaligned_access>(
-                  [&] { exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0)); }),
+                  [&] { return exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0)); }),
               "lr.w 未对齐抛 misaligned_access");
         check(throws<cvm::misaligned_access>(
-                  [&] { exec1<cpu32>(h, mem, io, amo_encode(f5_amoadd, w, 7, 5, 6)); }),
+                  [&] { return exec1<cpu32>(h, mem, io, amo_encode(f5_amoadd, w, 7, 5, 6)); }),
               "amo* 未对齐抛 misaligned_access");
 
-        bool ok = true;
-        try {
-            mem.template store<std::uint16_t>(base + 2, 0x1234); // 普通 store 未对齐
-        } catch (...) {
-            ok = false;
-        }
-        check(ok, "普通 store 未对齐仍可执行");
+        const cvm::trap_ptr plain = mem.template store<std::uint16_t>(base + 2, 0x1234);
+        check(!plain, "普通 store 未对齐仍可执行");
     }
 
     /// .D 在 RV32 上不注册：funct3 = 3 那一格是空的
@@ -295,7 +286,7 @@ namespace {
         cpu32::regs_t h{};
         h.x.st(5, base);
         check(throws<cvm::illegal_instruction>(
-                  [&] { exec1<cpu32>(h, mem, io, amo_encode(f5_amoadd, d, 7, 5, 6)); }),
+                  [&] { return exec1<cpu32>(h, mem, io, amo_encode(f5_amoadd, d, 7, 5, 6)); }),
               "rv32 上的 amo*.d 抛 illegal_instruction");
     }
 
@@ -308,7 +299,7 @@ namespace {
                 h.x.st(6, 7);
                 mem.template store<std::uint32_t>(base, 10);
                 exec1<cpu32>(h, mem, io, amo_encode(f5_amoadd, w, 7, 5, 6, aq, rl));
-                const bool ok = h.x.ld(7) == 10 && mem.template load<std::uint32_t>(base) == 17;
+                const bool ok = h.x.ld(7) == 10 && mem.template load<std::uint32_t>(base).value == 17;
                 std::printf("%s  aq=%d rl=%d 的 amoadd.w 结果一致\n", ok ? "OK  " : "FAIL",
                             static_cast<int>(aq), static_cast<int>(rl));
                 if (!ok)

@@ -995,23 +995,20 @@ int run_suite(const char*               name,
         }
         r.pc = static_cast<xval>(d.addr);
 
-        try {
-            cvm::cpu::inst::execute(tab, r, mem, io, d.raw);
-        } catch (const cvm::environment_call& e) {
-            // ECALL/EBREAK 会真陷入外部环境，故不与 qemu 比对；
-            // 宿主按契约自行推进 pc，顺带确认精确异常的 pc 没有漂移
-            const bool ok = c.skip_qemu && e.pc() == r.pc &&
-                            e.resume_pc() == static_cast<std::uint64_t>(r.pc) + e.length();
-            if (!ok) {
-                std::printf("[%02zu] %-26s 陷入异常异常：pc=%llx\n", k, c.text.c_str(),
-                            static_cast<unsigned long long>(e.pc()));
+        if (const cvm::trap_ptr t = cvm::cpu::inst::execute(tab, r, mem, io, d.raw)) {
+            const auto* e = std::get_if<cvm::environment_call>(t.get());
+            if (e == nullptr) {
+                std::printf("[%02zu] %-26s 返回了非主动陷入的原因\n", k, c.text.c_str());
+                ++fails;
+                continue;
+            }
+            // ECALL / EBREAK 会真陷入外部环境，故不与 qemu 比对；
+            // 精确异常下 pc 没有漂移，恢复点由长度算出
+            if (!c.skip_qemu) {
+                std::printf("[%02zu] %-26s 不在期望陷入的用例里却陷入了\n", k, c.text.c_str());
                 ++fails;
             }
-            r.pc = static_cast<xval>(e.resume_pc());
-            continue;
-        } catch (const std::exception& ex) {
-            std::printf("[%02zu] %-26s 抛出异常：%s\n", k, c.text.c_str(), ex.what());
-            ++fails;
+            r.pc = static_cast<xval>(static_cast<std::uint64_t>(r.pc) + e->len);
             continue;
         }
 
@@ -1066,7 +1063,8 @@ int run_suite(const char*               name,
         }
 
         for (std::uint32_t i = 0; i < sample_size; ++i) {
-            const auto got = mem.template load<std::uint8_t>(data_base + sample_off + i);
+            const std::uint8_t got =
+                mem.template load<std::uint8_t>(data_base + sample_off + i).value;
             if (got != e.sample[i]) {
                 if (ok)
                     std::printf("[%s][%02zu] %-24s 失败\n", name, k, c.text.c_str());

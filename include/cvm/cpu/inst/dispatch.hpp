@@ -53,17 +53,17 @@ namespace cvm::cpu::inst {
 
     /// 查表并执行；未注册即报非法指令。
     /// 寄存器组由表类型推导，传机器对象会推导冲突——指令层只接触寄存器组。
-    /// 不接返回值：错误一律以异常穿透
+    /// 返回空指针表示本条指令已退休
     template <class Regs, class Mem, class Io, std::size_t NFunct7Rows, bool HasC>
-    void execute(const table<Regs, Mem, Io, NFunct7Rows, HasC>& tab,
-                 Regs&                                         regs,
-                 Mem&                                          mem,
-                 Io&                                           io,
-                 std::uint32_t                                 inst) {
+    trap_ptr execute(const table<Regs, Mem, Io, NFunct7Rows, HasC>& tab,
+                     Regs&                                         regs,
+                     Mem&                                          mem,
+                     Io&                                           io,
+                     std::uint32_t                                 inst) {
         const handler_fn<Regs, Mem, Io> fn = lookup(tab, inst);
-        if (!fn)
-            throw illegal_instruction(inst, regs.pc);
-        fn(regs, mem, io, inst);
+        if (!fn) [[unlikely]]
+            return make_trap(illegal_instruction{inst});
+        return fn(regs, mem, io, inst);
     }
 
     template <class Regs, class Mem, class Io, class B>
@@ -74,15 +74,15 @@ namespace cvm::cpu::inst {
     struct decoder<Regs, Mem, Io, bundle<Es...>> {
         static constexpr auto tab = make_table<Regs, Mem, Io, Es...>();
 
-        static void exec(Regs& regs, Mem& mem, Io& io, std::uint32_t inst) {
-            execute(tab, regs, mem, io, inst);
+        static trap_ptr exec(Regs& regs, Mem& mem, Io& io, std::uint32_t inst) {
+            return execute(tab, regs, mem, io, inst);
         }
     };
 
     /// 便捷入口：dispatch(regs, mem, io, isa{}, inst)
     template <class Regs, class Mem, class Io, class... Es>
-    void dispatch(Regs& regs, Mem& mem, Io& io, bundle<Es...>, std::uint32_t inst) {
-        decoder<Regs, Mem, Io, bundle<Es...>>::exec(regs, mem, io, inst);
+    trap_ptr dispatch(Regs& regs, Mem& mem, Io& io, bundle<Es...>, std::uint32_t inst) {
+        return decoder<Regs, Mem, Io, bundle<Es...>>::exec(regs, mem, io, inst);
     }
 
     /// 只看该编码是否已注册；Regs 只用于确定表类型，需显式写出

@@ -85,21 +85,40 @@ namespace cvm::cpu::inst {
         return is_compressed(inst) ? 2u : 4u;
     }
 
+    /// 取指结果：正常是一条编码，出错时带上原因
+    struct fetch_result {
+        std::uint32_t inst = 0;
+        trap_ptr      err;
+
+        explicit operator bool() const noexcept {
+            return static_cast<bool>(err);
+        }
+    };
+
     /// 取指。是否启用压缩决定宽度与对齐要求：无压缩一次整字读、须四字节对齐；
-    /// 有压缩先读半字判长度、须两字节对齐。越界与页错误由内存子系统抛
+    /// 有压缩先读半字判长度、须两字节对齐
     template <bool HasC, class Vram>
-    inline std::uint32_t fetch(const Vram& mem, std::uint64_t pc) {
+    inline fetch_result fetch(const Vram& mem, std::uint64_t pc) {
         if constexpr (HasC) {
-            if ((pc & 1u) != 0)
-                throw misaligned_fetch(pc);
+            if ((pc & 1u) != 0) [[unlikely]]
+                return {0, make_trap(misaligned_fetch{})};
             // 半字一定对齐（上面刚查过）；整字可能与 4 的对齐差 2，规整走通用路径
-            const std::uint16_t half = mem.template load<std::uint16_t>(pc);
-            return is_compressed(half) ? std::uint32_t{half}
-                                       : mem.template load<std::uint32_t>(pc);
+            load_result<std::uint16_t> half = mem.template load<std::uint16_t>(pc);
+            if (half.err) [[unlikely]]
+                return {0, std::move(half.err)};
+            if (is_compressed(half.value))
+                return {std::uint32_t{half.value}, {}};
+            load_result<std::uint32_t> word = mem.template load<std::uint32_t>(pc);
+            if (word.err) [[unlikely]]
+                return {0, std::move(word.err)};
+            return {word.value, {}};
         } else {
-            if ((pc & 3u) != 0)
-                throw misaligned_fetch(pc);
-            return mem.template load<std::uint32_t>(pc);
+            if ((pc & 3u) != 0) [[unlikely]]
+                return {0, make_trap(misaligned_fetch{})};
+            load_result<std::uint32_t> word = mem.template load<std::uint32_t>(pc);
+            if (word.err) [[unlikely]]
+                return {0, std::move(word.err)};
+            return {word.value, {}};
         }
     }
 

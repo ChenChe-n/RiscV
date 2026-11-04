@@ -63,22 +63,22 @@ namespace cvm {
         /// 客户机写：先按物理地址通知保留集，再交给翻译层
         template <class T>
             requires std::is_trivially_copyable_v<T>
-        [[gnu::always_inline]] void store(std::uint64_t va, T value) {
+        [[gnu::always_inline]] trap_ptr store(std::uint64_t va, T value) {
             if constexpr (has_a) {
                 if (!resv_.idle()) [[unlikely]]
                     note_store(va, sizeof(T));
             }
-            base_t::store(va, value);
+            return base_t::store(va, value);
         }
 
         /// 宿主 / 设备写：外部改了内存，保留必须失效。物理视图，不翻译也不跨页。
         /// 直接改块映射的宿主缓冲不经过这里——映射期间宿主不得绕过本层改写
-        void write(std::uint64_t pa, const void* buf, std::uint64_t len) {
+        trap_ptr write(std::uint64_t pa, const void* buf, std::uint64_t len) {
             if constexpr (has_a) {
                 if (len != 0)
                     resv_.note_store(pa, len);
             }
-            base_t::write(pa, buf, len);
+            return base_t::write(pa, buf, len);
         }
 
         /// 保留集；未启用 A 时不存在
@@ -90,20 +90,25 @@ namespace cvm {
 
     private:
         /// 写路径的保留集监视：先把虚拟地址翻成物理地址再比块，别名映射因此也能失效。
+        /// 翻译失败时写本身也不会发生，保留原样不动。
         /// 单独 noinline——启用分页时会把整段翻译带进来，内联进 store 会毁掉
         /// 每条普通写指令的叶子资格
         [[gnu::noinline]] void note_store(std::uint64_t va, std::uint64_t len) {
-            const std::uint64_t pa = this->phys_of(va, page_fault::access::store);
+            phys_result first = this->phys_of(va, page_fault::access::store);
+            if (first.err) [[unlikely]]
+                return;
             if constexpr (base_t::has_ctx) {
                 // 跨页时两页的物理地址不相邻，末段要再翻一次。访存最大 8 字节，最多跨两页
                 if (detail::vram::page_cross(va, len)) {
                     const std::uint64_t room = base_t::page_size - (va & (base_t::page_size - 1));
-                    resv_.note_store(pa, room);
-                    resv_.note_store(this->phys_of(va + room, page_fault::access::store), len - room);
+                    resv_.note_store(first.pa, room);
+                    phys_result tail = this->phys_of(va + room, page_fault::access::store);
+                    if (!tail.err)
+                        resv_.note_store(tail.pa, len - room);
                     return;
                 }
             }
-            resv_.note_store(pa, len);
+            resv_.note_store(first.pa, len);
         }
 
         [[no_unique_address]] std::conditional_t<has_a, detail::vram::reservation,

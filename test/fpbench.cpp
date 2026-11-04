@@ -282,12 +282,13 @@ namespace {
         load_code(vm, code_base, code);
         const Timing t = measure(steps, rounds, [&] {
             reset(vm, code_base);
-            try {
-                for (std::uint64_t i = 0; i < steps; ++i)
-                    vm.step();
-            } catch (const cvm::illegal_instruction& e) {
-                std::printf("  [%s] 非法指令 %08x @ pc=%05llx\n", name, e.inst(),
-                            static_cast<unsigned long long>(e.pc()));
+            for (std::uint64_t i = 0; i < steps; ++i) {
+                if (cvm::trap_ptr t = vm.step()) {
+                    if (const auto* e = std::get_if<cvm::illegal_instruction>(t.get()))
+                        std::printf("  [%s] 非法指令 %08x @ pc=%05llx\n", name, e->inst,
+                                    static_cast<unsigned long long>(vm.pc()));
+                    break;
+                }
             }
         });
         g_sink += vm.regs().x.ld(5);

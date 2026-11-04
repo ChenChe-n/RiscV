@@ -19,9 +19,10 @@ namespace cvm::cpu::inst {
 
         struct fence_i {
             template <class Regs, class Mem, class Io>
-            static void exec(Regs& c, Mem&, Io&, std::uint32_t) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t) {
                 std::atomic_thread_fence(std::memory_order_acq_rel);
                 c.pc += 4;
+                            return nullptr;
             }
         };
 
