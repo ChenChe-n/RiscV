@@ -5,6 +5,7 @@
 #include "cvm/cpu/cpu.hpp"
 #include "cvm/cpu/inst/core.hpp"
 #include "cvm/cpu/inst/inst.hpp"
+#include "cvm/cpu/reg/zicntr.hpp"
 #include "cvm/vio/vio.hpp"
 #include "cvm/vram/vram.hpp"
 
@@ -26,10 +27,12 @@ namespace cvm {
             cpu_ = cpu_t{};
         }
 
-        /// 执行一条指令：取指 → 查表 → 分派；非法指令与访存越界以异常穿透
+        /// 执行一条指令：取指 → 查表 → 分派；非法指令与访存越界以异常穿透。
+        /// 计数只在指令提交后推进；未启用 Zicntr 时是编译期空操作
         void step() {
             cpu::inst::execute(cpu_t::inst_map, regs(), mem_, io_,
                                cpu::inst::fetch<cpu_t::compressed>(mem_, pc()));
+            detail::reg::tick_counters(regs());
         }
 
         cpu_t& cpu() noexcept {

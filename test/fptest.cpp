@@ -268,6 +268,88 @@ namespace {
         return s;
     }
 
+    // -------------------------------------------------- 压缩浮点访存用例
+
+    /// inst 是若干行汇编：先用 C 存、再用 C 取，最终值落在 f13 由框架写进结果区。
+    /// 偏移特意取到各格式的最大值，否则 uimm 高位拼错也测不出来。
+    std::vector<FCase> cases_c(bool with_d) {
+        if (!with_d)
+            return {
+                {"c.fsw f10, 4(a3)\n c.flw f13, 4(a3)", 0x3F80'0000},
+                {"c.fsw f10, 124(a3)\n c.flw f13, 124(a3)", 0x7FC0'0000},
+                {"c.fswsp f10, 252(sp)\n c.flwsp f13, 252(sp)", 0xBF80'0000},
+                {"c.fsw f10, 8(a3)\n c.flwsp f13, 8(sp)", 0xC020'0000},
+            };
+        return {
+            {"c.fsd f10, 8(a3)\n c.fld f13, 8(a3)", 0x3FF0'0000'0000'0000},
+            {"c.fsd f10, 248(a3)\n c.fld f13, 248(a3)", 0x7FF8'0000'0000'0001},
+            {"c.fsdsp f10, 504(sp)\n c.fldsp f13, 504(sp)", 0xC009'21FB'5444'2D18},
+            {"c.fsd f10, 64(a3)\n c.fldsp f13, 64(sp)", 0xDEAD'BEEF'CAFE'F00D},
+        };
+    }
+
+    /// 把带换行的被测指令逐行缩进后接在汇编里
+    void append_lines(std::string& s, const char* inst) {
+        const std::string body{inst};
+        std::size_t       p = 0;
+        while (p < body.size()) {
+            const std::size_t q    = body.find('\n', p);
+            const std::string line = body.substr(p, q == std::string::npos ? q : q - p);
+            const std::size_t first = line.find_first_not_of(" \t");
+            if (first != std::string::npos)
+                s += "    " + line.substr(first) + "\n";
+            if (q == std::string::npos)
+                break;
+            p = q + 1;
+        }
+    }
+
+    /// 每例独占 512 字节数据槽，SP 形式的最大偏移也不会踩到下一例
+    std::string gen_asm_c(const std::vector<FCase>& cases, bool xlen64, bool with_d) {
+        constexpr std::size_t slot = 512;
+        const std::size_t     olen = (with_d || xlen64) ? 8 : 4;
+        const char*           ld   = with_d ? "fld" : "flw";
+        const char*           st   = with_d ? "fsd" : "fsw";
+
+        std::string s = "    .section .text\n    .globl _start\n_start:\n";
+        s += "    .option push\n    .option norelax\n    la   gp, __global_pointer$\n    .option pop\n";
+        s += "    la   s0, RES\n    la   s1, DATA\n";
+
+        for (std::size_t k = 0; k < cases.size(); ++k) {
+            const FCase& c = cases[k];
+            // a3 = x13 与 sp 都落在压缩指令可用的基址范围
+            s += std::format("    addi a3, s1, {}\n", k * slot);
+            s += "    addi sp, a3, 0\n";
+            s += std::format("    {}  f10, 0(a3)\n", ld);
+            append_lines(s, c.inst);
+            s += std::format("    {}  f13, {}(s0)\n", st, k * kResSlot);
+        }
+
+        s += std::format(
+            "end_loop:\n"
+            "    la   a1, RES\n"
+            "    li   a0, 1\n"
+            "    li   a2, {}\n"
+            "    li   a7, 64\n"
+            "    ecall\n"
+            "    li   a0, 0\n"
+            "    li   a7, 93\n"
+            "    ecall\n",
+            cases.size() * kResSlot);
+
+        s += "    .section .data\n    .align 6\nRES:\n";
+        s += std::format("    .space {}\n", cases.size() * kResSlot);
+        s += "    .align 6\nDATA:\n";
+        for (const FCase& c : cases) {
+            if (olen == 8)
+                s += std::format("    .dword {:#x}\n", c.a);
+            else
+                s += std::format("    .word  {:#x}\n", static_cast<std::uint32_t>(c.a));
+            s += std::format("    .space {}\n", slot - olen);
+        }
+        return s;
+    }
+
     /// 段地址与 C++ 侧共用同一组常量，避免两边各写一份
     std::string run_script() {
         return std::format(
@@ -378,14 +460,19 @@ int main(int argc, char** argv) {
         const char*        march;
         const char*        mabi;
         const char*        qemu;
+        bool               compressed = false; ///< 用 gen_asm_c 生成压缩访存专用程序
     };
 
     std::vector<Job> jobs{
         {"rv32f", cases_s(), false, false, "rv32if_zicsr", "ilp32f", "qemu-riscv32"},
+        {"rv32fc", cases_c(false), false, false, "rv32ifc_zicsr", "ilp32f", "qemu-riscv32", true},
     };
     if (!only32) {
         jobs.push_back({"rv64f", cases_s(), true, false, "rv64if_zicsr", "lp64f", "qemu-riscv64"});
         jobs.push_back({"rv64d", cases_d(), true, true, "rv64ifd_zicsr", "lp64d", "qemu-riscv64"});
+        // F 的压缩访存只有 RV32 有；RV64 的 Q0/3、7 与 Q2/3、7 是 C.LD* / C.SD*
+        jobs.push_back({"rv32fdc", cases_c(true), false, true, "rv32ifdc_zicsr", "ilp32d", "qemu-riscv32", true});
+        jobs.push_back({"rv64fdc", cases_c(true), true, true, "rv64ifdc_zicsr", "lp64d", "qemu-riscv64", true});
     }
 
     int fails = 0;
@@ -393,7 +480,8 @@ int main(int argc, char** argv) {
         const std::string rel = std::format(".build/{}", j.name);
         std::filesystem::create_directories(rel);
 
-        write_file(rel + "/case.s", gen_asm(j.cases, j.xlen64));
+        write_file(rel + "/case.s",
+                   j.compressed ? gen_asm_c(j.cases, j.xlen64, j.with_d) : gen_asm(j.cases, j.xlen64));
         write_file(rel + "/run.sh", run_script());
 
         const std::string dir =
@@ -418,6 +506,24 @@ int main(int argc, char** argv) {
 
         const std::uint64_t end = std::stoull(ends, nullptr, 16);
         auto                run = [&]() -> std::string {
+            if (j.compressed) {
+                if (!j.xlen64 && !j.with_d)
+                    return run_machine<cvm::detail::isa::rv32i,
+                                       cvm::detail::isa::f,
+                                       cvm::detail::isa::c,
+                                       cvm::detail::isa::zicsr>(text, data, end, want.size());
+                if (!j.xlen64)
+                    return run_machine<cvm::detail::isa::rv32i,
+                                       cvm::detail::isa::f,
+                                       cvm::detail::isa::d,
+                                       cvm::detail::isa::c,
+                                       cvm::detail::isa::zicsr>(text, data, end, want.size());
+                return run_machine<cvm::detail::isa::rv64i,
+                                   cvm::detail::isa::f,
+                                   cvm::detail::isa::d,
+                                   cvm::detail::isa::c,
+                                   cvm::detail::isa::zicsr>(text, data, end, want.size());
+            }
             if (!j.xlen64)
                 return run_machine<cvm::detail::isa::rv32i,
                                    cvm::detail::isa::f,

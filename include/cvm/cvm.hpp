@@ -13,6 +13,7 @@
 #include "cvm/cpu/inst/modules/m.hpp"
 #include "cvm/cpu/inst/modules/rv32i.hpp"
 #include "cvm/cpu/inst/modules/rv64i.hpp"
+#include "cvm/cpu/inst/modules/zifencei.hpp"
 #include "cvm/cpu/inst/modules/zicsr.hpp"
 
 #include "cvm/vm/vm.hpp"

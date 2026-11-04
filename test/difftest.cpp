@@ -667,6 +667,9 @@ namespace {
         add("c.slli x8, 3");
         add("c.lwsp x8, 8(sp)", 2);
         add("c.ldsp x8, 16(sp)", 2);
+        // 大偏移才动到 uimm 的高位：小偏移看不出 C.LDSP 的立即数拼装错误
+        add("c.ldsp x8, 64(sp)", 2);
+        add("c.ldsp x8, 504(sp)", 2);
         {
             Case c     = mk("c.swsp x8, 8(sp)", 8);
             c.rvc      = true;
@@ -679,6 +682,13 @@ namespace {
             c.rvc      = true;
             c.base_reg = 2;
             c.init[8]  = 0xFEDCBA9876543210ULL;
+            v.push_back(c);
+        }
+        {
+            Case c     = mk("c.sdsp x8, 504(sp)", 8);
+            c.rvc      = true;
+            c.base_reg = 2;
+            c.init[8]  = 0x0123456789ABCDEFULL;
             v.push_back(c);
         }
         add("c.mv   x8, x9");
@@ -844,19 +854,21 @@ namespace {
     using cpu64   = cvm::vcpu<cvm::detail::isa::rv64i>;
     using regs64  = typename cpu64::regs_t;
 
+    // 用例里有 fence.i，而它已拆到 Zifencei；六张表都挂上该标签
+    using fence = cvm::detail::isa::zifencei;
     constexpr auto table_rv32i =
-        cvm::cpu::inst::make_inst_map<regs32, 32, cvm::detail::isa::rv32i>();
+        cvm::cpu::inst::make_inst_map<regs32, 32, cvm::detail::isa::rv32i, fence>();
     constexpr auto table_rv64i =
-        cvm::cpu::inst::make_inst_map<regs64, 64, cvm::detail::isa::rv64i>();
+        cvm::cpu::inst::make_inst_map<regs64, 64, cvm::detail::isa::rv64i, fence>();
     // 走 isa::c 标签，与手动拼接完全等价
     constexpr auto table_rv32ic =
-        cvm::cpu::inst::make_inst_map<regs32, 32, cvm::detail::isa::rv32i, cvm::detail::isa::c>();
+        cvm::cpu::inst::make_inst_map<regs32, 32, cvm::detail::isa::rv32i, fence, cvm::detail::isa::c>();
     constexpr auto table_rv64ic =
-        cvm::cpu::inst::make_inst_map<regs64, 64, cvm::detail::isa::rv64i, cvm::detail::isa::c>();
+        cvm::cpu::inst::make_inst_map<regs64, 64, cvm::detail::isa::rv64i, fence, cvm::detail::isa::c>();
     constexpr auto table_rv32im =
-        cvm::cpu::inst::make_inst_map<regs32, 32, cvm::detail::isa::rv32i, cvm::detail::isa::m>();
+        cvm::cpu::inst::make_inst_map<regs32, 32, cvm::detail::isa::rv32i, fence, cvm::detail::isa::m>();
     constexpr auto table_rv64im =
-        cvm::cpu::inst::make_inst_map<regs64, 64, cvm::detail::isa::rv64i, cvm::detail::isa::m>();
+        cvm::cpu::inst::make_inst_map<regs64, 64, cvm::detail::isa::rv64i, fence, cvm::detail::isa::m>();
 
     // 编译期裁切自检：未启用 C 时没有 by_quadrant，取指也不走 16 位
     static_assert(!decltype(table_rv32i)::has_compressed);

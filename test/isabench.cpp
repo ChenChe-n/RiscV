@@ -208,6 +208,13 @@ int main() {
         [](int n) { return run<isa::rv32i, isa::m>("rv32im", n); },
         [](int n) { return run<isa::rv64i, isa::m>("rv64im", n); },
         [](int n) { return run<isa::rv32i, isa::c, isa::m, isa::f, isa::d, isa::zicsr>("rv32imfdc_zicsr", n); },
+        // Zifencei 只多一条表项；Zicntr 每步要推进两个 64 位计数，量一下这份代价
+        [](int n) { return run<isa::rv32i, isa::zifencei, isa::zicntr>("rv32i_zif_zicntr", n); },
+        [](int n) { return run<isa::rv32i, isa::zifencei>("rv32i_zifencei", n); },
+        [](int n) {
+            return run<isa::rv32i, isa::c, isa::m, isa::f, isa::d, isa::zicsr,
+                       isa::zifencei, isa::zicntr>("rv32gc_zicntr", n);
+        },
     };
 
     std::vector<Result> rs;

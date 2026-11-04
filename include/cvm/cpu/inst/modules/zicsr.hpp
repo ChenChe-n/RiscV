@@ -10,6 +10,7 @@
 #include "cvm/cpu/inst/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/reg/f.hpp"
+#include "cvm/cpu/reg/zicntr.hpp"
 #include "cvm/trap.hpp"
 
 namespace cvm::cpu::inst {
@@ -25,11 +26,16 @@ namespace cvm::cpu::inst {
             /// 写回方式：整值替换 / 置位 / 清位
             enum class write_mode { swap, set, clear };
 
-            /// 地址先落机器模式 CSR，再落 fcsr 的三个切片（启用 F 时才有）
+            /// 地址依次落机器模式 CSR、Zicntr 只读计数器、fcsr 三个切片；
+            /// 后两者按寄存器组里有没有对应槽决定，未启用即不生成代码
             template <class Regs>
             bool csr_read(Regs& c, std::uint16_t addr, std::uint64_t& out) {
                 if (c.csr.read(addr, out))
                     return true;
+                if constexpr (::cvm::detail::reg::has_counters<Regs>::value) {
+                    if (::cvm::detail::reg::counter_read(c.ctr, addr, out, xlen_of<Regs> == 32))
+                        return true;
+                }
                 if constexpr (::cvm::detail::reg::has_freg<Regs>::value)
                     return ::cvm::detail::reg::fp_csr_read(c.f, addr, out);
                 return false;

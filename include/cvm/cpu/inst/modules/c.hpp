@@ -100,11 +100,12 @@ namespace cvm::cpu::inst {
             tools::bit_span{5, 7},
         };
 
-        /// C.LDSP（RV64）：位段与 C.LWSP 相同，仅要求 uimm[2:0] 为 0
+        /// C.LDSP / C.FLDSP：uimm[5]=inst[12]，[4:3]=inst[6:5]，[8:6]=inst[4:2]，整体 <<3
+        /// 与 C.LWSP 的位段不同；结果第 0 位来自 inst[5]
         inline constexpr std::array<tools::bit_span, 3> ldsp = {
-            tools::bit_span{4, 7},
+            tools::bit_span{5, 7},
             tools::bit_span{12, 13},
-            tools::bit_span{2, 4},
+            tools::bit_span{2, 5},
         };
 
         /// C.SDSP（RV64）：uimm = {inst[12:10], inst[9:7], 3'b000}
@@ -139,13 +140,6 @@ namespace cvm::cpu::inst {
             tools::bit_span{4, 7},
             tools::bit_span{12, 13},
             tools::bit_span{2, 4},
-        };
-
-        /// C.FLDSP：uimm = {inst[12], inst[6:5], inst[4:2], 3'b000}
-        inline constexpr std::array<tools::bit_span, 3> fldsp = {
-            tools::bit_span{3, 7},
-            tools::bit_span{12, 13},
-            tools::bit_span{2, 5},
         };
 
         /// C.FSWSP：uimm = {inst[12:9], inst[8:7], 2'b00}

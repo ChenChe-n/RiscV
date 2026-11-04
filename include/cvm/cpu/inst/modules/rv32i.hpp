@@ -363,14 +363,6 @@ namespace cvm::cpu::inst {
             }
         };
 
-        /// FENCE.I：取指与数据共用同一块内存，无需同步指令缓存
-        struct fence_i {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t) {
-                c.pc += 4;
-            }
-        };
-
         /// ECALL / EBREAK：共用 opcode、funct3、funct7，只能靠 rs2 区分
         /// 陷入机制尚未建立，暂时只推进 pc
         struct env {
@@ -675,10 +667,9 @@ namespace cvm::cpu::inst {
         register_function<rv32i::sw, inst_info{0x23, 0x2, any}>(),
 
         register_function<rv32i::fence, inst_info{0x0F, 0x0, any}>(),
-        register_function<rv32i::fence_i, inst_info{0x0F, 0x1, any}>(),
         register_function<rv32i::env, inst_info{0x73, 0x0, 0x00}>());
 
-    /// RV32C；F/D 部分的编码（C.FLD / C.FLW / C.FSD / C.FSW）暂不注册，落到非法指令
+    /// RV32C 的整数部分；浮点压缩访存由 f.hpp / d.hpp 在启用 C 时并入
     inline constexpr auto rv32i_c_set = merge(
         register_function<rv32i_c::addi4spn, inst_info{0x00, 0x0, any}>(),
         register_function<rv32i_c::lw, inst_info{0x00, 0x2, any}>(),

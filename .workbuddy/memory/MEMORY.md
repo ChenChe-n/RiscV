@@ -15,7 +15,7 @@
 - `tools/` 纯位原语（core/extract/insert/remap/sign_extend）；`inst/` 的 `core.hpp` 放
   `bits`/`field`/`scatter`/`gather`/`place_imm`，`<格式>.hpp` 只写 spans/imm_inst/imm_value/
   decoded/encode/decode，encode 恒为 scatter + place_imm 两行。
-- `cpu/isa.hpp`：标签 rv32i/rv64i/c/m/f/d/zicsr + `isa_traits`(xlen)。
+- `cpu/isa.hpp`：标签 rv32i/rv64i/c/m/f/d/zicsr/zifencei/zicntr + `isa_traits`(xlen)。
 - `cpu/reg/core.hpp` 只拼装（`reg_groups_of`/`empty`/`slot`/`bank`），不认识扩展；
   `cpu/reg/<扩展>.hpp` = 自定义状态 + `reg_groups_of` 特化，基础 ISA 组带 `pc`。新增扩展 =
   一文件 + `reg/reg.hpp` 一行 include；无状态就不特化（m、c 占零空间）。
@@ -24,6 +24,9 @@
   mepc=~1（IALIGN=16 时 bit1 可写）、mtvec MODE≥2 收敛 direct。
 - `reg/f.hpp`：`freg64`（f0–f31 + fcsr，FLEN 恒 64）+ `reg_groups_of<isa::f>`；**D 不引入新状态**
   （与 F 共组，不特化）。`has_freg` 供 zicsr 挂 fflags/frm/fcsr（0x001/0x002/0x003）。
+- `reg/zicntr.hpp`：`counters{cycle,instret}` + `reg_groups_of<isa::zicntr>`；
+  `counter_read` 只读 0xC00/1/2，RV32 另有 0xC80/1/2 高半部（RV64 返回 false）。
+  无 mtime 设备，**time = cycle/8**（虚拟时间，确定性）。`has_counters` 供 zicsr 接链。
 - `cpu/cpu.hpp`：`vcpu`（xlen、`has<E>`、`compressed = has<isa::c>`、基础 ISA 校验、
   `d` 依赖 `f` 的 static_assert），公开 `regs_t = detail::reg::bank<Ext...>` 与
   `inst_map = cpu::inst::make_inst_map<regs_t, xlen, Ext...>()`。
@@ -33,7 +36,9 @@
   按需提交虚拟内存（mmap MAP_NORESERVE / VirtualAlloc，因 riscv-tests 代码段在 0x8000_0000），
   故 move-only。`vio` 空类。
 - `vm/vm.hpp`：`vm<Ext...>` = vcpu+vram+vio；`step()` = `execute(inst_map, regs(), mem_, io_,
-  fetch<cpu_t::compressed>(mem_, pc()))`。传 `regs()` 不传 `cpu_`。只提供单步（便于断点/限额）。
+  fetch<cpu_t::compressed>(mem_, pc()))` + `detail::reg::tick_counters(regs())`
+  （提交后才递增，异常穿透不计；未启用 Zicntr 时 `if constexpr` 整段消失）。
+  传 `regs()` 不传 `cpu_`。只提供单步（便于断点/限额）。
 - `cvm.hpp` 统一入口。
 
 ## 指令分派（cpu/inst/）
@@ -57,13 +62,24 @@
   `Regs&`，不写 `type_identity_t`（否则 vcpu& 会静默转基类）。**无 C 时 lookup 对 16 位编码
   直接返回 nullptr**，否则 inst[6:2] 会撞上 32 位 opcode 格子。
 - `modules/<扩展>.hpp` 自包含（实现 + 注册表），命名空间即扩展名（`rv32i::addi`、
-  `rv64i::addw`、`rv32i_c::addi`、`f::fadd_s`、`m::mul`、`rv64m::mulw`），表名 `<扩展名>_set`。
+  `rv64i::addw`、`rv32i_c::addi`、`f::fadd_s`、`m::mul`、`rv64m::mulw`、
+  `zifencei::fence_i`、`f_c::flw`、`d_c::fld`），表名 `<扩展名>_set`。
+- `modules/zifencei.hpp` 只有 FENCE.I（0x0F/funct3=1）；**FENCE（funct3=0）仍属 I**。
+  含 fence.i 用例的测试表必须显式挂 `isa::zifencei`（difftest 六张表、rvtests 八种 IsaKind）。
+- 压缩浮点访存：`inst.hpp` 声明 `compressed_f_set<Xlen>`/`compressed_d_set<Xlen>`，
+  f.hpp/d.hpp 特化 32/64，`merged_set` 只在 `has_c` 时按 F/D 启用情况 concat。
+  **别把压缩规则塞进 `inst_set_of<f>`**，否则只启用 F 会让建表误判 `has_compressed`。
+  实现是 `f::fp::compressed_memory<Bits,Store,Q0>`（Q0=3 位字段 / SP=5 位字段 + x2），
+  D 只换 Bits。RV32 的 F 占 Q0/3、7 与 Q2/3、7；RV64 这些格子是 C.LD/C.SD/C.LDSP/C.SDSP，
+  故 F 的 RV64 压缩表为空；D 的 Q0/1、5 与 Q2/1、5 两种 XLEN 都有。
 - `modules/m.hpp`：`m_set`(8 条) + `rv64m_set`(5 条 *W)，`inst_set_for<isa::m,64>` 特化
   concat 两表（按 Xlen 挑表，同 `isa::c`）。**不用 `__int128`**：RV64 高位拆 32 位半字累加，
   MULH/MULHSU 在无符号高位上按补码权重扣负数贡献；除零与 MIN÷-1 必须先判（C++ 是 UB）；
   *W 复用 `exec_rw` 只算低 32 位再 `sext_to`。注册 0x33/0x3B、funct7=0x01。
 - `modules/skeleton.hpp` 只放跨扩展原语（xlen_of/sreg_t/shamt_width/field_of/sext_to/
   address_of/exec_*/shift_amount/...），**一条指令都不放**；C 编码位段在独立 `modules/c.hpp`。
+  `cimm::ldsp`（C.LDSP/C.FLDSP 共用）= `{{5,7},{12,13},{2,5}} <<3`，结果 bit0 来自 inst[5]；
+  **不是** C.LWSP 位段 <<2（旧实现只在 offset ≤ 32 碰巧对）。
   判据「属于哪个扩展」→ 扩展文件；「这个手法怎么实现」→ skeleton。
 - `rv64i.hpp` 只留 18 条 RV64 独有实现，其余 `using rv32i::xxx` / `using rv32i_c::xxx`
   （差异由 xlen 与 `if constexpr` 在实例化时决定）。`d.hpp` 同理，全是 `f::fp::*<64>` 的别名。
@@ -71,6 +87,8 @@
   sign_op/min_max/compare/classify/to_int/from_int/convert/move/memory/with_round/cast_to/fix_nan）。
 - `modules/zicsr.hpp`：六条 csrr* 共用一个 `csr_access`；`csr_addr=bit_span{20,32}` 取无符号
   （**不能走 I::decode**，0xF11 会变负数）；注册必须 `funct7=any`（地址占满 inst[31:20]）。
+  `csr_read` 链 = machine_csr → `has_counters` 的只读计数器 → `has_freg` 的 fflags/frm/fcsr；
+  `csr_write` 不动计数器，故写只读地址一律抛非法指令。
 - 移位量：I 型取 imm[4:0]，R 型取 **rs2 寄存器值的低 5 位**（不是编号）。
 
 ## 编译期裁切（零开销）
@@ -81,8 +99,11 @@
   `vcpu::compressed`、表的 `has_compressed`、`fetch<HasC>`、`lookup` 四处同源。
 - 实测：无 C 表恰好小 512 B；反汇编 `step` 取指只剩一条 `mov`（有 C 是 movzwl+mov）；
   `fetch<false>` 与裸 32 位读同速。Zicsr/F/D 的寄存器状态靠 `reg_groups_of` 特化，未启用即不存在。
-- `test/gating.cpp` 固化断言（结构 + 行为：16 位非法、pc 对齐、csrrw/mul 非法或正常），
-  已接入 `make test` / `test-clang`；`difftest.cpp` 另有 14 条编译期 static_assert。
+- `test/gating.cpp` 固化断言（结构 + 行为：16 位非法、pc 对齐、csrrw/mul/fence.i 非法或正常、
+  C 浮点压缩按 C+F/D 组合注册、Zicntr 计数/只读/隔离/reset），已接入 `make test`/`test-clang`；
+  `difftest.cpp` 另有 14 条编译期 static_assert。
+- `isa::zifencei` 零状态、只多一条已注册编码（表大小不变）；`isa::zicntr` 给 vcpu +16 B，
+  启用后每步多两次 64 位自增（约 +0.1 ns），**未启用**才是零开销。
 - `isa::m` 零状态：未启用时 8 条编码全非法；启用后 vcpu 不变，表**每注册一条 +1 KB
   funct7 行**（rv32 +8 KB、rv64 +13 KB）。`bench-isa` 上 rv32im 3.301 vs rv32i 3.310 ns，
   即「只涨表、不涨寄存器、不涨单步」。
@@ -102,22 +123,26 @@
 - A 编码：opcode 0x2F，funct5 在 inst[31:27]、aq/rl 在 [26:25]，注册须
   `funct7_mask=0x7C` + `funct7=funct5<<2`，否则 aq/rl 变体会漏注册。
 
-## RVGC 差距（M 落地后）
-- G = I M A F D + Zicsr + Zifencei，RV64GC = G + C。**非特权指令主集只差 A**；
-  但完整 GC 还缺三块：①特权架构（`ecall`/`ebreak` 现只推 pc，mret/sret/wfi/sfence.vma
-  全无；无 M/S/U 级、陷入/异常委托、MMU/PMP、定时器中断；CSR 仅 9 个 M 模式，
-  缺 S/U 与 Zicntr 计数器）；②C 与 F/D 组合的压缩浮点访存（`c.hpp` 位段已备、未注册，
-  真实 GC 编译器代码会撞非法指令）；③`fence.i` 硬编在 I 表（无独立 `isa::zifencei`、
-  不可裁切），fence/fence.i 都是 no-op。
+## RVGC 差距（Zifencei / C 浮点压缩 / Zicntr 补齐后）
+- G = I M A F D + Zicsr + Zifencei，RV64GC = G + C。I/M/F/D/Zicsr/Zifencei/Zicntr、
+  C 的整数与浮点压缩访存均已实现并差分验收。**非特权指令主集只差 A**（11 条 AMO +
+  LR/SC，riscv-tests 剩 29 个未实现全是它）；`ecall`/`ebreak` 仍只推 pc。
+- 完整 GC 还缺整套特权架构：mret/sret/wfi/sfence.vma、M/S/U 级、陷入与异常委托、
+  mtvec 跳转、mcause/mtval 自动填写、MMU/PMP、定时器中断；CSR 只有 9 个 M 模式 +
+  3 个 fcsr 视图 + Zicntr 计数器，缺 S/U、Zicbo、mhartid 等。fence/fence.i 都是 no-op，
+  上多 hart + A 后需要真实内存屏障。
 
 ## 验证
 - **全部测试在 WSL 内**（用户要求）。Makefile 用 sed 把 `$(CURDIR)` 转 `/mnt/<盘符>/...`。
-- **差分是唯一验收**：`make test` = `difftest`(整数 173 + M 57 条) + `fptest`(浮点 157 条)
+- **差分是唯一验收**：`make test` = `difftest`(233 条：51/28/62/35/22/35，rv64c 含 64/504
+  大偏移) + `fptest`(169 条：60/4/60/37/4/4，后四组含 rv32fc/rv32fdc/rv64fdc 压缩访存)
   + `gating` + `multihart`；`make test-clang` 同理。GCC 14.2 + clang 19.1.7 零告警（clang 加
   `-Wconversion -Wsign-conversion -Wpedantic`）。
   `difftest.cpp` 生成 .s → riscv64-unknown-elf-gcc 汇编、objdump 取权威编码、qemu 执行 → 逐字段比对。
   `fptest.cpp` 整段跑完再比结果区（每例 8 B 结果 + 4 B fflags）；FCase 的 `in_d`/`out_d` 选
   flw/fld、`int_in`/`int_out` 走 x5/a0、`nf` 源数、`frm` 测 dyn。**操作数按槽宽（xlen64?8:4）步进**。
+  压缩访存走独立 `gen_asm_c`：每例 512 B 槽、偏移取到 124/252/248/504，`inst` 字段可含多行，
+  逐行缩进后拼进汇编；用 objdump 确认生成的是 2 字节编码（别名显示省略 `c.` 前缀）。
   **不要写 Python 参考模型或自造编码器**。
 - 已在 WSL 内就直接 `bash run.sh`（判 `WSL_DISTRO_NAME`），六组 prepare 并发；剩余时间几乎全在编译。
 - **riscv-tests（`make rvtests`）**：上游 p 系列，依赖 qemu-system-misc/gdb-multiarch/仓库副本
@@ -126,15 +151,17 @@
   判据 PASS/FAIL/N/A（cvm 抛异常）。**基线 PASS 121 / FAIL 0 / 未实现 29**（只剩 A；
   M 落地前是 100/0/50，rv32um/rv64um 改挂 `IsaKind::rv32im/rv64im` 后 21 例转绿）；
   套件内按 `hardware_concurrency` 并发 94s→11s。自测用例放 `test/rvtests/isa/<套件>/`
-  （`Suite::local`）。`fence.i` 要 `_zifencei`；qemu 7.2 不强制 `mepc[0]=0`（比规范宽松）。
+  （`Suite::local`）。所有 `IsaKind` 都挂 `isa::zifencei`（march 带 `_zifencei`）；
+  `run_cvm` 绕开 `vm::step`，循环里要手动 `tick_counters(regs)` 与 step 语义一致。
+  qemu 7.2 不强制 `mepc[0]=0`（比规范宽松）。
 
 ## 性能基线
 - `make bench`：RV32I GCC -O2 单步 **3.8~4.2 ns ≈ 240~260 Mop/s**（跨时段 ±10%，WSL 重启/负载
   会漂移 20%，同机重复三次可分辨）；拆段取指 0.9 / 查表 1.5 / handler 1.5（不可相加）。
   clang 慢 20~35%；比 qemu `-singlestep` 快 1.5~1.9 倍，比 TCG JIT 慢 20~40 倍。
 - `test/bench.cpp` 每个微基准都要过 `keep()` 编译屏障，否则 clang 把 lookup/fence 折叠成 0 ns。
-- `make bench-isa`（`test/isabench.cpp`）：14 种 ISA 配置（含 rv32im/rv64im/rv32imfdc_zicsr）
-  跑同一段 10 条/圈 ALU 程序，
+- `make bench-isa`（`test/isabench.cpp`）：17 种 ISA 配置（含 rv32im/rv64im/rv32imfdc_zicsr、
+  rv32i_zif_zicntr、rv32i_zifencei、rv32gc_zicntr）跑同一段 10 条/圈 ALU 程序，
   3 遍×2 轮、正反序交错取最小（单遍连续测会有 10%+ 抖动，别直接下结论）。结论：
   **zicsr/f/d 与 XLEN 对热路径零开销**——无 C 的 7 个配置都在 3.44~3.55 ns（±3%），
   尽管表从 18 KB 涨到 270 KB、vcpu 从 132 B 涨到 472 B；**启用 C 是唯一有代价的开关**
@@ -142,6 +169,9 @@
   完整 step 里形成 load→branch→load 依赖链；单独量 fetch 只差 0.15 ns，因微基准里那条
   分支被优化得更干净。体积印证裁切：+c 恰好 +512 B 且 vcpu 不变，+d 表翻倍但寄存器 0 B。
   绝对值比 `make bench` 快约 10%（框架、取最小次数、代码布局不同），**只能表内横比**。
+  新一轮同表：rv32i 3.492 / rv32i_zifencei 3.485（一条表项零开销、表仍是 18432 B）、
+  rv32i_zif_zicntr 3.400（vcpu 152 B，噪声内）、rv32gc_zicntr 3.892 vs
+  rv32imfdc_zicsr 3.746（+0.15 ns，即启用 Zicntr 后每步两次自增的代价）。
 - `make bench-fp`（`test/fpbench.cpp`）：浮点算术 **15.7~16.4 ns ≈ 62 Mop/s**（整数 1/4）；
   flw/fsw 3.6、fmv.x.w 1.3、fld 1.8、fcvt.*.from.int 85 ns。
   历史 fenv 版 68~70 ns / 14.5 Mop/s：`feclearexcept` 单条 68 ns（glibc x86 走 x87
@@ -158,7 +188,9 @@
 
 ## 踩过的坑
 - `select_extract_bits` 的 Spans **必须低位到高位**（结果 bit0 来自 Spans[0]）；C 立即数按规范
-  书写顺序填会整段位序反。新增时先写「结果第 0 位来自 inst 哪一位」。
+  书写顺序填会整段位序反。新增时先写「结果第 0 位来自 inst 哪一位」。Spans 不能有重叠位
+  （旧 `cimm::fldsp` 就重叠了 inst[4:3]）。**C.LDSP/C.FLDSP 的位段靠 objdump 反推**：
+  `{{5,7},{12,13},{2,5}} <<3`；小 offset 用例会让错误位段「假绿」，必须测 64/504。
 - 大对象 NSDMI 在 GCC 常量求值里不可靠（`cell.funct7_row` 变 0 → 具体注册整条丢失）；
   建表函数里显式赋初值。
 - 类模板内部不能用自身类型建 `static constexpr` 表（vcpu 不完整，clang 19 用默认模板参数还 ICE）；
@@ -182,8 +214,10 @@
 - 「funct7 快速路径」测不出收益（两级查表不在关键路径，间接调用目标由 BTB 给出），已回退；
   想再削只有单层 32K 表（-0.5 ns/条，但 256 KB）。
 - objdump 注释会伪装标签（`<case_0+0x16c>`），判据「`<` 在行内第一个冒号之前」；
-  `-Waddress` 会把可折叠的 `lookup(...)!=nullptr` 判为恒真，测试里比具体处理器地址；
+  `-Waddress` 会把可折叠的 `lookup(...)!=nullptr` 判为恒真，测试里比具体处理器地址，
+  或用运行时 `reinterpret_cast<std::uintptr_t>(lookup(...)) != 0` helper；
   函数指针转 `void*` 不能 `static_cast`；`decltype(常量)` 带 const，偏特化要 `remove_cv_t`。
+  单步冒烟里别把指令和测试数据写在同一地址（后者会覆盖前者），基址寄存器指到别处即可。
 - 差分测试的外部程序整段连续执行，内存跨用例累积，本地 vram 建在循环外。
 
 ## Git 约定

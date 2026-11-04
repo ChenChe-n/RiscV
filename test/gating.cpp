@@ -1,11 +1,13 @@
 // 编译期功能裁切验收：没启用的扩展不应留下任何结构与流程。
 //
-// 三件事必须同时成立：
 //   1. 未启用 C：寄存器组不长、表里没有 by_quadrant、取指一次整字读、16 位编码非法、
 //      pc 须 4 字节对齐；
 //   2. 未启用 Zicsr：没有 CSR 成员、csrr* 不在表里、执行即非法指令；
 //   3. 未启用 M：乘除编码不在表里、执行即非法指令，且启用后也不增加寄存器状态；
-//   4. 启用后行为正确（C 走 16 位、zicsr 能读能写、M 能算乘积）。
+//   4. 未启用 Zifencei：fence.i 不在表里；FENCE 仍属于 I；
+//   5. C 的浮点压缩访存只在 C 与 F/D 同时启用时注册，RV64 的 Q0/3 仍是 C.LD；
+//   6. 未启用 Zicntr：没有计数器槽、cycle 地址非法；启用后随已提交指令递增；
+//   7. 启用后行为正确（C 走 16 位、zicsr 能读能写、M 能算乘积）。
 //
 // 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include test/gating.cpp
 
@@ -24,14 +26,22 @@ namespace {
 
     using rv32    = isa::rv32i;
     using rv64    = isa::rv64i;
-    using cpu32   = cvm::vcpu<rv32>;
-    using cpu32c  = cvm::vcpu<rv32, isa::c>;
-    using cpu32z  = cvm::vcpu<rv32, isa::zicsr>;
-    using cpu32m  = cvm::vcpu<rv32, isa::m>;
-    using regs32  = cpu32::regs_t;
-    using regs32c = cpu32c::regs_t;
-    using regs32z = cpu32z::regs_t;
-    using regs32m = cpu32m::regs_t;
+    using cpu32    = cvm::vcpu<rv32>;
+    using cpu32c   = cvm::vcpu<rv32, isa::c>;
+    using cpu32z   = cvm::vcpu<rv32, isa::zicsr>;
+    using cpu32m   = cvm::vcpu<rv32, isa::m>;
+    using cpu32zif = cvm::vcpu<rv32, isa::zifencei>;
+    using cpu32f   = cvm::vcpu<rv32, isa::f>;
+    using cpu32fc  = cvm::vcpu<rv32, isa::f, isa::c>;
+    using cpu32fdc = cvm::vcpu<rv32, isa::f, isa::d, isa::c>;
+    using cpu64fdc = cvm::vcpu<rv64, isa::f, isa::d, isa::c>;
+    using cpu32ctr = cvm::vcpu<rv32, isa::zicsr, isa::zicntr>;
+    using regs32    = cpu32::regs_t;
+    using regs32c   = cpu32c::regs_t;
+    using regs32z   = cpu32z::regs_t;
+    using regs32m   = cpu32m::regs_t;
+    using regs32zif = cpu32zif::regs_t;
+    using regs32ctr = cpu32ctr::regs_t;
 
     int g_fails = 0;
 
@@ -53,11 +63,23 @@ namespace {
     template <class R>
     struct has_freg<R, std::void_t<decltype(std::declval<R&>().f)>> : std::true_type {};
 
+    template <class R, class = void>
+    struct has_ctr : std::false_type {};
+    template <class R>
+    struct has_ctr<R, std::void_t<decltype(std::declval<R&>().ctr)>> : std::true_type {};
+
     template <class T, class = void>
     struct has_quadrant : std::false_type {};
     template <class T>
     struct has_quadrant<T, std::void_t<decltype(std::declval<const T&>().by_quadrant)>> : std::true_type {};
 
+    /// 函数指针直接比 nullptr 会被 -Waddress 判为恒真（constexpr 表折叠成具体 thunk）
+    template <class Tab>
+    bool has_handler(const Tab& tab, std::uint32_t inst) {
+        return reinterpret_cast<std::uintptr_t>(ci::lookup(tab, inst)) != 0;
+    }
+
+    constexpr std::uint32_t fence_i = 0x0000'100Fu;
     constexpr std::uint64_t mem_size = 1u << 16;
     constexpr std::uint64_t base     = 0x1000;
 
@@ -83,6 +105,28 @@ namespace {
 
         // 未启用任何扩展时也不该带浮点状态
         check(!has_freg<regs32>::value, "未启用 F 时不应有浮点寄存器组");
+
+        // Zifencei：一条指令、零状态；FENCE 仍留在 I 里
+        check(sizeof(regs32zif) == sizeof(regs32), "isa::zifencei 不应增加寄存器组大小");
+        check(!has_handler(cpu32::inst_map, fence_i), "未启用 Zifencei 时 fence.i 应未注册");
+        check(has_handler(cpu32zif::inst_map, fence_i), "启用 Zifencei 后 fence.i 应注册");
+        check(has_handler(cpu32::inst_map, 0x0000'000Fu), "FENCE 属于 I，不该被拆走");
+
+        // C 的浮点压缩访存：只在 C 与 F/D 同时启用时进表
+        check(!decltype(cpu32f::inst_map)::has_compressed, "只启用 F 不应带压缩维度");
+        check(!has_handler(cpu32c::inst_map, 0x6000u), "只启用 C 不应注册 C.FLW");
+        check(has_handler(cpu32fc::inst_map, 0x6000u), "C+F 应注册 C.FLW");
+        check(has_handler(cpu32fc::inst_map, 0xE022u), "C+F 应注册 C.FSWSP");
+        check(!has_handler(cpu32fc::inst_map, 0x2000u), "没启用 D 不应注册 C.FLD");
+        check(has_handler(cpu32fdc::inst_map, 0x2402u), "C+F+D 应注册 C.FLDSP");
+        check(has_handler(cpu64fdc::inst_map, 0x2402u), "RV64 的 C+F+D 应注册 C.FLDSP");
+        check(has_handler(cpu64fdc::inst_map, 0x6000u), "RV64 的 Q0/3 仍是 C.LD");
+
+        // Zicntr：未启用零状态，启用后每组 hart 自带计数
+        check(!has_ctr<regs32>::value, "未启用 Zicntr 时不应有计数器槽");
+        check(!has_ctr<regs32z>::value, "只启用 Zicsr 不应带来计数器槽");
+        check(has_ctr<regs32ctr>::value, "启用 Zicntr 后应有计数器槽");
+        check(sizeof(regs32ctr) > sizeof(regs32z), "启用 Zicntr 后寄存器组应变大");
 
         check(!cpu32::compressed && cpu32c::compressed, "vcpu::compressed 应随 isa::c 变化");
         check(!decltype(cpu32::inst_map)::has_compressed, "表自身的 has_compressed 应一致");
@@ -181,6 +225,85 @@ namespace {
         // 浮点的 fcsr 属于 F，与 Zicsr 无关：启用 F 就该有
         check(!has_freg<regs32z>::value, "只启用 Zicsr 不应带来浮点寄存器");
         check(has_freg<cvm::vcpu<rv32, isa::f>::regs_t>::value, "启用 F 应带浮点寄存器组");
+
+        // ------------------------------------------------ Zifencei
+        check(steps_to_trap<cvm::illegal_instruction, rv32>(base, fence_i, 4),
+              "未启用 Zifencei：fence.i 应报非法指令");
+        check(step_pc<rv32, isa::zifencei>(fence_i, 4) == base + 4,
+              "启用 Zifencei：fence.i 应前进 4");
+
+        // RV64 的 Q0/3 是 C.LD，不能被 C.FLW 顶掉
+        {
+            cvm::vm<rv64, isa::f, isa::d, isa::c> machine{mem_size};
+            machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
+            machine.regs().x.st(8, base + 16);
+            machine.mem().template store<std::uint16_t>(base, 0x6000u); // c.ld x8, 0(x8)
+            machine.mem().template store<std::uint64_t>(base + 16, 0x1122'3344'5566'7788ull);
+            machine.step();
+            check(machine.regs().x.ld(8) == 0x1122'3344'5566'7788ull,
+                  "RV64 的 Q0/3 应执行 C.LD 而不是 C.FLW");
+        }
+
+        // ------------------------------------------------ Zicntr
+        constexpr std::uint32_t csrr_cycle  = enc::I::encode(0x73, 6, 2, 0, 0xC00);
+        constexpr std::uint32_t csrr_time   = enc::I::encode(0x73, 7, 2, 0, 0xC01);
+        constexpr std::uint32_t csrr_high   = enc::I::encode(0x73, 8, 2, 0, 0xC80);
+        constexpr std::uint32_t csrrw_cycle = enc::I::encode(0x73, 0, 1, 0, 0xC00);
+        check(steps_to_trap<cvm::illegal_instruction, rv32, isa::zicsr>(base, csrr_cycle, 4),
+              "未启用 Zicntr：读 cycle 应报非法指令");
+        check(steps_to_trap<cvm::illegal_instruction, rv64, isa::zicsr, isa::zicntr>(
+                  base, csrr_high, 4),
+              "RV64 上 cycleh 是保留地址，应报非法指令");
+        {
+            cvm::vm<rv32, isa::zicsr, isa::zicntr> machine{mem_size};
+            const std::uint32_t addi0 = enc::I::encode(0x13, 0, 0, 0, 0);
+            for (int i = 0; i < 10; ++i) {
+                machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
+                machine.mem().template store<std::uint32_t>(base, addi0);
+                machine.step();
+            }
+            check(machine.regs().ctr.cycle == 10 && machine.regs().ctr.instret == 10,
+                  "10 条已提交指令应推进 10 个计数");
+
+            const auto read_csr = [&](std::uint32_t inst, std::uint8_t id) {
+                machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
+                machine.mem().template store<std::uint32_t>(base, inst);
+                machine.step();
+                return static_cast<std::uint64_t>(machine.regs().x.ld(id));
+            };
+            check(read_csr(csrr_cycle, 6) == 10, "csrrs 应读到 cycle");
+            check(read_csr(csrr_time, 7) == 1, "虚拟 time 应为 cycle/8");
+            machine.regs().ctr.cycle = 0x1'0000'0042ull;
+            check(read_csr(csrr_high, 8) == 1, "RV32 cycleh 应读到高 32 位");
+
+            const auto before = machine.regs().ctr.cycle;
+            machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
+            machine.mem().template store<std::uint32_t>(base, csrrw_cycle);
+            bool trapped = false;
+            try {
+                machine.step();
+            } catch (const cvm::illegal_instruction&) {
+                trapped = true;
+            }
+            check(trapped, "写只读计数器应报非法指令");
+            check(machine.regs().ctr.cycle == before, "异常指令不应计入已提交数");
+
+            machine.reset();
+            check(machine.regs().ctr.cycle == 0 && machine.regs().ctr.instret == 0,
+                  "reset 应清零计数器");
+        }
+        // 计数器是 per-hart 状态，两台机器互不干扰
+        {
+            cvm::vm<rv32, isa::zicsr, isa::zicntr> a{mem_size}, b{mem_size};
+            const std::uint32_t addi0 = enc::I::encode(0x13, 0, 0, 0, 0);
+            for (auto* m : {&a, &a, &a, &b}) {
+                m->regs().pc = static_cast<decltype(m->regs().pc)>(base);
+                m->mem().template store<std::uint32_t>(base, addi0);
+                m->step();
+            }
+            check(a.regs().ctr.cycle == 3 && b.regs().ctr.cycle == 1,
+                  "计数器应按 hart 隔离");
+        }
     }
 
 } // namespace

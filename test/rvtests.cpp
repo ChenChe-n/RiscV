@@ -143,17 +143,20 @@ namespace {
 
     using isa32 = cvm::detail::isa::rv32i;
     using isa64 = cvm::detail::isa::rv64i;
+    using isa_c = cvm::detail::isa::c;
     using isa_zicsr = cvm::detail::isa::zicsr;
     using isa_m = cvm::detail::isa::m;
-    using regs32 = cvm::vm<isa32>::regs_t;
-    using regs64 = cvm::vm<isa64>::regs_t;
+    // p 系列的链接骨架里有 fence.i，Zifencei 独立后每个配置都得挂上
+    using isa_zifencei = cvm::detail::isa::zifencei;
 
-    // 基础表直接用 vcpu 里已经建好的那份；带 C 的组合在测试侧现拼，
-    // 这样库不用为「同一 ISA 的两种组合」提供两个标签，扩展性不受影响。
-    inline constexpr auto tab_rv32ic = cvm::cpu::inst::make_map<regs32>(
-        cvm::cpu::inst::concat(cvm::cpu::inst::rv32i_set, cvm::cpu::inst::rv32i_c_set));
-    inline constexpr auto tab_rv64ic = cvm::cpu::inst::make_map<regs64>(
-        cvm::cpu::inst::concat(cvm::cpu::inst::rv64i_set, cvm::cpu::inst::rv64i_c_set));
+    using cpu32   = cvm::vcpu<isa32, isa_zifencei>;
+    using cpu32c  = cvm::vcpu<isa32, isa_zifencei, isa_c>;
+    using cpu64   = cvm::vcpu<isa64, isa_zifencei>;
+    using cpu64c  = cvm::vcpu<isa64, isa_zifencei, isa_c>;
+    using cpu32m  = cvm::vcpu<isa32, isa_m, isa_zifencei>;
+    using cpu64m  = cvm::vcpu<isa64, isa_m, isa_zifencei>;
+    using cpu32z  = cvm::vcpu<isa32, isa_zicsr, isa_zifencei>;
+    using cpu64z  = cvm::vcpu<isa64, isa_zicsr, isa_zifencei>;
 
     template <class... Isa, class Tab>
     Result run_cvm(const Image& img, const Tab& tab) {
@@ -175,6 +178,8 @@ namespace {
                 cvm::cpu::inst::execute(tab, regs, machine.mem(), machine.io(),
                                         cvm::cpu::inst::fetch<Tab::has_compressed>(machine.mem(),
                                                                                   machine.pc()));
+                // 这里绕开了 vm::step，手动补上与它一致的已提交指令计数
+                cvm::detail::reg::tick_counters(regs);
             }
             r.verdict = r.note.empty() ? Verdict::pass : Verdict::fail;
         } catch (const cvm::illegal_instruction& e) {
@@ -252,7 +257,7 @@ namespace {
 
     // rv32ua / rv64ua 仍挂在纯 I 的表上：cvm 尚未实现 A，
     // 跑出来会如实报「非法指令」，这正是要测的边界。
-    // fence.i 在 2.1 版规范里拆到了 Zifencei，新版 gcc 默认不再随 I 提供。
+    // 所有配置都挂 Zifencei：fence.i 已拆出 I，march 里的 _zifencei 与表一致。
     // 最后两组是本仓库自带的 CSR 用例：qemu-user 见到 M 模式 CSR 直接 SIGILL，
     // 只能走 qemu-system 这条链路。
     inline constexpr Suite kSuites[] = {
@@ -271,21 +276,21 @@ namespace {
     Result run_one(IsaKind kind, const Image& img) {
         switch (kind) {
         case IsaKind::rv32i:
-            return run_cvm<isa32>(img, cvm::vcpu<isa32>::inst_map);
+            return run_cvm<isa32, isa_zifencei>(img, cpu32::inst_map);
         case IsaKind::rv32ic:
-            return run_cvm<isa32>(img, tab_rv32ic);
+            return run_cvm<isa32, isa_zifencei, isa_c>(img, cpu32c::inst_map);
         case IsaKind::rv64i:
-            return run_cvm<isa64>(img, cvm::vcpu<isa64>::inst_map);
+            return run_cvm<isa64, isa_zifencei>(img, cpu64::inst_map);
         case IsaKind::rv64ic:
-            return run_cvm<isa64>(img, tab_rv64ic);
+            return run_cvm<isa64, isa_zifencei, isa_c>(img, cpu64c::inst_map);
         case IsaKind::rv32im:
-            return run_cvm<isa32, isa_m>(img, cvm::vcpu<isa32, isa_m>::inst_map);
+            return run_cvm<isa32, isa_m, isa_zifencei>(img, cpu32m::inst_map);
         case IsaKind::rv64im:
-            return run_cvm<isa64, isa_m>(img, cvm::vcpu<isa64, isa_m>::inst_map);
+            return run_cvm<isa64, isa_m, isa_zifencei>(img, cpu64m::inst_map);
         case IsaKind::rv32zicsr:
-            return run_cvm<isa32, isa_zicsr>(img, cvm::vcpu<isa32, isa_zicsr>::inst_map);
+            return run_cvm<isa32, isa_zicsr, isa_zifencei>(img, cpu32z::inst_map);
         case IsaKind::rv64zicsr:
-            return run_cvm<isa64, isa_zicsr>(img, cvm::vcpu<isa64, isa_zicsr>::inst_map);
+            return run_cvm<isa64, isa_zicsr, isa_zifencei>(img, cpu64z::inst_map);
         }
         throw std::logic_error("未知 ISA 组合");
     }

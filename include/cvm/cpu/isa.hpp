@@ -14,6 +14,10 @@ namespace cvm::detail {
         struct f {};
         struct d {};
         struct zicsr {};
+        /// FENCE.I；从 I 独立出来，未启用时连指令表项都不存在
+        struct zifencei {};
+        /// cycle / time / instret 只读计数器；引入寄存器状态，不引入指令
+        struct zicntr {};
     } // namespace isa
 
     /// 扩展的静态属性；未特化即不贡献位宽

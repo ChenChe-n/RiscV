@@ -92,7 +92,7 @@ bench-fp:
 		g++ $(CXXFLAGS) -O2 test/fpbench.cpp -o $(BUILD)/fpbench && \
 		$(BUILD)/fpbench"
 
-# ISA 开关组合：同一段程序在 14 种配置下跑，量化裁切与 C 取指代价
+# ISA 开关组合：同一段程序在 17 种配置下跑，量化裁切、C 取指与计数器代价
 bench-isa:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		g++ $(CXXFLAGS) -O2 test/isabench.cpp -o $(BUILD)/isabench && \

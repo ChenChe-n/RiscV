@@ -21,6 +21,7 @@
 #endif
 
 #include "cvm/cpu/inst/inst.hpp"
+#include "cvm/cpu/inst/modules/c.hpp"
 #include "cvm/cpu/inst/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/reg/f.hpp"
@@ -735,6 +736,51 @@ namespace cvm::cpu::inst {
                 }
             };
 
+            /// C.FLW / C.FSW / C.FLD / C.FSD 与四种 SP 形式。
+            /// Q0=true 用 3 位寄存器字段（f8–f15），否则用 5 位字段与 sp 基址。
+            template <int Bits, bool Store, bool Q0>
+            struct compressed_memory {
+                template <class Regs>
+                static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+                    using U = std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>;
+                    regs_type& r = regs_of(c);
+
+                    std::uint8_t base = 2;
+                    if constexpr (Q0)
+                        base = creg_of(field_of<cbits::rd3>(raw));
+                    std::uint8_t fr = 0;
+                    if constexpr (Q0)
+                        fr = creg_of(field_of<cbits::rs2_3>(raw));
+                    else if constexpr (Store)
+                        fr = static_cast<std::uint8_t>(field_of<cbits::rs2f>(raw));
+                    else
+                        fr = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
+
+                    std::uint32_t imm = 0;
+                    if constexpr (Q0 && Bits == 32)
+                        imm = cimm_of<5, cimm::flw_fsw>(raw) << 2;
+                    else if constexpr (Q0)
+                        imm = cimm_of<2, cimm::fld_fsd>(raw) << 3;
+                    else if constexpr (Bits == 32 && Store)
+                        imm = cimm_of<2, cimm::fswsp>(raw) << 2;
+                    else if constexpr (Bits == 32)
+                        imm = cimm_of<3, cimm::flwsp>(raw) << 2;
+                    else if constexpr (Store)
+                        imm = cimm_of<2, cimm::fsdsp>(raw) << 3;
+                    else
+                        imm = cimm_of<3, cimm::ldsp>(raw) << 3;
+
+                    const std::uint64_t addr = address_of(c, base, static_cast<std::int32_t>(imm));
+                    if constexpr (Store)
+                        mem.template store<U>(addr, static_cast<U>(r.ld(fr)));
+                    else if constexpr (Bits == 32)
+                        r.st(fr, box | mem.load<std::uint32_t>(addr)); // FLW 也要 NaN-box
+                    else
+                        r.st(fr, mem.load<std::uint64_t>(addr));
+                    c.pc += 2;
+                }
+            };
+
             /// FLW / FSW / FLD / FSD：宽度由 Bits 决定
             template <int Bits, bool Store>
             struct memory {
@@ -817,6 +863,34 @@ namespace cvm::cpu::inst {
     template <>
     struct inst_set_of<::cvm::detail::isa::f> {
         static constexpr auto value = f_set;
+    };
+
+    // ------------------------------------------------------ F 的压缩访存
+
+    namespace f_c {
+
+        using flw   = f::fp::compressed_memory<32, false, true>;
+        using fsw   = f::fp::compressed_memory<32, true, true>;
+        using flwsp = f::fp::compressed_memory<32, false, false>;
+        using fswsp = f::fp::compressed_memory<32, true, false>;
+
+    } // namespace f_c
+
+    /// Q0 funct3=3/7 与 Q2 funct3=3/7 在 RV32 是浮点压缩访存；
+    /// RV64 的这四个格子是 C.LD / C.SD / C.LDSP / C.SDSP，故 RV64 不贡献 F 压缩指令
+    inline constexpr auto f_c_set = merge(
+        register_function<f_c::flw, inst_info{0x00, 0x3, any}>(),
+        register_function<f_c::fsw, inst_info{0x00, 0x7, any}>(),
+        register_function<f_c::flwsp, inst_info{0x02, 0x3, any}>(),
+        register_function<f_c::fswsp, inst_info{0x02, 0x7, any}>());
+
+    template <>
+    struct compressed_f_set<32> {
+        static constexpr auto value = f_c_set;
+    };
+    template <>
+    struct compressed_f_set<64> {
+        static constexpr auto value = bundle<>{};
     };
 
 } // namespace cvm::cpu::inst

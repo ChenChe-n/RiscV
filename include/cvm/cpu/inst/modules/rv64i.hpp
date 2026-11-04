@@ -65,7 +65,6 @@ namespace cvm::cpu::inst {
         using rv32i::sw;
 
         using rv32i::fence;
-        using rv32i::fence_i;
         using rv32i::env;
 
         // ------------------------------------------ *W：只保留低 32 位
@@ -319,12 +318,12 @@ namespace cvm::cpu::inst {
             }
         };
 
-        /// 位段与 C.LWSP 相同，仅移位量与宽度不同
+        /// 立即数与 C.FLDSP 同构：6 位 uimm 按 8 缩放
         struct ldsp {
             template <class Regs>
             static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
                 const std::uint8_t  rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
-                const std::uint32_t imm = cimm_of<3, cimm::ldsp>(raw) << 2;
+                const std::uint32_t imm = cimm_of<3, cimm::ldsp>(raw) << 3;
                 c.x.st(rd,
                        static_cast<xreg_t<Regs>>(mem.load<std::uint64_t>(
                            address_of(c, 2, static_cast<std::int32_t>(imm)))));
@@ -409,7 +408,6 @@ namespace cvm::cpu::inst {
         register_function<rv64i::sd, inst_info{0x23, 0x3, any}>(),
 
         register_function<rv64i::fence, inst_info{0x0F, 0x0, any}>(),
-        register_function<rv64i::fence_i, inst_info{0x0F, 0x1, any}>(),
         register_function<rv64i::env, inst_info{0x73, 0x0, 0x00}>());
 
     /// RV64C

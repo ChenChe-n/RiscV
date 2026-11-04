@@ -6,6 +6,7 @@
 /// FCVT.S.D / FCVT.D.S 属于 D——只启用 F 时它们不在表里。
 
 #include "cvm/cpu/inst/inst.hpp"
+#include "cvm/cpu/inst/modules/c.hpp"
 #include "cvm/cpu/inst/modules/f.hpp"
 #include "cvm/cpu/isa.hpp"
 
@@ -72,6 +73,33 @@ namespace cvm::cpu::inst {
     template <>
     struct inst_set_of<::cvm::detail::isa::d> {
         static constexpr auto value = d_set;
+    };
+
+    // ------------------------------------------------------ D 的压缩访存
+
+    namespace d_c {
+
+        using fld   = f::fp::compressed_memory<64, false, true>;
+        using fsd   = f::fp::compressed_memory<64, true, true>;
+        using fldsp = f::fp::compressed_memory<64, false, false>;
+        using fsdsp = f::fp::compressed_memory<64, true, false>;
+
+    } // namespace d_c
+
+    /// Q0 funct3=1/5 与 Q2 funct3=1/5 在 RV32、RV64 上都是双精度压缩访存
+    inline constexpr auto d_c_set = merge(
+        register_function<d_c::fld, inst_info{0x00, 0x1, any}>(),
+        register_function<d_c::fsd, inst_info{0x00, 0x5, any}>(),
+        register_function<d_c::fldsp, inst_info{0x02, 0x1, any}>(),
+        register_function<d_c::fsdsp, inst_info{0x02, 0x5, any}>());
+
+    template <>
+    struct compressed_d_set<32> {
+        static constexpr auto value = d_c_set;
+    };
+    template <>
+    struct compressed_d_set<64> {
+        static constexpr auto value = d_c_set;
     };
 
 } // namespace cvm::cpu::inst

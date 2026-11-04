@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 #include "cvm/cpu/inst/core.hpp"
 #include "cvm/cpu/inst/dispatch.hpp"
@@ -27,6 +28,13 @@ namespace cvm::cpu::inst {
     /// 由 modules/rv32i.hpp 与 modules/rv64i.hpp 特化；对应位宽缺失即编译失败。
     template <std::uint32_t Xlen>
     struct compressed_set;
+
+    /// F / D 的压缩访存，只在同时启用 C 时才并入；RV64 没有 C.FLW / C.FSW，
+    /// 故按 XLEN 特化。由 modules/f.hpp 与 modules/d.hpp 提供，缺失即编译失败。
+    template <std::uint32_t Xlen>
+    struct compressed_f_set;
+    template <std::uint32_t Xlen>
+    struct compressed_d_set;
 
     /// 扩展 → 指令集合；Xlen 只用于挑选与位宽相关的表
     template <class Isa, std::uint32_t Xlen>
@@ -58,10 +66,34 @@ namespace cvm::cpu::inst {
             return concat_all(detail::concat(acc, b), rest...);
         }
 
+        template <class T, class... Isa>
+        inline constexpr bool has_isa = (std::is_same_v<T, Isa> || ...);
+
+        /// C 启用时把 F / D 的压缩访存并进来；只启用 F/D 而没启用 C 时，
+        /// 一条压缩规则都不能进表，否则建表会误判 has_compressed。
+        template <std::uint32_t Xlen, class... Isa>
+        constexpr auto compressed_fp_of() {
+            constexpr bool has_f = has_isa<::cvm::detail::isa::f, Isa...>;
+            constexpr bool has_d = has_isa<::cvm::detail::isa::d, Isa...>;
+            if constexpr (has_f && has_d)
+                return detail::concat(compressed_f_set<Xlen>::value,
+                                      compressed_d_set<Xlen>::value);
+            else if constexpr (has_f)
+                return compressed_f_set<Xlen>::value;
+            else if constexpr (has_d)
+                return compressed_d_set<Xlen>::value;
+            else
+                return bundle<>{};
+        }
+
         /// 把若干扩展的指令集合合成一个 bundle
         template <std::uint32_t Xlen, class... Isa>
         constexpr auto merged_set() {
-            return concat_all(bundle<>{}, inst_set_for<Isa, Xlen>::value...);
+            auto base = concat_all(bundle<>{}, inst_set_for<Isa, Xlen>::value...);
+            if constexpr (has_isa<::cvm::detail::isa::c, Isa...>)
+                return detail::concat(base, compressed_fp_of<Xlen, Isa...>());
+            else
+                return base;
         }
 
         template <class Regs, class... Es>
