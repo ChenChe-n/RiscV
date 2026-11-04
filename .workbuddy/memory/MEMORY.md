@@ -63,6 +63,12 @@
   `by_quadrant[4][8]` + `by_funct7[NFunct7Rows][128]`。32 位 opcode 低两位恒 `0b11`，只按
   `inst[6:2]` 索引；维度写 `NFunct7Rows == 0 ? 1 : NFunct7Rows`（GCC 不允许
   `array<T,0>::operator[]` 出现在常量求值）。**表名即索引维度**，不用 `cmp`/`op32`/`sub`。
+- **`inst_info` 第四字段 `funct7_mask`**（默认 0x7F）。融合乘加的 rs3 占 funct7 高 5 位，
+  只有 fmt[1:0]（掩码 0x03）属于指令本身；掩码不满的规则建表时一次填满所有匹配的
+  funct7，**查找路径不变**。默认值靠 NSDMI，丢了会静默退化成通配 → `core.hpp` 用
+  static_assert 钉住。
+- 表体积的大头是「`funct3 = any` + 具体 funct7」为 8 个 funct3 各建一行**内容相同**的
+  1 KB 子表（F 的 0x53 组 10 条 = 80 KB）。合并同内容行能省约 7/8，未做。
 - `dispatch.hpp`：`lookup`（constexpr，nullptr 即非法，仅供查询/反汇编）、`execute`
   （返回 void，未注册即 `throw illegal_instruction(inst, regs.pc)`）、`decoder`（`remove_cv_t`
   吸收 `decltype(常量)` 的 const）、`dispatch`、`registered`。**不加 `noexcept`**：异常要穿透。
@@ -81,13 +87,24 @@
   否则 0xF11 变负数）。六个共用一个 `csr_access<write_mode, Immediate>`，别名导出 `zicsr::csrrw`
   等六个名字。地址未实现即 `throw illegal_instruction`；源为 0 时 `csrrs/csrrc` 整条不写。
   **注册必须 `funct7 = any`**（地址占满 inst[31:20]），此时建表走 `slot.fn` 直落、不占 funct7 行。
+- `modules/f.hpp`：命名空间 `f` 下 `namespace fp` 放**两种格式共用的实现模板**（`value<Bits>`
+  管 NaN-box 与位布局、`binop`/`sqrt_op`/`fused`/`sign_op`/`min_max`/`compare`/`classify`/
+  `to_int`/`from_int`/`convert`/`move`/`memory`、`with_round`/`cast_to`/`fix_nan`），
+  `f::fadd_s` 等只是 `fp::binop<32, …>` 的别名。`modules/d.hpp` 把模板参数换成 64 再注册一遍。
+- `cpu/reg/f.hpp`：`freg64`（f0–f31 + fcsr，FLEN 恒 64）+ `reg_groups_of<isa::f>`。
+  **D 不引入新状态**（同一个 `isa::f` 组），故 `reg_groups_of<isa::d>` 不特化；
+  `has_freg` 供 zicsr 把 fflags/frm/fcsr 挂进 CSR 空间（地址 0x001/0x002/0x003）。
 
 ## 验证要求
 **全部测试在 WSL 内执行**（用户明确要求）。Makefile 用 `sed` 把 `$(CURDIR)` 转 `/mnt/<盘符>/...`
 （`wslpath` 在 make 展开时会丢）。
 
-**差分测试是唯一验收标准**：`make test` + `make test-clang` 全绿。`test/difftest.cpp` 生成 `.s` →
-`riscv64-unknown-elf-gcc` 汇编、`objdump` 取权威编码、`qemu-riscv32/64` 执行 → 逐字段比对。
+**差分测试是唯一验收标准**：`make test` + `make test-clang` 全绿（= `difftest` + `fptest`）。
+`test/difftest.cpp` 生成 `.s` → `riscv64-unknown-elf-gcc` 汇编、`objdump` 取权威编码、
+`qemu-riscv32/64` 执行 → 逐字段比对。
+`test/fptest.cpp` 是浮点的对照：**整段跑完再比结果区**（每条 8 B 结果 + 4 B fflags），
+不逐条执行——浮点要先装载操作数。用例由 `FCase` 描述（`in_d`/`out_d` 选 flw/fld、
+`int_in`/`int_out` 走 x5/a0、`nf` 源操作数个数、`frm` 非 0 时先 `csrwi frm` 测 dyn）。
 **不要写 Python 参考模型或自造编码器**（用户要求用真正工程软件）。
 双编译器 GCC 14.2 + clang 19.1.7 零告警；clang 额外过 `-Wconversion -Wsign-conversion -Wpedantic`
 （WSL 内用 `clang-19` 包 + `update-alternatives` 注册成 `clang++`）。
@@ -118,6 +135,31 @@ WSL 内 `qemu-system-misc`、`gdb-multiarch`、仓库副本（默认 `~/tools/ri
 把 `lookup`/`fence` 整段常量折叠成 0 ns；`fence` 被合并成 `pc += 64`、`const` 函数指针被去虚化
 两处失真无法消除。
 
+**浮点基准**：`make bench-fp`（`test/fpbench.cpp`）。**算术单步 ≈ 15.7~16.4 ns ≈ 62 Mop/s**，
+是整数的 1/5；`flw/fsw` 3.6 ns、`fmv.x.w` 1.3 ns、`fld` 1.8 ns、`fcvt.*.to.int`（标志手工算）不受影响。
+历史：最初走 `std::feclearexcept` + `fetestexcept` 时是 **68~70 ns / 14.5 Mop/s**，占单步 96%
+（glibc x86 的 `feclearexcept` 走 x87 `fnstenv`/`fldenv`，单条 68 ns；`fetestexcept` 11 ns、
+`fesetround` 10 ns、`fegetround` 0 ns）。**所有算术指令原本耗时完全相同**（fdiv 与 fadd 一样贵），
+就是这条线索定位到 fenv 的。
+
+现在 `with_round` 在 x86（`__SSE2__`，可 `-DCVM_NO_MXCSR` 关掉）直取 MXCSR：只动 6 个标志位与
+RC（bit13-14），掩码与 DAZ/FTZ 保持宿主原样；标志已干净且舍入方式不变时连写都不做，只两次读。
+剩下的 ~14 ns 基本是 `stmxcsr` + 依赖它的 load（store-forwarding）与 `ldmxcsr` 的流水线代价，
+**这是「每步都读标志」的地板**，再快只能改成不算标志。
+
+- `fcvt.*.from.int` 仍走 fenv（`with_round_x87`）：它先把 long double 落成目标格式，那一步是
+  x87 的 `fstp`，受 x87 控制字而不是 MXCSR 管，只改 MXCSR 会让 rup/rdn 失效。85 ns，属冷指令。
+- 上限实验：`with_round` 整个不碰 fenv → **5.56 ns ≈ 180 Mop/s**。所以 **200 Mop/s 在保持
+  fflags 语义下不可达**（整数底子 3.2 ns + 浮点自身 2.1 ns）。
+- 试过的歪路：「只在 MXCSR 有标志时才 ldmxcsr」在基准里好看（1.0+2.0 精确），真实浮点几乎每步
+  都置 NX，省不下来；「不清理、直接靠硬件累积当 fflags」会被 `fix_nan`/`min_max`/残差里的
+  `ucomiss` 污染（qNaN 就置 IE），除非把这些判断全改成位运算。
+- 反汇编确认 `addss` 落在 `ldmxcsr` 与 `stmxcsr` 之间，没有被重排；157 条 rup/rdn/rtz/rmm 用例
+  全过，也反过来说明舍入方式确实生效。
+
+浮点基准的手写编码要小心：F/D 的 `funct5` 要左移 2 位才是 `funct7`（FMUL=0x08、FDIV=0x0C，
+不是 0x10/0x18），错了会静默落到 `fsgnj.s`（`fmul` 测出来 4 ns）或直接非法。
+
 ## 踩过的坑
 - **`select_extract_bits` 的 Spans 必须从低位到高位**（`pack_offsets` 让 Spans[0] 落结果 bit0）。
   C 扩展立即数按规范书写顺序（高位在前）填会整段位序反。已踩 `addi4spn`、`lw_sw`；`C.LDSP`
@@ -132,6 +174,20 @@ WSL 内 `qemu-system-misc`、`gdb-multiarch`、仓库副本（默认 `~/tools/ri
   `vram::load` 8 → 12 条。这是"一律抛异常"的固定成本，用户已确认接受。
 - **`sll`/`srl`/`sra` 曾把 `d.rs2` 当移位量**（那是寄存器编号）。修法 `shift_amount<Cpu>(c, d.rs2)`
   先取值再取低 5 位。教训：用例的操作数要取**非平凡值**，否则写错也测不出。
+- **浮点夹具的操作数偏移按「读取宽度」步进是错的**：`.data` 按槽宽（xlen64 ? 8 : 4）排，
+  单精度用例在 RV64 上要用 8 字节步进 + `flw` 读低 4 字节。原来按 4 步进 → `f11` 读到 0，
+  **b 恒为 0，两边算出同一个退化结果，50 条"全过"是假绿**。夹具报绿也要复核操作数真用上了。
+- **x86 生成的 NaN 带符号位**：`inf−inf`、`0/0`、`sqrt(−x)` 在宿主上是 0xFFC0_0000 这类
+  带符号 QNaN，RISC-V 只认规范 NaN 0x7FC0_0000，必须显式换（`fp::fix_nan`）。判据：
+  无 NaN 输入、或任一输入是 sNaN → 规范 NaN；安静 NaN 输入 → 放行宿主的载荷传播（同 softfloat）。
+- **FEQ 是安静比较，FLT/FLE 是信号比较**：只有后者对 qNaN 输入也置 nv。
+- **RMM（rm=4）靠「RNE + 平局修正」实现**：宿主没有该模式，`host_round` 仍走 FE_TONEAREST，
+  只在 `rm == rm_rmm` 时另算一次**精确残差**（加减用 2Sum，乘除/开方用一次 fma，
+  融合乘加用两积两和），`|e| == ulp/2` 才判为平局，取两候选里**绝对值大的**那个
+  （RNE 取偶，两者可能同一个）。子正规区间的半 ulp 不可表示，那一段仍按 RNE。
+- **浮点平局用例的构造**：f32 取 `2.5 ulp = 5*2^-24 = 0x34A0_0000`，f64 取
+  `2.5 ulp = 5*2^-53 = 0x3CC4_0000_0000_0000`（尾数字段 0x4000000000000，**不是 0x2...**）。
+  除法与开方构造不出精确平局——商要 25 位有效位而操作数只有 24 位，这两条只走一遍分支。
 - **条件分支"贵"贵在立即数解码**：`exec_b` 的 `cond ? target : pc+4` 编译成 `je` + 8 条 B 型
   位拼装，成立时多走 8 条约 2 ns。按 ns/op 直接比成立/不成立会得出相反结论，必须换算成每圈。
 - **「funct7 快速路径」测不出收益**（A/B 同机交替 min-of-24 无可分辨差异）：两级查表不在关键路径，

@@ -44,6 +44,7 @@ namespace cvm::cpu::inst {
             std::uint8_t  opcode;
             std::uint8_t  funct3;
             std::uint8_t  funct7;
+            std::uint8_t  funct7_mask;
             std::uint16_t fn_index;
         };
 
@@ -84,7 +85,11 @@ namespace cvm::cpu::inst {
             template <class E, std::size_t FnIndex>
             constexpr void add() {
                 for (std::size_t i = 0; i < E::size; ++i, ++n)
-                    v[n] = rule{E::infos[i].opcode, E::infos[i].funct3, E::infos[i].funct7, static_cast<std::uint16_t>(FnIndex)};
+                    v[n] = rule{E::infos[i].opcode,
+                                E::infos[i].funct3,
+                                E::infos[i].funct7,
+                                E::infos[i].funct7_mask,
+                                static_cast<std::uint16_t>(FnIndex)};
             }
         };
 
@@ -148,7 +153,14 @@ namespace cvm::cpu::inst {
                                     fn_of_funct7 = slot.fn;
                                 slot.funct7_row = row;
                             }
-                            tab.by_funct7[slot.funct7_row][item.funct7] = fn;
+                            // 掩码不满时一次填满所有匹配的 funct7，查找仍是一级下标
+                            if (item.funct7_mask == 0x7Fu) {
+                                tab.by_funct7[slot.funct7_row][item.funct7] = fn;
+                            } else {
+                                for (std::uint32_t f7 = 0; f7 < 128; ++f7)
+                                    if ((f7 & item.funct7_mask) == (item.funct7 & item.funct7_mask))
+                                        tab.by_funct7[slot.funct7_row][f7] = fn;
+                            }
                             if (item.funct3 != any)
                                 slot.explicit_funct3 = true;
                         } else if (slot.funct7_row != no_funct7_row) {
@@ -189,7 +201,7 @@ namespace cvm::cpu::inst {
             for (std::size_t i = 0; i < N; ++i)
                 for (std::size_t j = i + 1; j < N; ++j)
                     if (keys[i].opcode == keys[j].opcode && keys[i].funct3 == keys[j].funct3 &&
-                        keys[i].funct7 == keys[j].funct7)
+                        keys[i].funct7 == keys[j].funct7 && keys[i].funct7_mask == keys[j].funct7_mask)
                         return true;
             return false;
         }

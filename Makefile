@@ -13,20 +13,35 @@ BUILD    := test/.build
 WSLDIR := /mnt/$(shell echo '$(CURDIR)' | sed -E 's|^([A-Za-z]):/|\L\1/|')
 WSL    := wsl.exe -e bash -lc
 
-.PHONY: all test test-clang rvtests bench bench-clang qemu-ref clean
+.PHONY: all test test-clang difftest difftest-clang fptest fptest-clang rvtests bench bench-clang bench-fp qemu-ref clean
 
 all: test
 
-test:
+# 差分测试：整数、压缩、CSR 一条条比编码与执行结果；浮点整段跑完再比结果区
+test: difftest fptest
+
+test-clang: difftest-clang fptest-clang
+
+difftest:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		g++ $(CXXFLAGS) test/difftest.cpp -o $(BUILD)/difftest && \
 		cd test && ./.build/difftest"
 
+fptest:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		g++ $(CXXFLAGS) test/fptest.cpp -o $(BUILD)/fptest && \
+		cd test && ./.build/fptest"
+
 # clang 侧额外开启转换类告警
-test-clang:
+difftest-clang:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		clang++ $(CXXFLAGS) $(STRICT) test/difftest.cpp -o $(BUILD)/difftest-clang && \
 		cd test && ./.build/difftest-clang"
+
+fptest-clang:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		clang++ $(CXXFLAGS) $(STRICT) test/fptest.cpp -o $(BUILD)/fptest-clang && \
+		cd test && ./.build/fptest-clang"
 
 # riscv-tests 差分：上游测试套件分别交给 cvm 与 qemu 执行，
 # 都停在 test_end 之后逐字节比对物理内存；SUITE=rv32ui 可只跑一组
@@ -45,6 +60,12 @@ bench-clang:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		clang++ $(CXXFLAGS) -O2 test/bench.cpp -o $(BUILD)/bench-clang && \
 		$(BUILD)/bench-clang"
+
+# 浮点吞吐：F/D 单步成本，外加 fenv 这一固定开销的单独计量
+bench-fp:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		g++ $(CXXFLAGS) -O2 test/fpbench.cpp -o $(BUILD)/fpbench && \
+		$(BUILD)/fpbench"
 
 # QEMU 对照：同一段 RV32I 循环分别跑 TCG JIT 与 -singlestep（近似解释执行）
 qemu-ref:

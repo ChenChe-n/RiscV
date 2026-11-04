@@ -8,6 +8,8 @@
 #include "cvm/vram/vram.hpp"
 
 #include "cvm/cpu/cpu.hpp"
+#include "cvm/cpu/inst/modules/d.hpp"
+#include "cvm/cpu/inst/modules/f.hpp"
 #include "cvm/cpu/inst/modules/rv32i.hpp"
 #include "cvm/cpu/inst/modules/rv64i.hpp"
 #include "cvm/cpu/inst/modules/zicsr.hpp"

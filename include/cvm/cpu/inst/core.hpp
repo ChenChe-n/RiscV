@@ -14,11 +14,18 @@ namespace cvm::cpu::inst {
     /// 一条指令的编码键
     /// 32 位：opcode = inst[6:2]，funct3 = inst[14:12]，funct7 = inst[31:25]
     /// 16 位：opcode 填 quadrant inst[1:0]，funct3 填 inst[15:13]，funct7 只能是 any
+    /// funct7_mask 标出 funct7 里真正参与匹配的位：融合乘加的 rs3 占 funct7[6:2]，
+    /// 只有 fmt[1:0] 属于指令本身，故掩码 0x03。
     struct inst_info {
         std::uint8_t opcode;
         std::uint8_t funct3;
         std::uint8_t funct7;
+        std::uint8_t funct7_mask = 0x7F;
     };
+
+    /// 默认掩码靠 NSDMI，常量求值时丢了会让整组编码退化成通配——在这里先钉死
+    static_assert(inst_info{0, 0, 0}.funct7_mask == 0x7F,
+                  "inst_info: funct7_mask 的默认值在常量求值中被丢弃");
 
     /// 分派用位段；funct3 / funct7 复用编码层的定义
     namespace bits {

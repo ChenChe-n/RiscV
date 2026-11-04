@@ -25,6 +25,8 @@ namespace cvm::cpu::inst {
                       "register_function: funct3 只能是 0-7 或 any");
         static_assert(((Infos.funct7 == any || Infos.funct7 < 128) && ...),
                       "register_function: funct7 只能是 0-127 或 any");
+        static_assert(((Infos.funct7_mask != 0) && ...),
+                      "register_function: funct7_mask 为 0 等于不比对 funct7");
         static_assert(((is_compressed_opcode(Infos.opcode) ? quadrant_of(Infos.opcode) <= 2u
                                                         : Infos.opcode < 128u) &&
                        ...),

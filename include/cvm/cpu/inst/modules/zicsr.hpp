@@ -4,10 +4,12 @@
 /// 状态在 cpu/reg/zicsr.hpp 的 csr 槽里；未启用该扩展时这六条编码不在表中。
 
 #include <cstdint>
+#include <type_traits>
 
 #include "cvm/cpu/inst/inst.hpp"
 #include "cvm/cpu/inst/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
+#include "cvm/cpu/reg/f.hpp"
 #include "cvm/trap.hpp"
 
 namespace cvm::cpu::inst {
@@ -23,6 +25,25 @@ namespace cvm::cpu::inst {
             /// 写回方式：整值替换 / 置位 / 清位
             enum class write_mode { swap, set, clear };
 
+            /// 地址先落机器模式 CSR，再落 fcsr 的三个切片（启用 F 时才有）
+            template <class Regs>
+            bool csr_read(Regs& c, std::uint16_t addr, std::uint64_t& out) {
+                if (c.csr.read(addr, out))
+                    return true;
+                if constexpr (::cvm::detail::reg::has_freg<Regs>::value)
+                    return ::cvm::detail::reg::fp_csr_read(c.f, addr, out);
+                return false;
+            }
+
+            template <class Regs>
+            bool csr_write(Regs& c, std::uint16_t addr, std::uint64_t v) {
+                if (c.csr.write(addr, v))
+                    return true;
+                if constexpr (::cvm::detail::reg::has_freg<Regs>::value)
+                    return ::cvm::detail::reg::fp_csr_write(c.f, addr, v);
+                return false;
+            }
+
             /// 六个 csrr* 的公共动作：校验地址 → 算新值 → 按需写回 → 旧值落 rd。
             /// 本 CSR 文件的读没有副作用，故 rd = x0 时也照读一次，地址校验只留一处。
             template <class Regs>
@@ -31,7 +52,7 @@ namespace cvm::cpu::inst {
                 const auto rd   = static_cast<std::uint8_t>(field_of<enc::bits::rd>(raw));
 
                 std::uint64_t old = 0;
-                if (!c.csr.read(addr, old))
+                if (!csr_read(c, addr, old))
                     throw illegal_instruction(raw, c.pc);
 
                 const std::uint64_t next = mode == write_mode::swap  ? src
@@ -39,7 +60,7 @@ namespace cvm::cpu::inst {
                                                                      : (old & ~src);
 
                 // csrrs / csrrc 的源为 0 时规范要求整条指令不写
-                if ((mode == write_mode::swap || src != 0) && !c.csr.write(addr, next))
+                if ((mode == write_mode::swap || src != 0) && !csr_write(c, addr, next))
                     throw illegal_instruction(raw, c.pc);
 
                 if (rd != 0)

@@ -10,6 +10,7 @@ namespace cvm::detail {
         struct rv64i {};
         struct m {};
         struct f {};
+        struct d {};
         struct zicsr {};
     } // namespace isa
 
