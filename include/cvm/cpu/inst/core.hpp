@@ -96,26 +96,28 @@ namespace cvm::cpu::inst {
     };
 
     /// 取指。是否启用压缩决定宽度与对齐要求：无压缩一次整字读、须四字节对齐；
-    /// 有压缩先读半字判长度、须两字节对齐
+    /// 有压缩先读半字判长度、须两字节对齐。
+    /// 走的是内存的取指入口而不是数据入口：执行权限与取指一侧的有效特权级
+    /// 都在那里判，混用数据入口等于让「可读」冒充「可执行」
     template <bool HasC, class Vram>
     inline fetch_result fetch(const Vram& mem, std::uint64_t pc) {
         if constexpr (HasC) {
             if ((pc & 1u) != 0) [[unlikely]]
                 return {0, make_trap(misaligned_fetch{})};
             // 半字一定对齐（上面刚查过）；整字可能与 4 的对齐差 2，规整走通用路径
-            load_result<std::uint16_t> half = mem.template load<std::uint16_t>(pc);
+            load_result<std::uint16_t> half = mem.template fetch<std::uint16_t>(pc);
             if (half.err) [[unlikely]]
                 return {0, std::move(half.err)};
             if (is_compressed(half.value))
                 return {std::uint32_t{half.value}, {}};
-            load_result<std::uint32_t> word = mem.template load<std::uint32_t>(pc);
+            load_result<std::uint32_t> word = mem.template fetch<std::uint32_t>(pc);
             if (word.err) [[unlikely]]
                 return {0, std::move(word.err)};
             return {word.value, {}};
         } else {
             if ((pc & 3u) != 0) [[unlikely]]
                 return {0, make_trap(misaligned_fetch{})};
-            load_result<std::uint32_t> word = mem.template load<std::uint32_t>(pc);
+            load_result<std::uint32_t> word = mem.template fetch<std::uint32_t>(pc);
             if (word.err) [[unlikely]]
                 return {0, std::move(word.err)};
             return {word.value, {}};

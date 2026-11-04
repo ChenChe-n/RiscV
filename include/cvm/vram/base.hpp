@@ -2,40 +2,46 @@
 
 /// 裸模式：虚拟地址即物理地址，没有翻译，也不持有翻译上下文。
 /// 未启用分页时，分页相关的一切在编译期整段消失。
+///
+/// Protect 是保护策略，与翻译无关：裸模式照样可能装保护条目。
 
 #include <cstdint>
 #include <type_traits>
 
 #include "cvm/trap.hpp"
+#include "cvm/vram/pmp.hpp"
 #include "cvm/vram/storage.hpp"
 
 namespace cvm::detail::vram {
 
-    class base : public storage {
+    template <class Protect = no_protect>
+    class base : public storage<Protect> {
     public:
         /// 没有翻译上下文；对外类型用它决定要不要暴露设置上下文的能力
         static constexpr bool has_ctx = false;
 
-        using storage::storage;
-        using storage::load_phys;
-        using storage::store_phys;
+        using storage<Protect>::storage;
+        using storage<Protect>::load_code;
+        using storage<Protect>::load_phys;
+        using storage<Protect>::store_phys;
 
         template <class T>
             requires std::is_trivially_copyable_v<T>
         load_result<T> load(std::uint64_t va) const {
-            return load_phys<T>(va);
+            return this->template load_phys<T>(va);
         }
 
         template <class T>
             requires std::is_trivially_copyable_v<T>
         [[gnu::always_inline]] trap_ptr store(std::uint64_t va, T value) {
-            return store_phys<T>(va, value);
+            return this->template store_phys<T>(va, value);
         }
 
+        /// 取指走保护层的取指一侧：它按取指的有效特权级判，与数据访问分开
         template <class T>
             requires std::is_trivially_copyable_v<T>
         load_result<T> fetch(std::uint64_t va) const {
-            return load_phys<T>(va);
+            return this->template load_code<T>(va);
         }
 
         /// 虚拟地址转物理地址，不动内存。裸模式下恒等；保留集按物理地址记账，靠它取值

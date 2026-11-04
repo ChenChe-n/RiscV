@@ -13,6 +13,7 @@
 #include "cvm/cpu/cpu.hpp"
 #include "cvm/cpu/inst/core.hpp"
 #include "cvm/cpu/inst/inst.hpp"
+#include "cvm/cpu/priv.hpp"
 #include "cvm/cpu/reg/zicntr.hpp"
 #include "cvm/vio/vio.hpp"
 #include "cvm/vram/vram.hpp"
@@ -27,22 +28,34 @@ namespace cvm {
         using vram_t = typename cpu_t::vram_t;
         using vio_t  = typename cpu_t::vio_t;
 
+        /// 有没有特权级可分；没有时单步与陷入的一切都由宿主经手
+        static constexpr bool privileged = detail::privilege::enabled<regs_t>;
+
         explicit vm(std::uint64_t mem_size)
             : mem_(mem_size) {
             init();
         }
 
-        /// 复位：pc 与通用寄存器清零，计数器纪元重取，保留集失效；内存内容保持
+        /// 复位：pc 与通用寄存器清零，计数器纪元重取，保留集与保护条目失效；
+        /// 内存内容保持
         void reset() noexcept {
             init();
-            if constexpr (::cvm::detail::isa::has<::cvm::detail::isa::a, Ext...>) {
+            if constexpr (::cvm::detail::isa::has<::cvm::detail::isa::a, Ext...>)
                 mem_.resv().clear();
-            }
         }
 
-        /// 一次单步就是一个模拟周期：周期先走，再取指、查表、分派。
-        /// 返回空指针表示本条指令已退休；否则是要求宿主处理的原因，
-        /// 此时寄存器组与 pc 都停在这条指令执行前的状态。
+        /// 一次单步就是一个模拟周期：周期先走，再取指、查表、分派，退休之后判定中断。
+        ///
+        /// 中断的边界在退休之后：这一条已经落地，此时交付陷入，现场写进目标级、
+        /// 特权级切换、pc 指向向量，这一条单步就结束在那里。判定若挪到取指之前，
+        /// 交付完还得再执行处理器第一条指令——那一条已经不属于这条单步了。
+        ///
+        /// 返回空指针表示本条已结束——要么正常退休，要么它引起的陷入已经交付完毕。
+        /// 返回非空表示宿主必须接手，此时寄存器组与 pc 都停在这条指令执行前的状态。
+        ///
+        /// 目前只有机器模式的环境调用会交给宿主：宿主就是机器模式的固件，
+        /// ECALL 的语义只存在于机器之外。其余陷入一律按委派位落到 M 或 S 的向量上。
+        ///
         /// 周期计数在失败时照走，退休计数只在成功退休后走
         trap_ptr step() {
             // 指令层只认寄存器组，显式取基类引用挡住派生→基类的隐式推导
@@ -50,13 +63,28 @@ namespace cvm {
             detail::reg::tick_cycle(r);
 
             cpu::inst::fetch_result f = cpu::inst::fetch<cpu_t::compressed>(mem_, r.pc);
-            if (f.err) [[unlikely]]
-                return std::move(f.err);
+            if (f.err) [[unlikely]] {
+                if constexpr (privileged)
+                    return detail::privilege::deliver(r, mem_, std::move(f.err));
+                else
+                    return std::move(f.err);
+            }
 
             trap_ptr err = cpu::inst::execute(cpu_t::inst_map, r, mem_, io_, f.inst);
-            if (!err)
-                detail::reg::tick_instret(r);
-            return err;
+            if (err) {
+                if constexpr (privileged)
+                    return detail::privilege::deliver(r, mem_, std::move(err));
+                else
+                    return err;
+            }
+            detail::reg::tick_instret(r);
+
+            // 退休之后才判定中断：定时器与外部设备都在这一刻被重新采样
+            if constexpr (privileged) {
+                detail::privilege::refresh_timer(r, io_);
+                detail::privilege::take_interrupt(r, mem_);
+            }
+            return nullptr;
         }
 
         cpu_t& cpu() noexcept {
@@ -94,6 +122,11 @@ namespace cvm {
             regs_ = cpu_t{};
             if constexpr (detail::reg::has_counters<regs_t>::value)
                 regs_.ctr.epoch = std::chrono::steady_clock::now();
+            // 保护条目是机器级状态，跟寄存器一起复位；内存内容不受影响
+            if constexpr (detail::vram::has_pmp<vram_t>)
+                mem_.pmp().clear();
+            if constexpr (privileged)
+                detail::privilege::sync(regs_, mem_);
         }
 
         cpu_t  regs_{};

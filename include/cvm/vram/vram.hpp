@@ -25,12 +25,20 @@ namespace cvm {
         struct no_reservation {};
     } // namespace detail::vram
 
+    /// 保护策略由扩展列表唯一确定：没有监督 / 用户模式就没有被保护的对象，
+    /// 条目与判定一起消失
+    template <class... Ext>
+    using protect_of = std::conditional_t<detail::isa::has<detail::isa::s, Ext...> ||
+                                              detail::isa::has<detail::isa::u, Ext...>,
+                                          detail::vram::protect, detail::vram::no_protect>;
+
     /// 地址翻译策略由扩展列表唯一确定
     template <class... Ext>
     using memory_model = std::conditional_t<
-        detail::isa::has<detail::isa::sv39, Ext...>, detail::vram::sv39,
-        std::conditional_t<detail::isa::has<detail::isa::sv32, Ext...>, detail::vram::sv32,
-                           detail::vram::base>>;
+        detail::isa::has<detail::isa::sv39, Ext...>, detail::vram::sv39<protect_of<Ext...>>,
+        std::conditional_t<detail::isa::has<detail::isa::sv32, Ext...>,
+                           detail::vram::sv32<protect_of<Ext...>>,
+                           detail::vram::base<protect_of<Ext...>>>>;
 
     template <class... Ext>
     class vram : public memory_model<Ext...> {
@@ -49,6 +57,7 @@ namespace cvm {
     public:
         using base_t::fetch;
         using base_t::load;
+        using base_t::load_code;
         using base_t::load_phys;
         using base_t::store_phys;
 

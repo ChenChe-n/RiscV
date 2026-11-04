@@ -2,6 +2,10 @@
 
 /// 控制状态寄存器的读写指令：三个寄存器版与三个立即数版。
 /// 状态在寄存器组里；未启用该扩展时这六条编码不在表中。
+///
+/// 地址分四家：特权寄存器文件、物理内存保护的条目、只读计数器、浮点状态。
+/// 前三者都要先过特权级判定——地址高两位编码了可见级，读只读地址是合法的，
+/// 写才是非法指令（所以 csrrs / csrrc 的源为零时整条不写，也就不报错）。
 
 #include <cstdint>
 #include <type_traits>
@@ -9,7 +13,9 @@
 #include "cvm/cpu/inst/inst.hpp"
 #include "cvm/cpu/inst/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
+#include "cvm/cpu/priv.hpp"
 #include "cvm/cpu/reg/f.hpp"
+#include "cvm/cpu/reg/priv.hpp"
 #include "cvm/cpu/reg/zicntr.hpp"
 #include "cvm/trap.hpp"
 
@@ -19,21 +25,99 @@ namespace cvm::cpu::inst {
 
         /// CSR 地址是 inst[31:20] 的 12 位无符号数，不是 I 型立即数：
         /// 走 I::decode 会被符号扩展，0xF11 之类变成负数
-        inline constexpr tools::bit_span csr_addr = {20, 32};
+        inline constexpr tools::bit_span csr_addr_bits = {20, 32};
 
         namespace detail {
+
+            namespace ca = ::cvm::detail::reg::csr_addr;
 
             /// 写回方式：整值替换 / 置位 / 清位
             enum class write_mode { swap, set, clear };
 
-            /// 地址依次落机器模式 CSR、Zicntr 只读计数器、fcsr 三个切片；
-            /// 后两者按寄存器组里有没有对应槽决定，未启用即不生成代码
-            template <class Regs>
-            bool csr_read(Regs& c, std::uint16_t addr, std::uint64_t& out) {
+            /// Mem 是否带物理内存保护；带则 pmpcfg / pmpaddr 落在这里
+            template <class Mem>
+            inline constexpr bool has_pmp = ::cvm::detail::vram::has_pmp<Mem>;
+
+            /// 计数器号：0 周期、1 时间、2 退休数；不是计数器返回 -1
+            constexpr int counter_index(std::uint16_t addr) noexcept {
+                switch (addr) {
+                case ::cvm::detail::reg::csr_addr::cycle:
+                case ::cvm::detail::reg::csr_addr::cycleh: return 0;
+                case ::cvm::detail::reg::csr_addr::time:
+                case ::cvm::detail::reg::csr_addr::timeh: return 1;
+                case ::cvm::detail::reg::csr_addr::instret:
+                case ::cvm::detail::reg::csr_addr::instreth: return 2;
+                default: return -1;
+                }
+            }
+
+            /// pmpcfg 的编号：64 位上偶数号各管 8 条，32 位上每个管 4 条
+            constexpr bool pmp_cfg_slot(std::uint16_t addr, std::uint64_t xlen, unsigned& base,
+                                        unsigned& per) noexcept {
+                if (addr < ca::pmpcfg0 || addr >= ca::pmpcfg0 + 4)
+                    return false;
+                const unsigned reg = static_cast<unsigned>(addr - ca::pmpcfg0);
+                per                = xlen == 32 ? 4u : 8u;
+                if (xlen != 32 && (reg & 1u) != 0)
+                    return false;
+                base = (xlen == 32 ? reg : reg / 2) * per;
+                return true;
+            }
+
+            template <class Mem>
+            bool pmp_read(Mem& mem, std::uint16_t addr, std::uint64_t xlen, std::uint64_t& out) {
+                if constexpr (!has_pmp<Mem>) {
+                    return false;
+                } else {
+                    unsigned base = 0, per = 0;
+                    if (pmp_cfg_slot(addr, xlen, base, per)) {
+                        std::uint64_t v = 0;
+                        for (unsigned i = 0; i < per; ++i)
+                            v |= static_cast<std::uint64_t>(mem.pmp().cfg(base + i)) << (8 * i);
+                        out = v;
+                        return true;
+                    }
+                    if (addr >= ca::pmpaddr0 && addr < ca::pmpaddr0 + 24) {
+                        const unsigned i = static_cast<unsigned>(addr - ca::pmpaddr0);
+                        out              = mem.pmp().addr(i);
+                        return true;
+                    }
+                    return false;
+                }
+            }
+
+            template <class Mem>
+            bool pmp_write(Mem& mem, std::uint16_t addr, std::uint64_t xlen, std::uint64_t v) {
+                if constexpr (!has_pmp<Mem>) {
+                    return false;
+                } else {
+                    unsigned base = 0, per = 0;
+                    if (pmp_cfg_slot(addr, xlen, base, per)) {
+                        for (unsigned i = 0; i < per; ++i)
+                            mem.pmp().set_cfg(base + i, static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF));
+                        return true;
+                    }
+                    if (addr >= ca::pmpaddr0 && addr < ca::pmpaddr0 + 24) {
+                        mem.pmp().set_addr(static_cast<unsigned>(addr - ca::pmpaddr0), v);
+                        return true;
+                    }
+                    return false;
+                }
+            }
+
+            /// 读：特权文件 → 物理内存保护 → 只读计数器 → 浮点
+            template <class Regs, class Mem>
+            bool csr_read(Regs& c, Mem& mem, std::uint16_t addr, std::uint64_t& out) {
+                if (!c.csr.accessible(addr))
+                    return false;
                 if (c.csr.read(addr, out))
                     return true;
+                if (pmp_read(mem, addr, xlen_of<Regs>, out))
+                    return true;
                 if constexpr (::cvm::detail::reg::has_counters<Regs>::value) {
-                    if (::cvm::detail::reg::counter_read(c.ctr, addr, out, xlen_of<Regs> == 32))
+                    const int idx = counter_index(addr);
+                    if (idx >= 0 && c.csr.counter_ok(static_cast<unsigned>(idx)) &&
+                        ::cvm::detail::reg::counter_read(c.ctr, addr, out, xlen_of<Regs> == 32))
                         return true;
                 }
                 if constexpr (::cvm::detail::reg::has_freg<Regs>::value)
@@ -41,9 +125,13 @@ namespace cvm::cpu::inst {
                 return false;
             }
 
-            template <class Regs>
-            bool csr_write(Regs& c, std::uint16_t addr, std::uint64_t v) {
+            template <class Regs, class Mem>
+            bool csr_write(Regs& c, Mem& mem, std::uint16_t addr, std::uint64_t v) {
+                if (!c.csr.accessible(addr) || !::cvm::detail::reg::csr_writable(addr))
+                    return false;
                 if (c.csr.write(addr, v))
+                    return true;
+                if (pmp_write(mem, addr, xlen_of<Regs>, v))
                     return true;
                 if constexpr (::cvm::detail::reg::has_freg<Regs>::value)
                     return ::cvm::detail::reg::fp_csr_write(c.f, addr, v);
@@ -52,13 +140,13 @@ namespace cvm::cpu::inst {
 
             /// 六个 csrr* 的公共动作：校验地址 → 算新值 → 按需写回 → 旧值落 rd。
             /// 本 CSR 文件的读没有副作用，故 rd = x0 时也照读一次，地址校验只留一处。
-            template <class Regs>
-            trap_ptr csr_update(Regs& c, std::uint32_t raw, write_mode mode, std::uint64_t src) {
-                const auto addr = static_cast<std::uint16_t>(field_of<csr_addr>(raw));
+            template <class Regs, class Mem>
+            trap_ptr csr_update(Regs& c, Mem& mem, std::uint32_t raw, write_mode mode, std::uint64_t src) {
+                const auto addr = static_cast<std::uint16_t>(field_of<csr_addr_bits>(raw));
                 const auto rd   = static_cast<std::uint8_t>(field_of<enc::bits::rd>(raw));
 
                 std::uint64_t old = 0;
-                if (!csr_read(c, addr, old))
+                if (!csr_read(c, mem, addr, old))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t next = mode == write_mode::swap  ? src
@@ -66,8 +154,12 @@ namespace cvm::cpu::inst {
                                                                      : (old & ~src);
 
                 // csrrs / csrrc 的源为 0 时规范要求整条指令不写
-                if ((mode == write_mode::swap || src != 0) && !csr_write(c, addr, next))
-                    return make_trap(illegal_instruction{raw});
+                if (mode == write_mode::swap || src != 0) {
+                    if (!csr_write(c, mem, addr, next))
+                        return make_trap(illegal_instruction{raw});
+                    // 改了特权级、翻译根页表或保护条目，都要让内存侧跟着走
+                    ::cvm::detail::privilege::sync(c, mem);
+                }
 
                 if (rd != 0)
                     c.x.st(rd, static_cast<xreg_t<Regs>>(old));
@@ -81,7 +173,7 @@ namespace cvm::cpu::inst {
         template <detail::write_mode Mode, bool Immediate>
         struct csr_access {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 const auto rs1 = static_cast<std::uint8_t>(field_of<enc::bits::rs1>(raw));
 
                 std::uint64_t src = 0;
@@ -90,7 +182,7 @@ namespace cvm::cpu::inst {
                 else
                     src = c.x.ld(rs1);
 
-                return detail::csr_update<Regs>(c, raw, Mode, src);
+                return detail::csr_update<Regs>(c, mem, raw, Mode, src);
             }
         };
 

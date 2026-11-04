@@ -39,11 +39,22 @@ namespace cvm {
         bool          store;
     };
 
-    /// 访存越界：地址落在物理存储之外
+    /// 访存失败：地址落在物理存储之外，或物理内存保护不允许。
+    /// 取值就是陷入原因号，陷入层据此直接写 mcause / scause
     struct memory_fault {
+        enum class access : std::uint32_t {
+            instruction = 1,
+            load        = 5,
+            store       = 7,
+        };
+
         std::uint64_t addr;
         std::uint64_t len;
-        bool          store;
+        access        kind;
+
+        constexpr std::uint32_t cause() const noexcept {
+            return static_cast<std::uint32_t>(kind);
+        }
     };
 
     /// 地址翻译失败：页表项无效、权限不足，或 Svade 下 A / D 位未置

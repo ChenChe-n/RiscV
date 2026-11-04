@@ -27,8 +27,8 @@ namespace cvm::detail::reg {
         }
     };
 
-    template <>
-    struct reg_groups_of<isa::f> {
+    template <class... Ext>
+    struct reg_groups_of<isa::f, Ext...> {
         static constexpr bool present = true;
         freg64                f;
     };

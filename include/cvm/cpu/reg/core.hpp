@@ -4,8 +4,10 @@
 
 namespace cvm::detail::reg {
 
-    /// 扩展引入的寄存器组；未特化表示该扩展不带状态
-    template <class E>
+    /// 扩展引入的寄存器组；未特化表示该扩展不带状态。
+    /// 带上整个扩展列表，是因为同一个寄存器组的内容可能取决于别的标签——
+    /// 控制状态寄存器文件里 S 模式那一半只随 isa::s 出现，它本身却由 isa::zicsr 引入
+    template <class E, class... Ext>
     struct reg_groups_of {
         static constexpr bool present = false;
     };
@@ -15,13 +17,13 @@ namespace cvm::detail::reg {
     struct empty {};
 
     /// present 时继承寄存器组，否则继承空占位
-    template <class E>
+    template <class E, class... Ext>
     struct slot
-        : std::conditional_t<reg_groups_of<E>::present,
-                             reg_groups_of<E>,
+        : std::conditional_t<reg_groups_of<E, Ext...>::present,
+                             reg_groups_of<E, Ext...>,
                              empty<E>> {};
 
     /// 按扩展列表拼出的完整寄存器堆
     template <class... Ext>
-    struct bank : slot<Ext>... {};
+    struct bank : slot<Ext, Ext...>... {};
 } // namespace cvm::detail::reg

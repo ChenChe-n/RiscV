@@ -1,85 +1,43 @@
 #pragma once
 
+/// 控制状态寄存器组：把特权寄存器文件挂到扩展列表上。
+///
+/// 这一层只做两件事——按扩展列表算出 misa 的字母位，再把整个列表交给
+/// 寄存器组的组装逻辑。S 模式那一半是否出现，由 isa::s 决定。
+
 #include <cstdint>
 
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/reg/core.hpp"
+#include "cvm/cpu/reg/priv.hpp"
 
 namespace cvm::detail::reg {
 
-    /// 机器模式 CSR 地址
-    namespace csr_addr {
-        inline constexpr std::uint16_t mstatus  = 0x300;
-        inline constexpr std::uint16_t misa     = 0x301;
-        inline constexpr std::uint16_t mie      = 0x304;
-        inline constexpr std::uint16_t mtvec    = 0x305;
-        inline constexpr std::uint16_t mscratch = 0x340;
-        inline constexpr std::uint16_t mepc     = 0x341;
-        inline constexpr std::uint16_t mcause   = 0x342;
-        inline constexpr std::uint16_t mtval    = 0x343;
-        inline constexpr std::uint16_t mip      = 0x344;
-    } // namespace csr_addr
+    /// misa 的字母位。只列本库认识的标签，其余字母不出现。
+    /// B 只在 Zba / Zbb / Zbs 三者齐全时置位——那才是 B 扩展的定义
+    template <class... Ext>
+    inline constexpr std::uint64_t misa_value =
+        ((isa::has<isa::rv32i, Ext...> || isa::has<isa::rv64i, Ext...>) ? 1ull << 8 : 0ull) // I
+        | (isa::has<isa::m, Ext...> ? 1ull << 12 : 0ull)                                    // M
+        | (isa::has<isa::a, Ext...> ? 1ull << 0 : 0ull)                                     // A
+        | (isa::has<isa::f, Ext...> ? 1ull << 5 : 0ull)                                     // F
+        | (isa::has<isa::d, Ext...> ? 1ull << 3 : 0ull)                                     // D
+        | (isa::has<isa::c, Ext...> ? 1ull << 2 : 0ull)                                     // C
+        | (isa::has<isa::v, Ext...> ? 1ull << 21 : 0ull)                                    // V
+        | (isa::has<isa::s, Ext...> ? 1ull << 18 : 0ull)                                    // S
+        | (isa::has<isa::u, Ext...> ? 1ull << 20 : 0ull)                                    // U
+        | ((isa::has<isa::zba, Ext...> && isa::has<isa::zbb, Ext...> && isa::has<isa::zbs, Ext...>)
+               ? 1ull << 1
+               : 0ull)                                                // B
+        | (::cvm::detail::xlen_v<Ext...> == 64 ? 2ull << 62 : 1ull << 62);          // MXL
 
-    /// 机器模式 CSR 文件：按地址读写，未实现的地址返回 false 由调用方报非法指令。
-    /// 恒按 64 位存，宽度截断交给调用方用 xreg 取值，因此不依赖 XLEN。
-    struct machine_csr {
-        // 写入口即收敛到合法值，读路径不再掩码
-        static constexpr std::uint64_t mstatus_mask = 0x1888;            // MIE / MPIE / MPP
-        static constexpr std::uint64_t mie_mask     = 0x0888;            // MSIE / MTIE / MEIE
-        static constexpr std::uint64_t mepc_mask    = ~std::uint64_t{1}; // bit0 恒 0；IALIGN=16 时 bit1 可写
-
-        std::uint64_t mstatus  = 0;
-        std::uint64_t misa     = 0;
-        std::uint64_t mie      = 0;
-        std::uint64_t mtvec    = 0;
-        std::uint64_t mscratch = 0;
-        std::uint64_t mepc     = 0;
-        std::uint64_t mcause   = 0;
-        std::uint64_t mtval    = 0;
-        std::uint64_t mip      = 0;
-
-        /// MODE >= 2 属保留编码，收敛到 direct
-        static constexpr std::uint64_t tvec_of(std::uint64_t v) noexcept {
-            const std::uint64_t mode = v & 3;
-            return (v & ~std::uint64_t{3}) | (mode <= 1 ? mode : 0);
-        }
-
-        constexpr bool read(std::uint16_t addr, std::uint64_t& out) const noexcept {
-            switch (addr) {
-            case csr_addr::mstatus: out = mstatus; break;
-            case csr_addr::misa: out = misa; break;
-            case csr_addr::mie: out = mie; break;
-            case csr_addr::mtvec: out = mtvec; break;
-            case csr_addr::mscratch: out = mscratch; break;
-            case csr_addr::mepc: out = mepc; break;
-            case csr_addr::mcause: out = mcause; break;
-            case csr_addr::mtval: out = mtval; break;
-            case csr_addr::mip: out = mip; break;
-            default: return false;
-            }
-            return true;
-        }
-
-        constexpr bool write(std::uint16_t addr, std::uint64_t v) noexcept {
-            switch (addr) {
-            case csr_addr::mstatus: mstatus = v & mstatus_mask; break;
-            case csr_addr::misa: misa = v; break;
-            case csr_addr::mie: mie = v & mie_mask; break;
-            case csr_addr::mtvec: mtvec = tvec_of(v); break;
-            case csr_addr::mscratch: mscratch = v; break;
-            case csr_addr::mepc: mepc = v & mepc_mask; break;
-            case csr_addr::mcause: mcause = v; break;
-            case csr_addr::mtval: mtval = v; break;
-            case csr_addr::mip: mip = v & mie_mask; break;
-            default: return false;
-            }
-            return true;
-        }
-    };
-
-    template <>
-    struct reg_groups_of<isa::zicsr> {
+    template <class... Ext>
+    struct reg_groups_of<isa::zicsr, Ext...> {
         static constexpr bool present = true;
-        machine_csr csr;
+        /// 有没有特权级可分：监督或用户模式任一启用即可。
+        /// 陷入层与翻译上下文同步都靠它决定要不要生成代码
+        static constexpr bool has_privilege = isa::has<isa::s, Ext...> || isa::has<isa::u, Ext...>;
+        priv_csr<::cvm::detail::xlen_v<Ext...>, isa::has<isa::s, Ext...>, misa_value<Ext...>> csr;
     };
+
 } // namespace cvm::detail::reg

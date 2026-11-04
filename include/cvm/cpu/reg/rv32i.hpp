@@ -21,8 +21,8 @@ namespace cvm::detail::reg {
         }
     };
 
-    template <>
-    struct reg_groups_of<isa::rv32i> {
+    template <class... Ext>
+    struct reg_groups_of<isa::rv32i, Ext...> {
         static constexpr bool present = true;
         xreg32                x;
         std::uint32_t         pc = 0;

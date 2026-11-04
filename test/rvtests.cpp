@@ -143,6 +143,13 @@ namespace {
 
     using isa32 = cvm::detail::isa::rv32i;
     using isa64 = cvm::detail::isa::rv64i;
+
+    /// 访存失败的三种类别，报告里按它写「读 / 写 / 取指」
+    constexpr const char* acc_name(cvm::memory_fault::access a) noexcept {
+        return a == cvm::memory_fault::access::store       ? "写"
+               : a == cvm::memory_fault::access::instruction ? "取指"
+                                                             : "读";
+    }
     using isa_c = cvm::detail::isa::c;
     using isa_zicsr = cvm::detail::isa::zicsr;
     using isa_m = cvm::detail::isa::m;
@@ -194,10 +201,9 @@ namespace {
                 if (const auto* e = std::get_if<cvm::illegal_instruction>(err.get()))
                     r.note = std::format("非法指令 {:#010x} @ {:#x}", e->inst, machine.pc());
                 else if (const auto* e = std::get_if<cvm::memory_fault>(err.get()))
-                    r.note = std::format("{} 访问 {:#x} 长 {}", e->store ? "写" : "读", e->addr,
-                                         e->len);
+                    r.note = std::format("{}访问 {:#x} 长 {}", acc_name(e->kind), e->addr, e->len);
                 else if (const auto* e = std::get_if<cvm::misaligned_access>(err.get()))
-                    r.note = std::format("{} 地址 {:#x} 未对齐", e->store ? "写" : "读", e->addr);
+                    r.note = std::format("{}地址 {:#x} 未对齐", e->store ? "写" : "读", e->addr);
                 else if (const auto* e = std::get_if<cvm::page_fault>(err.get()))
                     r.note = std::format("页错误 @ {:#x}", e->vaddr);
                 else if (const auto* e = std::get_if<cvm::environment_call>(err.get()))

@@ -59,8 +59,8 @@ namespace cvm::detail::reg {
         }
     };
 
-    template <>
-    struct reg_groups_of<isa::zicntr> {
+    template <class... Ext>
+    struct reg_groups_of<isa::zicntr, Ext...> {
         static constexpr bool present = true;
         counters              ctr;
     };

@@ -1,0 +1,522 @@
+#pragma once
+
+/// 特权级状态与机器级 / 监督级控制状态寄存器。
+///
+/// 一份文件装两级：机器级的字段总在；监督级那一半随 isa::s 出现，
+/// 未启用时连字段都不存在，读那些地址就是非法指令。当前特权级也在这里——
+/// 它既是 CSR 权限的判据（地址高位编码了可见级），也是陷入层与地址翻译的唯一来源。
+///
+/// 状态按「可写位」存：写入口就把不合法的取值收敛掉，读路径不再掩码。
+/// 有几处是平台的取舍，不是遗漏：启用浮点或向量时状态恒报脏（本机不做惰性
+/// 上下文保存，软件本来就该按「总是脏」处理），UXL 恒为 2，只读标识寄存器
+/// 一律读作零。这三个字段各自跟着扩展清单出现——没启用就没有，不是硬连成脏。
+
+#include <bit>
+#include <cstdint>
+#include <type_traits>
+
+#include "cvm/cpu/isa.hpp"
+#include "cvm/cpu/reg/core.hpp"
+#include "cvm/vram/mmu.hpp"
+
+namespace cvm::detail::reg {
+
+    using ::cvm::detail::vram::priv;
+
+    namespace csr_addr {
+        // ---- 监督级 ----
+        inline constexpr std::uint16_t sstatus    = 0x100;
+        inline constexpr std::uint16_t sie        = 0x104;
+        inline constexpr std::uint16_t stvec      = 0x105;
+        inline constexpr std::uint16_t scounteren = 0x106;
+        inline constexpr std::uint16_t senvcfg    = 0x10A;
+        inline constexpr std::uint16_t sscratch   = 0x140;
+        inline constexpr std::uint16_t sepc       = 0x141;
+        inline constexpr std::uint16_t scause     = 0x142;
+        inline constexpr std::uint16_t stval      = 0x143;
+        inline constexpr std::uint16_t sip        = 0x144;
+        /// Sstc：监督模式定时器比较值，到点直接置起 STIP
+        inline constexpr std::uint16_t stimecmp  = 0x14D;
+        inline constexpr std::uint16_t satp      = 0x180;
+
+        // ---- 机器级 ----
+        inline constexpr std::uint16_t mstatus    = 0x300;
+        inline constexpr std::uint16_t misa       = 0x301;
+        inline constexpr std::uint16_t medeleg    = 0x302;
+        inline constexpr std::uint16_t mideleg    = 0x303;
+        inline constexpr std::uint16_t mie        = 0x304;
+        inline constexpr std::uint16_t mtvec      = 0x305;
+        inline constexpr std::uint16_t mcounteren = 0x306;
+        inline constexpr std::uint16_t menvcfg    = 0x30A;
+        inline constexpr std::uint16_t mscratch   = 0x340;
+        inline constexpr std::uint16_t mepc       = 0x341;
+        inline constexpr std::uint16_t mcause     = 0x342;
+        inline constexpr std::uint16_t mtval      = 0x343;
+        inline constexpr std::uint16_t mip        = 0x344;
+
+        // ---- 物理内存保护：16 条配置 + 16 条地址 ----
+        inline constexpr std::uint16_t pmpcfg0  = 0x3A0;
+        inline constexpr std::uint16_t pmpaddr0 = 0x3B0;
+
+        // ---- 只读标识，一律读作零 ----
+        inline constexpr std::uint16_t mvendorid  = 0xF11;
+        inline constexpr std::uint16_t marchid    = 0xF12;
+        inline constexpr std::uint16_t mimpid     = 0xF13;
+        inline constexpr std::uint16_t mhartid    = 0xF14;
+        inline constexpr std::uint16_t mconfigptr = 0xF15;
+    } // namespace csr_addr
+
+    /// mstatus 的位。可写的只有前十二个，其余按平台取舍硬连
+    namespace status_bits {
+        inline constexpr std::uint64_t sie  = 1ull << 1;
+        inline constexpr std::uint64_t mie  = 1ull << 3;
+        inline constexpr std::uint64_t spie = 1ull << 5;
+        inline constexpr std::uint64_t mpie = 1ull << 7;
+        inline constexpr std::uint64_t spp  = 1ull << 8;
+        inline constexpr std::uint64_t mpp  = 3ull << 11;
+        inline constexpr std::uint64_t mprv = 1ull << 17;
+        inline constexpr std::uint64_t sum  = 1ull << 18;
+        inline constexpr std::uint64_t mxr  = 1ull << 19;
+        inline constexpr std::uint64_t tvm  = 1ull << 20;
+        inline constexpr std::uint64_t tw   = 1ull << 21;
+        inline constexpr std::uint64_t tsr  = 1ull << 22;
+
+        /// 浮点与向量恒脏：本机不做惰性上下文保存。这两个字段只在对应扩展存在时存在
+        inline constexpr std::uint64_t fs = 3ull << 13;
+        inline constexpr std::uint64_t vs = 3ull << 9;
+        /// UXL 只出现在 RV64 上，值 2 表示用户态也是 64 位
+        inline constexpr std::uint64_t uxl = 2ull << 32;
+        /// SD 是 FS / VS / XS 的汇总，位置随位宽走：RV64 在最高位，RV32 在 bit 31
+        inline constexpr std::uint64_t sd64 = 1ull << 63;
+        inline constexpr std::uint64_t sd32 = 1ull << 31;
+
+        inline constexpr std::uint64_t m_wmask = sie | mie | spie | mpie | spp | mpp | mprv | sum | mxr |
+                                                 tvm | tw | tsr;
+        inline constexpr std::uint64_t s_wmask = sie | spie | spp | sum | mxr;
+
+        /// 没有监督模式时可写的只剩机器级那三个：SIE / SPIE / SPP 与那几个约束位
+        /// 都属于监督级，不存在也就写不进去
+        inline constexpr std::uint64_t m_wmask_nos = mie | mpie | mpp;
+    } // namespace status_bits
+
+    /// 中断位；与 mip / mie 的位号一一对应
+    namespace irq_bits {
+        inline constexpr std::uint64_t ssip = 1ull << 1;
+        inline constexpr std::uint64_t msip = 1ull << 3;
+        inline constexpr std::uint64_t stip = 1ull << 5;
+        inline constexpr std::uint64_t mtip = 1ull << 7;
+        inline constexpr std::uint64_t seip = 1ull << 9;
+        inline constexpr std::uint64_t meip = 1ull << 11;
+
+        /// 监督级能看见的那三个；监督侧的寄存器就是机器级的切片
+        inline constexpr std::uint64_t s_mask = ssip | stip | seip;
+    } // namespace irq_bits
+
+    /// 高两位为 11 的地址是只读的：读它合法，写它是非法指令
+    constexpr bool csr_writable(std::uint16_t addr) noexcept {
+        return ((addr >> 10) & 3u) != 3u;
+    }
+
+    /// 监督级状态。未启用 isa::s 时整块不存在
+    struct s_csr {        std::uint64_t stvec      = 0;
+        std::uint64_t scounteren = 0;
+        std::uint64_t senvcfg    = 0;
+        std::uint64_t sscratch   = 0;
+        std::uint64_t sepc       = 0;
+        std::uint64_t scause     = 0;
+        std::uint64_t stval      = 0;
+        std::uint64_t stimecmp   = ~std::uint64_t{0};
+        std::uint64_t satp       = 0;
+    };
+
+    /// 特权状态的整套寄存器。三个模板参数都由扩展列表算出：
+    /// XLEN 决定 UXL 与对齐约束，HasS 决定监督级那一半在不在，Misa 是算好的只读值
+    template <std::uint32_t Xlen, bool HasS, std::uint64_t Misa>
+    struct priv_csr : std::conditional_t<HasS, s_csr, empty<isa::s>> {
+        static constexpr bool has_s = HasS;
+        /// 中断原因的最高位
+        static constexpr std::uint32_t interrupt_flag = 1u << 31;
+        /// IALIGN=16 时 mepc 的 bit1 可写，bit0 恒零
+        static constexpr std::uint64_t epc_mask = ~std::uint64_t{1};
+
+        /// 可写的位随有没有监督模式而不同
+        static constexpr std::uint64_t wmask =
+            HasS ? status_bits::m_wmask : status_bits::m_wmask_nos;
+
+        // ---------------------------------------------------------- 特权级
+
+        priv level() const noexcept {
+            return static_cast<priv>(level_);
+        }
+
+        void set_level(priv p) noexcept {
+            level_ = static_cast<std::uint8_t>(p);
+        }
+
+        /// 数据访存的有效级：机器模式置起 MPRV 时降到 MPP，取指仍按当前级
+        priv data_level() const noexcept {
+            if (level_ == static_cast<std::uint8_t>(priv::machine) && (status_ & status_bits::mprv))
+                return static_cast<priv>(mpp_of(status_));
+            return level();
+        }
+
+        bool sum() const noexcept {
+            return (status_ & status_bits::sum) != 0;
+        }
+        bool mxr() const noexcept {
+            return (status_ & status_bits::mxr) != 0;
+        }
+        bool mprv() const noexcept {
+            return (status_ & status_bits::mprv) != 0;
+        }
+        bool tvm() const noexcept {
+            return (status_ & status_bits::tvm) != 0;
+        }
+        bool tw() const noexcept {
+            return (status_ & status_bits::tw) != 0;
+        }
+        bool tsr() const noexcept {
+            return (status_ & status_bits::tsr) != 0;
+        }
+
+        // ---------------------------------------------------------- 现场
+
+        std::uint64_t satp_value() const noexcept
+            requires HasS
+        {
+            return this->satp;
+        }
+
+        std::uint64_t mstatus() const noexcept {
+            return status_value();
+        }
+
+        std::uint64_t mip() const noexcept {
+            return mip_;
+        }
+
+        std::uint64_t mtvec() const noexcept {
+            return mtvec_;
+        }
+
+        /// 改写定时器比较值的那一侧：STIP 由 time 与 stimecmp 的比较直接产生
+        std::uint64_t stimecmp_value() const noexcept
+            requires HasS
+        {
+            return this->stimecmp;
+        }
+
+        // ---------------------------------------------------------- CSR 入口
+
+        /// 地址是否对当前级可见；不可见按非法指令处理
+        bool accessible(std::uint16_t addr) const noexcept {
+            return ((addr >> 8) & 3u) <= level_;
+        }
+
+        /// 读计数器要先过 mcounteren，用户态再过分级时的 scounteren
+        bool counter_ok(unsigned idx) const noexcept {
+            if (level_ == static_cast<std::uint8_t>(priv::machine))
+                return true;
+            const std::uint64_t bit = std::uint64_t{1} << idx;
+            if ((mcounteren_ & bit) == 0)
+                return false;
+            if constexpr (HasS) {
+                if (level_ == static_cast<std::uint8_t>(priv::supervisor))
+                    return true;
+                return (this->scounteren & bit) != 0;
+            }
+            return false;
+        }
+
+        bool read(std::uint16_t addr, std::uint64_t& out) const noexcept {
+            if (!accessible(addr))
+                return false;
+
+            switch (addr) {
+            case csr_addr::mstatus: out = status_value(); return true;
+            case csr_addr::misa: out = Misa; return true;
+            case csr_addr::medeleg: out = medeleg_; return true;
+            case csr_addr::mideleg: out = mideleg_; return true;
+            case csr_addr::mie: out = mie_; return true;
+            case csr_addr::mtvec: out = mtvec_; return true;
+            case csr_addr::mcounteren: out = mcounteren_; return true;
+            case csr_addr::menvcfg: out = menvcfg_; return true;
+            case csr_addr::mscratch: out = mscratch_; return true;
+            case csr_addr::mepc: out = mepc_; return true;
+            case csr_addr::mcause: out = mcause_; return true;
+            case csr_addr::mtval: out = mtval_; return true;
+            case csr_addr::mip: out = mip_; return true;
+            case csr_addr::mvendorid:
+            case csr_addr::marchid:
+            case csr_addr::mimpid:
+            case csr_addr::mhartid:
+            case csr_addr::mconfigptr: out = 0; return true;
+            default: break;
+            }
+
+            if constexpr (HasS) {
+                switch (addr) {
+                case csr_addr::sstatus: out = status_value() & status_bits::s_wmask; return true;
+                case csr_addr::sie: out = mie_ & irq_bits::s_mask; return true;
+                case csr_addr::stvec: out = this->stvec; return true;
+                case csr_addr::scounteren: out = this->scounteren; return true;
+                case csr_addr::senvcfg: out = this->senvcfg; return true;
+                case csr_addr::sscratch: out = this->sscratch; return true;
+                case csr_addr::sepc: out = this->sepc; return true;
+                case csr_addr::scause: out = this->scause; return true;
+                case csr_addr::stval: out = this->stval; return true;
+                case csr_addr::sip: out = mip_ & irq_bits::s_mask; return true;
+                case csr_addr::stimecmp: out = this->stimecmp; return true;
+                case csr_addr::satp: out = this->satp; return true;
+                default: break;
+                }
+            }
+            return false;
+        }
+
+        bool write(std::uint16_t addr, std::uint64_t v) noexcept {
+            if (!accessible(addr) || !csr_writable(addr))
+                return false;
+
+            switch (addr) {
+            case csr_addr::mstatus: status_ = normalize(v & wmask); return true;
+            // misa 只读：写入被忽略，但不报非法指令
+            case csr_addr::misa: return true;
+            case csr_addr::medeleg: medeleg_ = v & medeleg_mask; return true;
+            case csr_addr::mideleg: mideleg_ = v & irq_bits::s_mask; return true;
+            case csr_addr::mie: mie_ = v & mie_mask; return true;
+            case csr_addr::mtvec: mtvec_ = tvec_of(v); return true;
+            case csr_addr::mcounteren: mcounteren_ = v; return true;
+            case csr_addr::menvcfg: menvcfg_ = v; return true;
+            case csr_addr::mscratch: mscratch_ = v; return true;
+            case csr_addr::mepc: mepc_ = v & epc_mask; return true;
+            case csr_addr::mcause: mcause_ = v; return true;
+            case csr_addr::mtval: mtval_ = v; return true;
+            // 定时器与外部中断由平台驱动，软件只能自己置起软件中断
+            case csr_addr::mip: mip_ = (mip_ & ~mip_wmask) | (v & mip_wmask); return true;
+            default: break;
+            }
+
+            if constexpr (HasS) {
+                switch (addr) {
+                case csr_addr::sstatus:
+                    status_ = normalize((status_ & ~status_bits::s_wmask) | (v & status_bits::s_wmask));
+                    return true;
+                case csr_addr::sie: {
+                    const std::uint64_t bits = v & irq_bits::s_mask;
+                    mie_                     = (mie_ & ~irq_bits::s_mask) | bits;
+                    return true;
+                }
+                case csr_addr::stvec: this->stvec = tvec_of(v); return true;
+                case csr_addr::scounteren: this->scounteren = v; return true;
+                case csr_addr::senvcfg: this->senvcfg = v; return true;
+                case csr_addr::sscratch: this->sscratch = v; return true;
+                case csr_addr::sepc: this->sepc = v & epc_mask; return true;
+                case csr_addr::scause: this->scause = v; return true;
+                case csr_addr::stval: this->stval = v; return true;
+                // sip 里软件能动的只有 SSIP，其余由平台驱动
+                case csr_addr::sip:
+                    mip_ = (mip_ & ~irq_bits::ssip) | (v & irq_bits::ssip);
+                    return true;
+                case csr_addr::stimecmp: this->stimecmp = v; return true;
+                case csr_addr::satp: this->satp = satp_of(v); return true;
+                default: break;
+                }
+            }
+            return false;
+        }
+
+        // ---------------------------------------------------------- 陷入层
+
+        /// 该原因是否被委派给监督模式。机器模式自己出错时一律不委派
+        bool delegated(std::uint32_t cause, bool interrupt) const noexcept {
+            if constexpr (!HasS) {
+                return false;
+            } else {
+                if (level_ == static_cast<std::uint8_t>(priv::machine))
+                    return false;
+                const std::uint32_t idx  = cause & ~interrupt_flag;
+                const std::uint64_t mask = interrupt ? mideleg_ : medeleg_;
+                return idx < 64 && ((mask >> idx) & 1) != 0;
+            }
+        }
+
+        /// 陷入入口：现场存进目标级的四个寄存器，并切换特权级
+        void enter(std::uint32_t cause, std::uint64_t tval, std::uint64_t epc, bool to_supervisor) noexcept {
+            if constexpr (HasS) {
+                if (to_supervisor) {
+                    this->sepc   = epc & epc_mask;
+                    this->scause = cause;
+                    this->stval  = tval;
+                    std::uint64_t s = status_ & ~(status_bits::spp | status_bits::spie | status_bits::sie);
+                    if (level_ == static_cast<std::uint8_t>(priv::supervisor))
+                        s |= status_bits::spp;
+                    if ((status_ & status_bits::sie) != 0)
+                        s |= status_bits::spie;
+                    status_ = normalize(s);
+                    level_  = static_cast<std::uint8_t>(priv::supervisor);
+                    return;
+                }
+            }
+            mepc_   = epc & epc_mask;
+            mcause_ = cause;
+            mtval_  = tval;
+            std::uint64_t s = status_ & ~(status_bits::mpp | status_bits::mpie | status_bits::mie);
+            s |= static_cast<std::uint64_t>(level_) << 11;
+            if ((status_ & status_bits::mie) != 0)
+                s |= status_bits::mpie;
+            status_ = normalize(s);
+            level_  = static_cast<std::uint8_t>(priv::machine);
+        }
+
+        /// 陷入向量：低两位是模式。中断可以按原因号摊开，异常一律用基址
+        std::uint64_t vector(std::uint32_t cause, bool interrupt, bool to_supervisor) const noexcept {
+            if constexpr (!HasS) {
+                return mtvec_ & ~std::uint64_t{3};
+            } else {
+                const std::uint64_t base = to_supervisor ? this->stvec : mtvec_;
+                if (mode_of(base) == 1 && interrupt)
+                    return (base & ~std::uint64_t{3}) +
+                           static_cast<std::uint64_t>(cause & ~interrupt_flag) * 4;
+                return base & ~std::uint64_t{3};
+            }
+        }
+
+        /// MRET：回到 MPP，恢复中断使能；回到非机器模式时 MPRV 一并清掉
+        std::uint64_t leave_machine() noexcept {
+            const priv    to = static_cast<priv>(mpp_of(status_));
+            std::uint64_t s  = status_ & ~(status_bits::mie | status_bits::mpie | status_bits::mpp);
+            if ((status_ & status_bits::mpie) != 0)
+                s |= status_bits::mie;
+            s |= status_bits::mpie;
+            if (to != priv::machine)
+                s &= ~status_bits::mprv;
+            status_ = normalize(s);
+            level_  = static_cast<std::uint8_t>(to);
+            return mepc_ & epc_mask;
+        }
+
+        /// SRET：回到 SPP。最低特权级是用户模式，SPP=0 就回用户态
+        std::uint64_t leave_supervisor() noexcept {
+            if constexpr (!HasS) {
+                return 0;
+            } else {
+                const bool    back_to_s = (status_ & status_bits::spp) != 0;
+                std::uint64_t s = status_ & ~(status_bits::sie | status_bits::spie | status_bits::spp);
+                if ((status_ & status_bits::spie) != 0)
+                    s |= status_bits::sie;
+                s |= status_bits::spie;
+                if (!back_to_s)
+                    s &= ~status_bits::mprv;
+                status_ = normalize(s);
+                level_  = static_cast<std::uint8_t>(back_to_s ? priv::supervisor : priv::user);
+                return this->sepc & epc_mask;
+            }
+        }
+
+        /// 置起或清除某一个中断位；定时器与外部设备用它驱动 mip
+        void set_pending(std::uint64_t bit, bool on) noexcept {
+            if (on)
+                mip_ |= bit;
+            else
+                mip_ &= ~bit;
+        }
+
+        /// 当前该交付的中断原因号（带中断标志），没有则返回 0。
+        /// 全局使能只在自己那一级生效：在机器模式看 MIE，在监督模式看 SIE，
+        /// 而在更低一级执行时两者都不设防——陷入本身就会关掉目标级的中断
+        std::uint32_t pending() const noexcept {
+            const std::uint64_t live = mip_ & mie_;
+            if (live == 0)
+                return 0;
+
+            const bool in_m = level_ == static_cast<std::uint8_t>(priv::machine);
+            const bool m_on = !in_m || (status_ & status_bits::mie) != 0;
+            const bool s_on = level_ != static_cast<std::uint8_t>(priv::supervisor) ||
+                              (status_ & status_bits::sie) != 0;
+
+            // 规范给的优先级：外部 > 软件 > 定时器，同级里机器模式优先
+            constexpr std::uint64_t order[] = {irq_bits::meip, irq_bits::msip, irq_bits::mtip,
+                                               irq_bits::seip, irq_bits::ssip, irq_bits::stip};
+            for (const std::uint64_t bit : order) {
+                if ((live & bit) == 0)
+                    continue;
+                const bool to_s = (bit & irq_bits::s_mask) != 0 && (mideleg_ & bit) != 0;
+                if (to_s ? (!in_m && s_on) : m_on)
+                    return static_cast<std::uint32_t>(std::countr_zero(bit)) | interrupt_flag;
+            }
+            return 0;
+        }
+
+    private:
+        static constexpr std::uint64_t mpp_of(std::uint64_t s) noexcept {
+            const std::uint64_t v = (s >> 11) & 3;
+            // 保留编码 2 收敛到机器模式：宁可要权限高的那个，也不要含糊状态
+            return v == 2 ? 3 : v;
+        }
+
+        static constexpr std::uint64_t mode_of(std::uint64_t tvec) noexcept {
+            const std::uint64_t m = tvec & 3;
+            return m <= 1 ? m : 0;
+        }
+
+        /// MODE >= 2 属保留编码，收敛到 direct
+        static constexpr std::uint64_t tvec_of(std::uint64_t v) noexcept {
+            return (v & ~std::uint64_t{3}) | mode_of(v);
+        }
+
+        /// MPP 的保留编码在写入口一次收敛完
+        static constexpr std::uint64_t normalize(std::uint64_t s) noexcept {
+            return (s & ~status_bits::mpp) | (mpp_of(s) << 11);
+        }
+
+        /// mstatus 的读值：可写位加上按平台硬连的那几段。
+        /// 硬连段的取值由扩展清单定：没有浮点就没有 FS，没有向量就没有 VS，
+        /// 没有用户模式就没有 UXL——不是「一律报脏」，那会把不存在的字段报成脏
+        std::uint64_t status_value() const noexcept {
+            constexpr bool has_f = ((Misa >> 5) & 1) != 0;
+            constexpr bool has_v = ((Misa >> 21) & 1) != 0;
+            constexpr bool has_u = ((Misa >> 20) & 1) != 0;
+            constexpr std::uint64_t dirty =
+                (has_f ? status_bits::fs : 0) | (has_v ? status_bits::vs : 0) |
+                ((has_f || has_v) ? (Xlen == 64 ? status_bits::sd64 : status_bits::sd32) : 0) |
+                ((Xlen == 64 && has_u) ? status_bits::uxl : 0);
+            return status_ | dirty;
+        }
+
+        /// 第 11 位是机器模式自己发起的环境调用，不能委派
+        static constexpr std::uint64_t medeleg_mask = 0xF7FF;
+        static constexpr std::uint64_t mie_mask     = 0xAAA;
+        static constexpr std::uint64_t mip_wmask    = irq_bits::msip | irq_bits::ssip;
+
+        /// satp 的写入口：MODE 只接受「不翻译」与本机支持的那一档（RV64 是
+        /// Sv39 的 8，RV32 是 Sv32 的 1），其余编码收敛回不翻译——这是平台的取舍，
+        /// 与 UXL 硬连同理。ASID 未实现，因此不保留，位段只剩 MODE 与根页号
+        static constexpr std::uint64_t satp_of(std::uint64_t v) noexcept {
+            if constexpr (Xlen == 64) {
+                constexpr std::uint64_t mode_bits = 0xFull << 60;
+                constexpr std::uint64_t mode_on   = 8ull << 60;
+                const std::uint64_t     mode      = v & mode_bits;
+                return (mode == mode_on ? mode : 0) | (v & ((1ull << 44) - 1));
+            } else {
+                constexpr std::uint64_t mode_on = 1ull << 31;
+                return (v & mode_on) | (v & ((1ull << 22) - 1));
+            }
+        }
+
+        std::uint8_t  level_      = static_cast<std::uint8_t>(priv::machine);
+        std::uint64_t status_     = 0;
+        std::uint64_t medeleg_    = 0;
+        std::uint64_t mideleg_    = 0;
+        std::uint64_t mie_        = 0;
+        std::uint64_t mtvec_      = 0;
+        std::uint64_t mcounteren_ = 0;
+        std::uint64_t menvcfg_    = 0;
+        std::uint64_t mscratch_   = 0;
+        std::uint64_t mepc_       = 0;
+        std::uint64_t mcause_     = 0;
+        std::uint64_t mtval_      = 0;
+        std::uint64_t mip_        = 0;
+    };
+
+} // namespace cvm::detail::reg

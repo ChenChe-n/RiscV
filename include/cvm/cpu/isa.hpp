@@ -129,4 +129,13 @@ namespace cvm::detail {
     struct isa_traits<isa::rv64i> {
         static constexpr std::uint32_t xlen = 64;
     };
+
+    /// 扩展列表决定的 XLEN：取各标签贡献的最大值。寄存器组在不认识 vcpu 的地方
+    /// 也要知道位宽（mstatus 的 UXL、32 位的高半部视图都按它写），故放在这里
+    template <class... Ext>
+    inline constexpr std::uint32_t xlen_v = [] {
+        std::uint32_t m = 0;
+        ((m = isa_traits<Ext>::xlen > m ? isa_traits<Ext>::xlen : m), ...);
+        return m;
+    }();
 } // namespace cvm::detail

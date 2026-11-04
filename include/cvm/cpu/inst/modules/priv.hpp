@@ -1,0 +1,118 @@
+#pragma once
+
+/// 特权指令：MRET / SRET / WFI / SFENCE.VMA。
+///
+/// 编码都在 SYSTEM 操作码的 funct3=0 这一格里，与 ECALL / EBREAK 同一片空间：
+/// 它们靠 funct7 与次一个源寄存器字段区分，因此 SRET 与 WFI 共用一个处理器，
+/// 由 rs2 再分一次岔——同一条键上不可能挂两个处理器。
+///
+/// 这几条只在监督或用户模式启用时进表：没有特权级可分的时候，MRET 之类无从谈起，
+/// 它们应当和未实现的编码一样报非法指令。
+
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
+#include "cvm/cpu/inst/inst.hpp"
+#include "cvm/cpu/inst/modules/skeleton.hpp"
+#include "cvm/cpu/priv.hpp"
+#include "cvm/trap.hpp"
+
+namespace cvm::cpu::inst {
+
+    namespace privilege {
+
+        namespace detail {
+
+            template <class Regs>
+            inline constexpr bool in_machine(Regs& c) noexcept {
+                return c.csr.level() == ::cvm::detail::vram::priv::machine;
+            }
+
+            /// MRET / SRET 之后要立刻把新的特权级下发给内存侧：返回指令落地的那一刻，
+                /// 取指就已经按新的一级在查权限了
+            template <class Regs, class Mem>
+            trap_ptr resume(Regs& c, Mem& mem, std::uint64_t target) {
+                c.pc = static_cast<decltype(c.pc)>(target);
+                ::cvm::detail::privilege::sync(c, mem);
+                return nullptr;
+            }
+
+        } // namespace detail
+
+        /// MRET：把特权级还回 MPP。只能在机器模式执行
+        struct mret {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+                const enc::R::decoded d = enc::R::decode(raw);
+                if (d.rd != 0 || d.rs1 != 0 || d.rs2 != 2)
+                    return make_trap(illegal_instruction{raw});
+                if (!detail::in_machine(c))
+                    return make_trap(illegal_instruction{raw});
+                return detail::resume(c, mem, c.csr.leave_machine());
+            }
+        };
+
+        /// SRET 与 WFI 共用 funct7=0x08：前者 rs2=2，后者 rs2=5
+        struct system {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+                const enc::R::decoded d = enc::R::decode(raw);
+                if (d.rd != 0 || d.rs1 != 0)
+                    return make_trap(illegal_instruction{raw});
+
+                if (d.rs2 == 2) {
+                    if constexpr (!::cvm::detail::privilege::csr_t<Regs>::has_s)
+                        return make_trap(illegal_instruction{raw});
+                    else {
+                        // 用户模式执行 SRET 是非法指令；监督模式在 TSR 置起时也不行
+                        if (!detail::in_machine(c) &&
+                            (c.csr.level() == ::cvm::detail::vram::priv::user || c.csr.tsr()))
+                            return make_trap(illegal_instruction{raw});
+                        return detail::resume(c, mem, c.csr.leave_supervisor());
+                    }
+                }
+                if (d.rs2 == 5) {
+                    // WFI 是提示：没有可等待的代理时按空操作走完。
+                    // TW 置起时低特权级不得用它，规范要求报非法指令
+                    if (!detail::in_machine(c) && c.csr.tw())
+                        return make_trap(illegal_instruction{raw});
+                    c.pc += 4;
+                    return nullptr;
+                }
+                return make_trap(illegal_instruction{raw});
+            }
+        };
+
+        /// SFENCE.VMA：本机没有地址翻译缓存，翻译每次都重新走页表，
+        /// 因此这条指令只做权限判定，无需额外动作
+        struct sfence_vma {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                if (enc::R::decode(raw).rd != 0)
+                    return make_trap(illegal_instruction{raw});
+                // 监督模式在 TVM 置起时不得执行，这是把翻页开关收归机器模式的手段
+                if (!detail::in_machine(c) && c.csr.tvm())
+                    return make_trap(illegal_instruction{raw});
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+    } // namespace privilege
+
+    inline constexpr auto privilege_set = merge(
+        register_function<privilege::mret, inst_info{0x73, 0x0, 0x18}>(),
+        register_function<privilege::system, inst_info{0x73, 0x0, 0x08}>(),
+        register_function<privilege::sfence_vma, inst_info{0x73, 0x0, 0x09}>());
+
+    template <>
+    struct priv_set<32> {
+        static constexpr auto value = privilege_set;
+    };
+    template <>
+    struct priv_set<64> {
+        static constexpr auto value = privilege_set;
+    };
+
+} // namespace cvm::cpu::inst

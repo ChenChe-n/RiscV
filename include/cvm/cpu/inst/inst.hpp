@@ -35,6 +35,12 @@ namespace cvm::cpu::inst {
     template <std::uint32_t Xlen>
     struct compressed_d_set;
 
+    /// 特权指令：MRET / SRET / WFI / SFENCE.VMA。它们不挂在某个扩展标签上——
+    /// 监督与用户模式任一启用就该进表，两个都挂会重复注册同一条编码，
+    /// 因此由 modules/priv.hpp 按 XLEN 提供，在合并时按条件并入
+    template <std::uint32_t Xlen>
+    struct priv_set;
+
     /// 扩展 → 指令集合；Xlen 只用于挑选与位宽相关的表
     template <class Isa, std::uint32_t Xlen>
     struct inst_set_for {
@@ -85,10 +91,21 @@ namespace cvm::cpu::inst {
                 return bundle<>{};
         }
 
+        /// 特权指令只在监督或用户模式启用时进表；两者都关掉就没有这几条编码
+        template <std::uint32_t Xlen, class... Isa>
+        constexpr auto privilege_of() {
+            if constexpr (has_isa<::cvm::detail::isa::s, Isa...> ||
+                          has_isa<::cvm::detail::isa::u, Isa...>)
+                return priv_set<Xlen>::value;
+            else
+                return bundle<>{};
+        }
+
         /// 把若干扩展的指令集合合成一个 bundle
         template <std::uint32_t Xlen, class... Isa>
         constexpr auto merged_set() {
-            auto base = concat_all(bundle<>{}, inst_set_for<Isa, Xlen>::value...);
+            auto base = detail::concat(concat_all(bundle<>{}, inst_set_for<Isa, Xlen>::value...),
+                                       privilege_of<Xlen, Isa...>());
             if constexpr (has_isa<::cvm::detail::isa::c, Isa...>)
                 return detail::concat(base, compressed_fp_of<Xlen, Isa...>());
             else
