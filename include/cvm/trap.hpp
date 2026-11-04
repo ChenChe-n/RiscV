@@ -126,4 +126,36 @@ namespace cvm {
         bool          store_;
     };
 
+    /// 地址翻译失败：页表项无效、权限不足，或 Svade 下 A/D 位未置。
+    /// cause 沿用特权规范编号，宿主可直接写进 mcause / scause
+    class page_fault : public trap {
+    public:
+        enum class access : std::uint32_t {
+            instruction = 12,
+            load        = 13,
+            store       = 15,
+        };
+
+        page_fault(std::uint64_t vaddr, access a)
+            : trap(a == access::instruction ? "instruction page fault"
+                                            : (a == access::load ? "load page fault"
+                                                                 : "store page fault"))
+            , vaddr_(vaddr)
+            , access_(a) {}
+
+        std::uint64_t vaddr() const noexcept {
+            return vaddr_;
+        }
+        access kind() const noexcept {
+            return access_;
+        }
+        std::uint32_t cause() const noexcept {
+            return static_cast<std::uint32_t>(access_);
+        }
+
+    private:
+        std::uint64_t vaddr_;
+        access        access_;
+    };
+
 } // namespace cvm

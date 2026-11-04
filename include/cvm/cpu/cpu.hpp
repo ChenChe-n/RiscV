@@ -7,6 +7,8 @@
 #include "cvm/cpu/inst/inst.hpp"
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/reg/reg.hpp"
+#include "cvm/vio/vio.hpp"
+#include "cvm/vram/vram.hpp"
 
 namespace cvm {
 
@@ -36,10 +38,16 @@ namespace cvm {
         /// 处理器状态就是寄存器组；指令层只依赖它，不认识 vcpu
         using regs_t = detail::reg::bank<Ext...>;
 
+        /// 这套扩展对应的内存与设备总线类型。指令层的 Mem / Io 就是它们，
+        /// 由同样的扩展列表唯一确定，所以两边不会错配
+        using vram_t = ::cvm::vram<Ext...>;
+        using vio_t  = ::cvm::vio;
+
         /// 是否启用压缩指令；决定取指宽度、对齐要求与是否建 by_quadrant
         static constexpr bool compressed = has<detail::isa::c>;
 
         /// 本 CPU 的指令表。类内建表要求键类型完整，基类正好满足
-        static constexpr auto inst_map = cpu::inst::make_inst_map<regs_t, xlen, Ext...>();
+        static constexpr auto inst_map =
+            cpu::inst::make_inst_map<regs_t, vram_t, vio_t, xlen, Ext...>();
     };
 } // namespace cvm

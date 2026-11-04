@@ -1,6 +1,5 @@
 #pragma once
 
-#include "cvm/cpu/reg/a.hpp"
 #include "cvm/cpu/reg/core.hpp"
 #include "cvm/cpu/reg/f.hpp"
 #include "cvm/cpu/reg/m.hpp"

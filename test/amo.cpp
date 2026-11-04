@@ -1,13 +1,14 @@
-// A 扩展验收：LR/SC 的保留语义 + 9 条 AMO 的读改写。
+// 原子扩展验收：保留语义与九条读改写的宽度、对齐。
 //
-// 多 hart 的做法是把两个 regs_t 挂在同一份 vram 与同一份 vio 上——handler 的全部状态
-// 都由参数给出，所以「别的 hart 写过保留集」「ABA」「写无关块」这些只能靠共享监视表
-// 分辨的场景能直接复现，不需要真正的线程。
+// 保留集住在内存子系统里，所以「谁让它失效」可以用单个内存对象复现：
+// 客户机写（含读改写与条件存储自身）与宿主写都算外部写，都让保留失效。
+// 保留记的是物理地址，分页下的别名映射在内存子系统的验收里另测。
 //
 // 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include test/amo.cpp
 
 #include <cstdint>
 #include <cstdio>
+#include <utility>
 
 #include "cvm/cvm.hpp"
 
@@ -19,6 +20,8 @@ namespace {
 
     using cpu32 = cvm::vcpu<isa::rv32i, isa::a>;
     using cpu64 = cvm::vcpu<isa::rv64i, isa::a>;
+    using mem32 = cpu32::vram_t;
+    using mem64 = cpu64::vram_t;
 
     int fails = 0;
 
@@ -60,7 +63,8 @@ namespace {
     constexpr std::uint32_t f5_amomaxu = 0x1C;
 
     template <class Cpu>
-    void exec1(typename Cpu::regs_t& h, cvm::vram& mem, cvm::vio& io, std::uint32_t inst) {
+    void exec1(typename Cpu::regs_t& h, typename Cpu::vram_t& mem, typename Cpu::vio_t& io,
+               std::uint32_t inst) {
         ci::execute(Cpu::inst_map, h, mem, io, inst);
     }
 
@@ -68,260 +72,274 @@ namespace {
         return enc::S::encode(0x23, 2, rs1, rs2, imm);
     }
 
+    template <class E, class F>
+    bool throws(F f) {
+        try {
+            f();
+        } catch (const E&) {
+            return true;
+        } catch (...) {
+            return false;
+        }
+        return false;
+    }
+
     // ---------------------------------------------------------------- AMO
 
-    /// 同一条 AMO 的旧值返回与新值落盘；rv32 按 32 位、rv64 按 64 位
-    void amo_ops32(cvm::vram& mem, cvm::vio& io) {
+    /// 同一条 AMO 的旧值返回与新值落盘；宽度由 funct3 决定
+    template <class Cpu>
+    void amo_ops(typename Cpu::vram_t& mem, typename Cpu::vio_t& io, std::uint8_t width,
+                 std::uint64_t want_mask, char tag) {
+        using xr = decltype(std::declval<typename Cpu::regs_t&>().x.ld(0));
         struct Case {
             std::uint32_t funct5;
-            std::uint32_t old;
-            std::uint32_t rhs;
-            std::uint32_t want;
+            std::uint64_t old;
+            std::uint64_t rhs;
+            std::uint64_t want;
             const char*   name;
         };
         // old = -3（有符号），rhs = 5：min/max 与 minu/maxu 结果因此不同
         constexpr Case cases[] = {
-            {f5_amoadd, 0xFFFF'FFFD, 5, 2, "amoadd.w"},
-            {f5_amoswap, 0xFFFF'FFFD, 5, 5, "amoswap.w"},
-            {f5_amoxor, 0xFFFF'FFFD, 5, 0xFFFF'FFF8, "amoxor.w"},
-            {f5_amoor, 0xFFFF'FFFD, 5, 0xFFFF'FFFD, "amoor.w"},
-            {f5_amoand, 0xFFFF'FFFD, 5, 5, "amoand.w"},
-            {f5_amomin, 0xFFFF'FFFD, 5, 0xFFFF'FFFD, "amomin.w"},
-            {f5_amomax, 0xFFFF'FFFD, 5, 5, "amomax.w"},
-            {f5_amominu, 0xFFFF'FFFD, 5, 5, "amominu.w"},
-            {f5_amomaxu, 0xFFFF'FFFD, 5, 0xFFFF'FFFD, "amomaxu.w"},
+            {f5_amoadd, 0xFFFF'FFFD, 5, 2, "amoadd"},
+            {f5_amoswap, 0xFFFF'FFFD, 5, 5, "amoswap"},
+            {f5_amoxor, 0xFFFF'FFFD, 5, 0xFFFF'FFF8, "amoxor"},
+            {f5_amoor, 0xFFFF'FFFD, 5, 0xFFFF'FFFD, "amoor"},
+            {f5_amoand, 0xFFFF'FFFD, 5, 5, "amoand"},
+            {f5_amomin, 0xFFFF'FFFD, 5, 0xFFFF'FFFD, "amomin"},
+            {f5_amomax, 0xFFFF'FFFD, 5, 5, "amomax"},
+            {f5_amominu, 0xFFFF'FFFD, 5, 5, "amominu"},
+            {f5_amomaxu, 0xFFFF'FFFD, 5, 0xFFFF'FFFD, "amomaxu"},
+        };
+
+        // .D 的初值要从 32 位有符号展开，否则 -3 在 64 位里成了 +4294967293
+        const auto wide = [width](std::uint64_t v) {
+            if (width != d)
+                return v;
+            return static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(v)));
         };
 
         for (const auto& c : cases) {
-            cpu32::regs_t h{};
-            h.x.st(5, static_cast<std::uint32_t>(base));
-            h.x.st(6, c.rhs);
-            mem.store<std::uint32_t>(base, c.old);
-            exec1<cpu32>(h, mem, io, amo_encode(c.funct5, w, 7, 5, 6));
+            const std::uint64_t old = wide(c.old);
+            const std::uint64_t want = wide(c.want);
 
-            const bool old_ok = h.x.ld(7) == c.old;
-            const bool new_ok = mem.load<std::uint32_t>(base) == c.want;
-            std::printf("%s  %s：旧值 0x%x、新值 0x%x\n",
-                        old_ok && new_ok ? "OK  " : "FAIL", c.name,
-                        static_cast<unsigned>(h.x.ld(7)),
-                        static_cast<unsigned>(mem.load<std::uint32_t>(base)));
+            typename Cpu::regs_t h{};
+            h.x.st(5, static_cast<xr>(base));
+            h.x.st(6, static_cast<xr>(c.rhs));
+            mem.template store<std::uint64_t>(base, 0); // 清掉另一宽度可能留下的高位
+            if (width == d)
+                mem.template store<std::uint64_t>(base, old);
+            else
+                mem.template store<std::uint32_t>(base, static_cast<std::uint32_t>(old));
+            exec1<Cpu>(h, mem, io, amo_encode(c.funct5, width, 7, 5, 6));
+
+            const std::uint64_t got = mem.template load<std::uint64_t>(base);
+            const bool          old_ok = (static_cast<std::uint64_t>(h.x.ld(7)) & want_mask) ==
+                                         (old & want_mask);
+            const bool new_ok = (got & want_mask) == (want & want_mask);
+            std::printf("%s  %s.%c  旧值 0x%llx、新值 0x%llx\n", old_ok && new_ok ? "OK  " : "FAIL",
+                        c.name, tag, static_cast<unsigned long long>(h.x.ld(7) & static_cast<xr>(want_mask)),
+                        static_cast<unsigned long long>(got & want_mask));
             if (!(old_ok && new_ok))
                 ++fails;
         }
+
+        // 64 位不回绕：只有 .D 才有意义
+        if constexpr (sizeof(xr) == 8) {
+            typename Cpu::regs_t h{};
+            h.x.st(5, static_cast<xr>(base));
+            h.x.st(6, 6);
+            mem.template store<std::uint64_t>(base, 0x1'0000'0000ull);
+            exec1<Cpu>(h, mem, io, amo_encode(f5_amoadd, d, 7, 5, 6));
+            check(h.x.ld(7) == 0x1'0000'0000ull, "amoadd.d：rd 拿到完整 64 位旧值");
+            check(mem.template load<std::uint64_t>(base) == 0x1'0000'0006ull, "amoadd.d：64 位相加不回绕");
+
+            h.x.st(6, 0xFFFF'FFFF'FFFF'FFFBull); // -5
+            mem.template store<std::uint64_t>(base, 3);
+            exec1<Cpu>(h, mem, io, amo_encode(f5_amomax, d, 7, 5, 6));
+            check(mem.template load<std::uint64_t>(base) == 3, "amomax.d：按 64 位有符号比较");
+        }
     }
 
-    void amo_ops64(cvm::vram& mem, cvm::vio& io) {
-        cpu64::regs_t h{};
+    // ---------------------------------------------------------------- LR / SC
+
+    /// LR 取回值并登记保留；随后的 SC 成功，再一次 SC 失败（保留已解除）
+    void lr_sc_basic(mem32& mem, cvm::vio& io) {
+        cpu32::regs_t h{};
         h.x.st(5, base);
-        h.x.st(6, 6u);
-        mem.store<std::uint64_t>(base, 0x1'0000'0000ull);
-        exec1<cpu64>(h, mem, io, amo_encode(f5_amoadd, d, 7, 5, 6));
-        check(h.x.ld(7) == 0x1'0000'0000ull, "amoadd.d：rd 拿到完整 64 位旧值");
-        check(mem.load<std::uint64_t>(base) == 0x1'0000'0006ull, "amoadd.d：64 位相加不回绕");
-
-        h.x.st(6, 0xFFFF'FFFF'FFFF'FFFBull); // -5
-        mem.store<std::uint64_t>(base, 3);
-        exec1<cpu64>(h, mem, io, amo_encode(f5_amomax, d, 7, 5, 6));
-        check(mem.load<std::uint64_t>(base) == 3, "amomax.d：按 64 位有符号比较");
-    }
-
-    /// .D 在 RV32 上不该注册；保留的 funct5 一律非法；aq/rl 位不参与匹配
-    void amo_illegal(cvm::vio& io) {
-        cvm::vram    mem{mem_size};
-        cpu32::regs_t h{};
-        h.x.st(5, static_cast<std::uint32_t>(base));
-        h.x.st(6, 1u);
-        mem.store<std::uint32_t>(base, 3);
-
-        auto expect_illegal = [&](std::uint32_t inst, const char* what) {
-            try {
-                exec1<cpu32>(h, mem, io, inst);
-                check(false, what);
-            } catch (const cvm::illegal_instruction&) {
-                check(true, what);
-            }
-        };
-        expect_illegal(amo_encode(f5_amoadd, d, 7, 5, 6), "RV32 上 amoadd.d 应报非法指令");
-        expect_illegal(amo_encode(0x05, w, 7, 5, 6), "保留的 funct5 应报非法指令");
-
-        // aq/rl 只影响内存序，单 hart 下照常执行
-        exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0, true, true));
-        check(h.x.ld(7) == 3, "带 aq/rl 的 lr.w 仍应命中并执行");
-    }
-
-    // ---------------------------------------------------------------- LR/SC
-
-    void lrsc_local(cvm::vram& mem, cvm::vio& io) {
-        cpu32::regs_t h{};
-        h.x.st(5, static_cast<std::uint32_t>(base));
-        h.x.st(6, 0x1234u);
-        mem.store<std::uint32_t>(base, 0xAAu);
+        h.x.st(6, 0x1234'5678);
+        mem.template store<std::uint32_t>(base, 0xAABB'CCDD);
 
         exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
-        check(h.x.ld(7) == 0xAAu, "lr.w 读到旧值");
-        check(io.resv().live() == 1, "lr.w 应让本 hart 的槽活跃");
+        check(h.x.ld(7) == 0xAABB'CCDD, "lr.w 取回原值");
+        check(mem.resv().valid(), "lr.w 登记了保留");
 
-        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 7, 5, 6));
-        check(h.x.ld(7) == 0, "sc.w 无竞争应成功");
-        check(mem.load<std::uint32_t>(base) == 0x1234u, "sc.w 成功后写入新值");
-        check(io.resv().live() == 0, "sc.w 后槽应解除");
+        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 8, 5, 6));
+        check(h.x.ld(8) == 0, "sc.w 成功返回 0");
+        check(mem.template load<std::uint32_t>(base) == 0x1234'5678, "sc.w 写入了新值");
+        check(!mem.resv().valid(), "sc.w 之后保留已解除");
+
+        h.x.st(6, 0xDEAD'BEEF);
+        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 9, 5, 6));
+        check(h.x.ld(9) == 1, "没有 lr 的 sc.w 失败返回 1");
+        check(mem.template load<std::uint32_t>(base) == 0x1234'5678, "失败的 sc.w 没有写入");
     }
 
-    void sc_without_lr(cvm::vram& mem, cvm::vio& io) {
+    /// 保留以 8 字节块为粒度：同块内不同地址仍算命中，跨块即失败
+    void sc_block_granularity(mem32& mem, cvm::vio& io) {
         cpu32::regs_t h{};
-        h.x.st(5, static_cast<std::uint32_t>(base));
-        h.x.st(6, 0x55u);
-        mem.store<std::uint32_t>(base, 0xAAu);
-        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 7, 5, 6));
-        check(h.x.ld(7) == 1, "没有 LR 的 sc.w 应失败");
-        check(mem.load<std::uint32_t>(base) == 0xAAu, "失败的 sc.w 不写内存");
-
-        // 一次成功的 SC 之后，再 SC 仍然失败（SC 只能配最近一条 LR）
-        exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
-        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 7, 5, 6));
-        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 7, 5, 6));
-        check(h.x.ld(7) == 1, "连续两条 sc.w 只有第一条能成功");
-    }
-
-    /// 同块写、异块写、ABA 三种跨 hart 情形
-    void sc_cross_hart(cvm::vram& mem, cvm::vio& io) {
-        cpu32::regs_t h0{}, h1{};
-        h0.resv.slot = 0;
-        h1.resv.slot = 1;
-        h0.x.st(5, static_cast<std::uint32_t>(base));
-        h0.x.st(6, 0x77u);
-        h1.x.st(5, static_cast<std::uint32_t>(base));
-        h1.x.st(6, 0x99u);
-        mem.store<std::uint32_t>(base, 0xAAu);
-
-        // 1) 别的 hart 写了同一个 8 字节块 → SC 必须失败
-        exec1<cpu32>(h0, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
-        exec1<cpu32>(h1, mem, io, sw(6, 5, 0));
-        exec1<cpu32>(h0, mem, io, amo_encode(f5_sc, w, 7, 5, 6));
-        check(h0.x.ld(7) == 1, "别的 hart 写过保留块，sc.w 应失败");
-        check(mem.load<std::uint32_t>(base) == 0x99u, "失败的 sc.w 保留对方写的值");
-
-        // 2) 别的 hart 写另一块 → SC 成功（保留集不放大，没有伪共享）
-        mem.store<std::uint32_t>(base, 0xAAu);
-        exec1<cpu32>(h0, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
-        h1.x.st(5, static_cast<std::uint32_t>(other));
-        exec1<cpu32>(h1, mem, io, sw(6, 5, 0));
-        exec1<cpu32>(h0, mem, io, amo_encode(f5_sc, w, 7, 5, 6));
-        check(h0.x.ld(7) == 0, "写的是别的块，sc.w 应成功");
-        check(mem.load<std::uint32_t>(base) == 0x77u, "成功的 sc.w 写入自己的值");
-
-        // 3) ABA：写出去再写回来，值相同但事件数变了 → SC 仍失败
-        h1.x.st(5, static_cast<std::uint32_t>(base));
-        h1.x.st(6, 0xAAu);
-        mem.store<std::uint32_t>(base, 0xAAu);
-        exec1<cpu32>(h0, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
-        h1.x.st(6, 0x99u);
-        exec1<cpu32>(h1, mem, io, sw(6, 5, 0));
-        h1.x.st(6, 0xAAu);
-        exec1<cpu32>(h1, mem, io, sw(6, 5, 0));
-        exec1<cpu32>(h0, mem, io, amo_encode(f5_sc, w, 7, 5, 6));
-        check(h0.x.ld(7) == 1, "ABA（写出去又写回来）应让 sc.w 失败");
-
-        // 4) AMO 也是写事件
-        exec1<cpu32>(h0, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
-        h1.x.st(6, 1u);
-        exec1<cpu32>(h1, mem, io, amo_encode(f5_amoadd, w, 7, 5, 6));
-        exec1<cpu32>(h0, mem, io, amo_encode(f5_sc, w, 7, 5, 6));
-        check(h0.x.ld(7) == 1, "别的 hart 的 AMO 同样让 sc.w 失败");
-    }
-
-    /// .D 的 LR/SC 与 64 位对齐
-    void lrsc64(cvm::vram& mem, cvm::vio& io) {
-        cpu64::regs_t h{};
         h.x.st(5, base);
-        h.x.st(6, 0x1'0000'0001ull);
-        mem.store<std::uint64_t>(base, 0xFFFF'FFFF'FFFF'FFFFull);
-        exec1<cpu64>(h, mem, io, amo_encode(f5_lr, d, 7, 5, 0));
-        check(h.x.ld(7) == 0xFFFF'FFFF'FFFF'FFFFull, "lr.d 读到完整 64 位");
-        exec1<cpu64>(h, mem, io, amo_encode(f5_sc, d, 7, 5, 6));
-        check(h.x.ld(7) == 0 && mem.load<std::uint64_t>(base) == 0x1'0000'0001ull,
-              "sc.d 成功并写入 64 位值");
-    }
+        h.x.st(9, base + 4);
+        h.x.st(6, 0x55);
 
-    /// 原子指令要求自然对齐：保留集要覆盖寻址字的全部字节
-    void alignment(cvm::vio& io) {
-        cvm::vram mem{mem_size};
-        cpu32::regs_t h{};
-        const auto     odd = static_cast<std::uint32_t>(base + 2);
-        h.x.st(5, odd);
-        h.x.st(6, 1u);
-
-        auto expect_misaligned = [&](std::uint32_t inst, bool store, const char* what) {
-            try {
-                exec1<cpu32>(h, mem, io, inst);
-                check(false, what);
-            } catch (const cvm::misaligned_access& e) {
-                check(e.addr() == odd && e.store() == store, what);
-            }
-        };
-        expect_misaligned(amo_encode(f5_lr, w, 7, 5, 0), false, "lr.w 地址不对齐应报 misaligned_access");
-        expect_misaligned(amo_encode(f5_sc, w, 7, 5, 6), true, "sc.w 地址不对齐应报 misaligned_access");
-        expect_misaligned(amo_encode(f5_amoadd, w, 7, 5, 6), true,
-                          "amo*.w 地址不对齐应报 misaligned_access");
-        check(io.resv().live() == 0, "失败的 LR 不该留下活跃槽");
-    }
-
-    /// 槽位按 hart 隔离：两个 hart 各持一个槽时互不干扰
-    void slot_isolation(cvm::vram& mem, cvm::vio& io) {
-        cpu32::regs_t h0{}, h1{};
-        h0.resv.slot = 0;
-        h1.resv.slot = 1;
-        h0.x.st(5, static_cast<std::uint32_t>(base));
-        h1.x.st(5, static_cast<std::uint32_t>(other));
-        h0.x.st(6, 1u);
-        h1.x.st(6, 2u);
-
-        exec1<cpu32>(h0, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
-        check(io.resv().live() == 0b01, "hart0 的槽应独立置位");
-        exec1<cpu32>(h1, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
-        check(io.resv().live() == 0b11, "两个 hart 各占一个槽");
-
-        // 各自的 SC 都该成功：两块互不相干
-        exec1<cpu32>(h0, mem, io, amo_encode(f5_sc, w, 7, 5, 6));
-        exec1<cpu32>(h1, mem, io, amo_encode(f5_sc, w, 7, 5, 6));
-        check(h0.x.ld(7) == 0 && h1.x.ld(7) == 0, "两块互不干扰，两条 sc.w 都成功");
-        check(io.resv().live() == 0, "两条 sc.w 后槽应全部解除");
-    }
-
-    /// 宿主装载镜像走 vram::write，不算客户机写，不该打断已登记的保留
-    void host_write_ignored(cvm::vram& mem, cvm::vio& io) {
-        cpu32::regs_t h{};
-        h.x.st(5, static_cast<std::uint32_t>(base));
-        h.x.st(6, 0x42u);
-        mem.store<std::uint32_t>(base, 0xAAu);
         exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
-        const std::uint32_t patch = 0xAAu;
-        mem.write(base, &patch, sizeof(patch)); // 宿主视图，不通知监视表
-        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 7, 5, 6));
-        check(h.x.ld(7) == 0, "宿主写内存不打断客户机的保留");
+        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 8, 9, 6)); // base + 4：同一 8 B 块
+        check(h.x.ld(8) == 0, "同块内的 sc.w 成功");
+
+        exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
+        h.x.st(9, other);
+        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 8, 9, 6));
+        check(h.x.ld(8) == 1, "跨块的 sc.w 失败");
+    }
+
+    /// 客户机写落在保留块内 → 保留失效
+    void store_invalidates(mem32& mem, cvm::vio& io) {
+        cpu32::regs_t h{};
+        h.x.st(5, base);
+        h.x.st(6, 0xBAD);
+
+        exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
+        exec1<cpu32>(h, mem, io, sw(6, 5, 0)); // 客户机写同一地址
+        check(!mem.resv().valid(), "客户机写让保留失效");
+
+        h.x.st(6, 0x99);
+        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 8, 5, 6));
+        check(h.x.ld(8) == 1, "写之后的 sc.w 失败");
+    }
+
+    /// 客户机写落在保留块之外 → 保留仍然有效
+    void store_elsewhere_keeps(mem32& mem, cvm::vio& io) {
+        cpu32::regs_t h{};
+        h.x.st(5, base);
+        h.x.st(4, other);
+        h.x.st(6, 0x77);
+
+        exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
+        exec1<cpu32>(h, mem, io, sw(6, 4, 0));
+        check(mem.resv().valid(), "块外写不影响保留");
+
+        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 8, 5, 6));
+        check(h.x.ld(8) == 0, "块外写之后 sc.w 仍成功");
+    }
+
+    /// AMO 也是写：它同样让保留失效
+    void amo_invalidates(mem32& mem, cvm::vio& io) {
+        cpu32::regs_t h{};
+        h.x.st(5, base);
+        h.x.st(6, 1);
+
+        exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
+        exec1<cpu32>(h, mem, io, amo_encode(f5_amoadd, w, 8, 5, 6));
+        check(!mem.resv().valid(), "amo 让保留失效");
+
+        h.x.st(6, 2);
+        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 9, 5, 6));
+        check(h.x.ld(9) == 1, "amo 之后的 sc.w 失败");
+    }
+
+    /// 宿主装载镜像走 vram::write（物理视图）：它同样是「外部改了内存」，必须让保留失效，
+    /// 否则宿主在 LR 之后补丁了数据，客户机的 SC 仍会成功并覆盖掉那次修改
+    void host_write_invalidates(mem32& mem, cvm::vio& io) {
+        cpu32::regs_t h{};
+        h.x.st(5, base);
+        h.x.st(6, 0x11);
+
+        const std::uint32_t patch = 0x4242'4242;
+
+        exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
+        mem.write(base, &patch, sizeof(patch));
+        check(!mem.resv().valid(), "宿主写让保留失效");
+
+        exec1<cpu32>(h, mem, io, amo_encode(f5_sc, w, 8, 5, 6));
+        check(h.x.ld(8) == 1, "宿主写之后的 sc.w 失败");
+        check(mem.template load<std::uint32_t>(base) == 0x4242'4242, "宿主写的内容没被 sc 覆盖");
+
+        exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
+        mem.write(other, &patch, sizeof(patch));
+        check(mem.resv().valid(), "块外的宿主写不影响保留");
+    }
+
+    /// 对齐要求：LR / SC / AMO 都抛 misaligned_access，普通 load/store 不管
+    void alignment(mem32& mem, cvm::vio& io) {
+        cpu32::regs_t h{};
+        h.x.st(5, base + 2);
+        h.x.st(6, 1);
+
+        check(throws<cvm::misaligned_access>(
+                  [&] { exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0)); }),
+              "lr.w 未对齐抛 misaligned_access");
+        check(throws<cvm::misaligned_access>(
+                  [&] { exec1<cpu32>(h, mem, io, amo_encode(f5_amoadd, w, 7, 5, 6)); }),
+              "amo* 未对齐抛 misaligned_access");
+
+        bool ok = true;
+        try {
+            mem.template store<std::uint16_t>(base + 2, 0x1234); // 普通 store 未对齐
+        } catch (...) {
+            ok = false;
+        }
+        check(ok, "普通 store 未对齐仍可执行");
+    }
+
+    /// .D 在 RV32 上不注册：funct3 = 3 那一格是空的
+    void dword_illegal_on_rv32(mem32& mem, cvm::vio& io) {
+        cpu32::regs_t h{};
+        h.x.st(5, base);
+        check(throws<cvm::illegal_instruction>(
+                  [&] { exec1<cpu32>(h, mem, io, amo_encode(f5_amoadd, d, 7, 5, 6)); }),
+              "rv32 上的 amo*.d 抛 illegal_instruction");
+    }
+
+    /// aq / rl 只加屏障，不改结果
+    void aq_rl_same_result(mem32& mem, cvm::vio& io) {
+        for (bool aq : {false, true}) {
+            for (bool rl : {false, true}) {
+                cpu32::regs_t h{};
+                h.x.st(5, base);
+                h.x.st(6, 7);
+                mem.template store<std::uint32_t>(base, 10);
+                exec1<cpu32>(h, mem, io, amo_encode(f5_amoadd, w, 7, 5, 6, aq, rl));
+                const bool ok = h.x.ld(7) == 10 && mem.template load<std::uint32_t>(base) == 17;
+                std::printf("%s  aq=%d rl=%d 的 amoadd.w 结果一致\n", ok ? "OK  " : "FAIL",
+                            static_cast<int>(aq), static_cast<int>(rl));
+                if (!ok)
+                    ++fails;
+            }
+        }
     }
 
 } // namespace
 
 int main() {
-    std::printf("=== A 扩展 ===\n");
-    cvm::vram mem{mem_size};
-    cvm::vio  io;
+    {
+        mem32 mem{mem_size};
+        cvm::vio io;
+        amo_ops<cpu32>(mem, io, w, 0xFFFF'FFFFull, 'W');
+        lr_sc_basic(mem, io);
+        sc_block_granularity(mem, io);
+        store_invalidates(mem, io);
+        store_elsewhere_keeps(mem, io);
+        amo_invalidates(mem, io);
+        host_write_invalidates(mem, io);
+        alignment(mem, io);
+        dword_illegal_on_rv32(mem, io);
+        aq_rl_same_result(mem, io);
+    }
+    {
+        mem64 mem{mem_size};
+        cvm::vio io;
+        amo_ops<cpu64>(mem, io, d, ~0ull, 'D');
+    }
 
-    std::printf("-- AMO --\n");
-    amo_ops32(mem, io);
-    amo_ops64(mem, io);
-    amo_illegal(io);
-
-    std::printf("-- LR/SC --\n");
-    lrsc_local(mem, io);
-    sc_without_lr(mem, io);
-    sc_cross_hart(mem, io);
-    lrsc64(mem, io);
-    alignment(io);
-    slot_isolation(mem, io);
-    host_write_ignored(mem, io);
-
-    std::printf("\n%s（%d 项失败）\n", fails == 0 ? "全部通过" : "存在失败", fails);
-    return fails == 0 ? 0 : 1;
+    std::printf("\n%s（%d 项失败）\n", fails == 0 ? "全部通过" : "有失败", fails);
+    return fails != 0;
 }

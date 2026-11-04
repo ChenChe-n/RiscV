@@ -12,11 +12,10 @@ namespace cvm::cpu::inst {
     /// 通配：该字段不参与匹配
     inline constexpr std::uint8_t any = 0xFF;
 
-    /// 一条指令的编码键
-    /// 32 位：opcode = inst[6:2]，funct3 = inst[14:12]，funct7 = inst[31:25]
-    /// 16 位：opcode 填 quadrant inst[1:0]，funct3 填 inst[15:13]，funct7 只能是 any
-    /// funct7_mask 标出 funct7 里真正参与匹配的位：融合乘加的 rs3 占 funct7[6:2]，
-    /// 只有 fmt[1:0] 属于指令本身，故掩码 0x03。
+    /// 一条指令的编码键。32 位指令填操作码与两个功能码；
+    /// 16 位压缩指令填象限与压缩功能码，第二位功能码只能是通配。
+    /// 掩码标出高位功能码里真正属于指令本身的那几位——
+    /// 融合乘加把第三个源寄存器放在这里，只有格式位参与匹配。
     struct inst_info {
         std::uint8_t opcode;
         std::uint8_t funct3;
@@ -24,7 +23,7 @@ namespace cvm::cpu::inst {
         std::uint8_t funct7_mask = 0x7F;
     };
 
-    /// 默认掩码靠 NSDMI，常量求值时丢了会让整组编码退化成通配——在这里先钉死
+    /// 默认掩码必须能在常量求值里存活，否则整组编码会退化成通配——在这里钉死
     static_assert(inst_info{0, 0, 0}.funct7_mask == 0x7F,
                   "inst_info: funct7_mask 的默认值在常量求值中被丢弃");
 
@@ -86,22 +85,21 @@ namespace cvm::cpu::inst {
         return is_compressed(inst) ? 2u : 4u;
     }
 
-    /// 取指；HasC 决定宽度与对齐要求。
-    /// 未启用 C：一次整字读，pc 须 4 字节对齐；
-    /// 启用 C：先读半个字判断长度，32 位再整字读，pc 须 2 字节对齐。
-    /// 越界由 vram 抛 memory_fault
-    template <bool HasC>
-    inline std::uint32_t fetch(const vram& mem, std::uint64_t pc) {
+    /// 取指。是否启用压缩决定宽度与对齐要求：无压缩一次整字读、须四字节对齐；
+    /// 有压缩先读半字判长度、须两字节对齐。越界与页错误由内存子系统抛
+    template <bool HasC, class Vram>
+    inline std::uint32_t fetch(const Vram& mem, std::uint64_t pc) {
         if constexpr (HasC) {
             if ((pc & 1u) != 0)
                 throw misaligned_fetch(pc);
             // 半字一定对齐（上面刚查过）；整字可能与 4 的对齐差 2，规整走通用路径
-            const std::uint16_t half = mem.load_aligned<std::uint16_t>(pc);
-            return is_compressed(half) ? std::uint32_t{half} : mem.load<std::uint32_t>(pc);
+            const std::uint16_t half = mem.template load<std::uint16_t>(pc);
+            return is_compressed(half) ? std::uint32_t{half}
+                                       : mem.template load<std::uint32_t>(pc);
         } else {
             if ((pc & 3u) != 0)
                 throw misaligned_fetch(pc);
-            return mem.load_aligned<std::uint32_t>(pc);
+            return mem.template load<std::uint32_t>(pc);
         }
     }
 

@@ -1,35 +1,13 @@
 #pragma once
 
-/// 机器级共享状态：留给设备后的 I/O 与跨 hart 协作。
-/// handler 拿到的只有 vram / vio，拿不到别的 hart 的 regs，
-/// 所以「哪块内存被谁写过」「现在谁独占执行」这类跨 hart 事实只能寄存在这里。
-
-#include "cvm/vio/exclusive.hpp"
-#include "cvm/vio/reservation.hpp"
+/// 设备总线：留给块设备、网络、自定义协议的落点。
+/// 现在没有设备，所以它是空类、占零空间，指令层也拿不到它的任何接口。
+///
+/// 将来设备可以映射成内存窗口，也可以走自定义指令；两者都从这里分发，
+/// 不进 vram——vram 只管 RAM，A 的保留集也在那里，与设备无关。
 
 namespace cvm {
 
-    class vio {
-    public:
-        /// LR/SC 的共享写监视
-        reservation_monitor& resv() noexcept {
-            return resv_;
-        }
-        const reservation_monitor& resv() const noexcept {
-            return resv_;
-        }
-
-        /// LR/SC 的独占区仲裁
-        exclusive_region& excl() noexcept {
-            return excl_;
-        }
-        const exclusive_region& excl() const noexcept {
-            return excl_;
-        }
-
-    private:
-        reservation_monitor resv_;
-        exclusive_region    excl_;
-    };
+    class vio {};
 
 } // namespace cvm

@@ -1,11 +1,9 @@
 #pragma once
 
-/// RV64I 及其内嵌的 RV64C。
-/// 与 RV32 的差异只有 12 条整数指令（*W / ld / sd / lwu）与 6 个 C 编码位置
-/// （C.LD / C.SD / C.ADDIW / C.LDSP / C.SDSP / 带 ADDW·SUBW 的 shift_logic）；
-/// 其余 40 条整数指令与 13 条压缩指令的实现在 rv32i 里，这里直接引用同一个类型，
-/// 行为差异全部由 xlen（经 shamt_width / xreg_t）在实例化时决定。
-/// 注册表仍然各自独立——共享的是实现，不是指令表的归属。
+/// 64 位基础整数指令，以及它对应的压缩指令。
+/// 与 32 位同构的部分复用同一份实现，行为差异由位宽在实例化时决定；
+/// 这里只写 64 位特有的指令与压缩编码位置。
+/// 注册表各自独立——共享的是实现，不是指令表的归属。
 
 #include "cvm/cpu/inst/inst.hpp"
 #include "cvm/cpu/inst/modules/c.hpp"
@@ -71,8 +69,8 @@ namespace cvm::cpu::inst {
 
         /// 立即数形式
         struct addiw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::I::decoded d = enc::I::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::uint32_t>(c.x.ld(d.rs1) +
@@ -82,8 +80,8 @@ namespace cvm::cpu::inst {
         };
 
         struct slliw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::I::decoded d = enc::I::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::uint32_t>(c.x.ld(d.rs1)) <<
@@ -93,8 +91,8 @@ namespace cvm::cpu::inst {
         };
 
         struct srliw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::I::decoded d = enc::I::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::uint32_t>(c.x.ld(d.rs1)) >>
@@ -104,8 +102,8 @@ namespace cvm::cpu::inst {
         };
 
         struct sraiw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::I::decoded d = enc::I::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::int32_t>(c.x.ld(d.rs1)) >>
@@ -116,8 +114,8 @@ namespace cvm::cpu::inst {
 
         /// 寄存器形式
         struct addw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, [](std::uint32_t a, std::uint32_t b) {
                     return a + b;
                 });
@@ -125,8 +123,8 @@ namespace cvm::cpu::inst {
         };
 
         struct subw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, [](std::uint32_t a, std::uint32_t b) {
                     return a - b;
                 });
@@ -134,8 +132,8 @@ namespace cvm::cpu::inst {
         };
 
         struct sllw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::R::decoded d = enc::R::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::uint32_t>(c.x.ld(d.rs1))
@@ -145,8 +143,8 @@ namespace cvm::cpu::inst {
         };
 
         struct srlw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::R::decoded d = enc::R::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::uint32_t>(c.x.ld(d.rs1)) >>
@@ -156,8 +154,8 @@ namespace cvm::cpu::inst {
         };
 
         struct sraw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::R::decoded d = enc::R::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::int32_t>(c.x.ld(d.rs1)) >>
@@ -169,23 +167,23 @@ namespace cvm::cpu::inst {
         // ------------------------------------------------------- 宽访存
 
         struct ld {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 exec_load<Regs, std::uint64_t, true>(c, mem, raw);
             }
         };
 
         struct sd {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 exec_store<Regs, std::uint64_t>(c, mem, io, raw);
             }
         };
 
         /// 32 位加载后零扩展，与 lw 的区别只在这里
         struct lwu {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 exec_load<Regs, std::uint32_t, false>(c, mem, raw);
             }
         };
@@ -214,25 +212,25 @@ namespace cvm::cpu::inst {
 
         /// 位段与 C.LW 相同，仅宽度与 Q0 的 funct3 不同
         struct ld {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 const std::uint8_t  rd  = creg_of(field_of<cbits::rs2_3>(raw));
                 const std::uint8_t  rs1 = creg_of(field_of<cbits::rd3>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::ld_sd>(raw) << 3;
                 c.x.st(rd,
-                       static_cast<xreg_t<Regs>>(mem.load<std::uint64_t>(
+                       static_cast<xreg_t<Regs>>(mem.template load<std::uint64_t>(
                            address_of(c, rs1, static_cast<std::int32_t>(imm)))));
                 c.pc += 2;
             }
         };
 
         struct sd {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 const std::uint8_t  rs1 = creg_of(field_of<cbits::rd3>(raw));
                 const std::uint8_t  rs2 = creg_of(field_of<cbits::rs2_3>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::ld_sd>(raw) << 3;
-                store_mem<Regs>(mem, io,
+                store_mem(mem, io,
                                 address_of(c, rs1, static_cast<std::int32_t>(imm)),
                                 static_cast<std::uint64_t>(c.x.ld(rs2)));
                 c.pc += 2;
@@ -241,8 +239,8 @@ namespace cvm::cpu::inst {
 
         /// C.ADDIW：32 位结果符号扩展，rd 不得为 x0（RV32 的同一编码位置是 C.JAL）
         struct addiw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
                 const std::int32_t imm = c_simm6(cimm_of<2, cimm::ci>(raw));
                 c.x.st(rd,
@@ -254,8 +252,8 @@ namespace cvm::cpu::inst {
 
         /// Q1 funct3=4：inst[11:10] 选 C.SRLI / C.SRAI / C.ANDI / 算术组
         struct shift_logic {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t  rd  = creg_of(field_of<cbits::rd3>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::ci>(raw);
 
@@ -321,23 +319,23 @@ namespace cvm::cpu::inst {
 
         /// 立即数与 C.FLDSP 同构：6 位 uimm 按 8 缩放
         struct ldsp {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 const std::uint8_t  rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
                 const std::uint32_t imm = cimm_of<3, cimm::ldsp>(raw) << 3;
                 c.x.st(rd,
-                       static_cast<xreg_t<Regs>>(mem.load<std::uint64_t>(
+                       static_cast<xreg_t<Regs>>(mem.template load<std::uint64_t>(
                            address_of(c, 2, static_cast<std::int32_t>(imm)))));
                 c.pc += 2;
             }
         };
 
         struct sdsp {
-            template <class Regs>
-            static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 const std::uint8_t  rs2 = static_cast<std::uint8_t>(field_of<cbits::rs2f>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::sdsp>(raw) << 3;
-                store_mem<Regs>(mem, io, address_of(c, 2, static_cast<std::int32_t>(imm)),
+                store_mem(mem, io, address_of(c, 2, static_cast<std::int32_t>(imm)),
                                 static_cast<std::uint64_t>(c.x.ld(rs2)));
                 c.pc += 2;
             }

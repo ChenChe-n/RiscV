@@ -1,8 +1,7 @@
 #pragma once
 
-/// 指令分派：注册（registry）→ 编译期表（table）→ 三级路由（dispatch），
-/// 以及由 ISA 扩展列表直接生成处理器表（make_inst_map）。
-/// 本层只认识寄存器组（Regs），不认识 vcpu；依赖方向是 cpu → inst。
+/// 指令分派：注册、编译期建表、路由，以及由扩展列表直接生成处理器表。
+/// 本层只认识寄存器组，不认识机器类型；依赖方向是机器到分派，不是反过来。
 
 #include <cstddef>
 #include <cstdint>
@@ -96,9 +95,9 @@ namespace cvm::cpu::inst {
                 return base;
         }
 
-        template <class Regs, class... Es>
+        template <class Regs, class Mem, class Io, class... Es>
         constexpr auto map_of(bundle<Es...>) {
-            return make_table<Regs, Es...>();
+            return make_table<Regs, Mem, Io, Es...>();
         }
 
     } // namespace detail
@@ -109,17 +108,17 @@ namespace cvm::cpu::inst {
         return detail::concat(a, b);
     }
 
-    /// 由扩展列表生成分派表；Regs 只需是寄存器组（含 x 与 pc），与 vcpu 无关。
-    /// Xlen 决定压缩指令取哪一版（32 位的 c.jal 与 64 位的 c.addiw 编码重叠）
-    template <class Regs, std::uint32_t Xlen, class... Isa>
+    /// 由扩展列表生成分派表；寄存器组只需带通用寄存器与指令指针，与机器类型无关。
+    /// 位宽决定压缩指令取哪一版：32 位的跳转与 64 位的字宽加立即数编码重叠
+    template <class Regs, class Mem, class Io, std::uint32_t Xlen, class... Isa>
     constexpr auto make_inst_map() {
-        return detail::map_of<Regs>(detail::merged_set<Xlen, Isa...>());
+        return detail::map_of<Regs, Mem, Io>(detail::merged_set<Xlen, Isa...>());
     }
 
     /// 由已合并的指令集合生成分派表；手动合并基础表与 C 表时用
-    template <class Regs, class... Es>
+    template <class Regs, class Mem, class Io, class... Es>
     constexpr auto make_map(bundle<Es...> b) {
-        return detail::map_of<Regs>(b);
+        return detail::map_of<Regs, Mem, Io>(b);
     }
 
 } // namespace cvm::cpu::inst

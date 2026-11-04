@@ -1,10 +1,10 @@
 #pragma once
 
-/// F 扩展（单精度浮点），以及 D 扩展复用的全部实现模板。
-/// 寄存器在 cpu/reg/f.hpp：F 与 D 共用 FLEN=64 的 f0–f31 与 fcsr，
-/// 单精度值按 NaN-box 存在低 32 位，所以 d.hpp 只需把模板参数从 32 换成 64。
-/// 编码按 funct7 分组，一组一个处理器，组内再按 funct3 / rs2 分——这样
-/// 表里不会因为 rm 字段落在 funct3 上而炸出 8 倍的重复项。
+/// 单精度浮点，以及双精度复用的全部实现模板。
+/// 两种格式共用同一组浮点寄存器与控制状态字，单精度值按规定装箱存放，
+/// 所以双精度那边只是换一个宽度参数，不引入新状态。
+/// 编码按高位功能码分组，一组一个处理器，组内再按舍入模式与子操作分——
+/// 舍入模式落在功能码字段里，逐条注册会让表里出现成倍的重复项。
 
 #include <bit>
 #include <cfenv>
@@ -13,8 +13,8 @@
 #include <limits>
 #include <type_traits>
 
-// x86 上直接读写 MXCSR：glibc 的 feclearexcept 要走 x87 fnstenv/fldenv，
-// 单条实测 68 ns，比整条解释器单步还贵一倍。定义 CVM_NO_MXCSR 可强制走 fenv。
+// x86 上直接读写 MXCSR：标准库的清标志接口要走 x87 的保存与恢复，
+// 单次开销比整条解释器单步还大。定义 CVM_NO_MXCSR 可强制退回标准接口。
 #if defined(__SSE2__) && !defined(CVM_NO_MXCSR)
 #    define CVM_FP_MXCSR 1
 #    include <xmmintrin.h>
@@ -262,8 +262,8 @@ namespace cvm::cpu::inst {
             /// 在指定舍入模式下求值，返回本次产生的 fflags。
             /// x86 走 MXCSR 直取：标志位已干净且舍入方式不变时连写都不用，只两次读；
             /// 需要改动时只动 6 个标志位与 RC，掩码位、DAZ/FTZ 一律保持宿主原样。
-            /// fenv 与 MXCSR 都是宿主线程级状态，故每个 hart 独占线程、或同一线程内
-            /// 逐条指令完整保存/恢复，两种调度都安全。
+            /// 浮点环境是宿主线程级状态，所以每条指令都完整保存与恢复；
+            /// 这样同一线程里跑多台机器、或多线程各跑一台都安全。
             template <class Fn>
             std::uint32_t with_round(std::uint32_t rm, Fn fn) {
 #if defined(CVM_FP_MXCSR)
@@ -359,8 +359,8 @@ namespace cvm::cpu::inst {
 
             template <int Bits, arith A>
             struct binop {
-                template <class Regs>
-                static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -391,8 +391,8 @@ namespace cvm::cpu::inst {
             /// FSQRT：rs2 必须为 0
             template <int Bits>
             struct sqrt_op {
-                template <class Regs>
-                static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     if (d.rs2 != 0)
@@ -429,8 +429,8 @@ namespace cvm::cpu::inst {
 
             template <int Bits, int Kind>
             struct fused {
-                template <class Regs>
-                static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                    = value<Bits>;
                     const auto rd              = static_cast<std::uint8_t>(field_of<enc::bits::rd>(raw));
                     const auto rs1             = static_cast<std::uint8_t>(field_of<enc::bits::rs1>(raw));
@@ -461,8 +461,8 @@ namespace cvm::cpu::inst {
             /// FSGNJ / FSGNJN / FSGNJX：按位搬符号，不做 NaN-box 检查
             template <int Bits>
             struct sign_op {
-                template <class Regs>
-                static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     const std::uint32_t   m = funct3_of(raw);
@@ -490,8 +490,8 @@ namespace cvm::cpu::inst {
             /// FMIN / FMAX：NaN 时取另一个操作数，±0 按规范取向
             template <int Bits>
             struct min_max {
-                template <class Regs>
-                static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     const std::uint32_t   m = funct3_of(raw);
@@ -529,8 +529,8 @@ namespace cvm::cpu::inst {
             /// FEQ / FLT / FLE：结果写整数寄存器，NaN 一律为 0
             template <int Bits>
             struct compare {
-                template <class Regs>
-                static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     const std::uint32_t   m = funct3_of(raw);
@@ -560,8 +560,8 @@ namespace cvm::cpu::inst {
             /// FCLASS：十个类别各占一位
             template <int Bits>
             struct classify {
-                template <class Regs>
-                static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -596,8 +596,8 @@ namespace cvm::cpu::inst {
             /// FCVT 到整数：rs2 选 W / WU / L / LU
             template <int Bits>
             struct to_int {
-                template <class Regs>
-                static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -639,8 +639,8 @@ namespace cvm::cpu::inst {
             /// FCVT 从整数：rs2 选 W / WU / L / LU
             template <int Bits>
             struct from_int {
-                template <class Regs>
-                static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -686,8 +686,8 @@ namespace cvm::cpu::inst {
             /// 格式转换：From → To，按 frm 舍入。rs2 必须指向源格式
             template <int From, int To>
             struct convert {
-                template <class Regs>
-                static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using VFrom             = value<From>;
                     using VTo               = value<To>;
                     const enc::R::decoded d = enc::R::decode(raw);
@@ -722,8 +722,8 @@ namespace cvm::cpu::inst {
             /// FMV：两个方向共用，ToInt 决定走哪边
             template <int Bits, bool ToInt>
             struct move {
-                template <class Regs>
-                static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -756,8 +756,8 @@ namespace cvm::cpu::inst {
             /// Q0=true 用 3 位寄存器字段（f8–f15），否则用 5 位字段与 sp 基址。
             template <int Bits, bool Store, bool Q0>
             struct compressed_memory {
-                template <class Regs>
-                static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                     using U = std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>;
                     regs_type& r = regs_of(c);
 
@@ -788,11 +788,11 @@ namespace cvm::cpu::inst {
 
                     const std::uint64_t addr = address_of(c, base, static_cast<std::int32_t>(imm));
                     if constexpr (Store)
-                        store_mem<Regs>(mem, io, addr, static_cast<U>(r.ld(fr)));
+                        store_mem(mem, io, addr, static_cast<U>(r.ld(fr)));
                     else if constexpr (Bits == 32)
-                        r.st(fr, box | mem.load<std::uint32_t>(addr)); // FLW 也要 NaN-box
+                        r.st(fr, box | mem.template load<std::uint32_t>(addr)); // FLW 也要 NaN-box
                     else
-                        r.st(fr, mem.load<std::uint64_t>(addr));
+                        r.st(fr, mem.template load<std::uint64_t>(addr));
                     c.pc += 2;
                 }
             };
@@ -800,18 +800,18 @@ namespace cvm::cpu::inst {
             /// FLW / FSW / FLD / FSD：宽度由 Bits 决定
             template <int Bits, bool Store>
             struct memory {
-                template <class Regs>
-                static void exec(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
+                template <class Regs, class Mem, class Io>
+                static void exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                     using U = std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>;
                     regs_type& r = regs_of(c);
 
                     if constexpr (Store) {
                         const enc::S::decoded s = enc::S::decode(raw);
-                        store_mem<Regs>(mem, io, address_of(c, s.rs1, s.imm),
+                        store_mem(mem, io, address_of(c, s.rs1, s.imm),
                                         static_cast<U>(r.ld(s.rs2)));
                     } else {
                         const enc::I::decoded d = enc::I::decode(raw);
-                        const U               v = mem.load<U>(address_of(c, d.rs1, d.imm));
+                        const U               v = mem.template load<U>(address_of(c, d.rs1, d.imm));
                         if constexpr (Bits == 32)
                             r.st(d.rd, box | v); // FLW 也要 box
                         else

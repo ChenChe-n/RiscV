@@ -1,4 +1,4 @@
-// cvm 浮点吞吐基准：F / D 两条路径的单步成本，并把「fenv 存取」这一固定开销单独量出来。
+// 浮点吞吐基准：单双精度两条路径的单步成本，并把浮点标志存取这一固定开销单独量出来。
 //
 // 编译：g++ -std=c++23 -O2 -I include test/fpbench.cpp
 
@@ -299,11 +299,12 @@ namespace {
     template <class VM, class Func, class Reset>
     Timing bench_handler(VM& vm, std::uint32_t inst, Reset reset, std::uint64_t ops, int rounds) {
         reset(vm, code_base);
-        const ci::handler_fn<typename VM::regs_t> fn = &ci::thunk<typename VM::regs_t, Func>;
+        const ci::handler_fn<typename VM::regs_t, typename VM::vram_t, typename VM::vio_t> fn =
+            &ci::thunk<typename VM::regs_t, typename VM::vram_t, typename VM::vio_t, Func>;
         const Timing t = measure(ops, rounds, [&] {
             typename VM::regs_t& r = vm.regs();
-            cvm::vram&           m = vm.mem();
-            cvm::vio&            o = vm.io();
+            typename VM::vram_t& m = vm.mem();
+            typename VM::vio_t&  o = vm.io();
             for (std::uint64_t i = 0; i < ops; ++i)
                 fn(r, m, o, inst);
         });

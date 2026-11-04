@@ -1,7 +1,7 @@
 #pragma once
 
-/// RV32M / RV64M 整数乘除。M 不带架构状态，reg/m.hpp 因此不特化 reg_groups_of。
-/// 八条基础指令共用一套实现，位宽由 Regs 决定；RV64M 另加五条 *W 指令。
+/// 整数乘除。本扩展不带架构状态，所以寄存器组里没有它的槽。
+/// 基础八条共用一套实现，位宽由寄存器组决定；64 位另加五条只算低半字的指令。
 
 #include <cstdint>
 #include <limits>
@@ -136,8 +136,8 @@ namespace cvm::cpu::inst {
         // ------------------------------------------------------------ 指令
 
         struct mul {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a * b);
                 });
@@ -145,8 +145,8 @@ namespace cvm::cpu::inst {
         };
 
         struct mulh {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return mul_hi_ss<Regs>(a, b);
                 });
@@ -154,8 +154,8 @@ namespace cvm::cpu::inst {
         };
 
         struct mulhsu {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return mul_hi_su<Regs>(a, b);
                 });
@@ -163,8 +163,8 @@ namespace cvm::cpu::inst {
         };
 
         struct mulhu {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return mul_hi_uu<Regs>(a, b);
                 });
@@ -172,8 +172,8 @@ namespace cvm::cpu::inst {
         };
 
         struct div {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return div_s<Regs>(a, b);
                 });
@@ -181,8 +181,8 @@ namespace cvm::cpu::inst {
         };
 
         struct divu {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return div_u<Regs>(a, b);
                 });
@@ -190,8 +190,8 @@ namespace cvm::cpu::inst {
         };
 
         struct rem {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return rem_s<Regs>(a, b);
                 });
@@ -199,8 +199,8 @@ namespace cvm::cpu::inst {
         };
 
         struct remu {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return rem_u<Regs>(a, b);
                 });
@@ -214,36 +214,36 @@ namespace cvm::cpu::inst {
         /// *W 与基础表共享同一套 R 型编码位置，只是 opcode 换到 0x3B
 
         struct mulw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, m::mul_w_op);
             }
         };
 
         struct divw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, m::div_w_op);
             }
         };
 
         struct divuw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, m::divu_w_op);
             }
         };
 
         struct remw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, m::rem_w_op);
             }
         };
 
         struct remuw {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, m::remu_w_op);
             }
         };

@@ -6,10 +6,9 @@
 namespace cvm::detail {
 
     /// RISC-V 扩展标签。这里只固化「名字」，不承诺实现：
-    /// 是否贡献状态看 reg_groups_of（非特权）/ vio_groups_of（机器级），
-    /// 是否贡献指令看 inst_set_of。两者都未特化的标签就是「已在册、待实现」，
-    /// 因此加标签本身零成本。
-    /// 清单只收 RVA23U64 / RVA23S64 的强制扩展，可选扩展等确定要支持时再加。
+    /// 带不带状态看寄存器组的特化，带不带指令看指令集合的特化。
+    /// 两者都没特化的标签就是「已在册、待实现」，加名字本身零成本。
+    /// 清单只收 RVA23 规定的强制扩展，可选扩展等确定要用时再加。
     namespace isa {
 
         // ---- 基础 ISA ----
@@ -32,7 +31,7 @@ namespace cvm::detail {
         /// 向量的指令全在这里；Zve32x…Zve64d 与 Zvl* 是它的配置子集，不单独设标签
         struct v {};
 
-        // ---- RVA23U64 必需：计数器、CSR、整数位操作 ----
+        // ---- 用户态必需：计数器、控制状态寄存器、整数位操作 ----
         struct zicsr {};
         /// FENCE.I；从 I 独立出来，未启用时连指令表项都不存在
         struct zifencei {};
@@ -44,7 +43,7 @@ namespace cvm::detail {
         struct zbb {};
         struct zbs {};
 
-        // ---- RVA23U64 必需：缓存块管理 ----
+        // ---- 用户态必需：缓存块管理 ----
         struct zicbom {};
         struct zicbop {};
         struct zicboz {};
@@ -53,7 +52,7 @@ namespace cvm::detail {
         /// 保留集连续、自然对齐、最大 64 B
         struct za64rs {};
 
-        // ---- RVA23U64 必需：内存区域保证（PMA 约束，不贡献指令或状态）----
+        // ---- 用户态必需：内存区域保证（平台约束，不贡献指令或状态）----
         /// 主存须支持取指，自然对齐的 2 的幂宽度取指是原子的
         struct ziccif {};
         /// 主存须支持 RsrvEventual
@@ -63,7 +62,7 @@ namespace cvm::detail {
         /// 主存须支持非对齐 load / store
         struct zicclsm {};
 
-        // ---- RVA23U64 必需：其余标量 ----
+        // ---- 用户态必需：其余标量 ----
         struct zihintpause {};
         struct zihintntl {};
         struct zicond {};
@@ -76,19 +75,19 @@ namespace cvm::detail {
         struct zawrs {};
         struct supm {};
 
-        // ---- RVA23U64 必需：向量（V 隐含 Zve32x…Zve64d 与 Zvl32b/64b/128b）----
+        // ---- 用户态必需：向量（向量扩展隐含这一组配置子集）----
         struct zvfhmin {};
         struct zvbb {};
         struct zvkt {};
 
-        // ---- 地址翻译：决定 vram 的 MMU 策略 ----
+        // ---- 地址翻译：决定内存子系统的翻译策略 ----
         /// 裸模式，恒等翻译
         struct svbare {};
         struct sv39 {};
-        /// RV32 专有形式；RVA23 只覆盖 64 位，但它与本项目支持 RV32 直接相关
+        /// 32 位专用的分页形式；64 位清单里没有它，三种地址模式需要它
         struct sv32 {};
 
-        // ---- RVA23S64 必需：Supervisor 与地址翻译 ----
+        // ---- 系统态必需：监督模式与地址翻译 ----
         struct svade {};
         /// 页表项带 PBMT 位
         struct svpbmt {};

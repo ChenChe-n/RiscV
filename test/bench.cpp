@@ -26,6 +26,8 @@ namespace {
 
     using vm_t   = cvm::vm32;
     using regs_t = typename vm_t::regs_t;
+    using mem_t  = typename vm_t::vram_t;
+    using io_t   = typename vm_t::vio_t;
     using clock_ = std::chrono::steady_clock;
 
     constexpr std::uint64_t mem_size  = 1u << 20;
@@ -314,7 +316,7 @@ namespace {
     }
 
     /// 查表变体：把 (op, funct3, funct7) 拍平成一张 32K 的单层表，只有一次加载
-    Timing bench_lookup_flat(const std::vector<ci::handler_fn<regs_t>>& flat,
+    Timing bench_lookup_flat(const std::vector<ci::handler_fn<regs_t, mem_t, io_t>>& flat,
                              const std::vector<std::uint32_t>&          mix,
                              std::uint64_t                              ops,
                              int                                        rounds) {
@@ -338,11 +340,11 @@ namespace {
     Timing bench_handler_inline(vm_t& vm, const std::vector<std::uint32_t>& mix, std::uint64_t ops, int rounds) {
         const Timing t = measure(ops, rounds, [&] {
             regs_t&              r = vm.regs();
-            cvm::vram&           m = vm.mem();
-            cvm::vio&            o = vm.io();
+            mem_t&               m = vm.mem();
+            io_t&                o = vm.io();
             const std::uint32_t* p = mix.data();
             for (std::uint64_t i = 0; i < ops; ++i) {
-                ci::thunk<regs_t, ci::rv32i::add>(r, m, o, p[i & 15]);
+                ci::thunk<regs_t, mem_t, io_t, ci::rv32i::add>(r, m, o, p[i & 15]);
                 keep(r.pc);
             }
         });
@@ -353,11 +355,11 @@ namespace {
     /// 只执行：按处理器类型分别测，把「调用开销」与「解码 + 执行」分开
     template <class Func>
     Timing bench_handler_of(vm_t& vm, const std::vector<std::uint32_t>& mix, std::uint64_t ops, int rounds) {
-        const ci::handler_fn<regs_t> fn = &ci::thunk<regs_t, Func>;
+        const ci::handler_fn<regs_t, mem_t, io_t> fn = &ci::thunk<regs_t, mem_t, io_t, Func>;
         const Timing                 t  = measure(ops, rounds, [&] {
             regs_t&              r = vm.regs();
-            cvm::vram&           m = vm.mem();
-            cvm::vio&            o = vm.io();
+            mem_t&               m = vm.mem();
+            io_t&                o = vm.io();
             const std::uint32_t* p = mix.data();
             for (std::uint64_t i = 0; i < ops; ++i) {
                 fn(r, m, o, p[i & 15]);
@@ -404,7 +406,7 @@ int main() {
 
     // 由现成的两级表展开成单层表，展开过程不计时
     const auto&                         tab = vm_t::cpu_t::inst_map;
-    std::vector<ci::handler_fn<regs_t>> flat(32768, nullptr);
+    std::vector<ci::handler_fn<regs_t, mem_t, io_t>> flat(32768, nullptr);
     for (std::uint32_t op = 0; op < 32; ++op)
         for (std::uint32_t f3 = 0; f3 < 8; ++f3)
             for (std::uint32_t f7 = 0; f7 < 128; ++f7) {

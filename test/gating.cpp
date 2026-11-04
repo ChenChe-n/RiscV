@@ -1,16 +1,9 @@
-// 编译期功能裁切验收：没启用的扩展不应留下任何结构与流程。
+// 编译期裁切验收：没启用的扩展不应留下任何状态、表结构或分支。
 //
-//   1. 未启用 C：寄存器组不长、表里没有 by_quadrant、取指一次整字读、16 位编码非法、
-//      pc 须 4 字节对齐；
-//   2. 未启用 Zicsr：没有 CSR 成员、csrr* 不在表里、执行即非法指令；
-//   3. 未启用 M：乘除编码不在表里、执行即非法指令，且启用后也不增加寄存器状态；
-//   4. 未启用 Zifencei：fence.i 不在表里；FENCE 仍属于 I；
-//   5. C 的浮点压缩访存只在 C 与 F/D 同时启用时注册，RV64 的 Q0/3 仍是 C.LD；
-//   6. 未启用 Zicntr：没有计数器槽、cycle 地址非法；启用后 CYCLE 数模拟周期、
-//      INSTRET 数退休指令，陷入时前者继续走、后者不动；
-//   7. 未启用 A：没有保留槽、opcode 0x2F 非法；启用后按宽度只占一格，
-//      不进 funct7 子表（表大小不变），.D 只在 RV64 注册；
-//   8. 启用后行为正确（C 走 16 位、zicsr 能读能写、M 能算乘积、AMO 能读改写）。
+// 逐项断言：压缩指令决定寄存器组之外的取指流程与对齐要求；控制状态寄存器、
+// 乘除、指令屏障、计数器、原子扩展在未启用时既没有状态也没有编码；
+// 压缩的浮点访存只在两个扩展同时启用时进表，且 64 位上被整数压缩指令占用
+// 的那几格不被抢走；启用之后各扩展的行为正确。
 //
 // 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include test/gating.cpp
 
@@ -71,11 +64,6 @@ namespace {
     struct has_freg<R, std::void_t<decltype(std::declval<R&>().f)>> : std::true_type {};
 
     template <class R, class = void>
-    struct has_resv : std::false_type {};
-    template <class R>
-    struct has_resv<R, std::void_t<decltype(std::declval<R&>().resv)>> : std::true_type {};
-
-    template <class R, class = void>
     struct has_ctr : std::false_type {};
     template <class R>
     struct has_ctr<R, std::void_t<decltype(std::declval<R&>().ctr)>> : std::true_type {};
@@ -134,16 +122,18 @@ namespace {
         check(has_handler(cpu64fdc::inst_map, 0x2402u), "RV64 的 C+F+D 应注册 C.FLDSP");
         check(has_handler(cpu64fdc::inst_map, 0x6000u), "RV64 的 Q0/3 仍是 C.LD");
 
-        // Zicntr：未启用零状态，启用后每组 hart 自带计数
+        // 计数器：未启用零状态，启用后每台机器自带计数
         check(!has_ctr<regs32>::value, "未启用 Zicntr 时不应有计数器槽");
         check(!has_ctr<regs32z>::value, "只启用 Zicsr 不应带来计数器槽");
         check(has_ctr<regs32ctr>::value, "启用 Zicntr 后应有计数器槽");
         check(sizeof(regs32ctr) > sizeof(regs32z), "启用 Zicntr 后寄存器组应变大");
 
-        // A：只在启用后才有保留槽；编码按宽度各占一格，不引入 funct7 子表行
-        check(!has_resv<regs32>::value, "未启用 A 时不应有保留槽");
-        check(has_resv<regs32a>::value, "启用 A 后应有保留槽");
-        check(sizeof(regs32a) > sizeof(regs32), "启用 A 后寄存器组应变大");
+        // A：零状态扩展——保留集是内存的写监视，归 vram；编码按宽度各占一格
+        check(sizeof(regs32a) == sizeof(regs32), "A 是零状态扩展，不该长寄存器组");
+        check(sizeof(cpu32a::vram_t) - sizeof(cpu32::vram_t) == 16,
+              "启用 A 只给内存加 16 B 的保留集");
+        check(sizeof(cpu64a::vram_t) - sizeof(cpu64::vram_t) == 16,
+              "RV64 上同样只多 16 B");
         check(sizeof(cpu32a::inst_map) == sizeof(cpu32::inst_map),
               "A 按宽度只占一格，不该新增 funct7 子表行");
         check(sizeof(cpu64a::inst_map) == sizeof(cpu64::inst_map),
@@ -339,7 +329,7 @@ namespace {
             machine.regs().ctr.time_frozen = false;
             const auto t0 = machine.regs().ctr.time_now();
             const auto t1 = machine.regs().ctr.time_now();
-            check(t1 >= t0, "未冻结时 TIME 应按固定频率单调不减");
+            check(t1 >= t0, "未冻结时时间应按固定频率单调不减");
             machine.regs().ctr.cycle = 0x1'0000'0042ull;
             check(read_csr(csrr_high, 8) == 1, "RV32 cycleh 应读到高 32 位");
             machine.regs().ctr.instret = 0x1'0000'0042ull;
@@ -359,10 +349,10 @@ namespace {
             }
             check(trapped, "写只读计数器应报非法指令");
             check(machine.regs().ctr.cycle == cycle_before + 1,
-                  "异常周期仍应推进 CYCLE（时钟不停）");
+                  "异常周期仍应推进周期计数");
             check(machine.regs().ctr.instret == instret_before, "异常指令不算退休");
             check(machine.regs().ctr.cycle - machine.regs().ctr.instret == gap_before + 1,
-                  "每次陷入都应拉开 CYCLE 与 INSTRET 的差");
+                  "每次陷入都应拉开周期与退休计数的差");
 
             // 连续陷入、取指不对齐、访存越界三类异常同样只推进 CYCLE
             const auto gap = machine.regs().ctr.cycle - machine.regs().ctr.instret;
@@ -392,15 +382,15 @@ namespace {
             const auto i = machine.regs().ctr.instret;
             machine.regs().ctr.advance_cycles(7);
             check(machine.regs().ctr.cycle == c + 7 && machine.regs().ctr.instret == i,
-                  "advance_cycles 只推进 CYCLE");
+                  "advance_cycles 只推进周期计数");
 
             machine.reset();
             check(machine.regs().ctr.cycle == 0 && machine.regs().ctr.instret == 0,
                   "reset 应清零计数器");
             check(machine.regs().ctr.time_base == 0 && !machine.regs().ctr.time_frozen,
-                  "reset 应重建 TIME 的纪元与基值");
+                  "reset 应重建时间的纪元与基值");
         }
-        // 计数器是 per-hart 状态，两台机器互不干扰
+        // 计数器是每台机器自己的状态，两台机器互不干扰
         {
             cvm::vm<rv32, isa::zicsr, isa::zicntr> a{mem_size}, b{mem_size};
             const std::uint32_t addi0 = enc::I::encode(0x13, 0, 0, 0, 0);
@@ -410,7 +400,7 @@ namespace {
                 m->step();
             }
             check(a.regs().ctr.cycle == 3 && b.regs().ctr.cycle == 1,
-                  "计数器应按 hart 隔离");
+                  "两台机器的计数互不干扰");
         }
         // RV64 的 rdtime 直接给出完整 64 位，不需要 *h
         {

@@ -1,195 +1,114 @@
 #pragma once
 
-#include <atomic>
-#include <bit>
+/// 客户机内存的对外类型：按扩展列表挑地址翻译策略，再挂上原子扩展的保留集。
+///
+/// 合法组合只有四种：32 位裸机 / 64 位裸机 / 32 位两级页表 / 64 位三级页表，
+/// 其余由静态断言挡下。选不到分页策略时是裸模式，它不持有翻译上下文；
+/// 未启用原子扩展时保留集是空成员。两者都由编译期分支与空基类优化抹掉。
+
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
-#include <limits>
-#include <new>
-#include <span>
-#include <stdexcept>
 
-#if defined(_WIN32)
-#  include <windows.h>
-#else
-#  include <sys/mman.h>
-#endif
-
-#include "cvm/trap.hpp"
+#include "cvm/cpu/isa.hpp"
+#include "cvm/vram/base.hpp"
+#include "cvm/vram/mmu.hpp"
+#include "cvm/vram/reservation.hpp"
+#include "cvm/vram/storage.hpp"
+#include "cvm/vram/sv32.hpp"
+#include "cvm/vram/sv39.hpp"
 
 namespace cvm {
 
-    /// 客户机物理内存：一整块连续映射，访存就是一次对齐的原子读/写
-    /// 越界一律抛 memory_fault，热路径不承担返回值判断
-    ///
-    /// 线程模型：多 hart 并行时，客户机的 load / store 走 atomic_ref，是良定义的
-    /// 原子访问；read / write / bytes 是宿主视图（装载镜像、取快照），
-    /// 不得与运行中的 hart 并发。
-    ///
-    /// 分配走按需提交的虚拟内存（mmap / VirtualAlloc），因此 size 可以远超
-    /// 物理内存：riscv-tests 的代码段在 0x8000_0000，需要 2 GiB 以上地址空间，
-    /// 实际只碰前面几十 KiB，物理页按访问逐张提交。
-    class vram {
-        static_assert(std::endian::native == std::endian::little,
-                      "vram: RISC-V 为小端，宿主也须小端");
+    namespace detail::vram {
+        /// 不启用 A 时占零空间的占位
+        struct no_reservation {};
+    } // namespace detail::vram
+
+    /// 地址翻译策略由扩展列表唯一确定
+    template <class... Ext>
+    using memory_model = std::conditional_t<
+        detail::isa::has<detail::isa::sv39, Ext...>, detail::vram::sv39,
+        std::conditional_t<detail::isa::has<detail::isa::sv32, Ext...>, detail::vram::sv32,
+                           detail::vram::base>>;
+
+    template <class... Ext>
+    class vram : public memory_model<Ext...> {
+        using base_t = memory_model<Ext...>;
+
+        static constexpr bool has_sv32 = detail::isa::has<detail::isa::sv32, Ext...>;
+        static constexpr bool has_sv39 = detail::isa::has<detail::isa::sv39, Ext...>;
+        static constexpr bool has_a    = detail::isa::has<detail::isa::a, Ext...>;
+
+        static_assert(!(has_sv32 && has_sv39), "vram: sv32 与 sv39 不能共存");
+        static_assert(!(has_sv32 && detail::isa::has<detail::isa::rv64i, Ext...>),
+                      "vram: sv32 只用于 RV32");
+        static_assert(!(has_sv39 && detail::isa::has<detail::isa::rv32i, Ext...>),
+                      "vram: sv39 只用于 RV64");
 
     public:
-        /// 预留 size 字节地址空间，内容为零
-        explicit vram(std::uint64_t size)
-            : data_(reserve(size)), size_(size) {}
+        using base_t::fetch;
+        using base_t::load;
+        using base_t::load_phys;
+        using base_t::store_phys;
 
-        vram(const vram&)            = delete;
-        vram& operator=(const vram&) = delete;
+        explicit vram(std::uint64_t limit)
+            : base_t(limit) {}
 
-        vram(vram&& other) noexcept
-            : data_(other.data_), size_(other.size_) {
-            other.data_ = nullptr;
-            other.size_ = 0;
-        }
-        vram& operator=(vram&& other) noexcept {
-            if (this != &other) {
-                release(data_, size_);
-                data_       = other.data_;
-                size_       = other.size_;
-                other.data_ = nullptr;
-                other.size_ = 0;
-            }
-            return *this;
-        }
-
-        ~vram() {
-            release(data_, size_);
-        }
-
+        /// 物理地址上界
         std::uint64_t size() const noexcept {
-            return size_;
+            return this->limit();
         }
 
-        /// 整块视图，用于加载镜像与快照
-        std::span<std::byte> bytes() noexcept {
-            return {data_, static_cast<std::size_t>(size_)};
-        }
-
-        /// [addr, addr + len) 是否完整落在内存内；先判 addr 避免下溢
-        constexpr bool in_range(std::uint64_t addr, std::uint64_t len) const noexcept {
-            return addr <= size_ && len <= size_ - addr;
-        }
-
-        /// 自然对齐且整段在内存内。两个判断合成一次无分支计算：减法下溢时
-        /// 最高位为 1，直接或进同一个结果——热路径因此只剩一个分支
-        constexpr bool access_ok(std::uint64_t addr, std::uint64_t len) const noexcept {
-            return ((addr & (len - 1)) | ((size_ - addr - len) >> 63)) == 0;
-        }
-
-        /// 读一个 T。
-        /// 自然对齐的访问走 atomic_ref(relaxed)：RISC-V 要求对齐访问是单拷贝原子的，
-        /// 多 hart 并行时这也是消除 C++ 数据竞争的唯一手段。x86 上它就是一条 mov。
-        /// 越界与未对齐都走慢路径：越界抛异常，未对齐退回 memcpy 按非原子处理
-        /// （规范允许未对齐访问不原子，两边撕裂是合法的）
+        /// 客户机写：先按物理地址通知保留集，再交给翻译层
         template <class T>
             requires std::is_trivially_copyable_v<T>
-        T load(std::uint64_t addr) const {
-            if (!access_ok(addr, sizeof(T))) [[unlikely]] {
-                if (!in_range(addr, sizeof(T)))
-                    throw memory_fault(addr, sizeof(T), false);
-                T v;
-                std::memcpy(&v, data_ + static_cast<std::size_t>(addr), sizeof(T));
-                return v;
+        [[gnu::always_inline]] void store(std::uint64_t va, T value) {
+            if constexpr (has_a) {
+                if (!resv_.idle()) [[unlikely]]
+                    note_store(va, sizeof(T));
             }
-            return std::atomic_ref<T>(*reinterpret_cast<T*>(data_ + static_cast<std::size_t>(addr)))
-                .load(std::memory_order_relaxed);
+            base_t::store(va, value);
         }
 
-        /// 写一个 T；对齐与越界的判定同 load
-        template <class T>
-            requires std::is_trivially_copyable_v<T>
-        [[gnu::always_inline]] void store(std::uint64_t addr, T value) {
-            if (!access_ok(addr, sizeof(T))) [[unlikely]] {
-                if (!in_range(addr, sizeof(T)))
-                    throw memory_fault(addr, sizeof(T), true);
-                std::memcpy(data_ + static_cast<std::size_t>(addr), &value, sizeof(T));
-                return;
+        /// 宿主 / 设备写：外部改了内存，保留必须失效。物理视图，不翻译也不跨页。
+        /// 直接改块映射的宿主缓冲不经过这里——映射期间宿主不得绕过本层改写
+        void write(std::uint64_t pa, const void* buf, std::uint64_t len) {
+            if constexpr (has_a) {
+                if (len != 0)
+                    resv_.note_store(pa, len);
             }
-            std::atomic_ref<T>(*reinterpret_cast<T*>(data_ + static_cast<std::size_t>(addr)))
-                .store(value, std::memory_order_relaxed);
+            base_t::write(pa, buf, len);
         }
 
-        /// 调用方已保证自然对齐时的读：省掉热路径上的对齐判断。
-        /// 越界仍要判——取指地址本来就是客户机给的
-        template <class T>
-            requires std::is_trivially_copyable_v<T>
-        T load_aligned(std::uint64_t addr) const {
-            if (!in_range(addr, sizeof(T))) [[unlikely]]
-                throw memory_fault(addr, sizeof(T), false);
-            return std::atomic_ref<T>(*reinterpret_cast<T*>(data_ + static_cast<std::size_t>(addr)))
-                .load(std::memory_order_relaxed);
-        }
-
-        /// T 的引用，供原子读改写（AMO）用；调用方负责保证自然对齐
-        template <class T>
-            requires std::is_trivially_copyable_v<T>
-        T& ref(std::uint64_t addr) {
-            if (!in_range(addr, sizeof(T)))
-                throw memory_fault(addr, sizeof(T), true);
-            return *reinterpret_cast<T*>(data_ + static_cast<std::size_t>(addr));
-        }
-
-        /// 任意长度的字节块；宿主视图，不得与运行中的 hart 并发
-        void read(std::uint64_t addr, void* buf, std::uint64_t len) const {
-            if (!in_range(addr, len))
-                throw memory_fault(addr, len, false);
-            std::memcpy(buf, data_ + static_cast<std::size_t>(addr), static_cast<std::size_t>(len));
-        }
-
-        /// 任意长度的字节块；宿主视图，不得与运行中的 hart 并发
-        void write(std::uint64_t addr, const void* buf, std::uint64_t len) {
-            if (!in_range(addr, len))
-                throw memory_fault(addr, len, true);
-            std::memcpy(data_ + static_cast<std::size_t>(addr), buf, static_cast<std::size_t>(len));
+        /// 保留集；未启用 A 时不存在
+        detail::vram::reservation& resv() noexcept
+            requires has_a
+        {
+            return resv_;
         }
 
     private:
-        static std::byte* reserve(std::uint64_t size);
-        static void       release(std::byte* p, std::uint64_t size) noexcept;
+        /// 写路径的保留集监视：先把虚拟地址翻成物理地址再比块，别名映射因此也能失效。
+        /// 单独 noinline——启用分页时会把整段翻译带进来，内联进 store 会毁掉
+        /// 每条普通写指令的叶子资格
+        [[gnu::noinline]] void note_store(std::uint64_t va, std::uint64_t len) {
+            const std::uint64_t pa = this->phys_of(va, page_fault::access::store);
+            if constexpr (base_t::has_ctx) {
+                // 跨页时两页的物理地址不相邻，末段要再翻一次。访存最大 8 字节，最多跨两页
+                if (detail::vram::page_cross(va, len)) {
+                    const std::uint64_t room = base_t::page_size - (va & (base_t::page_size - 1));
+                    resv_.note_store(pa, room);
+                    resv_.note_store(this->phys_of(va + room, page_fault::access::store), len - room);
+                    return;
+                }
+            }
+            resv_.note_store(pa, len);
+        }
 
-        std::byte*    data_ = nullptr;
-        std::uint64_t size_ = 0;
+        [[no_unique_address]] std::conditional_t<has_a, detail::vram::reservation,
+                                                 detail::vram::no_reservation>
+            resv_{};
     };
-
-    inline std::byte* vram::reserve(std::uint64_t size) {
-        if (size == 0)
-            return nullptr;
-        if (size > std::numeric_limits<std::size_t>::max())
-            throw std::length_error("vram: 超出宿主可寻址范围");
-
-        const auto n = static_cast<std::size_t>(size);
-#if defined(_WIN32)
-        void* p = ::VirtualAlloc(nullptr, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#else
-        void* p = ::mmap(nullptr, n, PROT_READ | PROT_WRITE,
-                         MAP_PRIVATE | MAP_ANONYMOUS
-#if defined(MAP_NORESERVE)
-                             | MAP_NORESERVE
-#endif
-                         ,
-                         -1, 0);
-        if (p == MAP_FAILED)
-            p = nullptr;
-#endif
-        if (p == nullptr)
-            throw std::bad_alloc();
-        return static_cast<std::byte*>(p);
-    }
-
-    inline void vram::release(std::byte* p, std::uint64_t size) noexcept {
-        if (p == nullptr)
-            return;
-#if defined(_WIN32)
-        ::VirtualFree(p, 0, MEM_RELEASE);
-#else
-        ::munmap(p, static_cast<std::size_t>(size));
-#endif
-    }
 
 } // namespace cvm

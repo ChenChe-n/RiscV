@@ -1,0 +1,342 @@
+// 内存子系统验收：稀疏页、块映射、三种地址模式共用同一份存储。
+//
+// 三种模式是「同一份物理存储 + 不同翻译策略」：32 位裸机、64 位裸机、
+// 32 位两级页表、64 位三级页表。所以先测与模式无关的存储语义，
+// 再分别搭页表测翻译。
+//
+// 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include test/vram.cpp
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "cvm/cvm.hpp"
+
+namespace {
+
+    namespace isa = cvm::detail::isa;
+
+    using mem_plain = cvm::vram<isa::rv32i>;
+    using mem_a     = cvm::vram<isa::rv32i, isa::a>;
+    using mem_sv32  = cvm::vram<isa::rv32i, isa::sv32>;
+    using mem_sv39  = cvm::vram<isa::rv64i, isa::sv39>;
+    using mem_asv32 = cvm::vram<isa::rv32i, isa::a, isa::sv32>;
+
+    int fails = 0;
+
+    void check(bool ok, const char* what) {
+        std::printf("%s  %s\n", ok ? "OK  " : "FAIL", what);
+        if (!ok)
+            ++fails;
+    }
+
+    template <class M>
+    concept has_ctx = requires(M& m, cvm::detail::vram::mmu_ctx c) { m.set_ctx(c); };
+
+    template <class E, class F>
+    bool throws(F f) {
+        try {
+            f();
+        } catch (const E&) {
+            return true;
+        } catch (...) {
+            return false;
+        }
+        return false;
+    }
+
+    // 上界要覆盖客户机常用的代码段基址 0x8000'0000，页表本身只占几十 KiB
+    constexpr std::uint64_t limit = 0x8000'0000ull + (4ull << 20);
+
+    // ---------------------------------------------------------------- 稀疏
+
+    void sparse() {
+        mem_plain mem{limit};
+        check(mem.size() == limit, "size() 报的是地址上界");
+        check(mem.pages() == 0, "初始一页未分配");
+
+        check(mem.load<std::uint32_t>(0x8000'0000) == 0, "未写过的页读零");
+        check(mem.pages() == 0, "读不分配页");
+
+        mem.store<std::uint32_t>(0x8000'0000, 0x1122'3344);
+        check(mem.pages() == 1, "写才分配页");
+        check(mem.load<std::uint32_t>(0x8000'0000) == 0x1122'3344, "写后读回");
+
+        mem.store<std::uint8_t>(0x8000'0000 + 4096, 0x7F); // 同一 2 MiB span 的第二页
+        check(mem.pages() == 2, "同 span 的第二页单独分配");
+
+        mem.store<std::uint8_t>(0x8020'0000, 1); // 跨过 2 MiB 边界，落到下一个 span
+        check(mem.tables() == 2, "跨 span 才建第二张二级表");
+    }
+
+    void bounds() {
+        mem_plain mem{limit};
+        check(throws<cvm::memory_fault>([&] { mem.load<std::uint32_t>(limit); }),
+              "越界读抛 memory_fault");
+        check(throws<cvm::memory_fault>([&] { mem.store<std::uint8_t>(limit, 1); }),
+              "越界写抛 memory_fault");
+        check(throws<cvm::memory_fault>([&] { mem.write(limit - 1, "ab", 2); }),
+              "宿主写跨过末端抛 memory_fault");
+        check(mem.in_range(limit - 1, 1) && !mem.in_range(limit, 1), "in_range 边界正确");
+
+        // 回绕陷阱：极大地址上把「起点在界内」与「余量够」合成一次减法，
+        // 结果会回绕成小正数，被判成在界内，接着用越界地址去索引页表
+        constexpr std::uint64_t huge[] = {0xFFFF'FFFF'FFFF'FFFFull, 0xFFFF'FFFF'FFFF'FFF8ull,
+                                          0xFFFF'FFFF'FFFF'FFF0ull, 0x8000'0000'0000'0000ull,
+                                          0x7FFF'FFFF'FFFF'FFFFull};
+        bool all_load = true, all_store = true;
+        for (std::uint64_t a : huge) {
+            all_load &= throws<cvm::memory_fault>([&] { mem.load<std::uint32_t>(a); });
+            all_store &= throws<cvm::memory_fault>([&] { mem.store<std::uint32_t>(a, 1); });
+        }
+        check(all_load, "极大地址的读一律抛 memory_fault");
+        check(all_store, "极大地址的写一律抛 memory_fault");
+        check(mem.pages() == 0, "越界访问没有顺带分配页");
+    }
+
+    /// 未对齐访问跨页：两页各自落位，不能写到同一页里
+    void cross_page() {
+        mem_plain mem{limit};
+        mem.store<std::uint32_t>(0x0FFE, 0xAABB'CCDD);
+        check(mem.load<std::uint8_t>(0x0FFE) == 0xDD, "跨页写的低字节落在前页");
+        check(mem.load<std::uint8_t>(0x1001) == 0xAA, "跨页写的高字节落在后页");
+
+        std::uint32_t back = 0;
+        mem.read(0x0FFE, &back, sizeof(back));
+        check(back == 0xAABB'CCDD, "宿主视图跨页读回一致");
+    }
+
+    // ---------------------------------------------------------------- 块映射
+
+    void block_mapping() {
+        mem_plain mem{limit};
+        std::vector<std::uint8_t> rom(8192);
+        for (std::size_t i = 0; i < rom.size(); ++i)
+            rom[i] = static_cast<std::uint8_t>(i & 0xFF);
+
+        mem.map_borrowed(0x2000, reinterpret_cast<std::byte*>(rom.data()), rom.size(), true);
+        check(mem.load<std::uint8_t>(0x2000) == 0, "块映射首字节可读");
+        check(mem.load<std::uint8_t>(0x2000 + 4097) == 1, "块映射跨页仍可读");
+        check(mem.pages() == 0, "块映射不占页池");
+
+        check(throws<cvm::memory_fault>([&] { mem.store<std::uint8_t>(0x2000, 0x55); }),
+              "只读块映射的写抛 memory_fault");
+        check(rom[0] == 0, "只读块的宿主缓冲没被改动");
+
+        // 宿主缓冲任意对齐：pa 与 host 的页内偏移通过页表项相互抵消
+        std::vector<std::uint8_t> raw(4096 * 2 + 8);
+        for (std::size_t i = 0; i < raw.size(); ++i)
+            raw[i] = static_cast<std::uint8_t>(i & 0xFF);
+        mem.map_borrowed(0x3005, reinterpret_cast<std::byte*>(raw.data()) + 5, 100, false);
+        check(mem.load<std::uint8_t>(0x3005) == raw[5], "未对齐的块映射按偏移对齐");
+        check(mem.load<std::uint8_t>(0x3005 + 99) == raw[5 + 99], "未对齐块映射末端一致");
+
+        mem.store<std::uint8_t>(0x3005, 0xEE);
+        check(raw[5] == 0xEE, "可写块映射写回宿主缓冲");
+
+        mem.unmap(0x2000, 8192);
+        check(mem.load<std::uint8_t>(0x2000) == 0 && mem.pages() == 0, "解除映射后读零");
+    }
+
+    // ---------------------------------------------------------------- 宿主视图
+
+    void host_view() {
+        mem_plain mem{limit};
+        const char text[] = "hello vram";
+        mem.write(0x400, text, sizeof(text));
+
+        char out[sizeof(text)]{};
+        mem.read(0x400, out, sizeof(out));
+        check(std::strcmp(out, text) == 0, "宿主写 / 读往返一致");
+
+        std::uint8_t pad{};
+        mem.read(0x800, &pad, 1); // 未映射
+        check(pad == 0, "宿主读未映射区为零");
+    }
+
+    // ---------------------------------------------------------------- 模式
+
+    void modes() {
+        // 裸模式不持有翻译上下文；启用 sv 才多出 ctx 与 active 标志
+        static_assert(mem_plain::has_ctx == false);
+        static_assert(mem_sv32::has_ctx);
+        static_assert(mem_sv39::has_ctx);
+
+        std::printf("     sizeof(vram<rv32i>)      = %zu B\n", sizeof(mem_plain));
+        std::printf("     sizeof(vram<rv32i,a>)    = %zu B\n", sizeof(mem_a));
+        std::printf("     sizeof(vram<rv32i,sv32>) = %zu B\n", sizeof(mem_sv32));
+        check(sizeof(mem_a) - sizeof(mem_plain) == 16, "启用 a 只多 16 B 的保留集");
+        check(sizeof(mem_plain) <= 64, "裸模式没有分页相关状态");
+
+        // 未启用 sv 时 set_ctx 根本不存在
+        static_assert(!has_ctx<mem_plain>);
+        static_assert(has_ctx<mem_sv32> && has_ctx<mem_sv39>);
+    }
+
+    // ---------------------------------------------------------------- Sv32
+
+    /// 手工搭两级页表：VA 0x8000'0000 → PA 0x3000
+    void sv32_translate() {
+        mem_sv32 mem{limit};
+        constexpr std::uint32_t va = 0x8000'0000;
+
+        const std::uint32_t root = 0x1000;   // 根表（PPN 1）
+        const std::uint32_t leaf_tab = 0x2000; // 二级表（PPN 2）
+        const std::uint32_t pa = 0x3000;     // 目标物理页（PPN 3）
+
+        const std::uint32_t vpn1 = (va >> 22) & 0x3FF;
+        const std::uint32_t vpn0 = (va >> 12) & 0x3FF;
+        check(vpn1 == 0x200 && vpn0 == 0, "VA 0x8000'0000 的 VPN 拆分");
+
+        constexpr std::uint32_t pte_v = 1u << 0, pte_r = 1u << 1, pte_w = 1u << 2;
+        constexpr std::uint32_t pte_x = 1u << 3, pte_a = 1u << 6, pte_d = 1u << 7;
+        constexpr std::uint32_t leaf_flags = pte_v | pte_r | pte_w | pte_x | pte_a | pte_d;
+
+        mem.store_phys<std::uint32_t>(root + vpn1 * 4, ((leaf_tab >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint32_t>(leaf_tab + vpn0 * 4, ((pa >> 12) << 10) | leaf_flags);
+
+        cvm::detail::vram::mmu_ctx ctx{};
+        ctx.satp  = (1u << 31) | 1u; // MODE = Sv32，根 PPN = 1
+        ctx.level = static_cast<std::uint8_t>(cvm::detail::vram::priv::supervisor);
+        mem.set_ctx(ctx);
+        check(mem.paging(), "satp.MODE = 1 之后开始翻译");
+
+        mem.store<std::uint32_t>(va, 0xDEAD'BEEF);
+        check(mem.load_phys<std::uint32_t>(pa) == 0xDEAD'BEEF, "客户机写落在了翻译后的物理页");
+        check(mem.load_phys<std::uint32_t>(va) == 0, "VA 本身在物理空间里仍是空的");
+
+        // 权限：把叶项改成只读，写就要抛
+        mem.store_phys<std::uint32_t>(leaf_tab + vpn0 * 4,
+                                      ((pa >> 12) << 10) | (leaf_flags & ~pte_w));
+        check(throws<cvm::page_fault>([&] { mem.store<std::uint8_t>(va, 1); }),
+              "只读页的写抛 page_fault");
+
+        // 未置 A 位 → Svade 下同样是 page_fault
+        mem.store_phys<std::uint32_t>(leaf_tab + vpn0 * 4, ((pa >> 12) << 10) | (leaf_flags & ~pte_a));
+        check(throws<cvm::page_fault>([&] { (void)mem.load<std::uint8_t>(va); }),
+              "A 位未置的读抛 page_fault");
+
+        // 回到 Bare 就不翻译了
+        ctx.satp = 0;
+        mem.set_ctx(ctx);
+        check(!mem.paging(), "satp.MODE = 0 回到裸模式");
+        check(mem.load<std::uint32_t>(va) == 0, "裸模式下 VA 就是物理地址");
+    }
+
+    // ---------------------------------------------------------------- Sv39
+
+    /// 手工搭三级页表：VA 0x8000'0000 → PA 0x4000
+    void sv39_translate() {
+        mem_sv39 mem{limit};
+        constexpr std::uint64_t va = 0x0000'0000'8000'0000ull;
+
+        const std::uint64_t root = 0x1000;
+        const std::uint64_t lv1  = 0x2000;
+        const std::uint64_t lv0  = 0x3000;
+        const std::uint64_t pa   = 0x4000;
+
+        constexpr std::uint64_t pte_v = 1ull << 0, pte_r = 1ull << 1, pte_w = 1ull << 2;
+        constexpr std::uint64_t pte_x = 1ull << 3, pte_a = 1ull << 6, pte_d = 1ull << 7;
+        constexpr std::uint64_t leaf_flags = pte_v | pte_r | pte_w | pte_x | pte_a | pte_d;
+
+        const std::uint64_t vpn2 = (va >> 30) & 0x1FF;
+        const std::uint64_t vpn1 = (va >> 21) & 0x1FF;
+        const std::uint64_t vpn0 = (va >> 12) & 0x1FF;
+        check(vpn2 == 2 && vpn1 == 0 && vpn0 == 0, "VA 0x8000'0000 的 VPN 拆分");
+
+        mem.store_phys<std::uint64_t>(root + vpn2 * 8, ((lv1 >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint64_t>(lv1 + vpn1 * 8, ((lv0 >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint64_t>(lv0 + vpn0 * 8, ((pa >> 12) << 10) | leaf_flags);
+
+        cvm::detail::vram::mmu_ctx ctx{};
+        ctx.satp  = (8ull << 60) | 1ull; // MODE = Sv39，根 PPN = 1
+        ctx.level = static_cast<std::uint8_t>(cvm::detail::vram::priv::supervisor);
+        mem.set_ctx(ctx);
+        check(mem.paging(), "satp.MODE = 8 之后开始翻译");
+
+        mem.store<std::uint64_t>(va, 0x0123'4567'89AB'CDEFull);
+        check(mem.load_phys<std::uint64_t>(pa) == 0x0123'4567'89AB'CDEFull, "三级翻译落到物理页");
+
+        // VA[63:39] 必须等于 VA[38]，否则是垃圾地址
+        constexpr std::uint64_t bad = 0x0000'0100'0000'0000ull;
+        check(throws<cvm::page_fault>([&] { (void)mem.load<std::uint8_t>(bad); }),
+              "非规范 VA 抛 page_fault");
+
+        // 取指路径同样翻译
+        check(mem.fetch<std::uint32_t>(va) == 0x89AB'CDEFu, "取指走同一条翻译");
+
+        // PTE 的 N（bit 63）、PBMT（62:61）与 60:54 保留位未实现，置位一律 page_fault。
+        // 不检查的话它们会被算进 PPN 高位，翻译出一个巨大的物理地址
+        constexpr std::uint64_t high_bits[] = {1ull << 63, 1ull << 62, 1ull << 61, 1ull << 54};
+        bool                    all_high    = true;
+        for (std::uint64_t b : high_bits) {
+            mem.store_phys<std::uint64_t>(lv0 + vpn0 * 8, ((pa >> 12) << 10) | leaf_flags | b);
+            all_high &= throws<cvm::page_fault>([&] { (void)mem.load<std::uint8_t>(va); });
+        }
+        check(all_high, "PTE 的 N / PBMT / 保留位置位一律 page_fault");
+        mem.store_phys<std::uint64_t>(lv0 + vpn0 * 8, ((pa >> 12) << 10) | leaf_flags);
+        check(mem.load<std::uint8_t>(va) == static_cast<std::uint8_t>(0xEF), "清掉高位后恢复可读");
+    }
+
+    // ------------------------------------------------------- 保留集的物理地址
+
+    /// 保留按物理地址记：两个虚拟地址映射同一物理页时，写其中一个要让另一个的保留失效。
+    /// 若按虚拟地址记，别名写会漏掉失效，条件存储于是错误地成功
+    void aliased_reservation() {
+        mem_asv32 mem{limit};
+        constexpr std::uint32_t va1 = 0x8000'0000; // vpn1 = 0x200，vpn0 = 0
+        constexpr std::uint32_t va2 = 0x8000'1000; // 同 vpn1，vpn0 = 1，页内偏移同样是 0
+
+        constexpr std::uint32_t root = 0x1000, leaf_tab = 0x2000, pa = 0x3000;
+        constexpr std::uint32_t pte_v = 1u << 0, pte_r = 1u << 1, pte_w = 1u << 2;
+        constexpr std::uint32_t pte_x = 1u << 3, pte_a = 1u << 6, pte_d = 1u << 7;
+        constexpr std::uint32_t flags = pte_v | pte_r | pte_w | pte_x | pte_a | pte_d;
+
+        // 同一个根项、两个叶项，都指向同一张物理页
+        mem.store_phys<std::uint32_t>(root + ((va1 >> 22) & 0x3FF) * 4, ((leaf_tab >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint32_t>(leaf_tab + ((va1 >> 12) & 0x3FF) * 4, ((pa >> 12) << 10) | flags);
+        mem.store_phys<std::uint32_t>(leaf_tab + ((va2 >> 12) & 0x3FF) * 4, ((pa >> 12) << 10) | flags);
+
+        cvm::detail::vram::mmu_ctx ctx{};
+        ctx.satp  = (1u << 31) | 1u;
+        ctx.level = static_cast<std::uint8_t>(cvm::detail::vram::priv::supervisor);
+        mem.set_ctx(ctx);
+
+        constexpr auto load_acc  = cvm::page_fault::access::load;
+        constexpr auto store_acc = cvm::page_fault::access::store;
+
+        check(mem.phys_of(va1, load_acc) == pa && mem.phys_of(va2, load_acc) == pa,
+              "两个 VA 翻译到同一物理页");
+
+        mem.store<std::uint32_t>(va1, 0x1111'1111);
+        check(mem.load_phys<std::uint32_t>(pa) == 0x1111'1111, "经 va1 写落在 pa");
+
+        mem.resv().arm(mem.phys_of(va1, load_acc));
+        check(mem.resv().valid(), "va1 的 LR 登记了保留");
+
+        mem.store<std::uint32_t>(va2, 0x2222'2222); // 别名写必须让保留失效
+        check(!mem.resv().valid(), "别名 VA 的写让保留失效");
+        check(mem.load<std::uint32_t>(va1) == 0x2222'2222, "两个 VA 读到同一份数据");
+
+        // 反方向：保留在 va1，SC 用 va2 兑现——保留集在物理地址上，同一块就该成功
+        mem.resv().arm(mem.phys_of(va1, load_acc));
+        check(mem.resv().commit(mem.phys_of(va2, store_acc)), "同一物理块换个 VA 也能兑现保留");
+    }
+
+} // namespace
+
+int main() {
+    sparse();
+    bounds();
+    cross_page();
+    block_mapping();
+    host_view();
+    modes();
+    sv32_translate();
+    sv39_translate();
+    aliased_reservation();
+
+    std::printf("\n%s（%d 项失败）\n", fails == 0 ? "全部通过" : "有失败", fails);
+    return fails != 0;
+}

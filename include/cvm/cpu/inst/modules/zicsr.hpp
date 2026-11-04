@@ -1,7 +1,7 @@
 #pragma once
 
-/// Zicsr：CSR 读写指令 csrrw / csrrs / csrrc / csrrwi / csrrsi / csrrci。
-/// 状态在 cpu/reg/zicsr.hpp 的 csr 槽里；未启用该扩展时这六条编码不在表中。
+/// 控制状态寄存器的读写指令：三个寄存器版与三个立即数版。
+/// 状态在寄存器组里；未启用该扩展时这六条编码不在表中。
 
 #include <cstdint>
 #include <type_traits>
@@ -79,8 +79,8 @@ namespace cvm::cpu::inst {
         /// 三个寄存器版与三个立即数版只差「源从哪来」和「怎么写回」，共用一份实现
         template <detail::write_mode Mode, bool Immediate>
         struct csr_access {
-            template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+            template <class Regs, class Mem, class Io>
+            static void exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const auto rs1 = static_cast<std::uint8_t>(field_of<enc::bits::rs1>(raw));
 
                 std::uint64_t src = 0;

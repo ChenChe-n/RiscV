@@ -8,7 +8,6 @@
 
 #include "cvm/cpu/inst/core.hpp"
 #include "cvm/cpu/inst/handler.hpp"
-#include "cvm/cpu/reg/a.hpp"
 #include "cvm/inst/inst.hpp"
 #include "cvm/tools/tools.hpp"
 #include "cvm/trap.hpp"
@@ -60,21 +59,11 @@ namespace cvm::cpu::inst {
 
     // ---------------------------------------------------------------- 骨架
 
-    /// 通知共享写监视表（SC 的判据靠它）。未启用 A 时与不调用完全同字节码；
-    /// Regs 只用来在编译期取这个开关，值本身不参与。
-    /// AMO 与 SC 的写不经过 store_mem，但同样要通知，所以单独抽出来
-    template <class Regs>
-    [[gnu::always_inline]] inline void note_write(vio& io, std::uint64_t addr, std::uint64_t len) {
-        if constexpr (::cvm::detail::reg::has_a<Regs>::value)
-            if (!io.resv().idle()) [[unlikely]]
-                io.resv().note_store(addr, len);
-    }
-
-    /// 写内存：所有客户机写的唯一出口
-    template <class Regs, class T>
-    [[gnu::always_inline]] inline void store_mem(vram& mem, vio& io, std::uint64_t addr, T value) {
-        note_write<Regs>(io, addr, sizeof(T));
-        mem.store<T>(addr, value);
+    /// 写内存：所有客户机写的唯一出口。保留集的写监视挂在内存子系统的写路径上，
+    /// 所以读改写与条件存储也自动让保留失效，这里不需要单独通知
+    template <class Mem, class Io, class T>
+    [[gnu::always_inline]] inline void store_mem(Mem& mem, Io&, std::uint64_t addr, T value) {
+        mem.template store<T>(addr, value);
     }
 
     /// I 型算术：op 吃 (rs1, sext(imm))
@@ -113,10 +102,10 @@ namespace cvm::cpu::inst {
     }
 
     /// 加载：按 U 的宽度读内存，Sign 决定符号扩展还是零扩展
-    template <class Regs, class U, bool Sign>
-    void exec_load(Regs& c, vram& mem, std::uint32_t raw) {
+    template <class Regs, class U, bool Sign, class Mem>
+    void exec_load(Regs& c, Mem& mem, std::uint32_t raw) {
         const enc::I::decoded d = enc::I::decode(raw);
-        const U               v = mem.load<U>(address_of(c, d.rs1, d.imm));
+        const U               v = mem.template load<U>(address_of(c, d.rs1, d.imm));
         if constexpr (Sign)
             c.x.st(d.rd, sext_to<Regs>(v));
         else
@@ -125,10 +114,10 @@ namespace cvm::cpu::inst {
     }
 
     /// 存储：把 rs2 的低位按 U 的宽度写入内存
-    template <class Regs, class U>
-    void exec_store(Regs& c, vram& mem, vio& io, std::uint32_t raw) {
+    template <class Regs, class U, class Mem, class Io>
+    void exec_store(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
         const enc::S::decoded d = enc::S::decode(raw);
-        store_mem<Regs>(mem, io, address_of(c, d.rs1, d.imm),
+        store_mem(mem, io, address_of(c, d.rs1, d.imm),
                         static_cast<U>(c.x.ld(d.rs2)));
         c.pc += 4;
     }

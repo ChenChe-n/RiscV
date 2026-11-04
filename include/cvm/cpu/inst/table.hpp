@@ -15,11 +15,11 @@ namespace cvm::cpu::inst {
     inline constexpr std::uint8_t no_funct7_row = 0xFF;
 
     /// (opcode, funct3) 一格：直接落处理器，或指向 by_funct7 的一行
-    template <class Regs>
+    template <class Regs, class Mem, class Io>
     struct cell {
-        handler_fn<Regs> fn;              // 未注册即 nullptr
-        std::uint8_t     funct7_row;      // 子表行号，no_funct7_row 表示不分 funct7
-        bool             explicit_funct3; // fn 由具体 funct3 注册，通配不得覆盖
+        handler_fn<Regs, Mem, Io> fn;              // 未注册即 nullptr
+        std::uint8_t              funct7_row;      // 子表行号，no_funct7_row 表示不分 funct7
+        bool                      explicit_funct3; // fn 由具体 funct3 注册，通配不得覆盖
 
         /// 到此已确定处理器，不必再解 funct7
         constexpr bool is_end() const noexcept {
@@ -28,24 +28,25 @@ namespace cvm::cpu::inst {
     };
 
     /// 压缩指令的二维表；未启用 C 时是空基类，经 EBO 后不占空间
-    template <class Regs, bool HasC>
+    template <class Regs, class Mem, class Io, bool HasC>
     struct quadrant_table {};
 
-    template <class Regs>
-    struct quadrant_table<Regs, true> {
-        std::array<std::array<cell<Regs>, 8>, 4> by_quadrant{}; // inst[1:0] × inst[15:13]
+    template <class Regs, class Mem, class Io>
+    struct quadrant_table<Regs, Mem, Io, true> {
+        std::array<std::array<cell<Regs, Mem, Io>, 8>, 4> by_quadrant{}; // inst[1:0] × inst[15:13]
     };
 
     /// 分派表：32 位两维 + 压缩一维（按需存在）+ 按需分配的 funct7 子表池
-    template <class Regs, std::size_t NFunct7Rows, bool HasC>
-    struct table : quadrant_table<Regs, HasC> {
+    template <class Regs, class Mem, class Io, std::size_t NFunct7Rows, bool HasC>
+    struct table : quadrant_table<Regs, Mem, Io, HasC> {
         /// 取指按这个走，与表的构建保持一致
         static constexpr bool has_compressed = HasC;
 
         // 32 位 opcode 低两位恒为 0b11，只按 inst[6:2] 索引
-        std::array<std::array<cell<Regs>, 8>, 32> by_opcode{}; // inst[6:2] × inst[14:12]
+        std::array<std::array<cell<Regs, Mem, Io>, 8>, 32> by_opcode{}; // inst[6:2] × inst[14:12]
         // 只有需要区分 funct7 的格子才占用
-        std::array<std::array<handler_fn<Regs>, 128>, NFunct7Rows == 0 ? 1 : NFunct7Rows> by_funct7{};
+        std::array<std::array<handler_fn<Regs, Mem, Io>, 128>, NFunct7Rows == 0 ? 1 : NFunct7Rows>
+            by_funct7{};
     };
 
     namespace detail {
@@ -122,10 +123,11 @@ namespace cvm::cpu::inst {
         }
 
         /// 一趟建表。优先级按 pass 分层：funct3 具体在前，同层内 funct7 具体在前
-        template <class Regs, std::size_t NFunct7Rows, bool HasC, std::size_t N, std::size_t H>
-        constexpr table<Regs, NFunct7Rows, HasC> build(std::array<rule, N>             rules,
-                                                      std::array<handler_fn<Regs>, H> fns) {
-            table<Regs, NFunct7Rows, HasC> tab{};
+        template <class Regs, class Mem, class Io, std::size_t NFunct7Rows, bool HasC, std::size_t N,
+                  std::size_t H>
+        constexpr table<Regs, Mem, Io, NFunct7Rows, HasC> build(std::array<rule, N> rules,
+                                                               std::array<handler_fn<Regs, Mem, Io>, H> fns) {
+            table<Regs, Mem, Io, NFunct7Rows, HasC> tab{};
             std::uint8_t                   next_row = 0;
 
             // 显式填充而非依赖默认成员初始化：大对象上的 NSDMI 在常量求值中不可靠
@@ -150,7 +152,7 @@ namespace cvm::cpu::inst {
                     if (((item.funct3 == any ? 2 : 0) + (item.funct7 == any ? 1 : 0)) != pass)
                         continue;
 
-                    const handler_fn<Regs> fn = fns[item.fn_index];
+                    const handler_fn<Regs, Mem, Io> fn = fns[item.fn_index];
 
                     if (is_compressed_opcode(item.opcode)) {
                         // 16 位只有 quadrant + funct3 两维
@@ -168,7 +170,7 @@ namespace cvm::cpu::inst {
                         if (item.funct3 != any && funct3 != item.funct3)
                             continue;
 
-                        cell<Regs>& slot = tab.by_opcode[opcode][funct3];
+                        cell<Regs, Mem, Io>& slot = tab.by_opcode[opcode][funct3];
 
                         if (item.funct7 != any) {
                             if (slot.funct7_row == no_funct7_row) {
@@ -235,18 +237,18 @@ namespace cvm::cpu::inst {
 
     /// 把注册结果组装成三级分派表
     /// 未注册任何压缩指令时不建 by_quadrant，取指也不会走 16 位路径
-    template <class Regs, class... Es>
+    template <class Regs, class Mem, class Io, class... Es>
     constexpr auto make_table() {
         static_assert(!detail::has_duplicate(detail::collect_keys<Es...>()),
                       "make_table: 同一编码被注册了两次");
 
         constexpr bool has_c = (false || ... || detail::has_compressed_rule<Es>);
 
-        std::array<handler_fn<Regs>, sizeof...(Es)> fns{};
+        std::array<handler_fn<Regs, Mem, Io>, sizeof...(Es)> fns{};
         std::size_t                                 k = 0;
-        ((fns[k++] = &thunk<Regs, typename Es::func>), ...);
+        ((fns[k++] = &thunk<Regs, Mem, Io, typename Es::func>), ...);
 
-        return detail::build<Regs, detail::funct7_row_cap<Es...>, has_c>(
+        return detail::build<Regs, Mem, Io, detail::funct7_row_cap<Es...>, has_c>(
             detail::make_rules<Es...>(std::index_sequence_for<Es...>{}),
             fns);
     }
