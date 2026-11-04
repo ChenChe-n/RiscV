@@ -207,18 +207,47 @@ namespace cvm::cpu::inst {
             }
 #endif
 
+            /// 舍入模式是宿主线程级状态：收尾交给 RAII，处理器异常穿透时也要还原。
+            /// saved 必须取真实值——rm=RNE 时若宿主还停在 RUP，不显式设回 RNE 就会串味。
+            struct round_guard {
+                int want;
+                int saved;
+                explicit round_guard(int w) : want(w), saved(std::fegetround()) {
+                    if (want != saved)
+                        std::fesetround(want);
+                }
+                ~round_guard() {
+                    if (want != saved)
+                        std::fesetround(saved);
+                }
+                round_guard(const round_guard&) = delete;
+            };
+
+#if defined(CVM_FP_MXCSR)
+            struct mxcsr_guard {
+                unsigned saved;
+                unsigned want;
+                explicit mxcsr_guard(std::uint32_t rm)
+                    : saved(_mm_getcsr()),
+                      want((saved & ~(mxcsr_flags | mxcsr_round)) | (mxcsr_rc(rm) << 13)) {
+                    if (want != saved)
+                        _mm_setcsr(want);
+                }
+                ~mxcsr_guard() {
+                    if (want != saved)
+                        _mm_setcsr(saved);
+                }
+                mxcsr_guard(const mxcsr_guard&) = delete;
+            };
+#endif
+
             /// 走 fenv 的版本：非 x86 平台的主路径，以及 x87 参与运算的场合都用它
             template <class Fn>
             std::uint32_t with_round_fenv(std::uint32_t rm, Fn fn) {
-                const int want  = host_round(rm);
-                const int saved = want == FE_TONEAREST ? FE_TONEAREST : std::fegetround();
-                if (want != FE_TONEAREST)
-                    std::fesetround(want);
+                const round_guard guard(host_round(rm));
                 std::feclearexcept(FE_ALL_EXCEPT);
                 fn();
                 const int e = std::fetestexcept(FE_ALL_EXCEPT);
-                if (want != FE_TONEAREST)
-                    std::fesetround(saved);
 
                 std::uint32_t out = 0;
                 if (e & FE_INEXACT) out |= nx;
@@ -232,20 +261,14 @@ namespace cvm::cpu::inst {
             /// 在指定舍入模式下求值，返回本次产生的 fflags。
             /// x86 走 MXCSR 直取：标志位已干净且舍入方式不变时连写都不用，只两次读；
             /// 需要改动时只动 6 个标志位与 RC，掩码位、DAZ/FTZ 一律保持宿主原样。
-            /// 注意：MXCSR / fenv 都是线程级的，本实现假定单线程执行。
+            /// fenv 与 MXCSR 都是宿主线程级状态，故每个 hart 独占线程、或同一线程内
+            /// 逐条指令完整保存/恢复，两种调度都安全。
             template <class Fn>
             std::uint32_t with_round(std::uint32_t rm, Fn fn) {
 #if defined(CVM_FP_MXCSR)
-                const unsigned saved = _mm_getcsr();
-                const unsigned want =
-                    (saved & ~(mxcsr_flags | mxcsr_round)) | (mxcsr_rc(rm) << 13);
-                if (want != saved)
-                    _mm_setcsr(want);
+                const mxcsr_guard guard(rm);
                 fn();
-                const unsigned mx = _mm_getcsr();
-                if (want != saved)
-                    _mm_setcsr(saved);
-                return flags_of(mx);
+                return flags_of(_mm_getcsr());
 #else
                 return with_round_fenv(rm, fn);
 #endif

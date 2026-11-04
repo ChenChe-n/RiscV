@@ -14,15 +14,16 @@ WSLDIR := /mnt/$(shell echo '$(CURDIR)' | sed -E 's|^([A-Za-z]):/|\L\1/|')
 WSL    := wsl.exe -e bash -lc
 
 .PHONY: all test test-clang difftest difftest-clang fptest fptest-clang gating gating-clang \
+	multihart multihart-clang \
 	rvtests bench bench-clang bench-fp bench-isa qemu-ref clean
 
 all: test
 
 # 差分测试：整数、压缩、CSR 一条条比编码与执行结果；浮点整段跑完再比结果区；
-# gating 检查未启用的扩展是否真的零开销
-test: difftest fptest gating
+# gating 检查未启用的扩展是否真的零开销；multihart 钉住多 CPU 的状态契约
+test: difftest fptest gating multihart
 
-test-clang: difftest-clang fptest-clang gating-clang
+test-clang: difftest-clang fptest-clang gating-clang multihart-clang
 
 difftest:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
@@ -55,6 +56,17 @@ gating-clang:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		clang++ $(CXXFLAGS) $(STRICT) test/gating.cpp -o $(BUILD)/gating-clang && \
 		$(BUILD)/gating-clang"
+
+# 多 hart 契约：交错与真并行两种调度；-pthread 供 std::thread
+multihart:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		g++ $(CXXFLAGS) -pthread test/multihart.cpp -o $(BUILD)/multihart && \
+		$(BUILD)/multihart"
+
+multihart-clang:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		clang++ $(CXXFLAGS) $(STRICT) -pthread test/multihart.cpp -o $(BUILD)/multihart-clang && \
+		$(BUILD)/multihart-clang"
 
 # riscv-tests 差分：上游测试套件分别交给 cvm 与 qemu 执行，
 # 都停在 test_end 之后逐字节比对物理内存；SUITE=rv32ui 可只跑一组

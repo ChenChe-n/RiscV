@@ -80,6 +80,21 @@
 - `test/gating.cpp` 固化断言（结构 + 行为：16 位非法、pc 对齐、csrrw 非法/正常），
   已接入 `make test` / `test-clang`；`difftest.cpp` 另有 9 条编译期 static_assert。
 
+## 多 CPU / A 扩展准备
+- 库内**没有任何可变全局或静态数据成员**：`inst_map` 是 `static constexpr` 只读表，
+  `vcpu` 无实例成员，状态全在 `bank`；handler 签名 `(Regs&,vram&,vio&,inst)` 显式传全部状态。
+  双 hart 共享一份 vram、各自一份 regs_t，交错 100 轮与双线程各 2000 轮均验证不串
+  （`test/multihart.cpp`，已接 `make test`/`test-clang`）。
+- 唯一的隐式全局是**宿主线程级 fenv/MXCSR**。`with_round_fenv` 原来在 rm=RNE 时跳过
+  `fesetround`（`saved` 直接写 `FE_TONEAREST`），宿主残留 RUP 会让 `fcvt.s.w` 结果错；
+  已改成 `saved=fegetround()` 真值 + `round_guard`/`mxcsr_guard` RAII（异常穿透也还原）。
+- 多 hart 还差三处结构改造：`vm` 只有单份 `cpu_` 且 `step()` 无 hart 参数（`vram` 按值
+  持有，但同一 vm 内多 hart 天然共享，不必改所有权）；`handler_fn` 没有 hart 身份；
+  `vram::load/store` 是裸 memcpy 非原子。A 的 per-hart reservation 可放
+  `reg_groups_of<isa::a>`，跨 hart 写监视挂 `vio`/`vram`，**不用改 handler 签名**。
+- A 编码：opcode 0x2F，funct5 在 inst[31:27]、aq/rl 在 [26:25]，注册须
+  `funct7_mask=0x7C` + `funct7=funct5<<2`，否则 aq/rl 变体会漏注册。
+
 ## 验证
 - **全部测试在 WSL 内**（用户要求）。Makefile 用 sed 把 `$(CURDIR)` 转 `/mnt/<盘符>/...`。
 - **差分是唯一验收**：`make test` = `difftest`(整数 173 条) + `fptest`(浮点 157 条) + `gating`；
