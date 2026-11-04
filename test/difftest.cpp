@@ -994,6 +994,18 @@ int run_suite(const char*               name,
 
         try {
             cvm::cpu::inst::execute(tab, r, mem, io, d.raw);
+        } catch (const cvm::environment_call& e) {
+            // ECALL/EBREAK 会真陷入外部环境，故不与 qemu 比对；
+            // 宿主按契约自行推进 pc，顺带确认精确异常的 pc 没有漂移
+            const bool ok = c.skip_qemu && e.pc() == r.pc &&
+                            e.resume_pc() == static_cast<std::uint64_t>(r.pc) + e.length();
+            if (!ok) {
+                std::printf("[%02zu] %-26s 陷入异常异常：pc=%llx\n", k, c.text.c_str(),
+                            static_cast<unsigned long long>(e.pc()));
+                ++fails;
+            }
+            r.pc = static_cast<xval>(e.resume_pc());
+            continue;
         } catch (const std::exception& ex) {
             std::printf("[%02zu] %-26s 抛出异常：%s\n", k, c.text.c_str(), ex.what());
             ++fails;

@@ -363,12 +363,17 @@ namespace cvm::cpu::inst {
             }
         };
 
-        /// ECALL / EBREAK：共用 opcode、funct3、funct7，只能靠 rs2 区分
-        /// 陷入机制尚未建立，暂时只推进 pc
+        /// ECALL / EBREAK：共用 opcode、funct3、funct7，只能靠 rs2 区分。
+        /// 主动陷入不推进 pc，异常里带陷入指令地址；宿主捕获后自行决定跳过或重放
         struct env {
             template <class Regs>
-            static void exec(Regs& c, vram&, vio&, std::uint32_t) {
-                c.pc += 4;
+            static void exec(Regs& c, vram&, vio&, std::uint32_t raw) {
+                const enc::R::decoded d = enc::R::decode(raw);
+                if (d.rd != 0 || d.rs1 != 0 || d.rs2 > 1)
+                    throw illegal_instruction(raw, c.pc);
+                throw environment_call(d.rs2 == 0 ? environment_call::type::ecall
+                                                  : environment_call::type::ebreak,
+                                       raw, 4, c.pc);
             }
         };
 
@@ -601,13 +606,13 @@ namespace cvm::cpu::inst {
                 }
 
                 if (rs2 == 0) {
-                    if (rd == 0) { // C.EBREAK
-                        c.pc += 2;
-                    } else { // C.JALR
-                        const xreg_t<Regs> target = c.x.ld(rd);
-                        c.x.st(1, static_cast<xreg_t<Regs>>(c.pc + 2));
-                        c.pc = target;
-                    }
+                    // C.EBREAK 与 32 位 EBREAK 同异常，只是长度为 2
+                    if (rd == 0)
+                        throw environment_call(environment_call::type::ebreak, raw, 2, c.pc);
+                    // C.JALR
+                    const xreg_t<Regs> target = c.x.ld(rd);
+                    c.x.st(1, static_cast<xreg_t<Regs>>(c.pc + 2));
+                    c.pc = target;
                     return;
                 }
 

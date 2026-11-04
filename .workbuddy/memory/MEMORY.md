@@ -31,7 +31,12 @@
   `d` 依赖 `f` 的 static_assert），公开 `regs_t = detail::reg::bank<Ext...>` 与
   `inst_map = cpu::inst::make_inst_map<regs_t, xlen, Ext...>()`。
 - `trap.hpp`：`trap : std::runtime_error` + `illegal_instruction{inst,pc}` +
-  `misaligned_fetch{pc}` + `memory_fault{addr,len,store}`。
+  `misaligned_fetch{pc}` + `memory_fault{addr,len,store}` +
+  `environment_call{type(ecall/ebreak),inst,len,pc}`。
+  **所有精确异常抛出前都不改 pc**：故障类带故障指令地址；ECALL/EBREAK/C.EBREAK 抛
+  `environment_call` 也不推进，宿主 catch 后自行写 `pc = e.resume_pc()`（= pc + len）。
+  库只给恢复点、绝不代写；宿主不写就重放同一条陷入。`tick_counters` 在 execute 之后，
+  故陷入指令不计入 instret。理由：与 mepc=异常指令地址一致，宿主才能重放或跳陷向量。
 - `vram`：整块连续 + memcpy，只有抛异常的 load/store/read/write；`in_range` 先判 `addr<=size_` 再减；
   按需提交虚拟内存（mmap MAP_NORESERVE / VirtualAlloc，因 riscv-tests 代码段在 0x8000_0000），
   故 move-only。`vio` 空类。
@@ -126,7 +131,8 @@
 ## RVGC 差距（Zifencei / C 浮点压缩 / Zicntr 补齐后）
 - G = I M A F D + Zicsr + Zifencei，RV64GC = G + C。I/M/F/D/Zicsr/Zifencei/Zicntr、
   C 的整数与浮点压缩访存均已实现并差分验收。**非特权指令主集只差 A**（11 条 AMO +
-  LR/SC，riscv-tests 剩 29 个未实现全是它）；`ecall`/`ebreak` 仍只推 pc。
+  LR/SC，riscv-tests 剩 29 个未实现全是它）；`ecall`/`ebreak`（含 C.EBREAK）已按精确异常
+  交给宿主处理，不再只是推 pc。
 - 完整 GC 还缺整套特权架构：mret/sret/wfi/sfence.vma、M/S/U 级、陷入与异常委托、
   mtvec 跳转、mcause/mtval 自动填写、MMU/PMP、定时器中断；CSR 只有 9 个 M 模式 +
   3 个 fcsr 视图 + Zicntr 计数器，缺 S/U、Zicbo、mhartid 等。fence/fence.i 都是 no-op，
@@ -136,8 +142,9 @@
 - **全部测试在 WSL 内**（用户要求）。Makefile 用 sed 把 `$(CURDIR)` 转 `/mnt/<盘符>/...`。
 - **差分是唯一验收**：`make test` = `difftest`(233 条：51/28/62/35/22/35，rv64c 含 64/504
   大偏移) + `fptest`(169 条：60/4/60/37/4/4，后四组含 rv32fc/rv32fdc/rv64fdc 压缩访存)
-  + `gating` + `multihart`；`make test-clang` 同理。GCC 14.2 + clang 19.1.7 零告警（clang 加
-  `-Wconversion -Wsign-conversion -Wpedantic`）。
+  + `gating` + `multihart` + `envtrap`（陷入契约）；`make test-clang` 同理。
+  GCC 14.2 + clang 19.1.7 零告警（clang 加 `-Wconversion -Wsign-conversion -Wpedantic`）。
+  `difftest` 的 ecall/ebreak 用例 `skip_qemu`，宿主 catch `environment_call` 后按 resume_pc 推进。
   `difftest.cpp` 生成 .s → riscv64-unknown-elf-gcc 汇编、objdump 取权威编码、qemu 执行 → 逐字段比对。
   `fptest.cpp` 整段跑完再比结果区（每例 8 B 结果 + 4 B fflags）；FCase 的 `in_d`/`out_d` 选
   flw/fld、`int_in`/`int_out` 走 x5/a0、`nf` 源数、`frm` 测 dyn。**操作数按槽宽（xlen64?8:4）步进**。

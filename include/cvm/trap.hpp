@@ -30,6 +30,41 @@ namespace cvm {
         std::uint64_t pc_;
     };
 
+    /// ECALL / EBREAK：主动陷入，交由宿主处理。
+    /// 精确异常语义：pc 停在陷入指令本身，库不推进 pc，恢复点由宿主决定
+    class environment_call : public trap {
+    public:
+        enum class type : std::uint8_t { ecall, ebreak };
+
+        environment_call(type t, std::uint32_t inst, std::uint8_t len, std::uint64_t pc)
+            : trap(t == type::ebreak ? "breakpoint" : "environment call"),
+              type_(t), len_(len), inst_(inst), pc_(pc) {}
+
+        type kind() const noexcept {
+            return type_;
+        }
+        std::uint32_t inst() const noexcept {
+            return inst_;
+        }
+        std::uint8_t length() const noexcept {
+            return len_;
+        }
+        std::uint64_t pc() const noexcept {
+            return pc_;
+        }
+
+        /// 宿主选择「跳过陷入指令」时的恢复点；只给值，不写回寄存器
+        std::uint64_t resume_pc() const noexcept {
+            return pc_ + len_;
+        }
+
+    private:
+        type          type_;
+        std::uint8_t  len_;
+        std::uint32_t inst_;
+        std::uint64_t pc_;
+    };
+
     /// 取指地址未满足对齐：未启用 C 时须 4 字节对齐，启用时须 2 字节对齐
     class misaligned_fetch : public trap {
     public:
