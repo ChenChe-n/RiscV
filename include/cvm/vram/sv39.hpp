@@ -17,8 +17,9 @@
 namespace cvm::detail::vram {
 
     template <class Protect = no_protect>
-    class sv39 : public storage<Protect> {
-        using base_t = storage<Protect>;
+    class sv39 : public storage<Protect>, private translation_cache {
+        using base_t  = storage<Protect>;
+        using cache_t = translation_cache;
 
     public:
         static constexpr bool          has_ctx     = true;
@@ -50,10 +51,17 @@ namespace cvm::detail::vram {
         using base_t::set_priv;
         using base_t::store_phys;
 
-        /// 同步翻译上下文，顺便算好「模式允许不允许翻译」。要不要翻还取决于
-        /// 特权级，而且取指与数据两侧可以不同级（MPRV），所以只记模式这一半
+        /// 栅栏指令要能作废旧翻译；缓存的失效出口只有加版本号这一个
+        using cache_t::bump_version;
+
+        /// 同步翻译上下文。换根页表即换翻译，旧条目按版本作废；
+        /// 特权级与允许位的变化不动版本——命中路径会按当下取值复查。
+        /// 要不要翻还取决于特权级，而且取指与数据两侧可以不同级（MPRV），
+        /// 所以只记模式这一半
         void set_ctx(const mmu_ctx& c) noexcept {
-            ctx_    = c;
+            if (c.satp != ctx_.satp)
+                bump_version();
+            ctx_     = c;
             mode_ok_ = ((c.satp >> 60) & 0xF) == paging_mode;
             if constexpr (Protect::present)
                 this->set_priv(c.current(), c.accessor());
@@ -76,6 +84,20 @@ namespace cvm::detail::vram {
                 return this->template load_phys<T>(va);
             if (page_cross(va, sizeof(T))) [[unlikely]]
                 return split<T>(va, page_fault::access::load);
+            if (const entry* e = lookup(va)) [[likely]] {
+                if (auto err = check_permission(e->pte, page_fault::access::load, va))
+                    return {T{}, std::move(err)};
+                const std::uint64_t off = va & (page_size - 1);
+                if (!this->allows(e->pa | off, pmp_access::read, false)) [[unlikely]]
+                    return {T{}, make_trap(memory_fault{e->pa | off, sizeof(T),
+                                                        memory_fault::access::load})};
+                if (e->page != nullptr) [[likely]] {
+                    T v;
+                    std::memcpy(&v, e->page + off, sizeof(T));
+                    return {v, {}};
+                }
+                return this->template load_phys<T>(e->pa | off); // 未映射页读零
+            }
             phys_result p = translate(va, page_fault::access::load);
             if (p.err) [[unlikely]]
                 return {T{}, std::move(p.err)};
@@ -89,6 +111,22 @@ namespace cvm::detail::vram {
                 return this->template store_phys<T>(va, value);
             if (page_cross(va, sizeof(T))) [[unlikely]]
                 return split_store(va, value);
+            if (const entry* e = lookup(va)) [[likely]] {
+                if (auto err = check_permission(e->pte, page_fault::access::store, va))
+                    return err;
+                const std::uint64_t off = va & (page_size - 1);
+                const std::uint64_t pa  = e->pa | off;
+                if (!this->allows(pa, pmp_access::write, false)) [[unlikely]]
+                    return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});
+                // 只读页的拦截记在缓存里，与慢路径同一处语义
+                if ((e->pte & kRoFlag) != 0) [[unlikely]]
+                    return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});
+                if (e->page != nullptr) [[likely]] {
+                    std::memcpy(e->page + off, &value, sizeof(T));
+                    return nullptr;
+                }
+                return this->template store_phys<T>(pa, value); // 未映射页写时分配
+            }
             phys_result p = translate(va, page_fault::access::store);
             if (p.err) [[unlikely]]
                 return std::move(p.err);
@@ -101,6 +139,20 @@ namespace cvm::detail::vram {
         load_result<T> fetch(std::uint64_t va) const {
             if (!translates(ctx_.current()))
                 return this->template load_code<T>(va);
+            if (const entry* e = lookup(va)) [[likely]] {
+                if (auto err = check_permission(e->pte, page_fault::access::instruction, va))
+                    return {T{}, std::move(err)};
+                const std::uint64_t off = va & (page_size - 1);
+                if (!this->allows(e->pa | off, pmp_access::execute, true)) [[unlikely]]
+                    return {T{}, make_trap(memory_fault{e->pa | off, sizeof(T),
+                                                        memory_fault::access::instruction})};
+                if (e->page != nullptr) [[likely]] {
+                    T v;
+                    std::memcpy(&v, e->page + off, sizeof(T));
+                    return {v, {}};
+                }
+                return this->template load_code<T>(e->pa | off);
+            }
             phys_result p = translate(va, page_fault::access::instruction);
             if (p.err) [[unlikely]]
                 return {T{}, std::move(p.err)};
@@ -140,7 +192,15 @@ namespace cvm::detail::vram {
                     if (i != 0 && (pte & (((1ull << (9 * i)) - 1) << 10)) != 0)
                         return {0, make_trap(page_fault{va, acc})};
                     const std::uint64_t low = (1ull << (page_bits + 9 * i)) - 1;
-                    return ok_phys(((pte >> 10) << page_bits) | (va & low));
+                    const std::uint64_t pa  = ((pte >> 10) << page_bits) | (va & low);
+                    // 只缓存叶子在最低一级的映射：超级页的物理区间在存储层
+                    // 不保证连续，页指针直取的捷径对它不成立，保持完整遍历
+                    if (i == 0) [[likely]] {
+                        const page_ref* r = this->find(pa & ~(page_size - 1));
+                        fill(va, pa & ~(page_size - 1), r != nullptr ? r->ptr : nullptr,
+                             r != nullptr && r->readonly, static_cast<std::uint32_t>(pte & 0x3FFu));
+                    }
+                    return ok_phys(pa);
                 }
 
                 a = (pte >> 10) << page_bits;

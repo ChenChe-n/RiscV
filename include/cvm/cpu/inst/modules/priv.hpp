@@ -84,16 +84,18 @@ namespace cvm::cpu::inst {
             }
         };
 
-        /// SFENCE.VMA：本机没有地址翻译缓存，翻译每次都重新走页表，
-        /// 因此这条指令只做权限判定，无需额外动作
+        /// SFENCE.VMA：翻译缓存按全局版本号失效，栅栏就是递增一次版本号。
         struct sfence_vma {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 if (enc::R::decode(raw).rd != 0)
                     return make_trap(illegal_instruction{raw});
                 // 监督模式在 TVM 置起时不得执行，这是把翻页开关收归机器模式的手段
                 if (!detail::in_machine(c) && c.csr.tvm())
                     return make_trap(illegal_instruction{raw});
+                // 软件改页表后靠这条指令保证新映射可见；没有翻译缓存的机器它是空操作
+                if constexpr (requires { mem.bump_version(); })
+                    mem.bump_version();
                 c.pc += 4;
                 return nullptr;
             }

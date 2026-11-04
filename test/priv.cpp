@@ -136,6 +136,17 @@ namespace {
         m.mem().write(addr, &v, sizeof(v));
     }
 
+    /// 物理写放指令：不触发作废。栅栏契约的搭台需要缓存跨步存续，
+    /// 宿主写（write / poke64）每次都会让旧翻译出局
+    template <class VM>
+    void put_phys(VM& m, std::uint64_t addr, std::initializer_list<std::uint32_t> insts) {
+        std::uint64_t a = addr;
+        for (const std::uint32_t i : insts) {
+            m.mem().template store_phys<std::uint32_t>(a, i);
+            a += 4;
+        }
+    }
+
     /// 宿主侧的 CSR 写。保护条目归内存子系统，其余在特权寄存器文件里——
     /// 客户机走 csrrw 时由指令层分派，宿主则要自己分成两处。
     /// 写完照客户机那条路一样下发一次上下文：翻译与保护要的现场只有一个出口
@@ -540,6 +551,56 @@ namespace {
         check(m.pc() == m_code + 4, "MPRV 不该影响取指");
     }
 
+    // ---------------------------------------------------------------- 栅栏契约
+
+    /// 软件改页表后，翻译的更新以栅栏为界：栅栏之前缓存可以继续给旧映射，
+    /// 栅栏之后必须看见新映射。宿主物理写页表不触发作废，正好用来搭这个场景
+    void tlb_contract() {
+        std::printf("-- 栅栏与翻译缓存 --\n");
+        vm_t m = machine();
+        set_csr(m, csr_medeleg, 0xFFFF);
+        set_csr(m, csr_stvec, s_trap);
+        constexpr std::uint64_t pa_data2 = 0x3'1000;
+        constexpr std::uint64_t va_a     = 0x1122'3344'5566'7788ull;
+        constexpr std::uint64_t va_b     = 0x9999'8888'7777'6666ull;
+        // 数据与取指所在页都不带用户位：这一组全程在监督模式跑，
+        // 带 U 位的数据页会被 SUM 拦下，那是另一条语义
+        build_map(m, pte_r | pte_w, pte_r | pte_x);
+        poke64(m, pa_data, va_a);
+        poke64(m, pa_data2, va_b);
+
+        set_csr(m, csr_mepc, u_code);
+        set_csr(m, csr_mstatus, st_mpp_s);
+        put(m, m_code, {mret_inst});
+        m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
+        m.step();
+        check(m.regs().csr.level() == mode_s, "应进入监督模式");
+
+        // 先读一次：旧映射进缓存
+        put_phys(m, u_code, {ld(9, 7, 0)});
+        m.regs().x.st(7, va_data);
+        m.regs().pc = static_cast<decltype(m.regs().pc)>(u_code);
+        m.step();
+        check(m.regs().x.ld(9) == va_a, "栅栏前应读到旧映射");
+
+        // 物理写改页表，不栅栏：缓存仍给旧值——这正是缓存存在的意义。
+        // 新页项与旧页项同权限（不带用户位）：监督模式读用户页会被 SUM 拦下
+        const std::uint64_t new_pte = leaf(pa_data2, pte_r | pte_w);
+        m.mem().store_phys<std::uint64_t>(l0_tab + 8 * 8, new_pte);
+        put_phys(m, u_code + 4, {ld(10, 7, 0)});
+        m.regs().pc = static_cast<decltype(m.regs().pc)>(u_code + 4);
+        m.step();
+        check(m.regs().x.ld(10) == va_a, "不栅栏时翻译可以仍是旧值");
+
+        // sfence.vma 之后必须看见新映射
+        put_phys(m, u_code + 8, {sfence_vma, ld(11, 7, 0)});
+        m.regs().pc = static_cast<decltype(m.regs().pc)>(u_code + 8);
+        m.step(); // 栅栏：版本号递增，旧条目全部出局
+        m.step(); // 重读：重新走页表
+        check(m.regs().x.ld(11) == va_b, "栅栏后应读到新映射");
+        check(m.pc() == u_code + 16, "栅栏与重读都应正常前进");
+    }
+
     // ---------------------------------------------------------------- 定时器
 
     void timer() {
@@ -697,6 +758,7 @@ int main() {
     supervisor_user_page();
     pmp_basics();
     mprv();
+    tlb_contract();
     timer();
     privileged_instructions();
     if (g_fails == 0)

@@ -36,8 +36,9 @@ namespace cvm::detail::vram {
         static constexpr bool guarded = Protect::present;
 
     public:
-        static constexpr std::uint64_t page_bits  = 12;
-        static constexpr std::uint64_t page_size  = 1ull << page_bits;
+        /// 页粒度从翻译层引用：两处必须同一个值
+        static constexpr std::uint64_t page_bits  = vram::page_bits;
+        static constexpr std::uint64_t page_size  = vram::page_size;
         static constexpr std::uint64_t index_bits = 9;
         static constexpr std::uint64_t index_mask = (1ull << index_bits) - 1;
         static constexpr std::uint64_t span_bits  = page_bits + index_bits;
@@ -74,6 +75,15 @@ namespace cvm::detail::vram {
             requires guarded
         {
             prot_.set_priv(code, data);
+        }
+
+        /// 翻译后的物理访问仍要过保护判定；未装配保护时恒允许。
+        /// 翻译缓存的命中路径绕过了页表遍历，靠它保住「保护做在物理地址上」
+        bool allows(std::uint64_t pa, pmp_access acc, bool as_code) const noexcept {
+            if constexpr (guarded)
+                return prot_.allows(pa, acc, as_code);
+            else
+                return true;
         }
 
         /// 可寻址的物理地址上界

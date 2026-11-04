@@ -7,10 +7,83 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 #include "cvm/mode.hpp"
 
 namespace cvm::detail::vram {
+
+    /// 页大小是存储与翻译共用的地基，真值只在这里
+    inline constexpr std::uint64_t page_bits = 12;
+    inline constexpr std::uint64_t page_size = 1ull << page_bits;
+
+    /// 翻译缓存：命中就不再走页表。
+    ///
+    /// 失效靠全局版本号递增，不清数组——凡是会让旧翻译失效的动作
+    /// （换根页表、栅栏指令、宿主改写内存）都只把版本号加一，
+    /// 旧条目因版本不匹配而自然出局，缓存容量因此与失效频率无关。
+    ///
+    /// 条目除「版本、虚拟页号、页指针」外还带物理页基址与页表项标志，
+    /// 因为命中路径绕过了页表遍历，而这两样不能跟着被绕过：
+    /// 保护判定做在物理地址上，权限复查（含访问位、脏位与用户页规则）
+    /// 依赖当前特权级，翻译时它们还没定。只读页的拦截也记在标志里。
+    ///
+    /// 组相联两路，散列定组；组内顺序探测，都未命中时写入第一路。
+    /// 只缓存叶子在最低一级的映射——超级页保持完整遍历，
+    /// 它的物理区间在存储层不保证连续，页指针直取的捷径对它不成立。
+    class translation_cache {
+    public:
+        /// 旧翻译全部作废。栅栏指令、换根页表、宿主改写内存都走这里
+        void bump_version() noexcept {
+            ++version_;
+        }
+
+    protected:
+        translation_cache() : entries_(kSets * kWays) {}
+
+        /// 最低位是只读页的拦截标记，不属于页表项本身
+        static constexpr std::uint32_t kRoFlag = 1u << 10;
+
+        struct entry {
+            std::uint64_t version = 0;                     ///< 填入时的全局版本
+            std::uint64_t page_va = 0;                     ///< 虚拟页基址，作标签
+            std::uint64_t pa      = 0;                     ///< 物理页基址，保护判定按它查
+            std::byte*    page    = nullptr;               ///< 宿主页指针；未映射页为空，走慢路径
+            std::uint32_t pte     = 0;                     ///< 页表项低十位，外加只读标记
+        };
+
+        /// 组内两路顺序探测，命中返回条目，未命中返回空
+        const entry* lookup(std::uint64_t va) const noexcept {
+            const std::uint64_t vpn = va >> page_bits;
+            const std::uint64_t h   = (vpn ^ (vpn >> 13)) & (kSets - 1);
+            const entry*        set = entries_.data() + h * kWays;
+            if (set[0].version == version_ && set[0].page_va == vpn)
+                return &set[0];
+            if (set[1].version == version_ && set[1].page_va == vpn)
+                return &set[1];
+            return nullptr;
+        }
+
+        /// 写入第一路。页指针与只读标记由调用方查登记项得出——
+        /// 缓存这一层不认识存储层的页组织
+        void fill(std::uint64_t va, std::uint64_t page_pa, std::byte* page, bool readonly,
+                  std::uint32_t pte) const noexcept {
+            const std::uint64_t vpn = va >> page_bits;
+            const std::uint64_t h   = (vpn ^ (vpn >> 13)) & (kSets - 1);
+            entry&              e   = entries_[h * kWays];
+            e.version               = version_;
+            e.page_va               = vpn;
+            e.pa                    = page_pa;
+            e.page                  = page;
+            e.pte                   = pte | (readonly ? kRoFlag : 0u);
+        }
+
+        static constexpr unsigned kSets = 4096;
+        static constexpr unsigned kWays = 2;
+
+        mutable std::vector<entry> entries_;
+        mutable std::uint64_t      version_ = 1;
+    };
 
     struct mmu_ctx {
         std::uint64_t     satp  = 0;      ///< 根页表基址与模式

@@ -9,6 +9,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 #include "cvm/cpu/isa.hpp"
 #include "cvm/vram/base.hpp"
@@ -61,6 +62,18 @@ namespace cvm {
         using base_t::load_phys;
         using base_t::store_phys;
 
+        /// 块映射的挂载与解除会换掉页指针，已缓存条目因此一并作废
+        trap_ptr map_borrowed(std::uint64_t pa, std::byte* host, std::uint64_t len, bool readonly) {
+            if constexpr (requires { std::declval<base_t&>().bump_version(); })
+                base_t::bump_version();
+            return base_t::map_borrowed(pa, host, len, readonly);
+        }
+        trap_ptr unmap(std::uint64_t pa, std::uint64_t len) {
+            if constexpr (requires { std::declval<base_t&>().bump_version(); })
+                base_t::bump_version();
+            return base_t::unmap(pa, len);
+        }
+
         explicit vram(std::uint64_t limit)
             : base_t(limit) {}
 
@@ -81,13 +94,23 @@ namespace cvm {
         }
 
         /// 宿主 / 设备写：外部改了内存，保留必须失效。物理视图，不翻译也不跨页。
-        /// 直接改块映射的宿主缓冲不经过这里——映射期间宿主不得绕过本层改写
+        /// 可能落在页表上，因此同时作废旧翻译。直接改块映射的宿主缓冲
+        /// 不经过这里——映射期间宿主不得绕过本层改写
         trap_ptr write(std::uint64_t pa, const void* buf, std::uint64_t len) {
             if constexpr (has_a) {
                 if (len != 0)
                     resv_.note_store(pa, len);
             }
+            if constexpr (requires { std::declval<base_t&>().bump_version(); })
+                base_t::bump_version();
             return base_t::write(pa, buf, len);
+        }
+
+        /// 栅栏指令的失效出口；没有翻译缓存的机器不存在这个成员
+        void bump_version() noexcept
+            requires requires { std::declval<base_t&>().bump_version(); }
+        {
+            base_t::bump_version();
         }
 
         /// 保留集；未启用 A 时不存在
