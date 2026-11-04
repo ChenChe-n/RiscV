@@ -15,7 +15,7 @@ WSL    := wsl.exe -e bash -lc
 
 .PHONY: all test test-clang difftest difftest-clang fptest fptest-clang gating gating-clang \
 	amo amo-clang vram vram-clang envtrap envtrap-clang priv priv-clang \
-	rvtests bench bench-clang bench-fp bench-isa bench-flags qemu-ref clean
+	rvtests bench bench-clang bench-fp bench-isa bench-flags bench-prime qemu-ref clean
 
 all: test
 
@@ -132,6 +132,13 @@ bench-isa:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		g++ $(CXXFLAGS) -O2 test/isabench.cpp -o $(BUILD)/isabench && \
 		$(BUILD)/isabench"
+
+# 配置间对比：同一份裸机筛质数程序（gcc -O2）在 rv32i 与 rv64gc+usm 下各跑一遍，
+# usm 再拆「裸地址」与「Sv39 四 KB 页」两行，把特权级代价与页表遍历代价拆开
+bench-prime:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		g++ $(CXXFLAGS) -O2 test/primebench.cpp -o $(BUILD)/primebench-run && \
+		$(BUILD)/primebench-run"
 
 # 编译参数矩阵：-O / -march / -mtune / LTO / PIE 与 GCC、clang 的吞吐横比
 bench-flags:
