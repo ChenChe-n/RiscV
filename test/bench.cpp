@@ -221,18 +221,20 @@ namespace {
         std::printf("%-26s %10.2f Mop/s %8.2f ns/op\n", name, mops, nsop);
     }
 
-    void load(vm_t& vm, std::uint64_t base, const std::vector<std::uint32_t>& code) {
+    template <class VM>
+    void load(VM& vm, std::uint64_t base, const std::vector<std::uint32_t>& code) {
         std::uint64_t a = base;
         for (const std::uint32_t w : code) {
-            vm.mem().store<std::uint32_t>(a, w);
+            vm.mem().template store<std::uint32_t>(a, w);
             a += 4;
         }
     }
 
     /// 复位寄存器并设置好测试用的初值
-    void reset(vm_t& vm, std::uint64_t pc) {
-        vm.cpu()     = vm_t::cpu_t{};
-        vm.regs().pc = static_cast<std::uint32_t>(pc);
+    template <class VM>
+    void reset(VM& vm, std::uint64_t pc) {
+        vm.cpu()     = typename VM::cpu_t{};
+        vm.regs().pc = static_cast<decltype(vm.regs().pc)>(pc);
         vm.regs().x.st(1, 0x40000000u); // 循环计数，够跑到步数上限
         vm.regs().x.st(5, 1);
         vm.regs().x.st(6, 0);
@@ -270,7 +272,8 @@ namespace {
         const Timing  t   = measure(ops, rounds, [&] {
             acc = 0;
             for (std::uint64_t i = 0; i < ops; ++i) {
-                acc += ci::fetch(vm.mem(), code_base + static_cast<std::uint64_t>(i & 15) * 4);
+                acc += ci::fetch<vm_t::cpu_t::compressed>(vm.mem(),
+                                                         code_base + static_cast<std::uint64_t>(i & 15) * 4);
                 keep(acc);
             }
         });

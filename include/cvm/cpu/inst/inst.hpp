@@ -12,14 +12,31 @@
 #include "cvm/cpu/inst/handler.hpp"
 #include "cvm/cpu/inst/registry.hpp"
 #include "cvm/cpu/inst/table.hpp"
+#include "cvm/cpu/isa.hpp"
 
 namespace cvm::cpu::inst {
 
     /// 每个 ISA 扩展对应的指令集合；由 modules/<扩展>.hpp 提供特化。
-    /// 未特化即该扩展不贡献指令（如尚未实现的 m / f）。
+    /// 未特化即该扩展不贡献指令。
     template <class Isa>
     struct inst_set_of {
         static constexpr auto value = bundle<>{};
+    };
+
+    /// 基础 ISA 的压缩指令集合，按 XLEN 区分（c.jal 与 c.addiw 编码重叠）。
+    /// 由 modules/rv32i.hpp 与 modules/rv64i.hpp 特化；对应位宽缺失即编译失败。
+    template <std::uint32_t Xlen>
+    struct compressed_set;
+
+    /// 扩展 → 指令集合；Xlen 只用于挑选与位宽相关的表
+    template <class Isa, std::uint32_t Xlen>
+    struct inst_set_for {
+        static constexpr auto value = inst_set_of<Isa>::value;
+    };
+
+    template <std::uint32_t Xlen>
+    struct inst_set_for<::cvm::detail::isa::c, Xlen> {
+        static constexpr auto value = compressed_set<Xlen>::value;
     };
 
     namespace detail {
@@ -42,9 +59,9 @@ namespace cvm::cpu::inst {
         }
 
         /// 把若干扩展的指令集合合成一个 bundle
-        template <class... Isa>
+        template <std::uint32_t Xlen, class... Isa>
         constexpr auto merged_set() {
-            return concat_all(bundle<>{}, inst_set_of<Isa>::value...);
+            return concat_all(bundle<>{}, inst_set_for<Isa, Xlen>::value...);
         }
 
         template <class Regs, class... Es>
@@ -60,10 +77,11 @@ namespace cvm::cpu::inst {
         return detail::concat(a, b);
     }
 
-    /// 由扩展列表生成分派表；Regs 只需是寄存器组（含 x 与 pc），与 vcpu 无关
-    template <class Regs, class... Isa>
+    /// 由扩展列表生成分派表；Regs 只需是寄存器组（含 x 与 pc），与 vcpu 无关。
+    /// Xlen 决定压缩指令取哪一版（32 位的 c.jal 与 64 位的 c.addiw 编码重叠）
+    template <class Regs, std::uint32_t Xlen, class... Isa>
     constexpr auto make_inst_map() {
-        return detail::map_of<Regs>(detail::merged_set<Isa...>());
+        return detail::map_of<Regs>(detail::merged_set<Xlen, Isa...>());
     }
 
     /// 由已合并的指令集合生成分派表；手动合并基础表与 C 表时用

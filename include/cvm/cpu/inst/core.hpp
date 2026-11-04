@@ -4,6 +4,7 @@
 
 #include "cvm/inst/core.hpp"
 #include "cvm/tools/tools.hpp"
+#include "cvm/trap.hpp"
 #include "cvm/vram/vram.hpp"
 
 namespace cvm::cpu::inst {
@@ -85,11 +86,22 @@ namespace cvm::cpu::inst {
         return is_compressed(inst) ? 2u : 4u;
     }
 
-    /// 取指：先读半个字判断长度，32 位指令再整字读一次
+    /// 取指；HasC 决定宽度与对齐要求。
+    /// 未启用 C：一次整字读，pc 须 4 字节对齐；
+    /// 启用 C：先读半个字判断长度，32 位再整字读，pc 须 2 字节对齐。
     /// 越界由 vram 抛 memory_fault
+    template <bool HasC>
     inline std::uint32_t fetch(const vram& mem, std::uint64_t pc) {
-        const std::uint16_t half = mem.load<std::uint16_t>(pc);
-        return is_compressed(half) ? std::uint32_t{half} : mem.load<std::uint32_t>(pc);
+        if constexpr (HasC) {
+            if ((pc & 1u) != 0)
+                throw misaligned_fetch(pc);
+            const std::uint16_t half = mem.load<std::uint16_t>(pc);
+            return is_compressed(half) ? std::uint32_t{half} : mem.load<std::uint32_t>(pc);
+        } else {
+            if ((pc & 3u) != 0)
+                throw misaligned_fetch(pc);
+            return mem.load<std::uint32_t>(pc);
+        }
     }
 
 } // namespace cvm::cpu::inst

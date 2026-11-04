@@ -28,7 +28,8 @@ namespace cvm {
 
         /// 执行一条指令：取指 → 查表 → 分派；非法指令与访存越界以异常穿透
         void step() {
-            cpu::inst::execute(cpu_t::inst_map, regs(), mem_, io_, cpu::inst::fetch(mem_, pc()));
+            cpu::inst::execute(cpu_t::inst_map, regs(), mem_, io_,
+                               cpu::inst::fetch<cpu_t::compressed>(mem_, pc()));
         }
 
         cpu_t& cpu() noexcept {

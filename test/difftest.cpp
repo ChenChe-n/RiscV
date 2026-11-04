@@ -730,12 +730,27 @@ namespace {
     using cpu64   = cvm::vcpu<cvm::detail::isa::rv64i>;
     using regs64  = typename cpu64::regs_t;
 
-    constexpr auto table_rv32i  = cvm::cpu::inst::make_inst_map<regs32, cvm::detail::isa::rv32i>();
-    constexpr auto table_rv64i  = cvm::cpu::inst::make_inst_map<regs64, cvm::detail::isa::rv64i>();
-    constexpr auto table_rv32ic = cvm::cpu::inst::make_map<regs32>(
-        cvm::cpu::inst::concat(cvm::cpu::inst::rv32i_set, cvm::cpu::inst::rv32i_c_set));
-    constexpr auto table_rv64ic = cvm::cpu::inst::make_map<regs64>(
-        cvm::cpu::inst::concat(cvm::cpu::inst::rv64i_set, cvm::cpu::inst::rv64i_c_set));
+    constexpr auto table_rv32i =
+        cvm::cpu::inst::make_inst_map<regs32, 32, cvm::detail::isa::rv32i>();
+    constexpr auto table_rv64i =
+        cvm::cpu::inst::make_inst_map<regs64, 64, cvm::detail::isa::rv64i>();
+    // 走 isa::c 标签，与手动拼接完全等价
+    constexpr auto table_rv32ic =
+        cvm::cpu::inst::make_inst_map<regs32, 32, cvm::detail::isa::rv32i, cvm::detail::isa::c>();
+    constexpr auto table_rv64ic =
+        cvm::cpu::inst::make_inst_map<regs64, 64, cvm::detail::isa::rv64i, cvm::detail::isa::c>();
+
+    // 编译期裁切自检：未启用 C 时没有 by_quadrant，取指也不走 16 位
+    static_assert(!decltype(table_rv32i)::has_compressed);
+    static_assert(decltype(table_rv32ic)::has_compressed);
+    static_assert(sizeof(table_rv32ic) ==
+                  sizeof(table_rv32i) + sizeof(decltype(table_rv32ic)::by_quadrant));
+    static_assert(!cvm::vcpu<cvm::detail::isa::rv32i>::compressed);
+    static_assert(cvm::vcpu<cvm::detail::isa::rv32i, cvm::detail::isa::c>::compressed);
+    // 未启用 C：16 位编码一律未注册，不能撞到 opcode 相同的 32 位格子上
+    static_assert(cvm::cpu::inst::lookup(table_rv32i, 0x0000'0001u) == nullptr); // c.nop
+    static_assert(cvm::cpu::inst::lookup(table_rv32ic, 0x0000'0001u) != nullptr);
+    static_assert(cvm::cpu::inst::lookup(table_rv32i, 0x0000'0093u) != nullptr); // addi x1
 
     /// 段地址与 C++ 侧共用同一组常量，避免两边各写一份
     std::string run_script() {

@@ -8,6 +8,8 @@ namespace cvm::detail {
     namespace isa {
         struct rv32i {};
         struct rv64i {};
+        /// 压缩指令；不引入寄存器状态，只决定取指宽度与指令表内容
+        struct c {};
         struct m {};
         struct f {};
         struct d {};

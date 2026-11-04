@@ -36,7 +36,10 @@ namespace cvm {
         /// 处理器状态就是寄存器组；指令层只依赖它，不认识 vcpu
         using regs_t = detail::reg::bank<Ext...>;
 
+        /// 是否启用压缩指令；决定取指宽度、对齐要求与是否建 by_quadrant
+        static constexpr bool compressed = has<detail::isa::c>;
+
         /// 本 CPU 的指令表。类内建表要求键类型完整，基类正好满足
-        static constexpr auto inst_map = cpu::inst::make_inst_map<regs_t, Ext...>();
+        static constexpr auto inst_map = cpu::inst::make_inst_map<regs_t, xlen, Ext...>();
     };
 } // namespace cvm

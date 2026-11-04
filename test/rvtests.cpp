@@ -172,7 +172,8 @@ namespace {
                     break;
                 }
                 cvm::cpu::inst::execute(tab, regs, machine.mem(), machine.io(),
-                                        cvm::cpu::inst::fetch(machine.mem(), machine.pc()));
+                                        cvm::cpu::inst::fetch<Tab::has_compressed>(machine.mem(),
+                                                                                  machine.pc()));
             }
             r.verdict = r.note.empty() ? Verdict::pass : Verdict::fail;
         } catch (const cvm::illegal_instruction& e) {

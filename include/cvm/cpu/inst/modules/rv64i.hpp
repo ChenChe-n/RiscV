@@ -436,10 +436,16 @@ namespace cvm::cpu::inst {
         register_function<rv64i_c::swsp, inst_info{0x02, 0x6, any}>(),
         register_function<rv64i_c::sdsp, inst_info{0x02, 0x7, any}>());
 
-    /// 只挂基础表；要启用 C 扩展把下一行改成 concat(rv64i_set, rv64i_c_set)
+    /// 基础表；压缩指令不在这里，见下面的 compressed_set
     template <>
     struct inst_set_of<::cvm::detail::isa::rv64i> {
         static constexpr auto value = rv64i_set;
+    };
+
+    /// vcpu<rv64i, isa::c> 时挂上的压缩指令表
+    template <>
+    struct compressed_set<64> {
+        static constexpr auto value = rv64i_c_set;
     };
 
 } // namespace cvm::cpu::inst

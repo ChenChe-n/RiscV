@@ -30,6 +30,20 @@ namespace cvm {
         std::uint64_t pc_;
     };
 
+    /// 取指地址未满足对齐：未启用 C 时须 4 字节对齐，启用时须 2 字节对齐
+    class misaligned_fetch : public trap {
+    public:
+        explicit misaligned_fetch(std::uint64_t pc)
+            : trap("misaligned fetch"), pc_(pc) {}
+
+        std::uint64_t pc() const noexcept {
+            return pc_;
+        }
+
+    private:
+        std::uint64_t pc_;
+    };
+
     /// 访存越界
     class memory_fault : public trap {
     public:
