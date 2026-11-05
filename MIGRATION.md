@@ -69,14 +69,28 @@ include/cvm/
 
 | # | 内容 | 验收 | 状态 |
 | --- | --- | --- | --- |
-| 0 | 打标签 v0.1、建立本文件 | tag 指向 eedc8c3 | ⬜ |
-| 1 | 删死 include（reg/priv、skeleton、inst/core 三处） | make test | ⬜ |
-| 2 | isa / mode 提升到 `cvm::` | make test | ⬜ |
-| 3 | inst 正名：decode / exec，基建 5 并 3，模块聚合收进 exec | make test | ⬜ |
-| 4 | priv 正名：deliver / csr_file / counters / bank / base 合并 | make test | ⬜ |
-| 5 | tools 分家：bits + load | make test | ⬜ |
-| 6 | vio 拆 bus.hpp，time 收口，cvm.hpp 收口 | make test | ⬜ |
-| 7 | paged 合并 / 文档同步 / conventions 增命名条款 | 全套 + clang + rvtests | ⬜ |
+| 0 | 打标签 v0.1、建立本文件 | tag 指向 eedc8c3 | ✅ |
+| 1 | 删死 include（reg/priv、skeleton、inst/core 三处） | make test | ✅ |
+| 2 | isa / mode 提升到 `cvm::` | make test | ✅ |
+| 3 | inst 正名：decode / exec，基建 5 并 3，模块聚合收进 exec | make test | ✅ |
+| 4 | priv 正名：deliver / csr_file / counters / bank / base 合并 | make test | ✅ |
+| 5 | tools 分家：bits + load | make test | ✅ |
+| 6 | vio 拆 bus.hpp，time 收口，cvm.hpp 收口 | make test | ✅ |
+| 7 | paged 合并 / 文档同步 / conventions 增命名条款 | 全套 + clang + rvtests | ✅ |
 
 每步提交信息一行中文、`refactor:` 前缀。行为零变化：产物大小与
 测试结果与 v0.1 一致（性能基准 `bench-prime` 抽查确认无退化）。
+
+## 与原方案的偏差（执行时依实情调整）
+
+- 目录 `vio/`、`vram/`、`cpu/reg/` 保留原名：目录名与公开类型一致，
+  改名只有 churn 没有收益；`isa.hpp` 留在 `cpu/` 下。
+- 「build.hpp 装配汇合」未采用：内存窗口策略与设备清单的依赖是设计
+  使然（vram→vio/bus 一条边），强行加一层只会多一个间接点。
+- Sv32 与 Sv39 未合并：两者的级数、页表项宽度与符号扩展差异真实存在，
+  合并是伪去重；各自保留独立实现。
+- `exec` 的基建拆成 keys / table / exec 三件而非两件，层次更干净：
+  键与签名 → 注册与建表 → 取指与路由，模块只 include 最后一件。
+- `exec` 内部的建表辅助直接上提到模块命名空间，未再保留 `detail`
+  子命名空间；模块内部（如 zicsr）文件私有的分组视为文件局部实现，
+  不在两层规则约束内。
