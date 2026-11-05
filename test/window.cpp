@@ -53,7 +53,10 @@ namespace {
 
     using dev_a   = probe_device<0x1000'0000, 0xA0>;
     using dev_b   = probe_device<0x1000'2000, 0xB0>;
+    using dev_c   = probe_device<0x1000'3000, 0xC0>;
     using windows = vram::window_set<dev_a, dev_b>;
+    /// 清单顺序故意与地址顺序不同：探测与布局都该按地址排，不受写法影响
+    using windows_rev = vram::window_set<dev_c, dev_a, dev_b>;
 
     // 窗口表本身是编译期数据：布局、槽位数、不重叠全在这一层定死
     static_assert(windows::count == 2);
@@ -62,6 +65,11 @@ namespace {
     static_assert(windows::layout[0].size == dev_a::window_size);
     static_assert(windows::layout[1].base == dev_b::base_addr);
     static_assert(windows::layout[1].size == dev_b::window_size);
+
+    static_assert(windows_rev::count == 3);
+    static_assert(windows_rev::layout[0].base == dev_a::base_addr);
+    static_assert(windows_rev::layout[1].base == dev_b::base_addr);
+    static_assert(windows_rev::layout[2].base == dev_c::base_addr);
 
     template <class M>
     concept has_layout = requires { M::window_layout(); };
@@ -112,6 +120,50 @@ namespace {
         check(!w.try_store<std::uint32_t>(0x1000'1000, 1u, e), "窗口空隙不应命中写");
     }
 
+    /// 三台设备、清单顺序与地址顺序不同：验证排序、决策树各分支与总范围闸门
+    void sorted_probe() {
+        windows_rev w;
+        dev_a       a;
+        dev_b       b;
+        dev_c       c;
+        cvm::load_result<std::uint32_t> r{};
+        cvm::trap_ptr                   e;
+
+        // 只挂排序后中间那台：未装配的槽位不该被当成命中
+        w.attach(b);
+        check(!w.in_range(dev_a::base_addr + 4), "第一台未装配时不应命中");
+        check(!w.try_load<std::uint32_t>(dev_a::base_addr + 4, r),
+              "未装配窗口的访问应回落到 RAM");
+        check(w.try_load<std::uint32_t>(dev_b::base_addr + 0x10, r) &&
+                  r.value == 0xB0u + 0x10u,
+              "决策树中点应命中");
+        check(b.loads == 1, "中间设备应收下请求");
+
+        // 总范围之外：一次判断就挡住，任何设备都不该被触碰
+        const unsigned before = b.loads;
+        check(!w.try_load<std::uint32_t>(0x8000'0000, r), "总范围外的读不应命中");
+        check(!w.try_store<std::uint32_t>(0x8000'0000, 1u, e), "总范围外的写不应命中");
+        check(!w.in_range(0x8000'0000), "总范围外不该算窗口");
+        check(b.loads == before, "总范围外的访问不应触碰设备");
+
+        // 三台都挂：左支、中点、右支各命中一次
+        w.attach(a);
+        w.attach(c);
+        check(w.try_load<std::uint32_t>(dev_a::base_addr + 8, r) && r.value == 0xA0u + 8u,
+              "排序后最左边的窗口应命中");
+        check(w.try_load<std::uint32_t>(dev_c::base_addr + 8, r) && r.value == 0xC0u + 8u,
+              "排序后最右边的窗口应命中");
+        check(w.try_store<std::uint32_t>(dev_c::base_addr + 0x40, 0x4321u, e) && !e,
+              "右支的写应命中");
+        check(c.last_val == 0x4321u, "右支设备应收下写值");
+
+        // 落在总范围内、但不在任何窗口：二分走到空区间，仍应回落 RAM
+        constexpr std::uint64_t gap = 0x1000'1000;
+        check(!w.try_load<std::uint32_t>(gap, r), "范围内的空隙不应命中读");
+        check(!w.try_store<std::uint32_t>(gap, 1u, e), "范围内的空隙不应命中写");
+        check(!w.in_range(gap), "范围内的空隙不该算窗口");
+    }
+
     void through_memory() {
         using mem_t = vram::base<vram::no_protect, windows>;
         mem_t  mem{0x5000'0000};
@@ -154,6 +206,7 @@ namespace {
 int main() {
     std::printf("[window] 多窗口探测与存储层转发\n");
     probe();
+    sorted_probe();
     through_memory();
     if (failures != 0) {
         std::printf("window  %d 项失败\n", failures);
