@@ -57,6 +57,11 @@ namespace {
     using windows = vram::window_set<dev_a, dev_b>;
     /// 清单顺序故意与地址顺序不同：探测与布局都该按地址排，不受写法影响
     using windows_rev = vram::window_set<dev_c, dev_a, dev_b>;
+    /// 两端各一台设备，中间整片留给普通内存。顶端窗口的 base + size 会回绕，
+    /// 用来钉住「区间末端不许用加法算」这条边界
+    using dev_zero     = probe_device<0x0000'0000'0000'0000ull, 0xD0>;
+    using dev_top      = probe_device<0xFFFF'FFFF'FFFF'F000ull, 0xE0>;
+    using windows_edge = vram::window_set<dev_zero, dev_top>;
 
     // 窗口表本身是编译期数据：布局、槽位数、不重叠全在这一层定死
     static_assert(windows::count == 2);
@@ -70,6 +75,8 @@ namespace {
     static_assert(windows_rev::layout[0].base == dev_a::base_addr);
     static_assert(windows_rev::layout[1].base == dev_b::base_addr);
     static_assert(windows_rev::layout[2].base == dev_c::base_addr);
+    static_assert(windows_edge::layout[0].base == 0);
+    static_assert(windows_edge::layout[1].base == 0xFFFF'FFFF'FFFF'F000ull);
 
     template <class M>
     concept has_layout = requires { M::window_layout(); };
@@ -164,6 +171,45 @@ namespace {
         check(!w.in_range(gap), "范围内的空隙不该算窗口");
     }
 
+    /// 设备分布在地址空间两端：中间整片是普通内存，顶端窗口不许因回绕而消失
+    void edge_probe() {
+        constexpr std::uint64_t top  = 0xFFFF'FFFF'FFFF'F000ull;
+        constexpr std::uint64_t last = 0xFFFF'FFFF'FFFF'FFFCull;
+        windows_edge w;
+        dev_zero     z;
+        dev_top      t;
+        w.attach(z);
+        w.attach(t);
+        cvm::load_result<std::uint32_t> r{};
+        cvm::trap_ptr                   e;
+
+        check(w.try_load<std::uint32_t>(0x10, r) && r.value == 0xD0u + 0x10u,
+              "地址零的设备应命中");
+        check(w.try_load<std::uint32_t>(top + 0x10, r) && r.value == 0xE0u + 0x10u,
+              "地址空间顶端的设备应命中");
+        check(w.try_load<std::uint32_t>(last, r) && r.value == 0xE0u + 0xFFCu,
+              "顶端窗口的最后一个四字节应命中");
+        check(w.try_store<std::uint32_t>(top + 0x20, 0x1234u, e) && !e &&
+                  t.last_val == 0x1234u,
+              "顶端设备的写应命中");
+        check(!w.try_load<std::uint32_t>(0x8000'0000, r), "中间普通内存应回落 RAM");
+        check(!w.in_range(0x8000'0000), "中间普通内存不该算窗口");
+        check(z.loads == 1 && t.loads == 2, "中间访问不应触碰两端设备");
+        check(w.try_store<std::uint64_t>(last, 1u, e) && e != nullptr,
+              "顶端窗口内跨界的宽访问应报访存失败");
+
+        // 窗口判定在地址空间判界之前：设备可以放在 RAM 上界之外
+        using edge_mem = vram::base<vram::no_protect, windows_edge>;
+        edge_mem m{0x9000'0000};
+        m.set_window(z);
+        m.set_window(t);
+        auto lr = m.load<std::uint32_t>(top + 0x30);
+        check(!lr.err && lr.value == 0xE0u + 0x30u, "窗口在 RAM 上界之外也应命中设备");
+        check(!m.store<std::uint32_t>(0x4000'0000, 1u), "中间地址照走 RAM 写");
+        lr = m.load<std::uint32_t>(0x4000'0000);
+        check(!lr.err && lr.value == 1u, "中间地址照走 RAM 读");
+    }
+
     void through_memory() {
         using mem_t = vram::base<vram::no_protect, windows>;
         mem_t  mem{0x5000'0000};
@@ -207,6 +253,7 @@ int main() {
     std::printf("[window] 多窗口探测与存储层转发\n");
     probe();
     sorted_probe();
+    edge_probe();
     through_memory();
     if (failures != 0) {
         std::printf("window  %d 项失败\n", failures);

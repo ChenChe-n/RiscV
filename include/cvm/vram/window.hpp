@@ -76,7 +76,10 @@ namespace cvm::detail::vram {
         static constexpr std::array<std::size_t, count> order =
             window_detail::sorted_order<count>(bases);
 
-        /// 所有窗口的并集范围。范围是一次判断，不是逐台探测
+        static_assert(((Devs::window_size != 0) && ...), "设备窗口大小不能为零");
+
+        /// 所有窗口的并集范围，用闭区间末端记：base + (size - 1) 在地址空间
+        /// 顶端也不会回绕。范围是一次判断，不是逐台探测
         static constexpr std::uint64_t min_base = [] {
             std::uint64_t v = ~std::uint64_t{0};
             for (std::size_t i = 0; i < count; ++i)
@@ -84,11 +87,13 @@ namespace cvm::detail::vram {
                     v = bases[i];
             return count == 0 ? std::uint64_t{0} : v;
         }();
-        static constexpr std::uint64_t max_end = [] {
+        static constexpr std::uint64_t max_last = [] {
             std::uint64_t v = 0;
-            for (std::size_t i = 0; i < count; ++i)
-                if (bases[i] + sizes[i] > v)
-                    v = bases[i] + sizes[i];
+            for (std::size_t i = 0; i < count; ++i) {
+                const std::uint64_t last = bases[i] + (sizes[i] - 1);
+                if (last > v)
+                    v = last;
+            }
             return v;
         }();
 
@@ -97,7 +102,8 @@ namespace cvm::detail::vram {
             for (std::size_t i = 1; i < count; ++i) {
                 const std::size_t p = order[i - 1];
                 const std::size_t c = order[i];
-                if (bases[p] + sizes[p] > bases[c])
+                // 排序保证 bases[c] >= bases[p]；减法写法避开 base + size 的溢出
+                if (sizes[p] > bases[c] - bases[p])
                     return false;
             }
             return true;
@@ -107,7 +113,9 @@ namespace cvm::detail::vram {
         std::tuple<Devs*...> slots_{};
 
         static constexpr bool outside(std::uint64_t pa) noexcept {
-            return pa < min_base || pa >= max_end;
+            if constexpr (count == 0)
+                return true;
+            return pa < min_base || pa > max_last;
         }
 
         /// 在 [Lo, Hi) 上二分。Lo / Hi / Mid 都是编译期常量，递归实例
@@ -121,10 +129,10 @@ namespace cvm::detail::vram {
                 constexpr std::size_t idx = order[Mid];
                 using D = std::tuple_element_t<idx, dev_tuple>;
                 constexpr std::uint64_t b = D::base_addr;
-                constexpr std::uint64_t e = b + D::window_size;
                 if (pa < b)
                     return search<Lo, Mid>(pa, act);
-                if (pa >= e)
+                // pa >= b，用减法判「是否越过末端」，避开 b + size 的回绕
+                if (pa - b >= D::window_size)
                     return search<Mid + 1, Hi>(pa, act);
                 return act(std::get<idx>(slots_));
             }
