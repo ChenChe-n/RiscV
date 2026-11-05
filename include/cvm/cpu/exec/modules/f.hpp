@@ -427,7 +427,7 @@ namespace cvm::detail::exec {
             }
 
             /// 融合乘加，一次舍入；Kind 取 0/1/2/3 对应 FMADD/FMSUB/FNMSUB/FNMADD
-            inline constexpr tools::bit_span rs3_span = {27, 32};
+            inline constexpr cvm::detail::bits::bit_span rs3_span = {27, 32};
 
             template <int Bits, int Kind>
             struct fused {

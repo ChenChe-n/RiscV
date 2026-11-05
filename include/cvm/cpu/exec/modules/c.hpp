@@ -7,19 +7,19 @@
 #include <cstdint>
 
 #include "cvm/cpu/exec/modules/skeleton.hpp"
-#include "cvm/tools/tools.hpp"
+#include "cvm/bits/bits.hpp"
 
 namespace cvm::detail::exec {
 
     /// 压缩指令的位段。第二个源寄存器字段比标准格式低得多，所以单列一份
     namespace cbits {
-        inline constexpr tools::bit_span rdf     = ::cvm::detail::decode::bits::rd; // inst[11:7]
-        inline constexpr tools::bit_span rs2f    = {2, 7};                // inst[6:2]
-        inline constexpr tools::bit_span rd3     = {7, 10};               // inst[9:7]，rd' / rs1'
-        inline constexpr tools::bit_span rs2_3   = {2, 5};                // inst[4:2]，rs2'
-        inline constexpr tools::bit_span funct2  = {10, 12};              // inst[11:10]
-        inline constexpr tools::bit_span funct2b = {5, 7};                // inst[6:5]
-        inline constexpr tools::bit_span bit12   = {12, 13};
+        inline constexpr cvm::detail::bits::bit_span rdf     = ::cvm::detail::decode::bits::rd; // inst[11:7]
+        inline constexpr cvm::detail::bits::bit_span rs2f    = {2, 7};                // inst[6:2]
+        inline constexpr cvm::detail::bits::bit_span rd3     = {7, 10};               // inst[9:7]，rd' / rs1'
+        inline constexpr cvm::detail::bits::bit_span rs2_3   = {2, 5};                // inst[4:2]，rs2'
+        inline constexpr cvm::detail::bits::bit_span funct2  = {10, 12};              // inst[11:10]
+        inline constexpr cvm::detail::bits::bit_span funct2b = {5, 7};                // inst[6:5]
+        inline constexpr cvm::detail::bits::bit_span bit12   = {12, 13};
     } // namespace cbits
 
     /// 压缩指令的三位寄存器字段落在 x8–x15
@@ -33,142 +33,142 @@ namespace cvm::detail::exec {
 
     namespace cimm {
         /// C.ADDI4SPN 的立即数
-        inline constexpr std::array<tools::bit_span, 4> addi4spn = {
-            tools::bit_span{5, 6},
-            tools::bit_span{6, 7},
-            tools::bit_span{11, 13},
-            tools::bit_span{7, 11},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 4> addi4spn = {
+            cvm::detail::bits::bit_span{5, 6},
+            cvm::detail::bits::bit_span{6, 7},
+            cvm::detail::bits::bit_span{11, 13},
+            cvm::detail::bits::bit_span{7, 11},
         };
 
         /// C.LW / C.SW 的立即数
-        inline constexpr std::array<tools::bit_span, 5> lw_sw = {
-            tools::bit_span{6, 7},
-            tools::bit_span{10, 11},
-            tools::bit_span{11, 12},
-            tools::bit_span{12, 13},
-            tools::bit_span{5, 6},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 5> lw_sw = {
+            cvm::detail::bits::bit_span{6, 7},
+            cvm::detail::bits::bit_span{10, 11},
+            cvm::detail::bits::bit_span{11, 12},
+            cvm::detail::bits::bit_span{12, 13},
+            cvm::detail::bits::bit_span{5, 6},
         };
 
         /// 五条小立即数指令共用的六位字段
-        inline constexpr std::array<tools::bit_span, 2> ci = {
-            tools::bit_span{2, 7},
-            tools::bit_span{12, 13},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 2> ci = {
+            cvm::detail::bits::bit_span{2, 7},
+            cvm::detail::bits::bit_span{12, 13},
         };
 
         /// C.ADDI16SP 的立即数
-        inline constexpr std::array<tools::bit_span, 5> addi16sp = {
-            tools::bit_span{6, 7},
-            tools::bit_span{2, 3},
-            tools::bit_span{5, 6},
-            tools::bit_span{3, 5},
-            tools::bit_span{12, 13},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 5> addi16sp = {
+            cvm::detail::bits::bit_span{6, 7},
+            cvm::detail::bits::bit_span{2, 3},
+            cvm::detail::bits::bit_span{5, 6},
+            cvm::detail::bits::bit_span{3, 5},
+            cvm::detail::bits::bit_span{12, 13},
         };
 
         /// C.BEQZ / C.BNEZ 的偏移
-        inline constexpr std::array<tools::bit_span, 5> cb = {
-            tools::bit_span{3, 5},
-            tools::bit_span{10, 12},
-            tools::bit_span{2, 3},
-            tools::bit_span{5, 7},
-            tools::bit_span{12, 13},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 5> cb = {
+            cvm::detail::bits::bit_span{3, 5},
+            cvm::detail::bits::bit_span{10, 12},
+            cvm::detail::bits::bit_span{2, 3},
+            cvm::detail::bits::bit_span{5, 7},
+            cvm::detail::bits::bit_span{12, 13},
         };
 
         /// C.J / C.JAL 的偏移
-        inline constexpr std::array<tools::bit_span, 8> cj = {
-            tools::bit_span{3, 6},
-            tools::bit_span{11, 12},
-            tools::bit_span{2, 3},
-            tools::bit_span{7, 8},
-            tools::bit_span{6, 7},
-            tools::bit_span{9, 11},
-            tools::bit_span{8, 9},
-            tools::bit_span{12, 13},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 8> cj = {
+            cvm::detail::bits::bit_span{3, 6},
+            cvm::detail::bits::bit_span{11, 12},
+            cvm::detail::bits::bit_span{2, 3},
+            cvm::detail::bits::bit_span{7, 8},
+            cvm::detail::bits::bit_span{6, 7},
+            cvm::detail::bits::bit_span{9, 11},
+            cvm::detail::bits::bit_span{8, 9},
+            cvm::detail::bits::bit_span{12, 13},
         };
 
         /// C.LWSP 的立即数
-        inline constexpr std::array<tools::bit_span, 3> lwsp = {
-            tools::bit_span{4, 7},
-            tools::bit_span{12, 13},
-            tools::bit_span{2, 4},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 3> lwsp = {
+            cvm::detail::bits::bit_span{4, 7},
+            cvm::detail::bits::bit_span{12, 13},
+            cvm::detail::bits::bit_span{2, 4},
         };
 
         /// C.LD / C.SD 的立即数
-        inline constexpr std::array<tools::bit_span, 2> ld_sd = {
-            tools::bit_span{10, 13},
-            tools::bit_span{5, 7},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 2> ld_sd = {
+            cvm::detail::bits::bit_span{10, 13},
+            cvm::detail::bits::bit_span{5, 7},
         };
 
         /// C.LDSP / C.FLDSP 的立即数。与 C.LWSP 不是同一组位段，低位也有来源
-        inline constexpr std::array<tools::bit_span, 3> ldsp = {
-            tools::bit_span{5, 7},
-            tools::bit_span{12, 13},
-            tools::bit_span{2, 5},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 3> ldsp = {
+            cvm::detail::bits::bit_span{5, 7},
+            cvm::detail::bits::bit_span{12, 13},
+            cvm::detail::bits::bit_span{2, 5},
         };
 
         /// C.SDSP 的立即数
-        inline constexpr std::array<tools::bit_span, 2> sdsp = {
-            tools::bit_span{10, 13},
-            tools::bit_span{7, 10},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 2> sdsp = {
+            cvm::detail::bits::bit_span{10, 13},
+            cvm::detail::bits::bit_span{7, 10},
         };
 
         /// C.SWSP 的立即数
-        inline constexpr std::array<tools::bit_span, 2> swsp = {
-            tools::bit_span{9, 13},
-            tools::bit_span{7, 9},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 2> swsp = {
+            cvm::detail::bits::bit_span{9, 13},
+            cvm::detail::bits::bit_span{7, 9},
         };
 
         /// C.FLW / C.FSW 的立即数
-        inline constexpr std::array<tools::bit_span, 5> flw_fsw = {
-            tools::bit_span{6, 7},
-            tools::bit_span{10, 11},
-            tools::bit_span{11, 12},
-            tools::bit_span{12, 13},
-            tools::bit_span{5, 6},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 5> flw_fsw = {
+            cvm::detail::bits::bit_span{6, 7},
+            cvm::detail::bits::bit_span{10, 11},
+            cvm::detail::bits::bit_span{11, 12},
+            cvm::detail::bits::bit_span{12, 13},
+            cvm::detail::bits::bit_span{5, 6},
         };
 
         /// C.FLD / C.FSD 的立即数
-        inline constexpr std::array<tools::bit_span, 2> fld_fsd = {
-            tools::bit_span{10, 13},
-            tools::bit_span{5, 7},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 2> fld_fsd = {
+            cvm::detail::bits::bit_span{10, 13},
+            cvm::detail::bits::bit_span{5, 7},
         };
 
         /// C.FLWSP 的立即数
-        inline constexpr std::array<tools::bit_span, 3> flwsp = {
-            tools::bit_span{4, 7},
-            tools::bit_span{12, 13},
-            tools::bit_span{2, 4},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 3> flwsp = {
+            cvm::detail::bits::bit_span{4, 7},
+            cvm::detail::bits::bit_span{12, 13},
+            cvm::detail::bits::bit_span{2, 4},
         };
 
         /// C.FSWSP 的立即数
-        inline constexpr std::array<tools::bit_span, 2> fswsp = {
-            tools::bit_span{9, 13},
-            tools::bit_span{7, 9},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 2> fswsp = {
+            cvm::detail::bits::bit_span{9, 13},
+            cvm::detail::bits::bit_span{7, 9},
         };
 
         /// C.FSDSP 的立即数
-        inline constexpr std::array<tools::bit_span, 2> fsdsp = {
-            tools::bit_span{10, 13},
-            tools::bit_span{7, 10},
+        inline constexpr std::array<cvm::detail::bits::bit_span, 2> fsdsp = {
+            cvm::detail::bits::bit_span{10, 13},
+            cvm::detail::bits::bit_span{7, 10},
         };
     } // namespace cimm
 
     /// 按 cimm 的位段顺序拼出立即数，最低段落在结果最低位
-    template <std::size_t N, std::array<tools::bit_span, N> Spans>
+    template <std::size_t N, std::array<cvm::detail::bits::bit_span, N> Spans>
     constexpr std::uint32_t cimm_of(std::uint32_t raw) noexcept {
-        return tools::select_extract_bits<std::uint32_t, std::uint32_t, N, Spans>(raw);
+        return cvm::detail::bits::select_extract_bits<std::uint32_t, std::uint32_t, N, Spans>(raw);
     }
 
     /// 压缩移位的移位量：只有 shamt_width 位有效
     template <class Regs>
     constexpr std::uint32_t c_shamt(std::uint32_t v) noexcept {
-        return tools::extract_bits<std::uint32_t,
+        return cvm::detail::bits::extract_bits<std::uint32_t,
                                    std::uint32_t,
-                                   tools::bit_span{0, shamt_width<Regs>}>(v);
+                                   cvm::detail::bits::bit_span{0, shamt_width<Regs>}>(v);
     }
 
     /// 六位有符号立即数（C.ADDI / C.LI / C.ANDI / C.SLLI 共用）
     constexpr std::int32_t c_simm6(std::uint32_t v) noexcept {
-        return tools::sign_extend<std::uint32_t, std::int32_t, 6, 32>(v);
+        return cvm::detail::bits::sign_extend<std::uint32_t, std::int32_t, 6, 32>(v);
     }
 
 } // namespace cvm::detail::exec

@@ -21,4 +21,4 @@
 #include "cvm/cpu/deliver.hpp"
 
 #include "cvm/vm/vm.hpp"
-#include "cvm/tools/elfload.hpp" // vm 的自动化装载接口，宿主只需给路径
+#include "cvm/load/load.hpp" // vm 的自动化装载接口，宿主只需给路径

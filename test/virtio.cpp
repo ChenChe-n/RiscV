@@ -45,10 +45,10 @@ int main() {
     // 扇区 7 留给客户机写。文件背板下宿主直接改背板不同步文件，
     // 所以扇区 5 只用于客户机读，持久化校验只看客户机写出的扇区 7
     // 装载：库侧接口一次完成拷段与指入口；返回镜像只为拿停表点
-    cvm::tools::loaded res = cvm::tools::load_vm(m, out + "/blk.elf");
-    if (res.err.state != cvm::tools::load_fault::kind::none)
+    cvm::load::loaded res = cvm::load::load_vm(m, out + "/blk.elf");
+    if (res.err.state != cvm::load::load_fault::kind::none)
         throw std::runtime_error("装载失败：blk.elf");
-    const cvm::tools::image& img = res.img;
+    const cvm::load::image& img = res.img;
     const std::string img_path = out + "/disk.img";
     std::remove(img_path.c_str());
     auto& blk = m.io().get<isa::vio_virtio_blk>();

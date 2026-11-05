@@ -16,7 +16,7 @@
 
 #include "cvm/vm/vm.hpp"
 
-namespace cvm::tools {
+namespace cvm::load {
 
     struct segment {
         std::uint64_t addr   = 0; ///< 物理负载地址
@@ -185,4 +185,4 @@ namespace cvm::tools {
         return r;
     }
 
-} // namespace cvm::tools
+} // namespace cvm::load

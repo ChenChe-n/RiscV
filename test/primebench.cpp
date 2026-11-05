@@ -105,9 +105,9 @@ namespace {
 
     /// 库侧装载：段与 pc 一次到位，返回镜像只为拿停表点
     template <class VM>
-    cvm::tools::image load(VM& m, const std::string& path) {
-        cvm::tools::loaded r = cvm::tools::load_vm(m, path);
-        if (r.err.state != cvm::tools::load_fault::kind::none)
+    cvm::load::image load(VM& m, const std::string& path) {
+        cvm::load::loaded r = cvm::load::load_vm(m, path);
+        if (r.err.state != cvm::load::load_fault::kind::none)
             throw std::runtime_error("装载失败：" + path);
         return std::move(r.img);
     }

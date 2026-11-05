@@ -9,7 +9,7 @@
 #include "cvm/cpu/exec/keys.hpp"
 #include "cvm/cpu/exec/keys.hpp"
 #include "cvm/cpu/decode/decode.hpp"
-#include "cvm/tools/tools.hpp"
+#include "cvm/bits/bits.hpp"
 #include "cvm/trap.hpp"
 
 namespace cvm::detail::exec {
@@ -30,22 +30,22 @@ namespace cvm::detail::exec {
     inline constexpr std::uint64_t shamt_width = xlen_of<Regs> > 32 ? 6 : 5;
 
     /// 取位段
-    template <tools::bit_span Span>
+    template <cvm::detail::bits::bit_span Span>
     constexpr std::uint32_t field_of(std::uint32_t raw) noexcept {
-        return tools::extract_bits<std::uint32_t, std::uint32_t, Span>(raw);
+        return cvm::detail::bits::extract_bits<std::uint32_t, std::uint32_t, Span>(raw);
     }
 
     /// 把 U 类型的值按有符号搬进 xreg
     template <class Regs, class U>
     constexpr xreg_t<Regs> sext_to(U v) noexcept {
         constexpr std::uint64_t src_bits = static_cast<std::uint64_t>(sizeof(U)) * 8;
-        return tools::sign_extend<U, xreg_t<Regs>, src_bits, xlen_of<Regs>>(v);
+        return cvm::detail::bits::sign_extend<U, xreg_t<Regs>, src_bits, xlen_of<Regs>>(v);
     }
 
     /// 低位有符号字段左移固定位数；左移在无符号域做，避免负数左移的 UB
     template <std::uint64_t LowBits, std::uint64_t Shift>
     constexpr std::int32_t sext_shl(std::uint32_t v) noexcept {
-        const std::int32_t s = tools::sign_extend<std::uint32_t, std::int32_t, LowBits, 32>(v);
+        const std::int32_t s = cvm::detail::bits::sign_extend<std::uint32_t, std::int32_t, LowBits, 32>(v);
         return static_cast<std::int32_t>(static_cast<std::uint32_t>(s) << Shift);
     }
 
@@ -128,30 +128,30 @@ namespace cvm::detail::exec {
     /// R 型移位的移位量：取 rs2 寄存器值的低位，C++ 移位量超出位宽是 UB
     template <class Regs>
     constexpr std::uint32_t shift_amount(const Regs& c, std::uint8_t rs2) noexcept {
-        return tools::extract_bits<xreg_t<Regs>,
+        return cvm::detail::bits::extract_bits<xreg_t<Regs>,
                                    std::uint32_t,
-                                   tools::bit_span{0, shamt_width<Regs>}>(c.x.ld(rs2));
+                                   cvm::detail::bits::bit_span{0, shamt_width<Regs>}>(c.x.ld(rs2));
     }
 
     /// I 型移位的移位量：imm 低位，高位属 funct6 / funct7
     template <class Regs>
     constexpr std::uint32_t imm_shamt(std::int32_t imm) noexcept {
-        return tools::extract_bits<std::int32_t,
+        return cvm::detail::bits::extract_bits<std::int32_t,
                                    std::uint32_t,
-                                   tools::bit_span{0, shamt_width<Regs>}>(imm);
+                                   cvm::detail::bits::bit_span{0, shamt_width<Regs>}>(imm);
     }
 
     /// *W 的移位量固定 5 位，与 xlen 无关
     template <class Regs>
     constexpr std::uint32_t shamt_w(const Regs& c, std::uint8_t rs2) noexcept {
-        return tools::extract_bits<xreg_t<Regs>,
+        return cvm::detail::bits::extract_bits<xreg_t<Regs>,
                                    std::uint32_t,
-                                   tools::bit_span{0, 5}>(c.x.ld(rs2));
+                                   cvm::detail::bits::bit_span{0, 5}>(c.x.ld(rs2));
     }
 
     /// *W 的立即数移位量
     constexpr std::uint32_t imm_shamt_w(std::int32_t imm) noexcept {
-        return tools::extract_bits<std::int32_t, std::uint32_t, tools::bit_span{0, 5}>(imm);
+        return cvm::detail::bits::extract_bits<std::int32_t, std::uint32_t, cvm::detail::bits::bit_span{0, 5}>(imm);
     }
 
 } // namespace cvm::detail::exec

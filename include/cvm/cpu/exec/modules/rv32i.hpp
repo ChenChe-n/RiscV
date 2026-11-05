@@ -258,7 +258,7 @@ namespace cvm::detail::exec {
                 const enc::I::decoded d      = enc::I::decode(raw);
                 xreg_t<Regs>          target = c.x.ld(d.rs1) + static_cast<xreg_t<Regs>>(d.imm);
                 // 规范要求目标地址最低位恒为 0
-                tools::insert_bits<xreg_t<Regs>, xreg_t<Regs>, tools::bit_span{0, 1}>(
+                cvm::detail::bits::insert_bits<xreg_t<Regs>, xreg_t<Regs>, cvm::detail::bits::bit_span{0, 1}>(
                     target, xreg_t<Regs>{0});
                 c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.pc + 4));
                 c.pc = target;
@@ -653,7 +653,7 @@ if (auto e = store_mem(mem, io,
                 if (!b12) {
                     if (rs2 == 0) { // C.JR
                         xreg_t<Regs> target = c.x.ld(rd);
-                        tools::insert_bits<xreg_t<Regs>, xreg_t<Regs>, tools::bit_span{0, 1}>(
+                        cvm::detail::bits::insert_bits<xreg_t<Regs>, xreg_t<Regs>, cvm::detail::bits::bit_span{0, 1}>(
                             target, xreg_t<Regs>{0});
                         c.pc = target;
                     } else { // C.MV

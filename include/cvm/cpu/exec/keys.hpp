@@ -9,7 +9,7 @@
 
 #include "cvm/cpu/decode/decode.hpp"
 #include "cvm/trap.hpp"
-#include "cvm/tools/tools.hpp"
+#include "cvm/bits/bits.hpp"
 
 namespace cvm::detail::exec {
 
@@ -36,16 +36,16 @@ namespace cvm::detail::exec {
         using ::cvm::detail::decode::bits::funct3;
         using ::cvm::detail::decode::bits::funct7;
 
-        inline constexpr tools::bit_span quadrant          = {0, 2};   // inst[1:0]
-        inline constexpr tools::bit_span opcode            = {2, 7};   // inst[6:2]，低两位恒为 0b11
-        inline constexpr tools::bit_span compressed_funct3 = {13, 16};  // inst[15:13]，压缩指令的 funct3
+        inline constexpr cvm::detail::bits::bit_span quadrant          = {0, 2};   // inst[1:0]
+        inline constexpr cvm::detail::bits::bit_span opcode            = {2, 7};   // inst[6:2]，低两位恒为 0b11
+        inline constexpr cvm::detail::bits::bit_span compressed_funct3 = {13, 16};  // inst[15:13]，压缩指令的 funct3
     } // namespace bits
 
     namespace detail {
         /// 从指令字按位段取出一个字段
-        template <tools::bit_span Span>
+        template <cvm::detail::bits::bit_span Span>
         constexpr std::uint32_t field_of(std::uint32_t inst) noexcept {
-            return tools::extract_bits<std::uint32_t, std::uint32_t, Span>(inst);
+            return cvm::detail::bits::extract_bits<std::uint32_t, std::uint32_t, Span>(inst);
         }
     } // namespace detail
 
@@ -81,7 +81,7 @@ namespace cvm::detail::exec {
 
     /// 注册键里的 opcode 落在压缩区间，即 quadrant 0-2
     constexpr bool is_compressed_opcode(std::uint8_t opcode) noexcept {
-        return tools::extract_bits<std::uint8_t, std::uint32_t, bits::quadrant>(opcode) != 0x3u;
+        return cvm::detail::bits::extract_bits<std::uint8_t, std::uint32_t, bits::quadrant>(opcode) != 0x3u;
     }
 
     /// 指令字节长度

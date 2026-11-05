@@ -25,7 +25,7 @@ namespace cvm::detail::exec {
     namespace a {
 
         /// 操作字段；两位顺序位在它下面，不属于操作
-        inline constexpr tools::bit_span funct5_span = tools::bit_span{27, 32};
+        inline constexpr cvm::detail::bits::bit_span funct5_span = cvm::detail::bits::bit_span{27, 32};
 
         inline constexpr std::uint32_t f5_amoadd  = 0x00;
         inline constexpr std::uint32_t f5_amoswap = 0x01;

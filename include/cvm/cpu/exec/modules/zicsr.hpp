@@ -26,7 +26,7 @@ namespace cvm::detail::exec {
 
         /// CSR 地址是 inst[31:20] 的 12 位无符号数，不是 I 型立即数：
         /// 走 I::decode 会被符号扩展，0xF11 之类变成负数
-        inline constexpr tools::bit_span csr_addr_bits = {20, 32};
+        inline constexpr cvm::detail::bits::bit_span csr_addr_bits = {20, 32};
 
         namespace detail {
 
