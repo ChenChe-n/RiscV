@@ -2,23 +2,20 @@
 //
 // rv32i 是最小机器；rv64gc+usm 是完整机器（M/A/F/D/C + Zicsr + 三级特权）。
 // 后者再拆两行：进监督模式但不开分页（量特权级自身的代价），
-// 与 Sv39 四 KB 恒等映射（量「无翻译缓存、每访存遍历页表」的代价）。
+// 与 Sv39 四 KB 恒等映射（量翻译缓存命中路径的代价）。
 //
 // 正确性由宿主独立筛一遍判定：三份输出逐个比对，个数与每一个质数都要一致。
+// ELF 装载与运行循环在 tools/ 里，这里只给配置与校验。
 //
 // 编译：g++ -std=c++23 -O2 -I include test/primebench.cpp -o test/.build/primebench-run
 
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <string>
-#include <system_error>
 #include <vector>
 
+#include "../tools/elfload.hpp"
+#include "../tools/guest.hpp"
 #include "cvm/cvm.hpp"
 
 namespace {
@@ -38,97 +35,6 @@ namespace {
 
     constexpr std::uint32_t kPteV = 1u << 0, kPteR = 1u << 1, kPteW = 1u << 2, kPteX = 1u << 3;
     constexpr std::uint32_t kPteA = 1u << 6, kPteD = 1u << 7;
-
-    // ---------------------------------------------------------------- ELF
-
-    struct Segment {
-        std::uint64_t addr = 0, offset = 0, filesz = 0;
-    };
-
-    struct Image {
-        std::vector<std::byte> bytes;
-        std::uint64_t          entry = 0;
-        std::uint64_t          stop  = 0;
-        std::vector<Segment>   segs;
-    };
-
-    template <class T>
-    T le(const std::vector<std::byte>& b, std::size_t off) {
-        if (off + sizeof(T) > b.size())
-            throw std::runtime_error("ELF 越界读取");
-        T v;
-        std::memcpy(&v, b.data() + off, sizeof(T));
-        return v;
-    }
-
-    /// 拷 PT_LOAD 段，找 _stop 符号做停表点。宿主写不翻译、不过保护
-    Image load_elf(const std::string& path) {
-        std::ifstream f{path, std::ios::binary};
-        if (!f)
-            throw std::runtime_error("打不开 " + path);
-
-        Image img;
-        const auto size = std::filesystem::file_size(path);
-        img.bytes.resize(static_cast<std::size_t>(size));
-        f.read(reinterpret_cast<char*>(img.bytes.data()), static_cast<std::streamsize>(size));
-        if (img.bytes.size() < 64 || std::memcmp(img.bytes.data(), "\x7f""ELF", 4) != 0)
-            throw std::runtime_error("不是 ELF: " + path);
-
-        const auto&    b      = img.bytes;
-        const bool     is64   = static_cast<unsigned char>(b[4]) == 2;
-        constexpr int  kPtLoad = 1, kSymtab = 2;
-
-        img.entry = is64 ? le<std::uint64_t>(b, 24) : le<std::uint32_t>(b, 24);
-
-        const std::size_t   phoff     = is64 ? le<std::uint64_t>(b, 32) : le<std::uint32_t>(b, 28);
-        const std::size_t   shoff     = is64 ? le<std::uint64_t>(b, 40) : le<std::uint32_t>(b, 32);
-        const std::uint16_t phentsize = le<std::uint16_t>(b, is64 ? 54 : 42);
-        const std::uint16_t phnum     = le<std::uint16_t>(b, is64 ? 56 : 44);
-        const std::uint16_t shentsize = le<std::uint16_t>(b, is64 ? 58 : 46);
-        const std::uint16_t shnum     = le<std::uint16_t>(b, is64 ? 60 : 48);
-
-        for (std::uint16_t i = 0; i < phnum; ++i) {
-            const std::size_t o = phoff + static_cast<std::size_t>(i) * phentsize;
-            if (le<std::uint32_t>(b, o) != kPtLoad)
-                continue;
-            Segment s{};
-            if (is64) {
-                s.offset = le<std::uint64_t>(b, o + 8);
-                s.addr   = le<std::uint64_t>(b, o + 16);
-                s.filesz = le<std::uint64_t>(b, o + 32);
-            } else {
-                s.offset = le<std::uint32_t>(b, o + 4);
-                s.addr   = le<std::uint32_t>(b, o + 8);
-                s.filesz = le<std::uint32_t>(b, o + 16);
-            }
-            img.segs.push_back(s);
-        }
-
-        for (std::uint16_t i = 0; i < shnum; ++i) {
-            const std::size_t o = shoff + static_cast<std::size_t>(i) * shentsize;
-            if (le<std::uint32_t>(b, o + 4) != kSymtab)
-                continue;
-            const std::size_t sym_off  = is64 ? le<std::uint64_t>(b, o + 24) : le<std::uint32_t>(b, o + 16);
-            const std::size_t sym_size = is64 ? le<std::uint64_t>(b, o + 32) : le<std::uint32_t>(b, o + 20);
-            const std::size_t str_sh   = le<std::uint32_t>(b, o + (is64 ? 40 : 24));
-            const std::size_t so       = shoff + str_sh * shentsize;
-            const std::size_t str_off  = is64 ? le<std::uint64_t>(b, so + 24) : le<std::uint32_t>(b, so + 16);
-
-            const std::size_t ent = is64 ? 24 : 16;
-            for (std::size_t p = sym_off; p + ent <= sym_off + sym_size; p += ent) {
-                const std::size_t name = le<std::uint32_t>(b, p);
-                const auto*       cs   = reinterpret_cast<const char*>(b.data() + str_off + name);
-                if (std::strcmp(cs, "_stop") != 0)
-                    continue;
-                img.stop = is64 ? le<std::uint64_t>(b, p + 8) : le<std::uint32_t>(b, p + 4);
-                break;
-            }
-            break;
-        }
-        if (img.stop == 0)
-            throw std::runtime_error("符号表里没有 _stop: " + path);
-        return img;
-    }
 
     // ------------------------------------------------------- 宿主参考答案
 
@@ -206,53 +112,28 @@ namespace {
         std::string   err;
     };
 
-    /// 计时循环：到 _stop 停表。死循环落点与步数上限都是跑飞的保护
-    template <class VM>
-    Outcome loop(VM& m, std::uint64_t stop) {
-        Outcome o{};
-        const auto t0 = std::chrono::steady_clock::now();
-        while (m.pc() != stop) {
-            if (m.pc() == kTrapLoop) {
-                o.err = "落进陷阱死循环";
-                break;
-            }
-            if (m.step()) {
-                o.err = "指令失败，陷入交还宿主";
-                break;
-            }
-            if (++o.steps > kMaxSteps) {
-                o.err = "超出步数上限";
-                break;
-            }
-        }
-        const auto t1 = std::chrono::steady_clock::now();
-        o.sec = std::chrono::duration<double>(t1 - t0).count();
-        return o;
+    Outcome finish(const char* name, tools::run_result r) {
+        return {name, r.steps, r.sec, std::move(r.err)};
     }
 
-    Outcome run_rv32(const Image& img) {
+    Outcome run_rv32(const tools::image& img) {
         using vm_t = cvm::vm<isa::rv32i>;
         vm_t m{kMemLimit};
-        for (const auto& s : img.segs)
-            if (auto e = m.mem().write(s.addr, img.bytes.data() + s.offset, s.filesz))
-                throw std::runtime_error("加载段失败");
+        tools::load_segments(m.mem(), img);
         m.regs().pc = static_cast<decltype(m.regs().pc)>(img.entry);
 
-        Outcome o = loop(m, img.stop);
-        o.name    = "rv32i";
+        Outcome o = finish("rv32i", tools::run_until_stop(m, img.stop, 0, kMaxSteps));
         check_output(m, reference(), o.name);
         return o;
     }
 
     /// 三级特权配置。paging 决定进监督模式后翻不翻译——两行数字把
-    /// 「特权级自身」与「每访存遍历页表」这两件事拆开
-    Outcome run_rv64(const Image& img, bool paging) {
+    /// 「特权级自身」与「翻译缓存命中路径」这两件事拆开
+    Outcome run_rv64(const tools::image& img, bool paging) {
         using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::f, isa::d, isa::c, isa::zicsr,
                              isa::zifencei, isa::mode_s, isa::mode_u, isa::mode_m, isa::sv39>;
         vm_t m{kMemLimit};
-        for (const auto& s : img.segs)
-            if (auto e = m.mem().write(s.addr, img.bytes.data() + s.offset, s.filesz))
-                throw std::runtime_error("加载段失败");
+        tools::load_segments(m.mem(), img);
 
         // 启用监督模式之后 S 模式的每次访问都要被条目放行：先放开整段物理空间。
         // NAPOT 的地址编码是「基址加半长再减一」，基址不能丢——丢了条目就只剩几字节
@@ -280,8 +161,8 @@ namespace {
         m.step(); // 返回指令把级别与翻译上下文一并下发
 
         m.regs().pc = static_cast<decltype(m.regs().pc)>(img.entry);
-        Outcome o   = loop(m, img.stop);
-        o.name      = paging ? "rv64gc+usm  Sv39(4KB)" : "rv64gc+usm  裸地址";
+        Outcome o   = finish(paging ? "rv64gc+usm  Sv39(4KB)" : "rv64gc+usm  裸地址",
+                             tools::run_until_stop(m, img.stop, kTrapLoop, kMaxSteps));
         check_output(m, reference(), o.name);
         return o;
     }
@@ -290,26 +171,20 @@ namespace {
 
 int main() {
     const std::string out = "test/.build/primebench";
-    std::filesystem::create_directories(out);
 
-    const auto build = [&](const char* march, const char* abi, const char* name) {
-        const std::string cmd = std::string("riscv64-unknown-elf-gcc -O2 -march=") + march +
-                                " -mabi=" + abi +
-                                " -mcmodel=medany -ffreestanding -nostdlib -nostartfiles -static "
-                                "-Wl,-T,test/primebench/prime.ld test/primebench/prime.c -o " +
-                                out + "/" + name;
-        if (std::system(cmd.c_str()) != 0)
-            throw std::runtime_error("编译失败：" + cmd);
-    };
-    build("rv32i", "ilp32", "prime32.elf");
-    build("rv64gc", "lp64d", "prime64.elf");
+    const tools::target t32{"rv32i", "ilp32", "test/primebench/prime.c",
+                            "test/primebench/prime.ld", "prime32.elf"};
+    const tools::target t64{"rv64gc", "lp64d", "test/primebench/prime.c",
+                            "test/primebench/prime.ld", "prime64.elf"};
+    tools::build(t32, out);
+    tools::build(t64, out);
 
     const auto ref = reference();
     std::printf("=== 指令循环基准：筛 [2, %u]，%zu 个质数写入固定地址 ===\n\n", kLimit, ref.size());
 
     std::vector<Outcome> results;
-    results.push_back(run_rv32(load_elf(out + "/prime32.elf")));
-    const Image img64 = load_elf(out + "/prime64.elf");
+    results.push_back(run_rv32(tools::load_elf(out + "/prime32.elf")));
+    const tools::image img64 = tools::load_elf(out + "/prime64.elf");
     results.push_back(run_rv64(img64, false));
     results.push_back(run_rv64(img64, true));
 
