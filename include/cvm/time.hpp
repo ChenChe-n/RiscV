@@ -10,10 +10,17 @@
 #include <concepts>
 #include <cstdint>
 
+namespace cvm {
+
+    /// 平台时基的标称频率：1 MHz。64 位可以覆盖几十万年，
+    /// 设备树里的 timebase-frequency 写的就是它
+    inline constexpr std::uint64_t timebase_freq_hz = 1'000'000;
+
+} // namespace cvm
+
 namespace cvm::detail {
 
-    /// 标称频率：1 MHz。64 位可以覆盖几十万年，整数除法即可换算
-    inline constexpr std::uint64_t time_freq_hz = 1'000'000;
+    inline constexpr std::uint64_t time_freq_hz = ::cvm::timebase_freq_hz;
     inline constexpr std::uint64_t ns_per_tick  = 1'000'000'000ull / time_freq_hz;
     static_assert(ns_per_tick * time_freq_hz == 1'000'000'000ull,
                   "时基频率须整除 1 GHz，才能用整数换算");

@@ -22,7 +22,7 @@ namespace cvm {
         static constexpr std::uint64_t base_addr   = 0x0200'BFF8;
         static constexpr std::uint64_t window_size = 8;
         /// 设备树里要写的 timebase-frequency，换算用的也是这一个常数
-        static constexpr std::uint64_t freq_hz = ::cvm::detail::time_freq_hz;
+        static constexpr std::uint64_t freq_hz = ::cvm::timebase_freq_hz;
 
         /// 当前时基：纪元之后的真实时间加基值。基值只作整体平移，
         /// 供宿主对齐实时钟；读值走的仍是真实速率
