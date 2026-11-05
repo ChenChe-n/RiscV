@@ -196,7 +196,7 @@ CVMT_CASE(direct_delivery) {
         put(m, code, {addi(5, 0, 1)});
         m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
         check(!m.step(), "串口中断应由机器自行交付");
-        check(mcause_of(m) == 0x8000'000Bull, "机器外部中断的原因号应为 11");
+        check(mcause_of(m) == (1ull << 63 | 11), "机器外部中断的原因号应为 11");
         check(m.pc() == trap_vec, "pc 应落在 mtvec");
 
         // 读走数据、线落下之后不再交付

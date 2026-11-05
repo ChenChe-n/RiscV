@@ -179,7 +179,7 @@ CVMT_CASE(machine_delivery) {
         check(!mmio_store<std::uint32_t>(m, p_mthr, 0), "应能改阈值");
         m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
         check(!m.step(), "外部中断应由机器自行交付");
-        check(mcause_of(m) == 0x8000'000Bull, "机器外部中断的原因号应为 11");
+        check(mcause_of(m) == (1ull << 63 | 0xBull), "机器外部中断的原因号应为 11");
         check(m.pc() == trap_vec, "pc 应落在 mtvec");
         check(mmio_read<std::uint32_t>(m, p_pending) == src1_bit,
               "未认领之前挂起位应保持");
@@ -193,7 +193,7 @@ CVMT_CASE(machine_delivery) {
         m.regs().csr.write(csr_mstatus, st_mie);
         m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
         check(!m.step(), "线未清时应在处理完事件后再次交付");
-        check(mcause_of(m) == 0x8000'000Bull, "重新交付的原因号应为 11");
+        check(mcause_of(m) == (1ull << 63 | 0xBull), "重新交付的原因号应为 11");
 
         // 处理完事件源：读走字节、线落下，世界安静
         check(mmio_read<std::uint8_t>(m, uart_base) == 'i', "处理程序应能取走字节");
@@ -240,7 +240,7 @@ CVMT_CASE(supervisor_delivery) {
         put(m, code, {addi(5, 0, 1)});
         m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
         check(!m.step(), "外部中断应交付进监督模式");
-        check(scause_of(m) == 0x8000'0009ull, "监督外部中断的原因号应为 9");
+        check(scause_of(m) == (1ull << 63 | 0x9ull), "监督外部中断的原因号应为 9");
         check(m.pc() == trap_vec, "pc 应落在 stvec");
 
         // 监督级自己认领
@@ -267,7 +267,7 @@ CVMT_CASE(software_irq) {
         check(mmio_read<std::uint32_t>(m, msip_base) == 1, "msip 应读回一");
         m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
         check(!m.step(), "软件中断应由机器自行交付");
-        check(mcause_of(m) == 0x8000'0003ull, "机器软件中断的原因号应为 3");
+        check(mcause_of(m) == (1ull << 63 | 0x3ull), "机器软件中断的原因号应为 3");
         check(m.pc() == trap_vec, "pc 应落在 mtvec");
 
         // 软件中断是电平：清零即安静

@@ -243,7 +243,7 @@ CVMT_CASE(timer_delivery) {
             put(m, code, {addi(5, 0, 1)});
             m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
             check(!m.step(), "定时器中断应由机器自行交付");
-            check(mcause_of(m) == 0x8000'0007ull,
+            check(mcause_of(m) == (1ull << 63 | 7),
                   "机器定时器中断的原因号应为 7");
             check(m.pc() == trap_vec, "pc 应落在 mtvec");
         }
@@ -268,7 +268,7 @@ CVMT_CASE(timer_delivery) {
             put(m, code, {addi(5, 0, 1)});
             m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
             check(!m.step() && m.pc() == trap_vec, "旧时基下比较值到点也应交付中断");
-            check(mcause_of(m) == 0x8000'0007ull,
+            check(mcause_of(m) == (1ull << 63 | 0x7ull),
                   "旧时基下的中断原因号应为 7");
         }
     }

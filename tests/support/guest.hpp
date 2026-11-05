@@ -21,6 +21,7 @@ namespace guest {
         std::string source;    ///< 客户机源文件
         std::string ldscript;  ///< 链接脚本
         std::string name;      ///< 产物名，落在输出目录里
+        std::string extra = {};///< 其余源文件（空格分隔），加在 source 之后，可空
     };
 
     /// 编译裸机程序。关闭小数据段：freestanding 下没人初始化 gp
@@ -30,7 +31,9 @@ namespace guest {
                                 " -mabi=" + t.abi +
                                 " -mcmodel=medany -msmall-data-limit=0 -ffreestanding -nostdlib "
                                 "-nostartfiles -static -Wl,-T," +
-                                t.ldscript + " " + t.source + " -o " + out_dir + "/" + t.name;
+                                t.ldscript + " " + t.source +
+                                (t.extra.empty() ? "" : " " + t.extra) +
+                                " -o " + out_dir + "/" + t.name;
         if (std::system(cmd.c_str()) != 0)
             throw std::runtime_error("编译失败：" + cmd);
     }

@@ -656,7 +656,7 @@ CVMT_CASE(timer) {
         const cvm::trap_ptr t = m.step();
         check(!t, "中断由机器自行交付");
         check(m.regs().csr.level() == mode_s, "中断应落在监督模式");
-        check(get_csr(m, csr_scause) == (0x8000'0000ull | 5), "监督定时器中断的原因号应为 5");
+        check(get_csr(m, csr_scause) == (1ull << 63 | 5), "监督定时器中断的原因号应为 5");
         check(m.pc() == s_trap, "pc 应指向 stvec");
         check((get_csr(m, csr_sstatus) & st_sie) == 0, "陷入应关掉监督模式中断使能");
         check((get_csr(m, csr_sstatus) & st_spie) != 0, "SPIE 应记住陷入前的 SIE");
@@ -674,7 +674,7 @@ CVMT_CASE(timer) {
         n.regs().pc = static_cast<decltype(n.regs().pc)>(u_code);
         n.step();
         check(n.regs().csr.level() == mode_m, "机器定时器中断应落在机器模式");
-        check(get_csr(n, csr_mcause) == (0x8000'0000ull | 7), "机器定时器中断的原因号应为 7");
+        check(get_csr(n, csr_mcause) == (1ull << 63 | 7), "机器定时器中断的原因号应为 7");
     }
 
     // ---------------------------------------------------------------- 特权指令
@@ -1001,7 +1001,8 @@ CVMT_CASE(wfi) {
             m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
             m.step();
             check(!m.waiting(), "已有中断时 WFI 不应等待");
-            check(get_csr(m, csr_mcause) == (0x8000'0000ull | 7), "机器定时器中断原因号应为 7");
+            check(get_csr(m, csr_mcause) == (1ull << 63 | 7),
+                  "机器定时器中断原因号应为 7，中断标志在 RV64 的 63 位");
             check(m.pc() == m_trap, "中断应落在向量上");
             check(get_csr(m, csr_mepc) == m_code + 4, "中断恢复点应是 WFI 之后那条指令");
         }

@@ -154,6 +154,19 @@ namespace cvm::detail::reg {
         /// IALIGN=16 时 mepc 的 bit1 可写，bit0 恒零
         static constexpr std::uint64_t epc_mask = ~std::uint64_t{1};
 
+        /// 原因号写入 xcause：中断标志在 XLEN-1 位。内部记法用 32 位的
+        /// bit 31 做标记（委派与向量计算都按它走），落寄存器时搬到位。
+        /// RV64 上曾经漏了这一步，中断原因读成 0x8000_0003 而非
+        /// 0x8000_0000_0000_0003——固件按规范判最高位就会全军覆没
+        constexpr std::uint64_t xcause(std::uint32_t cause) const noexcept {
+            if constexpr (Xlen == 64)
+                return (cause & interrupt_flag)
+                           ? ((cause & ~interrupt_flag) | (1ull << 63))
+                           : cause;
+            else
+                return cause;
+        }
+
         /// 可写的位随有没有监督模式而不同
         static constexpr std::uint64_t wmask =
             HasS ? status_bits::m_wmask : status_bits::m_wmask_nos;
@@ -491,7 +504,7 @@ namespace cvm::detail::reg {
             if constexpr (HasS) {
                 if (to_supervisor) {
                     this->sepc   = epc & epc_mask;
-                    this->scause = cause;
+                    this->scause = xcause(cause);
                     this->stval  = tval;
                     std::uint64_t s = status_ & ~(status_bits::spp | status_bits::spie | status_bits::sie);
                     if (level_ == static_cast<std::uint8_t>(mode_s))
@@ -504,7 +517,7 @@ namespace cvm::detail::reg {
                 }
             }
             mepc_   = epc & epc_mask;
-            mcause_ = cause;
+            mcause_ = xcause(cause);
             mtval_  = tval;
             std::uint64_t s = status_ & ~(status_bits::mpp | status_bits::mpie | status_bits::mie);
             s |= static_cast<std::uint64_t>(level_) << 11;
