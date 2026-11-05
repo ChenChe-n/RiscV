@@ -287,7 +287,7 @@ namespace cvm::detail::reg {
             case csr_addr::mstatus: out = status_value(); return true;
             case csr_addr::misa: out = Misa; return true;
             case csr_addr::medeleg: out = medeleg_; return true;
-            case csr_addr::mideleg: out = mideleg_; return true;
+            case csr_addr::mideleg: out = delegated_irqs(); return true;
             case csr_addr::mie: out = mie_; return true;
             case csr_addr::mtvec: out = mtvec_; return true;
             case csr_addr::mcounteren: out = mcounteren_; return true;
@@ -361,6 +361,7 @@ namespace cvm::detail::reg {
             // misa 只读：写入被忽略，但不报非法指令
             case csr_addr::misa: return true;
             case csr_addr::medeleg: medeleg_ = v & medeleg_mask; return true;
+            // S 级三位硬连一，读经 delegated_irqs() 折算；这里只存软件可写的部分
             case csr_addr::mideleg: mideleg_ = v & irq_bits::s_mask; return true;
             case csr_addr::mie: mie_ = v & mie_mask; return true;
             case csr_addr::mtvec: mtvec_ = tvec_of(v); return true;
@@ -452,9 +453,18 @@ namespace cvm::detail::reg {
                 if (level_ == static_cast<std::uint8_t>(mode_m))
                     return false;
                 const std::uint32_t idx  = cause & ~interrupt_flag;
-                const std::uint64_t mask = interrupt ? mideleg_ : medeleg_;
+                const std::uint64_t mask = interrupt ? delegated_irqs() : medeleg_;
                 return idx < 64 && ((mask >> idx) & 1) != 0;
             }
+        }
+
+        /// mideleg 的有效值：S 级那三个中断位在 S 模式存在时硬连一——
+        /// S 级中断永远委派给 S 模式，软件写不进也清不掉（规范 §3.1.9）
+        std::uint64_t delegated_irqs() const noexcept {
+            if constexpr (HasS)
+                return mideleg_ | irq_bits::s_mask;
+            else
+                return mideleg_;
         }
 
         /// 陷入入口：现场存进目标级的四个寄存器，并切换特权级
@@ -551,13 +561,15 @@ namespace cvm::detail::reg {
             const bool s_on = level_ != static_cast<std::uint8_t>(mode_s) ||
                               (status_ & status_bits::sie) != 0;
 
-            // 规范给的优先级：外部 > 软件 > 定时器，同级里机器模式优先
-            constexpr std::uint64_t order[] = {irq_bits::meip, irq_bits::msip, irq_bits::mtip,
-                                               irq_bits::seip, irq_bits::ssip, irq_bits::stip};
-            for (const std::uint64_t bit : order) {
-                if ((live & bit) == 0)
-                    continue;
-                const bool to_s = (bit & irq_bits::s_mask) != 0 && (mideleg_ & bit) != 0;
+                // 规范给的优先级：外部 > 软件 > 定时器，同级里机器模式优先。
+                // S 级那三位由硬连的委派位决定去向
+                constexpr std::uint64_t order[] = {irq_bits::meip, irq_bits::msip, irq_bits::mtip,
+                                                   irq_bits::seip, irq_bits::ssip, irq_bits::stip};
+                for (const std::uint64_t bit : order) {
+                    if ((live & bit) == 0)
+                        continue;
+                    const bool to_s = (bit & irq_bits::s_mask) != 0 &&
+                                      (delegated_irqs() & bit) != 0;
                 if (to_s ? (!in_m && s_on) : m_on)
                     return static_cast<std::uint32_t>(std::countr_zero(bit)) | interrupt_flag;
             }

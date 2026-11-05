@@ -59,7 +59,8 @@ namespace cvm {
     /// 机器级定时器比较值：8 字节可写寄存器。单 hart 机只有一条
     class mtimecmp {
     public:
-        static constexpr std::uint64_t base_addr   = 0x0200'0000;
+        /// CLINT 区里 msip 之后的那个位置，与时基一起留出标准布局
+        static constexpr std::uint64_t base_addr   = 0x0200'4000;
         static constexpr std::uint64_t window_size = 8;
 
         /// 绑定到总线里的比较值：客户机与宿主读写的是同一个量。

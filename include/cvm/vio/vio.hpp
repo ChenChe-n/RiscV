@@ -14,11 +14,15 @@
 /// 不另写一份地址或设备清单。将来给客户机的设备树是这份表的序列化视图，
 /// 不是反过来解析设备树来搭窗口。
 
+#include <concepts>
 #include <cstdint>
 #include <type_traits>
 
 #include "cvm/cpu/isa.hpp"
 #include "cvm/vio/mtime.hpp"
+#include "cvm/vio/msip.hpp"
+#include "cvm/vio/plic.hpp"
+#include "cvm/vio/uart.hpp"
 #include "cvm/vio/virtio_blk.hpp"
 
 namespace cvm {
@@ -56,6 +60,18 @@ namespace cvm {
         template <>
         struct device_of<isa::vio_mtimecmp> {
             using type = ::cvm::mtimecmp;
+        };
+        template <>
+        struct device_of<isa::vio_uart> {
+            using type = ::cvm::uart;
+        };
+        template <>
+        struct device_of<isa::vio_plic> {
+            using type = ::cvm::plic;
+        };
+        template <>
+        struct device_of<isa::vio_msip> {
+            using type = ::cvm::msip;
         };
 
         namespace device_detail {
@@ -112,6 +128,31 @@ namespace cvm {
                 return get<isa::vio_mtime>().read();
             }
 
+            /// 外部中断控制器：机器把各设备的中断线按源号登记进来，
+            /// 两个 context 各自决定要不要拉起对应级的外部中断位
+            void plic_set_line(unsigned src, bool level) noexcept
+                requires (std::is_same_v<D, ::cvm::plic> || ...)
+            {
+                get<isa::vio_plic>().set_line(src, level);
+            }
+            bool plic_m_irq() const noexcept
+                requires (std::is_same_v<D, ::cvm::plic> || ...)
+            {
+                return get<isa::vio_plic>().m_irq();
+            }
+            bool plic_s_irq() const noexcept
+                requires (std::is_same_v<D, ::cvm::plic> || ...)
+            {
+                return get<isa::vio_plic>().s_irq();
+            }
+
+            /// 软件中断：写寄存器置起，机器逐拍采样
+            bool msip() const noexcept
+                requires (std::is_same_v<D, ::cvm::msip> || ...)
+            {
+                return get<isa::vio_msip>().irq_line();
+            }
+
             /// 按扩展标签取设备：标签与设备一一对应，写错标签编译期就拦下
             template <class Tag>
             auto& get() noexcept {
@@ -165,6 +206,19 @@ namespace cvm {
         /// 配置设备时用 io() 视图，不需要点名这个别名
         template <class... Ext>
         using vio_of = typename machine_selector<device_list_of<Ext...>>::type;
+
+        /// 总线挂没挂外部中断控制器与软件中断：按能力识别，
+        /// 机器的采样逻辑据此决定外部中断走控制器还是直连
+        template <class Io>
+        concept has_plic = requires(Io& io, unsigned src, bool level) {
+            { io.plic_set_line(src, level) };
+            { io.plic_m_irq() } -> std::convertible_to<bool>;
+            { io.plic_s_irq() } -> std::convertible_to<bool>;
+        };
+        template <class Io>
+        concept has_msip = requires(const Io& io) {
+            { io.msip() } -> std::convertible_to<bool>;
+        };
 
     } // namespace detail
 

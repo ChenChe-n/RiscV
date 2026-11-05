@@ -26,6 +26,8 @@ namespace cvm {
         // ---- 平台参数：窗口位置与宽度 ----
         static constexpr std::uint64_t base_addr   = 0x1000'0000;
         static constexpr std::uint64_t window_size = 0x1000;
+        /// PLIC 的中断源号；没有控制器时这个号码不参与任何判定
+        static constexpr unsigned irq_source = 2;
         static constexpr std::uint32_t sector_size = 512;
         /// 仅作标识，无语义
         static constexpr std::uint32_t vendor_id   = 0x6376'6d76;

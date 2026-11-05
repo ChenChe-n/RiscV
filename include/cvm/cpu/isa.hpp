@@ -244,6 +244,20 @@ namespace cvm::detail {
         /// 各自独立启停：只挂比较值时，定时器按计数器组那份时基判定
         struct vio_mtimecmp : vio_device_tag {};
 
+        /// ns16550 兼容串口：8 字节寄存器窗口，发送给宿主、接收来自宿主，
+        /// 接收就绪可以置中断。控制台的最小形态，也是裸机阶段唯一能
+        /// 「看见东西」的通道。依赖 zicsr——中断要经特权交付
+        struct vio_uart : vio_device_tag {};
+
+        /// 外部中断控制器 PLIC：挂上之后设备中断线不再直连机器外部中断位，
+        /// 而是按源号进控制器，由使能、优先级与阈值仲裁后分别交付机器级与
+        /// 监督级；claim / complete 的认领语义也落在这里。依赖 zicsr
+        struct vio_plic : vio_device_tag {};
+
+        /// 机器级软件中断 msip：4 字节 MMIO 寄存器，写非零置起 MSIP、
+        /// 写零清掉。SBI 的核间通知与内核的重调度信号都从这里走
+        struct vio_msip : vio_device_tag {};
+
         /// 平台约束：推测执行下的内存权限模型（按需选择模型，不引入指令）
         struct supm {};
 

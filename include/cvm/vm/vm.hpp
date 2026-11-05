@@ -168,12 +168,23 @@ namespace cvm {
         }
 
     private:
-        /// 重新采样全部中断源：定时器与设备中断线，每次单步恰好一次
+        /// 重新采样全部中断源：定时器、外部中断与软件中断，每次单步恰好一次
         void sample_irqs(regs_t& r) noexcept {
             if constexpr (privileged) {
                 detail::privilege::refresh_timer(r, io_);
-                if constexpr (windowed) {
-                    // 外部中断线是电平：每步遍历全部设备重算，应答后自然落下。
+                if constexpr (detail::has_plic<vio_t>) {
+                    // 外部中断线先进控制器：设备按自报的源号登记电平，
+                    // 两个 context 各自仲裁，M / S 的外部中断位分开驱动
+                    io_.for_each([&](auto& d) {
+                        if constexpr (requires { d.irq_line(); d.irq_source; })
+                            io_.plic_set_line(d.irq_source, d.irq_line());
+                    });
+                    r.csr.set_pending(detail::reg::irq_bits::meip, io_.plic_m_irq());
+                    if constexpr (detail::privilege::csr_t<regs_t>::has_s)
+                        r.csr.set_pending(detail::reg::irq_bits::seip, io_.plic_s_irq());
+                } else if constexpr (windowed) {
+                    // 没有控制器时外部中断线直连机器外部中断位——电平语义，
+                    // 每步遍历全部设备重算，应答后自然落下。
                     // 没有中断线的设备自动跳过，加设备不必改这里
                     bool ext = false;
                     io_.for_each([&](auto& d) {
@@ -184,6 +195,8 @@ namespace cvm {
                     });
                     r.csr.set_pending(detail::reg::irq_bits::meip, ext);
                 }
+                if constexpr (detail::has_msip<vio_t>)
+                    r.csr.set_pending(detail::reg::irq_bits::msip, io_.msip());
             }
         }
 

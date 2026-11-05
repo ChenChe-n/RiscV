@@ -15,7 +15,7 @@ WSL    := wsl.exe -e bash -lc
 
 .PHONY: all test test-clang difftest difftest-clang fptest fptest-clang gating gating-clang \
 	amo amo-clang vram vram-clang envtrap envtrap-clang priv priv-clang virtio virtio-clang \
-	window window-clang mtime mtime-clang \
+	window window-clang mtime mtime-clang uart uart-clang plic plic-clang \
 	rvtests bench bench-clang bench-fp bench-isa bench-flags bench-prime qemu-ref clean
 
 all: test
@@ -27,9 +27,12 @@ all: test
 # virtio 钉住设备窗口、virtio-mmio 握手、split-ring 收发与外部中断交付；
 # window 钉住多窗口的探测顺序、短路、未装配槽位、编译期布局与存储层闸门次序
 # mtime 钉住平台时基走真实时间、CSR 的时基来源、客户机可写的比较值与定时器交付
-test: difftest fptest gating amo vram envtrap priv virtio window mtime
+# uart 钉住 ns16550 寄存器面、输出去向、接收溢出与中断线电平
+# plic 钉住仲裁与认领、监督级 context 的端到端交付、msip 的置起与清除
+test: difftest fptest gating amo vram envtrap priv virtio window mtime uart plic
 
-test-clang: difftest-clang fptest-clang gating-clang amo-clang vram-clang envtrap-clang priv-clang virtio-clang window-clang mtime-clang
+test-clang: difftest-clang fptest-clang gating-clang amo-clang vram-clang envtrap-clang \
+	priv-clang virtio-clang window-clang mtime-clang uart-clang plic-clang
 
 difftest:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
@@ -140,6 +143,28 @@ mtime-clang:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		clang++ $(CXXFLAGS) $(STRICT) test/mtime.cpp -o $(BUILD)/mtime-clang && \
 		$(BUILD)/mtime-clang"
+
+# 串口：ns16550 兼容控制台的寄存器面与中断线
+uart:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		g++ $(CXXFLAGS) test/uart.cpp -o $(BUILD)/uart && \
+		$(BUILD)/uart"
+
+uart-clang:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		clang++ $(CXXFLAGS) $(STRICT) test/uart.cpp -o $(BUILD)/uart-clang && \
+		$(BUILD)/uart-clang"
+
+# 外部中断控制器：仲裁、认领、监督级交付与软件中断
+plic:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		g++ $(CXXFLAGS) test/plic.cpp -o $(BUILD)/plic && \
+		$(BUILD)/plic"
+
+plic-clang:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		clang++ $(CXXFLAGS) $(STRICT) test/plic.cpp -o $(BUILD)/plic-clang && \
+		$(BUILD)/plic-clang"
 
 # riscv-tests 差分：上游测试套件分别交给 cvm 与 qemu 执行，
 # 都停在 test_end 之后逐字节比对物理内存；SUITE=rv32ui 可只跑一组
