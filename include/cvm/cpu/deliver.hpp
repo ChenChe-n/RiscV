@@ -16,13 +16,13 @@
 #include <variant>
 
 #include "cvm/cpu/isa.hpp"
-#include "cvm/cpu/reg/priv.hpp"
-#include "cvm/cpu/reg/zicntr.hpp"
+#include "cvm/cpu/reg/csr.hpp"
+#include "cvm/cpu/reg/counters.hpp"
 #include "cvm/time.hpp"
 #include "cvm/trap.hpp"
 #include "cvm/vram/mmu.hpp"
 
-namespace cvm::detail::privilege {
+namespace cvm::detail::deliver {
 
     namespace ca = ::cvm::detail::reg::csr_addr;
     namespace ib = ::cvm::detail::reg::irq_bits;
@@ -165,4 +165,4 @@ namespace cvm::detail::privilege {
         }
     }
 
-} // namespace cvm::detail::privilege
+} // namespace cvm::detail::deliver

@@ -180,7 +180,7 @@ namespace {
             }
         }
         if (m.regs().csr.write(addr, v))
-            cvm::detail::privilege::sync(m.regs(), m.mem());
+            cvm::detail::deliver::sync(m.regs(), m.mem());
     }
 
     template <class VM>

@@ -8,8 +8,8 @@
 #include <cstdint>
 
 #include "cvm/cpu/isa.hpp"
-#include "cvm/cpu/reg/core.hpp"
-#include "cvm/cpu/reg/priv.hpp"
+#include "cvm/cpu/reg/bank.hpp"
+#include "cvm/cpu/reg/csr.hpp"
 
 namespace cvm::detail::reg {
 
@@ -37,7 +37,7 @@ namespace cvm::detail::reg {
         /// 有没有特权级可分：监督或用户模式任一启用即可。
         /// 陷入层与翻译上下文同步都靠它决定要不要生成代码
         static constexpr bool has_privilege = isa::has<isa::mode_s, Ext...> || isa::has<isa::mode_u, Ext...>;
-        priv_csr<::cvm::detail::xlen_v<Ext...>, isa::has<isa::mode_s, Ext...>, misa_value<Ext...>> csr;
+        csr_file<::cvm::detail::xlen_v<Ext...>, isa::has<isa::mode_s, Ext...>, misa_value<Ext...>> csr;
     };
 
 } // namespace cvm::detail::reg

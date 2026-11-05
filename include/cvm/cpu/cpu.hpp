@@ -6,7 +6,7 @@
 
 #include "cvm/cpu/exec/exec.hpp"
 #include "cvm/cpu/isa.hpp"
-#include "cvm/cpu/reg/reg.hpp"
+#include "cvm/cpu/reg/groups.hpp"
 #include "cvm/vio/vio.hpp"
 #include "cvm/vram/vram.hpp"
 

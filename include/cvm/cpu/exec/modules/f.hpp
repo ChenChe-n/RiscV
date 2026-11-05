@@ -24,8 +24,8 @@
 #include "cvm/cpu/exec/modules/c.hpp"
 #include "cvm/cpu/exec/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
-#include "cvm/cpu/reg/f.hpp"
-#include "cvm/cpu/reg/reg.hpp"
+#include "cvm/cpu/reg/fp.hpp"
+#include "cvm/cpu/reg/groups.hpp"
 #include "cvm/trap.hpp"
 
 namespace cvm::detail::exec {

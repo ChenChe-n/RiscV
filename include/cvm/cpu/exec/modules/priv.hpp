@@ -15,12 +15,12 @@
 
 #include "cvm/cpu/exec/exec.hpp"
 #include "cvm/cpu/exec/modules/skeleton.hpp"
-#include "cvm/cpu/priv.hpp"
+#include "cvm/cpu/deliver.hpp"
 #include "cvm/trap.hpp"
 
 namespace cvm::detail::exec {
 
-    namespace privilege {
+    namespace deliver {
 
         namespace detail {
 
@@ -34,7 +34,7 @@ namespace cvm::detail::exec {
             template <class Regs, class Mem>
             trap_ptr resume(Regs& c, Mem& mem, std::uint64_t target) {
                 c.pc = static_cast<decltype(c.pc)>(target);
-                ::cvm::detail::privilege::sync(c, mem);
+                ::cvm::detail::deliver::sync(c, mem);
                 return nullptr;
             }
 
@@ -62,7 +62,7 @@ namespace cvm::detail::exec {
                     return make_trap(illegal_instruction{raw});
 
                 if (d.rs2 == 2) {
-                    if constexpr (!::cvm::detail::privilege::csr_t<Regs>::has_s)
+                    if constexpr (!::cvm::detail::deliver::csr_t<Regs>::has_s)
                         return make_trap(illegal_instruction{raw});
                     else {
                         // 用户模式执行 SRET 是非法指令；监督模式在 TSR 置起时也不行
@@ -103,12 +103,12 @@ namespace cvm::detail::exec {
             }
         };
 
-    } // namespace privilege
+    } // namespace deliver
 
     inline constexpr auto privilege_set = merge(
-        register_function<privilege::mret, inst_info{0x73, 0x0, 0x18}>(),
-        register_function<privilege::system, inst_info{0x73, 0x0, 0x08}>(),
-        register_function<privilege::sfence_vma, inst_info{0x73, 0x0, 0x09}>());
+        register_function<deliver::mret, inst_info{0x73, 0x0, 0x18}>(),
+        register_function<deliver::system, inst_info{0x73, 0x0, 0x08}>(),
+        register_function<deliver::sfence_vma, inst_info{0x73, 0x0, 0x09}>());
 
     template <>
     struct priv_set<32> {

@@ -109,7 +109,7 @@ namespace {
         m.regs().csr.write(csr_mtvec, trap_vec);
         m.regs().csr.write(csr_mie, std::uint64_t{1} << 7);
         m.regs().csr.write(csr_mstatus, std::uint64_t{1} << 3);
-        cvm::detail::privilege::sync(m.regs(), m.mem());
+        cvm::detail::deliver::sync(m.regs(), m.mem());
     }
 
     template <class VM>

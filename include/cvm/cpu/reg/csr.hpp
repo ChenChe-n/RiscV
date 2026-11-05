@@ -1,6 +1,6 @@
 #pragma once
 
-/// 特权级状态与机器级 / 监督级控制状态寄存器。
+/// 控制状态寄存器文件：机器级 / 监督级两级状态、陷入现场与委派。
 ///
 /// 一份文件装两级：机器级的字段总在；监督级那一半随 isa::mode_s 出现，
 /// 未启用时连字段都不存在，读那些地址就是非法指令。当前特权级也在这里——
@@ -21,7 +21,7 @@
 #include <type_traits>
 
 #include "cvm/cpu/isa.hpp"
-#include "cvm/cpu/reg/core.hpp"
+#include "cvm/cpu/reg/bank.hpp"
 
 namespace cvm::detail::reg {
 
@@ -147,7 +147,7 @@ namespace cvm::detail::reg {
     /// 特权状态的整套寄存器。三个模板参数都由扩展列表算出：
     /// XLEN 决定 UXL 与对齐约束，HasS 决定监督级那一半在不在，Misa 是算好的只读值
     template <std::uint32_t Xlen, bool HasS, std::uint64_t Misa>
-    struct priv_csr : std::conditional_t<HasS, s_csr, empty<isa::mode_s>> {
+    struct csr_file : std::conditional_t<HasS, s_csr, empty<isa::mode_s>> {
         static constexpr bool has_s = HasS;
         /// 中断原因的最高位
         static constexpr std::uint32_t interrupt_flag = 1u << 31;

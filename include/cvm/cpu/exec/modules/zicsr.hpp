@@ -13,10 +13,10 @@
 #include "cvm/cpu/exec/exec.hpp"
 #include "cvm/cpu/exec/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
-#include "cvm/cpu/priv.hpp"
-#include "cvm/cpu/reg/f.hpp"
-#include "cvm/cpu/reg/priv.hpp"
-#include "cvm/cpu/reg/zicntr.hpp"
+#include "cvm/cpu/deliver.hpp"
+#include "cvm/cpu/reg/fp.hpp"
+#include "cvm/cpu/reg/csr.hpp"
+#include "cvm/cpu/reg/counters.hpp"
 #include "cvm/time.hpp"
 #include "cvm/trap.hpp"
 
@@ -175,7 +175,7 @@ namespace cvm::detail::exec {
                     if (!csr_write(c, mem, addr, next))
                         return make_trap(illegal_instruction{raw});
                     // 改了特权级、翻译根页表或保护条目，都要让内存侧跟着走
-                    ::cvm::detail::privilege::sync(c, mem);
+                    ::cvm::detail::deliver::sync(c, mem);
                 }
 
                 if (rd != 0)

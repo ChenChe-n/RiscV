@@ -19,7 +19,7 @@
 #include <utility>
 
 #include "cvm/cpu/isa.hpp"
-#include "cvm/cpu/reg/core.hpp"
+#include "cvm/cpu/reg/bank.hpp"
 #include "cvm/time.hpp"
 
 namespace cvm::detail::reg {

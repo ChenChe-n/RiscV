@@ -165,7 +165,7 @@ namespace {
         m.regs().csr.write(csr_mtvec, trap_vec);
         m.regs().csr.write(csr_mie, std::uint64_t{1} << 11);
         m.regs().csr.write(csr_mstatus, st_mie);
-        cvm::detail::privilege::sync(m.regs(), m.mem());
+        cvm::detail::deliver::sync(m.regs(), m.mem());
 
         check(!mmio_store<std::uint32_t>(m, p_prio1, 1), "应能写优先级");
         check(!mmio_store<std::uint32_t>(m, p_men, src1_bit), "应能开机器级使能");
@@ -257,7 +257,7 @@ namespace {
         m.regs().csr.write(csr_mtvec, trap_vec);
         m.regs().csr.write(csr_mie, std::uint64_t{1} << 3);
         m.regs().csr.write(csr_mstatus, st_mie);
-        cvm::detail::privilege::sync(m.regs(), m.mem());
+        cvm::detail::deliver::sync(m.regs(), m.mem());
 
         put(m, code, {addi(5, 0, 1)});
         m.regs().pc = static_cast<decltype(m.regs().pc)>(code);

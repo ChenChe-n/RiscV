@@ -18,7 +18,7 @@
 #include "cvm/cpu/exec/modules/rv64i.hpp"
 #include "cvm/cpu/exec/modules/zifencei.hpp"
 #include "cvm/cpu/exec/modules/zicsr.hpp"
-#include "cvm/cpu/priv.hpp"
+#include "cvm/cpu/deliver.hpp"
 
 #include "cvm/vm/vm.hpp"
 #include "cvm/tools/elfload.hpp" // vm 的自动化装载接口，宿主只需给路径

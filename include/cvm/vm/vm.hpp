@@ -15,8 +15,8 @@
 #include "cvm/cpu/cpu.hpp"
 #include "cvm/cpu/exec/keys.hpp"
 #include "cvm/cpu/exec/exec.hpp"
-#include "cvm/cpu/priv.hpp"
-#include "cvm/cpu/reg/zicntr.hpp"
+#include "cvm/cpu/deliver.hpp"
+#include "cvm/cpu/reg/counters.hpp"
 #include "cvm/vio/vio.hpp"
 #include "cvm/vram/vram.hpp"
 
@@ -31,7 +31,7 @@ namespace cvm {
         using vio_t  = typename cpu_t::vio_t;
 
         /// 有没有特权级可分；没有时单步与陷入的一切都由宿主经手
-        static constexpr bool privileged = detail::privilege::enabled<regs_t>;
+        static constexpr bool privileged = detail::deliver::enabled<regs_t>;
         /// 有没有设备窗口；没有时内存子系统里连判定代码都不存在
         static constexpr bool windowed = vio_t::has_devices;
 
@@ -85,7 +85,7 @@ namespace cvm {
             detail::exec::fetch_result f = detail::exec::fetch<cpu_t::compressed>(mem_, r.pc);
             if (f.err) [[unlikely]] {
                 if constexpr (privileged)
-                    return detail::privilege::deliver(r, mem_, std::move(f.err));
+                    return detail::deliver::deliver(r, mem_, std::move(f.err));
                 else
                     return std::move(f.err);
             }
@@ -93,7 +93,7 @@ namespace cvm {
             trap_ptr err = detail::exec::execute(cpu_t::inst_map, r, mem_, io_, f.inst);
             if (err) {
                 if constexpr (privileged)
-                    return detail::privilege::deliver(r, mem_, std::move(err));
+                    return detail::deliver::deliver(r, mem_, std::move(err));
                 else
                     return err;
             }
@@ -113,7 +113,7 @@ namespace cvm {
             detail::reg::tick_instret(r);
             if constexpr (privileged) {
                 sample_irqs(r);
-                detail::privilege::take_interrupt(r, mem_);
+                detail::deliver::take_interrupt(r, mem_);
             }
             return nullptr;
         }
@@ -171,7 +171,7 @@ namespace cvm {
         /// 重新采样全部中断源：定时器、外部中断与软件中断，每次单步恰好一次
         void sample_irqs(regs_t& r) noexcept {
             if constexpr (privileged) {
-                detail::privilege::refresh_timer(r, io_);
+                detail::deliver::refresh_timer(r, io_);
                 if constexpr (detail::has_plic<vio_t>) {
                     // 外部中断线先进控制器：设备按自报的源号登记电平，
                     // 两个 context 各自仲裁，M / S 的外部中断位分开驱动
@@ -180,7 +180,7 @@ namespace cvm {
                             io_.plic_set_line(d.irq_source, d.irq_line());
                     });
                     r.csr.set_pending(detail::reg::irq_bits::meip, io_.plic_m_irq());
-                    if constexpr (detail::privilege::csr_t<regs_t>::has_s)
+                    if constexpr (detail::deliver::csr_t<regs_t>::has_s)
                         r.csr.set_pending(detail::reg::irq_bits::seip, io_.plic_s_irq());
                 } else if constexpr (windowed) {
                     // 没有控制器时外部中断线直连机器外部中断位——电平语义，
@@ -206,7 +206,7 @@ namespace cvm {
             r.csr.clear_wait();
             r.pc += 4;
             detail::reg::tick_instret(r);
-            detail::privilege::take_interrupt(r, mem_);
+            detail::deliver::take_interrupt(r, mem_);
         }
 
         void init() noexcept {
@@ -239,7 +239,7 @@ namespace cvm {
                 });
             }
             if constexpr (privileged)
-                detail::privilege::sync(regs_, mem_);
+                detail::deliver::sync(regs_, mem_);
         }
 
         cpu_t  regs_{};

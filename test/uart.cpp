@@ -190,7 +190,7 @@ namespace {
         m.regs().csr.write(csr_mtvec, trap_vec);
         m.regs().csr.write(csr_mie, std::uint64_t{1} << 11);
         m.regs().csr.write(csr_mstatus, std::uint64_t{1} << 3);
-        cvm::detail::privilege::sync(m.regs(), m.mem());
+        cvm::detail::deliver::sync(m.regs(), m.mem());
 
         m.io().get<isa::vio_uart>().put_input('i');
         check(!mmio_store<std::uint8_t>(m, uart_base + 1, cvm::uart::ier_rx),
