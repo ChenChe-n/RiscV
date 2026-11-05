@@ -1,0 +1,43 @@
+# 测试目标一览：unit 自包含、diff 依赖 qemu 与 riscv-tests、bench 需要交叉工具链。
+# 外部工具缺失时用例自报返回码 77，ctest 计 skipped，不判失败。
+#
+#   ctest                    全部
+#   ctest -L unit            只跑部件级
+#   ctest -R rvtests         按名字选
+#   ctest -LE bench          跳过基准
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+# 测试公共编译旗标：全部常规告警并视警告为错误（严格转换档在 CI 的
+# clang 任务里单独开，见 doc/testing.md 的分层）
+add_library(cvm_flags INTERFACE)
+target_compile_options(cvm_flags INTERFACE -Wall -Wextra -Werror)
+
+function(cvm_test name dir label)
+    add_executable(${name} ${dir}/${name}.cpp)
+    target_link_libraries(${name} PRIVATE cvm cvm_flags)
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES
+        LABELS "${label}"
+        TIMEOUT 900
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        SKIP_RETURN_CODE 77)
+endfunction()
+
+# ---- 部件级：自包含，无需外部工具 ----
+foreach(t gating amo vram envtrap priv window mtime uart plic)
+    cvm_test(${t} unit unit)
+endforeach()
+
+# ---- 部件级：需要交叉工具链编译裸机客户机 ----
+cvm_test(virtio unit guest)
+
+# ---- 差分：外部权威工具给答案 ----
+cvm_test(difftest diff diff)
+cvm_test(fptest diff diff)
+cvm_test(rvtests diff diff)
+
+# ---- 基准：只看退化趋势，不判对错 ----
+foreach(t bench fpbench isabench primebench)
+    cvm_test(${t} bench bench)
+endforeach()

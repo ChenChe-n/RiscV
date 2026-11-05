@@ -14,7 +14,11 @@
 
 #include "cvm/cvm.hpp"
 
+#include "../framework/framework.hpp"
+
 namespace {
+
+    using cvmtest::check;
 
     namespace ci  = cvm::detail::exec;
     namespace enc = cvm::detail::decode;
@@ -50,14 +54,7 @@ namespace {
     using regs32ctr = cpu32ctr::regs_t;
     using regs32a   = cpu32a::regs_t;
 
-    int g_fails = 0;
 
-    void check(bool ok, const char* what) {
-        if (!ok) {
-            ++g_fails;
-            std::printf("  FAIL  %s\n", what);
-        }
-    }
 
     /// 检测寄存器组里是否存在某成员
     template <class R, class = void>
@@ -105,7 +102,7 @@ namespace {
 
     // ---------------------------------------------------------------- 结构
 
-    void struct_checks() {
+CVMT_CASE(struct_checks) {
         std::printf("-- 结构 --\n");
 
         // C 不引入寄存器状态：两个配置的寄存器组一样大
@@ -224,7 +221,7 @@ namespace {
         return machine.pc();
     }
 
-    void behavior_checks() {
+CVMT_CASE(behavior_checks) {
         std::printf("-- 行为 --\n");
 
         const std::uint32_t addi = enc::I::encode(0x13, 1, 0, 0, 1); // addi x1, x0, 1
@@ -442,10 +439,6 @@ namespace {
 
 } // namespace
 
-int main() {
-    std::printf("=== 编译期功能裁切 ===\n");
-    struct_checks();
-    behavior_checks();
-    std::printf("\n%s（%d 项失败）\n", g_fails == 0 ? "全部通过" : "存在失败", g_fails);
-    return g_fails == 0 ? 0 : 1;
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
 }

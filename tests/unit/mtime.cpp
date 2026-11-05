@@ -12,18 +12,15 @@
 
 #include "cvm/cvm.hpp"
 
+#include "../framework/framework.hpp"
+
 namespace {
+
+    using cvmtest::check;
 
     namespace isa = cvm::isa;
     namespace enc = cvm::detail::decode;
 
-    int g_fails = 0;
-    void check(bool ok, const char* what) {
-        if (!ok) {
-            ++g_fails;
-            std::printf("  FAIL  %s\n", what);
-        }
-    }
 
     constexpr std::uint64_t mem_size = 1ull << 20;
     constexpr std::uint64_t code     = 0x1000;
@@ -121,7 +118,7 @@ namespace {
 
     // ---------------------------------------------------------------- 真实时间
 
-    void real_time() {
+CVMT_CASE(real_time) {
         std::printf("-- 时基走真实时间 --\n");
         both_t m{mem_size};
 
@@ -153,7 +150,7 @@ namespace {
 
     // ---------------------------------------------------------------- CSR 时基
 
-    void csr_source() {
+CVMT_CASE(csr_source) {
         std::printf("-- CSR time 的时基来源 --\n");
         {
             plain_t m{mem_size};
@@ -196,7 +193,7 @@ namespace {
 
     // ---------------------------------------------------------------- 比较值
 
-    void compare_register() {
+CVMT_CASE(compare_register) {
         std::printf("-- mtimecmp 客户机可写 --\n");
         both_t m{mem_size};
         constexpr std::uint64_t base = cvm::mtimecmp::base_addr;
@@ -234,7 +231,7 @@ namespace {
 
     // ---------------------------------------------------------------- 定时器交付
 
-    void timer_delivery() {
+CVMT_CASE(timer_delivery) {
         std::printf("-- 定时器中断 --\n");
         constexpr std::uint64_t base = cvm::mtimecmp::base_addr;
         {
@@ -278,12 +275,6 @@ namespace {
 
 } // namespace
 
-int main() {
-    std::printf("=== 平台时基设备 ===\n");
-    real_time();
-    csr_source();
-    compare_register();
-    timer_delivery();
-    std::printf("\n%s（%d 项失败）\n", g_fails == 0 ? "全部通过" : "存在失败", g_fails);
-    return g_fails == 0 ? 0 : 1;
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
 }

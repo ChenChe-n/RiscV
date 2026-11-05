@@ -7,7 +7,7 @@
 // 正确性由宿主独立筛一遍判定：三份输出逐个比对，个数与每一个质数都要一致。
 // ELF 装载走库侧的自动化接口，编译与停表循环是客户机测试骨架，不进库。
 //
-// 编译：g++ -std=c++23 -O2 -I include test/primebench.cpp -o test/.build/primebench-run
+// 编译：g++ -std=c++23 -O2 -I include test/primebench.cpp -o tests/.build/primebench-run
 
 #include <cstdint>
 #include <cstdio>
@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "cvm/cvm.hpp"
-#include "tools/guest.hpp"
+#include "../support/guest.hpp"
 
 namespace {
 
@@ -177,12 +177,12 @@ namespace {
 } // namespace
 
 int main() {
-    const std::string out = "test/.build/primebench";
+    const std::string out = "tests/.build/primebench";
 
-    const guest::target t32{"rv32i", "ilp32", "test/primebench/prime.c",
-                            "test/primebench/prime.ld", "prime32.elf"};
-    const guest::target t64{"rv64gc", "lp64d", "test/primebench/prime.c",
-                            "test/primebench/prime.ld", "prime64.elf"};
+    const guest::target t32{"rv32i", "ilp32", "tests/guest/primebench/prime.c",
+                            "tests/guest/primebench/prime.ld", "prime32.elf"};
+    const guest::target t64{"rv64gc", "lp64d", "tests/guest/primebench/prime.c",
+                            "tests/guest/primebench/prime.ld", "prime64.elf"};
     guest::build(t32, out);
     guest::build(t64, out);
 

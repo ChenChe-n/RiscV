@@ -7,21 +7,18 @@
 
 #include "cvm/cvm.hpp"
 
+#include "../framework/framework.hpp"
+
 namespace {
+
+    using cvmtest::check;
 
     namespace isa = cvm::isa;
     namespace enc = cvm::detail::decode;
 
     using call = cvm::environment_call;
 
-    int g_fails = 0;
 
-    void check(bool ok, const char* what) {
-        if (!ok) {
-            ++g_fails;
-            std::printf("  FAIL  %s\n", what);
-        }
-    }
 
     constexpr std::uint64_t mem_size = 1u << 16;
     constexpr std::uint64_t base     = 0x1000;
@@ -46,7 +43,7 @@ namespace {
         check(m.pc() == before, "库不应推进 pc");
     }
 
-    void ecall_contract() {
+CVMT_CASE(ecall_contract) {
         std::printf("-- ECALL --\n");
         cvm::vm<isa::rv32i> m{mem_size};
         m.mem().store<std::uint32_t>(base, ecall);
@@ -78,7 +75,7 @@ namespace {
         check(m.regs().x.ld(1) == 7, "后续 addi 应生效");
     }
 
-    void variants() {
+CVMT_CASE(variants) {
         std::printf("-- 变体 --\n");
         {
             cvm::vm<isa::rv32i> m{mem_size};
@@ -100,7 +97,7 @@ namespace {
         }
     }
 
-    void reserved() {
+CVMT_CASE(reserved) {
         std::printf("-- 保留编码 --\n");
         // 操作码与两个功能码都合法、但寄存器字段不合规的 SYSTEM 编码仍是非法指令
         const std::uint32_t rs2_2    = enc::R::encode(0x73, 0, 0, 0, 2, 0);
@@ -121,7 +118,7 @@ namespace {
         }
     }
 
-    void counters() {
+CVMT_CASE(counters) {
         std::printf("-- 计数 --\n");
         cvm::vm<isa::rv32i, isa::zicntr> m{mem_size};
         m.mem().store<std::uint32_t>(base, ecall);
@@ -142,14 +139,6 @@ namespace {
 
 } // namespace
 
-int main() {
-    ecall_contract();
-    variants();
-    reserved();
-    counters();
-    if (g_fails == 0)
-        std::printf("envtrap OK\n");
-    else
-        std::printf("envtrap %d failures\n", g_fails);
-    return g_fails != 0;
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
 }

@@ -1,0 +1,97 @@
+#pragma once
+
+/// 测试侧骨架（库之外）：用例注册、按名过滤、统一报告。
+/// 一份可执行文件挂一组用例，`ctest -R` 选可执行文件，命令行参数选
+/// 文件内用例；检查失败抛出并计账，下一个用例照常跑。
+/// 需要外部工具链的用例以返回码 77 报告跳过，ctest 据此计为 skipped。
+
+#include <cstdio>
+#include <cstring>
+#include <format>
+#include <string>
+#include <vector>
+
+namespace cvmtest {
+
+    /// 检查失败的现场；不带格式化文本之外的负担
+    struct check_failed {
+        std::string what;
+    };
+    /// 用例声明的跳过：外部工具链缺失、上游用例不可汇编之类
+    struct skipped {
+        std::string why;
+    };
+
+    inline void check(bool ok, const std::string& what) {
+        if (!ok)
+            throw check_failed{what};
+    }
+
+    template <class A, class B>
+    void check_eq(const A& a, const B& b, const std::string& what) {
+        if (!(a == b))
+            throw check_failed{std::format("{}（{} != {}）", what, a, b)};
+    }
+
+    /// 外部工具在不在 PATH 上；不在就跳过整个用例
+    inline void require_tool(const char* prog) {
+        const std::string probe = std::string("command -v ") + prog + " >/dev/null 2>&1";
+        if (std::system(probe.c_str()) != 0)
+            throw skipped{std::string("找不到 ") + prog};
+    }
+
+    using case_fn = void (*)();
+
+    struct case_entry {
+        const char* name;
+        case_fn     fn;
+    };
+
+    inline std::vector<case_entry>& cases() {
+        static std::vector<case_entry> v;
+        return v;
+    }
+
+    struct registrar {
+        registrar(const char* name, case_fn fn) {
+            cases().push_back({name, fn});
+        }
+    };
+
+    /// 统计并报告；过滤是子串匹配，给空串即全部
+    inline int main_all(int argc, char** argv) {
+        const char* filter = argc > 1 ? argv[1] : "";
+        int         pass = 0, fail = 0, skip = 0;
+        for (const auto& c : cases()) {
+            if (filter[0] != '\0' && std::strstr(c.name, filter) == nullptr)
+                continue;
+            try {
+                c.fn();
+                ++pass;
+                std::printf("PASS  %s\n", c.name);
+            } catch (const skipped& s) {
+                ++skip;
+                std::printf("SKIP  %s  %s\n", c.name, s.why.c_str());
+            } catch (const check_failed& e) {
+                ++fail;
+                std::printf("FAIL  %s  %s\n", c.name, e.what.c_str());
+            } catch (const std::exception& e) {
+                ++fail;
+                std::printf("FAIL  %s  异常：%s\n", c.name, e.what());
+            }
+        }
+        std::printf("---- 通过 %d / 失败 %d / 跳过 %d\n", pass, fail, skip);
+        if (fail != 0)
+            return 1;
+        if (pass == 0 && skip != 0)
+            return 77; // 整个文件都没跑起来：ctest 计 skipped
+        return 0;
+    }
+
+} // namespace cvmtest
+
+/// 注册一个用例；名字同时是命令行过滤的关键字
+#define CVMT_CASE(name)                                                        \
+    static void cvmt_case_##name();                                            \
+    static ::cvmtest::registrar cvmt_reg_##name{#name, cvmt_case_##name};      \
+    static void cvmt_case_##name()

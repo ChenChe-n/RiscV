@@ -12,7 +12,13 @@
 
 #include "cvm/cvm.hpp"
 
+#include "../framework/framework.hpp"
+
+#include "../framework/framework.hpp"
+
 namespace {
+
+    using cvmtest::check;
 
     namespace ci  = cvm::detail::exec;
     namespace enc = cvm::detail::decode;
@@ -25,11 +31,6 @@ namespace {
 
     int fails = 0;
 
-    void check(bool ok, const char* what) {
-        std::printf("%s  %s\n", ok ? "OK  " : "FAIL", what);
-        if (!ok)
-            ++fails;
-    }
 
     constexpr std::uint64_t mem_size = 1u << 16;
     constexpr std::uint64_t base     = 0x1000; // AMO 的目标字
@@ -310,27 +311,31 @@ namespace {
 
 } // namespace
 
-int main() {
-    {
-        mem32 mem{mem_size};
-        cvm::vio io;
-        amo_ops<cpu32>(mem, io, w, 0xFFFF'FFFFull, 'W');
-        lr_sc_basic(mem, io);
-        sc_block_granularity(mem, io);
-        store_invalidates(mem, io);
-        store_elsewhere_keeps(mem, io);
-        amo_invalidates(mem, io);
-        host_write_invalidates(mem, io);
-        alignment(mem, io);
-        dword_illegal_on_rv32(mem, io);
-        aq_rl_same_result(mem, io);
-    }
-    {
-        mem64 mem{mem_size};
-        cvm::vio io;
-        amo_ops<cpu64>(mem, io, d, ~0ull, 'D');
-    }
+CVMT_CASE(rv32_amo) {
+    const int before = fails;
+    mem32          mem{mem_size};
+    cvm::vio       io;
+    amo_ops<cpu32>(mem, io, w, 0xFFFF'FFFFull, 'W');
+    lr_sc_basic(mem, io);
+    sc_block_granularity(mem, io);
+    store_invalidates(mem, io);
+    store_elsewhere_keeps(mem, io);
+    amo_invalidates(mem, io);
+    host_write_invalidates(mem, io);
+    alignment(mem, io);
+    dword_illegal_on_rv32(mem, io);
+    aq_rl_same_result(mem, io);
+    cvmtest::check(fails == before, "rv32 保留集与 AMO 组内应无失败项");
+}
 
-    std::printf("\n%s（%d 项失败）\n", fails == 0 ? "全部通过" : "有失败", fails);
-    return fails != 0;
+CVMT_CASE(rv64_amo) {
+    const int before = fails;
+    mem64          mem{mem_size};
+    cvm::vio       io;
+    amo_ops<cpu64>(mem, io, d, ~0ull, 'D');
+    cvmtest::check(fails == before, "rv64 双字 AMO 组内应无失败项");
+}
+
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
 }

@@ -11,7 +11,11 @@
 
 #include "cvm/cvm.hpp"
 
+#include "../framework/framework.hpp"
+
 namespace {
+
+    using cvmtest::check;
 
     namespace isa = cvm::isa;
     namespace enc = cvm::detail::decode;
@@ -24,14 +28,7 @@ namespace {
     using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr, isa::zifencei,
                          isa::mode_s, isa::mode_u, isa::sv39>;
 
-    int g_fails = 0;
 
-    void check(bool ok, const char* what) {
-        if (!ok) {
-            ++g_fails;
-            std::printf("  FAIL  %s\n", what);
-        }
-    }
 
     constexpr std::uint64_t mem_size = 1u << 20;
 
@@ -243,7 +240,7 @@ namespace {
 
     // ---------------------------------------------------------------- 基本
 
-    void basics() {
+CVMT_CASE(basics) {
         std::printf("-- 原型状态 --\n");
         vm_t m = machine();
 
@@ -283,7 +280,7 @@ namespace {
         check(((get_csr(m32, csr_mstatus) >> 32) & 3) == 0, "RV32 不该有 UXL");
     }
 
-    void mret_and_levels() {
+CVMT_CASE(mret_and_levels) {
         std::printf("-- MRET 与特权级 --\n");
         vm_t m = machine();
         check(m.regs().csr.level() == mode_m, "复位后应为机器模式");
@@ -302,7 +299,7 @@ namespace {
         check(!m.regs().csr.mprv(), "MPRV 不该被 MRET 置起");
     }
 
-    void csr_privilege() {
+CVMT_CASE(csr_privilege) {
         std::printf("-- CSR 权限 --\n");
         vm_t m = machine();
 
@@ -342,7 +339,7 @@ namespace {
         check(get_csr(u, csr_mcause) == 2, "用户模式读监督寄存器应报非法指令");
     }
 
-    void delegation() {
+CVMT_CASE(delegation) {
         std::printf("-- 委派 --\n");
         vm_t m = machine();
         set_csr(m, csr_stvec, s_trap);
@@ -380,7 +377,7 @@ namespace {
         check(n.pc() == m_trap, "pc 应指向 mtvec");
     }
 
-    void machine_ecall_goes_to_host() {
+CVMT_CASE(machine_ecall_goes_to_host) {
         std::printf("-- 机器模式环境调用 --\n");
         vm_t m = machine();
         put(m, m_code, {ecall_inst});
@@ -395,7 +392,7 @@ namespace {
 
     // ---------------------------------------------------------------- 分页
 
-    void user_page_fault() {
+CVMT_CASE(user_page_fault) {
         std::printf("-- 用户模式缺页 --\n");
         vm_t m = machine();
         set_csr(m, csr_stvec, s_trap);
@@ -431,7 +428,7 @@ namespace {
         check(m.pc() == s_trap, "pc 应指向 stvec");
     }
 
-    void supervisor_user_page() {
+CVMT_CASE(supervisor_user_page) {
         std::printf("-- 监督模式访问用户页 --\n");
         // SUM=0 时禁止，SUM=1 时允许
         for (const bool sum : {false, true}) {
@@ -466,7 +463,7 @@ namespace {
 
     // ---------------------------------------------------------------- 保护
 
-    void pmp_basics() {
+CVMT_CASE(pmp_basics) {
         std::printf("-- 物理内存保护 --\n");
         // 没有条目：连取指都过不去，陷入落在机器模式的取指失败上
         {
@@ -543,7 +540,7 @@ namespace {
 
     // ---------------------------------------------------------------- MPRV
 
-    void mprv() {
+CVMT_CASE(mprv) {
         std::printf("-- MPRV --\n");
         vm_t m = machine();
         // 保护放行，否则 MPRV 之下的用户级访问会先被保护拦截
@@ -578,7 +575,7 @@ namespace {
 
     /// 软件改页表后，翻译的更新以栅栏为界：栅栏之前缓存可以继续给旧映射，
     /// 栅栏之后必须看见新映射。宿主物理写页表不触发作废，正好用来搭这个场景
-    void tlb_contract() {
+CVMT_CASE(tlb_contract) {
         std::printf("-- 栅栏与翻译缓存 --\n");
         vm_t m = machine();
         set_csr(m, csr_medeleg, 0xFFFF);
@@ -626,7 +623,7 @@ namespace {
 
     // ---------------------------------------------------------------- 定时器
 
-    void timer() {
+CVMT_CASE(timer) {
         std::printf("-- 定时器 --\n");
         vm_t m = machine();
         m.regs().ctr.time_frozen = true;
@@ -682,7 +679,7 @@ namespace {
 
     // ---------------------------------------------------------------- 特权指令
 
-    void privileged_instructions() {
+CVMT_CASE(privileged_instructions) {
         std::printf("-- 特权指令 --\n");
         // SRET 在用户模式非法
         {
@@ -755,7 +752,7 @@ namespace {
 
     // ------------------------------------------------- 状态使能与安全配置
 
-    void misc_csr() {
+CVMT_CASE(misc_csr) {
         std::printf("-- 状态使能、安全配置与计数抑制 --\n");
         // 本机没有任何可选状态，三组 WARL 寄存器读恒零、写不保留
         {
@@ -854,7 +851,7 @@ namespace {
     using vm32_t = cvm::vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::mode_s, isa::mode_u,
                            isa::sv32>;
 
-    void stce() {
+CVMT_CASE(stce) {
         std::printf("-- menvcfg.STCE 与监督级定时器 --\n");
         // 关闭时 stimecmp 对监督级等于不存在，也不会产生 STIP
         {
@@ -946,7 +943,7 @@ namespace {
 
     // ------------------------------------------------------------ WFI
 
-    void wfi() {
+CVMT_CASE(wfi) {
         std::printf("-- WFI 等待中断 --\n");
         // TW 置起时低特权级仍不得执行
         {
@@ -1012,25 +1009,6 @@ namespace {
 
 } // namespace
 
-int main() {
-    basics();
-    mret_and_levels();
-    csr_privilege();
-    delegation();
-    machine_ecall_goes_to_host();
-    user_page_fault();
-    supervisor_user_page();
-    pmp_basics();
-    mprv();
-    tlb_contract();
-    timer();
-    misc_csr();
-    stce();
-    wfi();
-    privileged_instructions();
-    if (g_fails == 0)
-        std::printf("priv OK\n");
-    else
-        std::printf("priv %d failures\n", g_fails);
-    return g_fails != 0;
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
 }

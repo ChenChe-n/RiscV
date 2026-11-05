@@ -9,7 +9,11 @@
 
 #include "cvm/cvm.hpp"
 
+#include "../framework/framework.hpp"
+
 namespace {
+
+    using cvmtest::check;
 
     namespace isa = cvm::isa;
     namespace enc = cvm::detail::decode;
@@ -17,13 +21,6 @@ namespace {
     using cvm::mode_m;
     using cvm::mode_s;
 
-    int g_fails = 0;
-    void check(bool ok, const char* what) {
-        if (!ok) {
-            ++g_fails;
-            std::printf("  FAIL  %s\n", what);
-        }
-    }
 
     constexpr std::uint64_t mem_size = 1ull << 20;
     constexpr std::uint64_t code     = 0x1000;
@@ -121,7 +118,7 @@ namespace {
         return v;
     }
 
-    void registers() {
+CVMT_CASE(registers) {
         std::printf("-- 寄存器面 --\n");
         vm_t m{mem_size};
         allow_all(m);
@@ -158,7 +155,7 @@ namespace {
               "控制器只收 32 位读");
     }
 
-    void machine_delivery() {
+CVMT_CASE(machine_delivery) {
         std::printf("-- 机器级仲裁与认领 --\n");
         vm_t m{mem_size};
         allow_all(m);
@@ -212,7 +209,7 @@ namespace {
         check(!m.step() && m.pc() == code + 4, "未使能的源号不该中断");
     }
 
-    void supervisor_delivery() {
+CVMT_CASE(supervisor_delivery) {
         std::printf("-- 监督级端到端 --\n");
         vm_t m{mem_size};
         allow_all(m);
@@ -250,7 +247,7 @@ namespace {
         check(mmio_read<std::uint32_t>(m, p_men) == 0, "机器级使能应保持关闭");
     }
 
-    void software_irq() {
+CVMT_CASE(software_irq) {
         std::printf("-- 软件中断 --\n");
         vm_t m{mem_size};
         allow_all(m);
@@ -286,12 +283,6 @@ namespace {
 
 } // namespace
 
-int main() {
-    std::printf("=== 外部中断控制器与软件中断 ===\n");
-    registers();
-    machine_delivery();
-    supervisor_delivery();
-    software_irq();
-    std::printf("\n%s（%d 项失败）\n", g_fails == 0 ? "全部通过" : "存在失败", g_fails);
-    return g_fails == 0 ? 0 : 1;
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
 }

@@ -10,18 +10,15 @@
 
 #include "cvm/cvm.hpp"
 
+#include "../framework/framework.hpp"
+
 namespace {
+
+    using cvmtest::check;
 
     namespace isa = cvm::isa;
     namespace enc = cvm::detail::decode;
 
-    int g_fails = 0;
-    void check(bool ok, const char* what) {
-        if (!ok) {
-            ++g_fails;
-            std::printf("  FAIL  %s\n", what);
-        }
-    }
 
     constexpr std::uint64_t mem_size = 1ull << 20;
     constexpr std::uint64_t code     = 0x1000;
@@ -75,7 +72,7 @@ namespace {
         return v;
     }
 
-    void registers() {
+CVMT_CASE(registers) {
         std::printf("-- 寄存器面 --\n");
         vm_t m{mem_size};
         auto& uart = m.io().get<isa::vio_uart>();
@@ -120,7 +117,7 @@ namespace {
               "越过窗口的访问应报失败");
     }
 
-    void receive_and_irq() {
+CVMT_CASE(receive_and_irq) {
         std::printf("-- 接收与中断线 --\n");
         vm_t m{mem_size};
         auto& uart = m.io().get<isa::vio_uart>();
@@ -165,7 +162,7 @@ namespace {
         check(!uart.irq_line(), "关掉 IER 线应落下");
     }
 
-    void sink() {
+CVMT_CASE(sink) {
         std::printf("-- 输出下沉 --\n");
         vm_t m{mem_size};
         auto& uart = m.io().get<isa::vio_uart>();
@@ -182,7 +179,7 @@ namespace {
     }
 
     /// 没有中断控制器：串口中断线直连机器外部中断位，交付照旧
-    void direct_delivery() {
+CVMT_CASE(direct_delivery) {
         std::printf("-- 无控制器直连 --\n");
         irq_t m{mem_size};
         m.mem().pmp().set_addr(0, ((mem_size / 2) - 1) >> 2);
@@ -211,12 +208,6 @@ namespace {
 
 } // namespace
 
-int main() {
-    std::printf("=== 串口 ===\n");
-    registers();
-    receive_and_irq();
-    sink();
-    direct_delivery();
-    std::printf("\n%s（%d 项失败）\n", g_fails == 0 ? "全部通过" : "存在失败", g_fails);
-    return g_fails == 0 ? 0 : 1;
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
 }

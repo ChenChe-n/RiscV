@@ -7,21 +7,18 @@
 #include <cstdio>
 
 #include "cvm/cvm.hpp"
+
+#include "../framework/framework.hpp"
 #include "cvm/vram/bare.hpp"
 #include "cvm/vram/window.hpp"
 
 namespace {
 
+    using cvmtest::check;
+
     namespace isa  = cvm::isa;
     namespace vram = cvm::detail::vram;
 
-    int failures = 0;
-    void check(bool ok, const char* what) {
-        if (!ok) {
-            std::printf("  FAIL %s\n", what);
-            ++failures;
-        }
-    }
 
     /// 窗口里的一台假设备：记住最后一次访问的偏移与写值，
     /// 读值带自己的标记，用来证明请求确实落到了这一台
@@ -88,7 +85,7 @@ namespace {
     static_assert(with_device::window_layout().size() == 1);
     static_assert(with_device::window_layout()[0].base == cvm::virtio_blk::base_addr);
 
-    void probe() {
+CVMT_CASE(probe) {
         windows w;
         dev_a   a;
         dev_b   b;
@@ -128,7 +125,7 @@ namespace {
     }
 
     /// 三台设备、清单顺序与地址顺序不同：验证排序、决策树各分支与总范围闸门
-    void sorted_probe() {
+CVMT_CASE(sorted_probe) {
         windows_rev w;
         dev_a       a;
         dev_b       b;
@@ -172,7 +169,7 @@ namespace {
     }
 
     /// 设备分布在地址空间两端：中间整片是普通内存，顶端窗口不许因回绕而消失
-    void edge_probe() {
+CVMT_CASE(edge_probe) {
         constexpr std::uint64_t top  = 0xFFFF'FFFF'FFFF'F000ull;
         constexpr std::uint64_t last = 0xFFFF'FFFF'FFFF'FFFCull;
         windows_edge w;
@@ -210,7 +207,7 @@ namespace {
         check(!lr.err && lr.value == 1u, "中间地址照走 RAM 读");
     }
 
-    void through_memory() {
+CVMT_CASE(through_memory) {
         using mem_t = vram::base<vram::no_protect, windows>;
         mem_t  mem{0x5000'0000};
         dev_a  a;
@@ -249,16 +246,6 @@ namespace {
 
 } // namespace
 
-int main() {
-    std::printf("[window] 多窗口探测与存储层转发\n");
-    probe();
-    sorted_probe();
-    edge_probe();
-    through_memory();
-    if (failures != 0) {
-        std::printf("window  %d 项失败\n", failures);
-        return 1;
-    }
-    std::printf("window  全部通过（0 项失败）\n");
-    return 0;
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
 }

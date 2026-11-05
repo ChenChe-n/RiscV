@@ -13,7 +13,11 @@
 
 #include "cvm/cvm.hpp"
 
+#include "../framework/framework.hpp"
+
 namespace {
+
+    using cvmtest::check;
 
     namespace isa = cvm::isa;
 
@@ -23,13 +27,7 @@ namespace {
     using mem_sv39  = cvm::vram<isa::rv64i, isa::sv39>;
     using mem_asv32 = cvm::vram<isa::rv32i, isa::a, isa::sv32>;
 
-    int fails = 0;
 
-    void check(bool ok, const char* what) {
-        std::printf("%s  %s\n", ok ? "OK  " : "FAIL", what);
-        if (!ok)
-            ++fails;
-    }
 
     template <class M>
     concept has_ctx = requires(M& m, cvm::detail::vram::mmu_ctx c) { m.set_ctx(c); };
@@ -61,7 +59,7 @@ namespace {
 
     // ---------------------------------------------------------------- 稀疏
 
-    void sparse() {
+CVMT_CASE(sparse) {
         mem_plain mem{limit};
         check(mem.size() == limit, "size() 报的是地址上界");
         check(mem.pages() == 0, "初始一页未分配");
@@ -80,7 +78,7 @@ namespace {
         check(mem.tables() == 2, "跨 span 才建第二张二级表");
     }
 
-    void bounds() {
+CVMT_CASE(bounds) {
         mem_plain mem{limit};
         check(throws<cvm::memory_fault>([&] { return err_of(mem.load<std::uint32_t>(limit)); }),
               "越界读抛 memory_fault");
@@ -106,7 +104,7 @@ namespace {
     }
 
     /// 未对齐访问跨页：两页各自落位，不能写到同一页里
-    void cross_page() {
+CVMT_CASE(cross_page) {
         mem_plain mem{limit};
         mem.store<std::uint32_t>(0x0FFE, 0xAABB'CCDD);
         check(ld<std::uint8_t>(mem, 0x0FFE) == 0xDD, "跨页写的低字节落在前页");
@@ -119,7 +117,7 @@ namespace {
 
     // ---------------------------------------------------------------- 块映射
 
-    void block_mapping() {
+CVMT_CASE(block_mapping) {
         mem_plain mem{limit};
         std::vector<std::uint8_t> rom(8192);
         for (std::size_t i = 0; i < rom.size(); ++i)
@@ -151,7 +149,7 @@ namespace {
 
     // ---------------------------------------------------------------- 宿主视图
 
-    void host_view() {
+CVMT_CASE(host_view) {
         mem_plain mem{limit};
         const char text[] = "hello vram";
         mem.write(0x400, text, sizeof(text));
@@ -167,7 +165,7 @@ namespace {
 
     // ---------------------------------------------------------------- 模式
 
-    void modes() {
+CVMT_CASE(modes) {
         // 裸模式不持有翻译上下文；启用 sv 才多出 ctx 与 active 标志
         static_assert(mem_plain::has_ctx == false);
         static_assert(mem_sv32::has_ctx);
@@ -187,7 +185,7 @@ namespace {
     // ---------------------------------------------------------------- Sv32
 
     /// 手工搭两级页表：VA 0x8000'0000 → PA 0x3000
-    void sv32_translate() {
+CVMT_CASE(sv32_translate) {
         mem_sv32 mem{limit};
         constexpr std::uint32_t va = 0x8000'0000;
 
@@ -239,7 +237,7 @@ namespace {
     // ---------------------------------------------------------------- Sv39
 
     /// 手工搭三级页表：VA 0x8000'0000 → PA 0x4000
-    void sv39_translate() {
+CVMT_CASE(sv39_translate) {
         mem_sv39 mem{limit};
         constexpr std::uint64_t va = 0x0000'0000'8000'0000ull;
 
@@ -298,7 +296,7 @@ namespace {
 
     /// 保留按物理地址记：两个虚拟地址映射同一物理页时，写其中一个要让另一个的保留失效。
     /// 若按虚拟地址记，别名写会漏掉失效，条件存储于是错误地成功
-    void aliased_reservation() {
+CVMT_CASE(aliased_reservation) {
         mem_asv32 mem{limit};
         constexpr std::uint32_t va1 = 0x8000'0000; // vpn1 = 0x200，vpn0 = 0
         constexpr std::uint32_t va2 = 0x8000'1000; // 同 vpn1，vpn0 = 1，页内偏移同样是 0
@@ -341,17 +339,6 @@ namespace {
 
 } // namespace
 
-int main() {
-    sparse();
-    bounds();
-    cross_page();
-    block_mapping();
-    host_view();
-    modes();
-    sv32_translate();
-    sv39_translate();
-    aliased_reservation();
-
-    std::printf("\n%s（%d 项失败）\n", fails == 0 ? "全部通过" : "有失败", fails);
-    return fails != 0;
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
 }
