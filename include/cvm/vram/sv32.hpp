@@ -39,7 +39,7 @@ namespace cvm::detail::vram {
         static constexpr std::uint32_t pte_a = 1u << 6;
         static constexpr std::uint32_t pte_d = 1u << 7;
 
-        using storage<Protect>::storage;
+        using storage<Protect, Window>::storage;
         using base_t::load_code;
         using base_t::load_phys;
         using base_t::set_priv;

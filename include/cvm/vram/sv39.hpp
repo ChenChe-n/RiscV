@@ -45,7 +45,7 @@ namespace cvm::detail::vram {
         /// 翻出一个巨大的物理地址。支持内存类型时这个掩码要相应缩小
         static constexpr std::uint64_t pte_high = 0xFFC0'0000'0000'0000ull;
 
-        using storage<Protect>::storage;
+        using storage<Protect, Window>::storage;
         using base_t::load_code;
         using base_t::load_phys;
         using base_t::set_priv;
