@@ -317,7 +317,10 @@ namespace cvm::detail::reg {
 
             if constexpr (HasS) {
                 switch (addr) {
-                case csr_addr::sstatus: out = status_value() & status_bits::s_wmask; return true;
+                // UXL 是 M 经 mstatus 写的只读影子，读视图要透出，写掩码不含它
+                case csr_addr::sstatus:
+                    out = status_value() & (status_bits::s_wmask | s_uxl_shadow());
+                    return true;
                 case csr_addr::sie: out = mie_ & irq_bits::s_mask; return true;
                 case csr_addr::stvec: out = this->stvec; return true;
                 case csr_addr::scounteren: out = this->scounteren; return true;
@@ -344,7 +347,12 @@ namespace cvm::detail::reg {
                         return true;
                     }
                     return false;
-                case csr_addr::satp: out = this->satp; return true;
+                // TVM 置起时把翻页开关收归机器模式：监督级读 satp 视为不存在
+                case csr_addr::satp:
+                    if (level_ == static_cast<std::uint8_t>(mode_s) && tvm())
+                        return false;
+                    out = this->satp;
+                    return true;
                 default: break;
                 }
             }
@@ -360,7 +368,8 @@ namespace cvm::detail::reg {
             // misa 只读：写入被忽略，但不报非法指令
             case csr_addr::misa: return true;
             case csr_addr::medeleg: medeleg_ = v & medeleg_mask; return true;
-            // S 级三位硬连一，读经 delegated_irqs() 折算；这里只存软件可写的部分
+            // 只有 S 级三位可委派；机器级中断的委派位按规范不许硬连一，
+            // 标准用途里也不存在，读回来恒零
             case csr_addr::mideleg: mideleg_ = v & irq_bits::s_mask; return true;
             case csr_addr::mie: mie_ = v & mie_mask; return true;
             case csr_addr::mtvec: mtvec_ = tvec_of(v); return true;
@@ -435,7 +444,12 @@ namespace cvm::detail::reg {
                     this->stimecmp = half_merge(this->stimecmp, v, addr == csr_addr::stimecmph);
                     return true;
                 }
-                case csr_addr::satp: this->satp = satp_of(v); return true;
+                // 同读侧：TVM 置起时监督级写 satp 视为不存在
+                case csr_addr::satp:
+                    if (level_ == static_cast<std::uint8_t>(mode_s) && tvm())
+                        return false;
+                    this->satp = satp_of(v);
+                    return true;
                 default: break;
                 }
             }
@@ -457,13 +471,19 @@ namespace cvm::detail::reg {
             }
         }
 
-        /// mideleg 的有效值：S 级那三个中断位在 S 模式存在时硬连一——
-        /// S 级中断永远委派给 S 模式，软件写不进也清不掉（规范 §3.1.9）
-        std::uint64_t delegated_irqs() const noexcept {
-            if constexpr (HasS)
-                return mideleg_ | irq_bits::s_mask;
+        /// sstatus 里 UXL 字段的可见范围：RV64 且用户模式存在时才是活的
+        constexpr std::uint64_t s_uxl_shadow() const noexcept {
+            if constexpr (Xlen == 64 && HasS && ((Misa >> 20) & 1) != 0)
+                return status_bits::uxl;
             else
-                return mideleg_;
+                return 0;
+        }
+
+        /// mideleg 的有效值。规范允许把低级中断位硬连为一，但 qemu 与上游
+        /// 测试都按「可写」实现——M 模式开着 MIE 也要能收 S 级中断，所以
+        /// 这里不做硬连，S 级三位交给软件写
+        std::uint64_t delegated_irqs() const noexcept {
+            return mideleg_;
         }
 
         /// 陷入入口：现场存进目标级的四个寄存器，并切换特权级
@@ -495,16 +515,18 @@ namespace cvm::detail::reg {
         }
 
         /// 陷入向量：低两位是模式。中断可以按原因号摊开，异常一律用基址
+        /// 陷入入口：向量模式（tvec[0]=1）只对中断生效，异常一律走基址。
+        /// 向量 mtvec 是机器级自身的能力，与监督模式存不存无关
         std::uint64_t vector(std::uint32_t cause, bool interrupt, bool to_supervisor) const noexcept {
-            if constexpr (!HasS) {
-                return mtvec_ & ~std::uint64_t{3};
-            } else {
-                const std::uint64_t base = to_supervisor ? this->stvec : mtvec_;
-                if (mode_of(base) == 1 && interrupt)
-                    return (base & ~std::uint64_t{3}) +
-                           static_cast<std::uint64_t>(cause & ~interrupt_flag) * 4;
-                return base & ~std::uint64_t{3};
+            std::uint64_t base = mtvec_;
+            if constexpr (HasS) {
+                if (to_supervisor)
+                    base = this->stvec;
             }
+            if (interrupt && mode_of(base) == 1)
+                return (base & ~std::uint64_t{3}) +
+                       static_cast<std::uint64_t>(cause & ~interrupt_flag) * 4;
+            return base & ~std::uint64_t{3};
         }
 
         /// MRET：回到 MPP，恢复中断使能；回到非机器模式时 MPRV 一并清掉

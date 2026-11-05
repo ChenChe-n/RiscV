@@ -11,7 +11,7 @@ BUILD := $(ROOT)/build
 all: test
 
 test:
-	$(WSL) "cmake -S $(ROOT) -B $(BUILD) >/dev/null && \
+	$(WSL) "cmake -S $(ROOT) -B $(BUILD) -DCMAKE_BUILD_TYPE=Release >/dev/null && \
 	        cmake --build $(BUILD) -j$$(nproc) >/dev/null && \
 	        ctest --test-dir $(BUILD) --output-on-failure $(if $(FILTER),-R $(FILTER),)"
 

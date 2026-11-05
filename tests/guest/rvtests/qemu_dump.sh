@@ -40,7 +40,9 @@ for _ in $(seq 1 200); do
 done
 
 rm -f "$dump"
-out=$(gdb-multiarch -q -batch "$elf" \
+# 正常用例亚秒级就到 test_end；到不了的就是挂住，20 秒足够定位，
+# 并行跑时一个挂住用例只拖住一个 worker
+out=$(timeout -k 5 20 gdb-multiarch -q -batch "$elf" \
     -ex "set architecture $gdb_arch" \
     -ex "target remote 127.0.0.1:$port" \
     -ex "break test_end" \

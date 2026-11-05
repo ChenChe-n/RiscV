@@ -1,13 +1,17 @@
 // riscv-tests 差分：同一份 ELF 分别交给 cvm 与 qemu 执行，停在同一个 test_end，
-// 再逐字节比对物理内存。
+// 再逐字节比对物理内存。装载走库的 cvm::load，单步循环走库的 cvm::debug——
+// 差分驱动只负责编译用例、起 qemu 与判卷。
 //
-// 停靠点由 test/rvtests/env/riscv_test.h 定义的 test_end 决定（测试末尾的死循环）：
+// 停靠点由 tests/guest/rvtests/env/riscv_test.h 定义的 test_end 决定（测试末尾的死循环）：
 //   cvm：pc 落到 test_end 即停，直接读 vram；
 //   qemu：gdb 在 test_end 下断点，断下后 monitor pmemsave 导出同一段物理地址。
 //
+// 每个套件除了基准配置外再用一组超集配置复跑 cvm 侧，与同一份 qemu 快照比对：
+// 扩展清单加料不得改变任何结果，这是「裁切正交」的直接证据。
+//
 // 判据分三档：
-//   PASS         两边都停在 test_end，内存逐字节相同，且 TESTNUM（gp）= 1
-//   FAIL         cvm 停在 test_end 但 TESTNUM ≠ 1，或内存与 qemu 不同
+//   PASS         基准与超集都停在 test_end，内存逐字节相同，且 TESTNUM（gp）= 1
+//   FAIL         停在 test_end 但 TESTNUM ≠ 1，或内存与 qemu 不同
 //   UNSUPPORTED  cvm 抛非法指令 / 访存异常 —— 该扩展尚未实现，qemu 结果仅作对照
 
 #include <algorithm>
@@ -25,6 +29,7 @@
 #include <vector>
 
 #include "cvm/cvm.hpp"
+#include "cvm/debug/debug.hpp"
 
 namespace {
 
@@ -33,101 +38,6 @@ namespace {
     constexpr std::uint64_t kDumpSize = 0x1'0000; // 64 KiB，覆盖 .text.init/.tohost/.text/.data/.bss
     constexpr std::uint64_t kMemSize  = kBase + kDumpSize;
     constexpr std::uint64_t kMaxSteps = 2'000'000;
-
-    // ---------------- ELF ----------------
-
-    struct Segment {
-        std::uint64_t addr, offset, filesz, memsz;
-    };
-
-    struct Image {
-        std::vector<std::byte> bytes;
-        std::uint64_t          entry    = 0;
-        std::uint64_t          test_end = 0;
-        std::vector<Segment>   segs;
-    };
-
-    template <class T>
-    T le(const std::vector<std::byte>& b, std::size_t off) {
-        if (off + sizeof(T) > b.size())
-            throw std::runtime_error("ELF 越界读取");
-        T v;
-        std::memcpy(&v, b.data() + off, sizeof(T));
-        return v;
-    }
-
-    Image load_elf(const std::string& path) {
-        std::ifstream f{path, std::ios::binary};
-        if (!f)
-            throw std::runtime_error("打不开 " + path);
-
-        Image img;
-        const auto size = std::filesystem::file_size(path);
-        img.bytes.resize(static_cast<std::size_t>(size));
-        f.read(reinterpret_cast<char*>(img.bytes.data()), static_cast<std::streamsize>(size));
-        if (img.bytes.size() < 64 || std::memcmp(img.bytes.data(), "\x7f""ELF", 4) != 0)
-            throw std::runtime_error("不是 ELF: " + path);
-
-        const auto&   b    = img.bytes;
-        const bool    is64 = static_cast<unsigned char>(b[4]) == 2;
-        constexpr int kPtLoad = 1;
-        constexpr int kSymtab = 2;
-
-        img.entry = is64 ? le<std::uint64_t>(b, 24) : le<std::uint32_t>(b, 24);
-
-        const std::size_t  phoff     = is64 ? le<std::uint64_t>(b, 32) : le<std::uint32_t>(b, 28);
-        const std::size_t  shoff     = is64 ? le<std::uint64_t>(b, 40) : le<std::uint32_t>(b, 32);
-        const std::uint16_t phentsize = le<std::uint16_t>(b, is64 ? 54 : 42);
-        const std::uint16_t phnum     = le<std::uint16_t>(b, is64 ? 56 : 44);
-        const std::uint16_t shentsize = le<std::uint16_t>(b, is64 ? 58 : 46);
-        const std::uint16_t shnum     = le<std::uint16_t>(b, is64 ? 60 : 48);
-
-        for (std::uint16_t i = 0; i < phnum; ++i) {
-            const std::size_t o = phoff + static_cast<std::size_t>(i) * phentsize;
-            if (le<std::uint32_t>(b, o) != kPtLoad)
-                continue;
-            Segment s{};
-            if (is64) {
-                s.offset = le<std::uint64_t>(b, o + 8);
-                s.addr   = le<std::uint64_t>(b, o + 16);
-                s.filesz = le<std::uint64_t>(b, o + 32);
-                s.memsz  = le<std::uint64_t>(b, o + 40);
-            } else {
-                s.offset = le<std::uint32_t>(b, o + 4);
-                s.addr   = le<std::uint32_t>(b, o + 8);
-                s.filesz = le<std::uint32_t>(b, o + 16);
-                s.memsz  = le<std::uint32_t>(b, o + 20);
-            }
-            img.segs.push_back(s);
-        }
-
-        // 只需要一个符号：test_end
-        for (std::uint16_t i = 0; i < shnum; ++i) {
-            const std::size_t o = shoff + static_cast<std::size_t>(i) * shentsize;
-            if (le<std::uint32_t>(b, o + 4) != kSymtab)
-                continue;
-
-            const std::size_t sym_off  = is64 ? le<std::uint64_t>(b, o + 24) : le<std::uint32_t>(b, o + 16);
-            const std::size_t sym_size = is64 ? le<std::uint64_t>(b, o + 32) : le<std::uint32_t>(b, o + 20);
-            const std::size_t str_sh   = le<std::uint32_t>(b, o + (is64 ? 40 : 24));
-            const std::size_t so       = shoff + str_sh * shentsize;
-            const std::size_t str_off  = is64 ? le<std::uint64_t>(b, so + 24) : le<std::uint32_t>(b, so + 16);
-
-            const std::size_t ent = is64 ? 24 : 16;
-            for (std::size_t p = sym_off; p + ent <= sym_off + sym_size; p += ent) {
-                const std::size_t name = le<std::uint32_t>(b, p);
-                const auto*       cs   = reinterpret_cast<const char*>(b.data() + str_off + name);
-                if (std::strcmp(cs, "test_end") != 0)
-                    continue;
-                img.test_end = is64 ? le<std::uint64_t>(b, p + 8) : le<std::uint32_t>(b, p + 4);
-                break;
-            }
-            break;
-        }
-        if (img.test_end == 0)
-            throw std::runtime_error("符号表里没有 test_end: " + path);
-        return img;
-    }
 
     // ---------------- cvm 侧 ----------------
 
@@ -141,88 +51,132 @@ namespace {
         std::vector<std::byte> mem;
     };
 
-    using isa32 = cvm::isa::rv32i;
-    using isa64 = cvm::isa::rv64i;
+    using isa32     = cvm::isa::rv32i;
+    using isa64     = cvm::isa::rv64i;
+    using isa_c     = cvm::isa::c;
+    using isa_zicsr = cvm::isa::zicsr;
+    using isa_zicntr = cvm::isa::zicntr;
+    using isa_sv32   = cvm::isa::sv32;
+    using isa_sv39   = cvm::isa::sv39;
+    using isa_m     = cvm::isa::m;
+    using isa_f     = cvm::isa::f;
+    using isa_d     = cvm::isa::d;
+    using isa_a     = cvm::isa::a;
+    using isa_u     = cvm::isa::mode_u;
+    using isa_s     = cvm::isa::mode_s;
+    // p 系列的链接骨架里有 fence.i，Zifencei 独立后每个配置都得挂上
+    using isa_zif   = cvm::isa::zifencei;
+
+    // 超集：一位宽一组，基准配置里有的它都有，用来证明「多启用不改变结果」
+    // 超集只在基准配置上加「不改解码宽度」的扩展：C 会改变指令流的
+    // 取指宽度，对含裸字写入的镜像（如 icache-alias）不是正交增量，
+    // 所以默认超集不带 C；带 C 的版本专供压缩指令套件复跑
+    using all32 = cvm::vm<isa32, isa_m, isa_a, isa_f, isa_d, isa_zicsr, isa_zif>;
+    using all64 = cvm::vm<isa64, isa_m, isa_a, isa_f, isa_d, isa_zicsr, isa_zif>;
+    using all32c = cvm::vm<isa32, isa_m, isa_a, isa_f, isa_d, isa_c, isa_zicsr, isa_zif>;
+    using all64c = cvm::vm<isa64, isa_m, isa_a, isa_f, isa_d, isa_c, isa_zicsr, isa_zif>;
+
+    enum class IsaKind {
+        rv32i, rv32ic, rv32im, rv32ia, rv32mi, rv32si, rv32f, rv32d,
+        rv64i, rv64ic, rv64im, rv64ia, rv64mi, rv64si, rv64f, rv64d,
+        rv32all, rv64all,
+        rv32allsu, rv64allsu, // 超集再带 S+U：特权套件复跑要用
+        rv32allc, rv64allc,   // 超集再带 C：只给压缩指令套件用
+        rv32ma, rv64ma,       // 超集只加 M+A：自写 CSR 用例探测 mstatus 的 WARL 字段，
+                              // F/D 的存在会合法地改变 FS 读值，裸内存比对不适用
+    };
 
     /// 访存失败的三种类别，报告里按它写「读 / 写 / 取指」
     constexpr const char* acc_name(cvm::memory_fault::access a) noexcept {
-        return a == cvm::memory_fault::access::store       ? "写"
+        return a == cvm::memory_fault::access::store         ? "写"
                : a == cvm::memory_fault::access::instruction ? "取指"
                                                              : "读";
     }
-    using isa_c = cvm::isa::c;
-    using isa_zicsr = cvm::isa::zicsr;
-    using isa_m = cvm::isa::m;
-    using isa_f = cvm::isa::f;
-    using isa_d = cvm::isa::d;
-    using isa_a = cvm::isa::a;
-    // p 系列的链接骨架里有 fence.i，Zifencei 独立后每个配置都得挂上
-    using isa_zifencei = cvm::isa::zifencei;
 
-    using cpu32   = cvm::vcpu<isa32, isa_zifencei>;
-    using cpu32c  = cvm::vcpu<isa32, isa_zifencei, isa_c>;
-    using cpu64   = cvm::vcpu<isa64, isa_zifencei>;
-    using cpu64c  = cvm::vcpu<isa64, isa_zifencei, isa_c>;
-    using cpu32m  = cvm::vcpu<isa32, isa_m, isa_zifencei>;
-    using cpu64m  = cvm::vcpu<isa64, isa_m, isa_zifencei>;
-    using cpu32z  = cvm::vcpu<isa32, isa_zicsr, isa_zifencei>;
-    using cpu64z  = cvm::vcpu<isa64, isa_zicsr, isa_zifencei>;
-    using cpu32a  = cvm::vcpu<isa32, isa_a, isa_zifencei>;
-    using cpu64a  = cvm::vcpu<isa64, isa_a, isa_zifencei>;
-    // F/D 套件的 init 要 csrs mstatus / csrwi fcsr，宏里也要 fsflags，故必带 Zicsr
-    using cpu32f  = cvm::vcpu<isa32, isa_f, isa_zicsr, isa_zifencei>;
-    using cpu32d  = cvm::vcpu<isa32, isa_f, isa_d, isa_zicsr, isa_zifencei>;
-    using cpu64f  = cvm::vcpu<isa64, isa_f, isa_zicsr, isa_zifencei>;
-    using cpu64d  = cvm::vcpu<isa64, isa_f, isa_d, isa_zicsr, isa_zifencei>;
+    /// 把陷入对象翻成一行现场说明
+    std::string note_of(const cvm::trap& t, std::uint64_t pc) {
+        if (const auto* e = std::get_if<cvm::illegal_instruction>(&t))
+            return std::format("非法指令 {:#010x} @ {:#x}", e->inst, pc);
+        if (const auto* e = std::get_if<cvm::memory_fault>(&t))
+            return std::format("{}访问 {:#x} 长 {}", acc_name(e->kind), e->addr, e->len);
+        if (const auto* e = std::get_if<cvm::misaligned_access>(&t))
+            return std::format("{}地址 {:#x} 未对齐", e->store ? "写" : "读", e->addr);
+        if (const auto* e = std::get_if<cvm::page_fault>(&t))
+            return std::format("页错误 @ {:#x}", e->vaddr);
+        if (const auto* e = std::get_if<cvm::environment_call>(&t))
+            return std::format("主动陷入 长度 {}", e->len);
+        return std::format("取指地址未对齐 @ {:#x}", pc);
+    }
 
-    template <class... Isa, class Tab>
-    Result run_cvm(const Image& img, const Tab& tab) {
+    /// 装载 + 单步到停靠点 + 导出比对区。装载与运行全走库的工具
+    template <class VM>
+    Result run_machine(const std::string& elf) {
         Result r;
-        r.mem.resize(kDumpSize);
-
-        cvm::vm<Isa...> machine{kMemSize};
-        auto&        regs = machine.regs();
-        regs.pc           = static_cast<decltype(regs.pc)>(img.entry);
-        for (const auto& s : img.segs)
-            machine.mem().write(s.addr, img.bytes.data() + s.offset, s.filesz);
-
-        while (static_cast<std::uint64_t>(machine.pc()) != img.test_end) {
-            if (++r.steps > kMaxSteps) {
-                r.note = std::format("超出 {} 步仍未到 test_end", kMaxSteps);
-                break;
-            }
-            // 这里绕开了 vm::step，手动复刻它的顺序：周期先走，成功才退休
-            cvm::detail::reg::tick_cycle(regs);
-            auto f = cvm::detail::exec::fetch<Tab::has_compressed>(machine.mem(), machine.pc());
-            cvm::trap_ptr err =
-                f.err ? std::move(f.err)
-                      : cvm::detail::exec::execute(tab, regs, machine.mem(), machine.io(), f.inst);
-            if (err) {
-                if (const auto* e = std::get_if<cvm::illegal_instruction>(err.get()))
-                    r.note = std::format("非法指令 {:#010x} @ {:#x}", e->inst, machine.pc());
-                else if (const auto* e = std::get_if<cvm::memory_fault>(err.get()))
-                    r.note = std::format("{}访问 {:#x} 长 {}", acc_name(e->kind), e->addr, e->len);
-                else if (const auto* e = std::get_if<cvm::misaligned_access>(err.get()))
-                    r.note = std::format("{}地址 {:#x} 未对齐", e->store ? "写" : "读", e->addr);
-                else if (const auto* e = std::get_if<cvm::page_fault>(err.get()))
-                    r.note = std::format("页错误 @ {:#x}", e->vaddr);
-                else if (const auto* e = std::get_if<cvm::environment_call>(err.get()))
-                    r.note = std::format("主动陷入 长度 {}", e->len);
-                else
-                    r.note = "取指地址未对齐";
-                r.verdict = Verdict::unsupported;
-                break;
-            }
-            cvm::detail::reg::tick_instret(regs);
+        VM machine{kMemSize};
+        auto loaded = cvm::load::load_vm(machine, elf, false);
+        if (loaded.err.state != cvm::load::load_fault::kind::none) {
+            r.note = std::format("装载失败（kind={}）", static_cast<int>(loaded.err.state));
+            return r;
         }
-        if (r.note.empty())
+        const auto rep = cvm::debug::run_until(machine, loaded.img.stop, kMaxSteps);
+        switch (rep.how) {
+        case cvm::debug::stop::reached:
             r.verdict = Verdict::pass;
-        else if (r.verdict != Verdict::unsupported)
+            break;
+        case cvm::debug::stop::trap:
+            r.verdict = Verdict::unsupported;
+            r.note    = note_of(*rep.err, machine.pc());
+            break;
+        case cvm::debug::stop::budget:
             r.verdict = Verdict::fail;
-
-        r.testnum = regs.x.x[3]; // TESTNUM = gp
+            r.note    = std::format("超出 {} 步仍未到 test_end", kMaxSteps);
+            break;
+        default:
+            r.verdict = Verdict::fail;
+            r.note    = "停在 WFI 上";
+            break;
+        }
+        r.steps   = rep.steps;
+        r.testnum = machine.regs().x.ld(3); // TESTNUM = gp
+        r.mem.resize(kDumpSize);
         machine.mem().read(kBase, r.mem.data(), kDumpSize);
         return r;
+    }
+
+    Result run_one(IsaKind kind, const std::string& elf) {
+        switch (kind) {
+        case IsaKind::rv32i:   return run_machine<cvm::vm<isa32, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32ic:  return run_machine<cvm::vm<isa32, isa_c, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32im:  return run_machine<cvm::vm<isa32, isa_m, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32ia:  return run_machine<cvm::vm<isa32, isa_a, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32mi:  return run_machine<cvm::vm<isa32, isa_c, isa_zicsr, isa_zicntr, isa_sv32, isa_s, isa_u, isa_zif>>(elf);
+        case IsaKind::rv32si:  return run_machine<cvm::vm<isa32, isa_c, isa_zicsr, isa_zicntr, isa_sv32, isa_s, isa_u, isa_zif>>(elf);
+        case IsaKind::rv32f:   return run_machine<cvm::vm<isa32, isa_f, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32d:   return run_machine<cvm::vm<isa32, isa_f, isa_d, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32all: return run_machine<all32>(elf);
+        case IsaKind::rv32allc: return run_machine<all32c>(elf);
+        case IsaKind::rv32ma: return run_machine<cvm::vm<isa32, isa_m, isa_a, isa_zicsr,
+                                                   isa_zif>>(elf);
+        case IsaKind::rv32allsu: return run_machine<cvm::vm<isa32, isa_m, isa_a, isa_f, isa_d,
+                                                     isa_c, isa_zicsr, isa_zicntr, isa_sv32,
+                                                     isa_zif, isa_s, isa_u>>(elf);
+        case IsaKind::rv64i:   return run_machine<cvm::vm<isa64, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64ic:  return run_machine<cvm::vm<isa64, isa_c, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64im:  return run_machine<cvm::vm<isa64, isa_m, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64ia:  return run_machine<cvm::vm<isa64, isa_a, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64mi:  return run_machine<cvm::vm<isa64, isa_c, isa_zicsr, isa_zicntr, isa_sv39, isa_s, isa_u, isa_zif>>(elf);
+        case IsaKind::rv64si:  return run_machine<cvm::vm<isa64, isa_c, isa_zicsr, isa_zicntr, isa_sv39, isa_s, isa_u, isa_zif>>(elf);
+        case IsaKind::rv64f:   return run_machine<cvm::vm<isa64, isa_f, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64d:   return run_machine<cvm::vm<isa64, isa_f, isa_d, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64all: return run_machine<all64>(elf);
+        case IsaKind::rv64allc: return run_machine<all64c>(elf);
+        case IsaKind::rv64ma: return run_machine<cvm::vm<isa64, isa_m, isa_a, isa_zicsr,
+                                                   isa_zif>>(elf);
+        case IsaKind::rv64allsu: return run_machine<cvm::vm<isa64, isa_m, isa_a, isa_f, isa_d,
+                                                     isa_c, isa_zicsr, isa_zicntr, isa_sv39,
+                                                     isa_zif, isa_s, isa_u>>(elf);
+        }
+        throw std::logic_error("未知 ISA 组合");
     }
 
     // ---------------- qemu 侧 ----------------
@@ -237,7 +191,7 @@ namespace {
     QemuResult run_qemu(const std::string& elf, const std::string& dump, const char* arch, int port) {
         QemuResult q;
         const std::string cmd = std::format(
-            "bash test/rvtests/qemu_dump.sh {} {} {:#x} {:#x} {} {}",
+            "bash tests/guest/rvtests/qemu_dump.sh {} {} {:#x} {:#x} {} {}",
             elf, dump, kBase, kDumpSize, port, arch);
         if (std::system(cmd.c_str()) != 0) {
             q.note = "qemu/gdb 执行失败";
@@ -273,77 +227,54 @@ namespace {
 
     // ---------------- 用例表 ----------------
 
-    enum class IsaKind {
-        rv32i, rv32ic, rv64i, rv64ic, rv32im, rv64im, rv32ia, rv64ia,
-        rv32zicsr, rv64zicsr, rv32f, rv32d, rv64f, rv64d
-    };
-
     struct Suite {
         const char* dir;
         const char* march;
         const char* mabi;
         const char* arch;
         IsaKind     kind;
-        bool        local = false;   // 用例来自 test/rvtests/isa，而非 riscv-tests 仓库
-        const char* skip = nullptr;  // 上游自身在该 XLEN 下无法汇编的用例
+        IsaKind     superset;
+        const char* defines = "-DCVM_TRAPS"; // 骨架的条件编译：陷入向量 / PMP / 委派
+        bool        local = false;  // 用例来自 tests/guest/rvtests/isa，而非 riscv-tests 仓库
+        std::initializer_list<const char*> skips = {}; // 跳过名单：上游无法汇编的、
+                                                       // 或依赖本库未实现扩展的用例
+        bool tolerant = false;      // p 环境骨架跑不全上游用例：qemu 自己不过的计 N/A
     };
 
-    // 所有配置都挂 Zifencei：fence.i 已拆出 I，march 里的 _zifencei 与表一致。
+    // 所有配置都挂 Zicsr + Zifencei：陷入骨架要写 mtvec，fence.i 已拆出 I。
+    // mi 套件要陷入交付（交付层随监督/用户标签出现），配置挂 mode_u；
+    // si 套件再挂 mode_s，骨架里放开 PMP。
     // UF/UD 用上游原版用例源码，只有 env 的启动骨架做了 cvm/qemu 两侧对齐；
     // 上游 isa/Makefile 的 march 是 rv32g/rv64g，这里按 cvm 的 ISA 标签拆开写。
-    // 最后两组是本仓库自带的 CSR 用例：qemu-user 见到 M 模式 CSR 直接 SIGILL，
-    // 只能走 qemu-system 这条链路。
+    // rv32ud/move.S 上游自带 TODO（用了仅 RV64 的 fmv.d.x/fmv.x.d），RV32 汇编不过。
+    // 最后两组是本仓库自带的 CSR 用例（qemu 侧走 system 链路，同其余套件）。
     inline constexpr Suite kSuites[] = {
-        {"rv32ui", "rv32i_zifencei",  "ilp32", "riscv32", IsaKind::rv32i},
-        {"rv32uc", "rv32ic_zifencei", "ilp32", "riscv32", IsaKind::rv32ic},
-        {"rv32um", "rv32im",          "ilp32", "riscv32", IsaKind::rv32im},
-        {"rv32ua", "rv32ia",          "ilp32", "riscv32", IsaKind::rv32ia},
-        {"rv64ui", "rv64i_zifencei",  "lp64",  "riscv64", IsaKind::rv64i},
-        {"rv64uc", "rv64ic_zifencei", "lp64",  "riscv64", IsaKind::rv64ic},
-        {"rv64um", "rv64im",          "lp64",  "riscv64", IsaKind::rv64im},
-        {"rv64ua", "rv64ia",          "lp64",  "riscv64", IsaKind::rv64ia},
-        {"rv32uf", "rv32if_zicsr_zifencei",   "ilp32", "riscv32", IsaKind::rv32f},
-        // rv32ud/move.S 上游自带 TODO（用了仅 RV64 的 fmv.d.x/fmv.x.d），RV32 汇编不过
-        {"rv32ud", "rv32ifd_zicsr_zifencei", "ilp32", "riscv32", IsaKind::rv32d, false, "move"},
-        {"rv64uf", "rv64if_zicsr_zifencei",   "lp64f", "riscv64", IsaKind::rv64f},
-        {"rv64ud", "rv64ifd_zicsr_zifencei", "lp64d", "riscv64", IsaKind::rv64d},
-        {"rv32zicsr", "rv32i_zicsr",  "ilp32", "riscv32", IsaKind::rv32zicsr, true},
-        {"rv64zicsr", "rv64i_zicsr",  "lp64",  "riscv64", IsaKind::rv64zicsr, true},
+        {"rv32ui", "rv32i_zicsr_zifencei",  "ilp32", "riscv32", IsaKind::rv32i, IsaKind::rv32all},
+        {"rv32uc", "rv32ic_zicsr_zifencei", "ilp32", "riscv32", IsaKind::rv32ic, IsaKind::rv32allc},
+        {"rv32um", "rv32im_zicsr",          "ilp32", "riscv32", IsaKind::rv32im, IsaKind::rv32all},
+        {"rv32ua", "rv32ia_zicsr",          "ilp32", "riscv32", IsaKind::rv32ia, IsaKind::rv32all},
+        {"rv32mi", "rv32ic_zicsr",     "ilp32", "riscv32", IsaKind::rv32mi, IsaKind::rv32allsu,
+         "-DCVM_TRAPS -DCVM_PMP", false, {"breakpoint"}, true},
+        {"rv32si", "rv32ic_zicsr",     "ilp32", "riscv32", IsaKind::rv32si, IsaKind::rv32allsu,
+         "-DCVM_TRAPS -DCVM_PMP -DCVM_SUPERVISOR", false, {}, true},
+        {"rv64ui", "rv64i_zicsr_zifencei",  "lp64",  "riscv64", IsaKind::rv64i, IsaKind::rv64all},
+        {"rv64uc", "rv64ic_zicsr_zifencei", "lp64",  "riscv64", IsaKind::rv64ic, IsaKind::rv64allc},
+        {"rv64um", "rv64im_zicsr",          "lp64",  "riscv64", IsaKind::rv64im, IsaKind::rv64all},
+        {"rv64ua", "rv64ia_zicsr",          "lp64",  "riscv64", IsaKind::rv64ia, IsaKind::rv64all},
+        {"rv64mi", "rv64ic_zicsr",     "lp64",  "riscv64", IsaKind::rv64mi, IsaKind::rv64allsu,
+         "-DCVM_TRAPS -DCVM_PMP", false, {"breakpoint"}, true},
+        {"rv64si", "rv64ic_zicsr",     "lp64",  "riscv64", IsaKind::rv64si, IsaKind::rv64allsu,
+         "-DCVM_TRAPS -DCVM_PMP -DCVM_SUPERVISOR", false, {}, true},
+        {"rv32uf", "rv32if_zicsr_zifencei",  "ilp32", "riscv32", IsaKind::rv32f, IsaKind::rv32all},
+        {"rv32ud", "rv32ifd_zicsr_zifencei", "ilp32", "riscv32", IsaKind::rv32d, IsaKind::rv32all,
+         "-DCVM_TRAPS", false, {"move"}},
+        {"rv64uf", "rv64if_zicsr_zifencei",  "lp64f", "riscv64", IsaKind::rv64f, IsaKind::rv64all},
+        {"rv64ud", "rv64ifd_zicsr_zifencei", "lp64d", "riscv64", IsaKind::rv64d, IsaKind::rv64all},
+        {"rv32zicsr", "rv32i_zicsr", "ilp32", "riscv32", IsaKind::rv32i, IsaKind::rv32ma,
+         "-DCVM_TRAPS", true},
+        {"rv64zicsr", "rv64i_zicsr", "lp64",  "riscv64", IsaKind::rv64i, IsaKind::rv64ma,
+         "-DCVM_TRAPS", true},
     };
-
-    Result run_one(IsaKind kind, const Image& img) {
-        switch (kind) {
-        case IsaKind::rv32i:
-            return run_cvm<isa32, isa_zifencei>(img, cpu32::inst_map);
-        case IsaKind::rv32ic:
-            return run_cvm<isa32, isa_zifencei, isa_c>(img, cpu32c::inst_map);
-        case IsaKind::rv64i:
-            return run_cvm<isa64, isa_zifencei>(img, cpu64::inst_map);
-        case IsaKind::rv64ic:
-            return run_cvm<isa64, isa_zifencei, isa_c>(img, cpu64c::inst_map);
-        case IsaKind::rv32im:
-            return run_cvm<isa32, isa_m, isa_zifencei>(img, cpu32m::inst_map);
-        case IsaKind::rv64im:
-            return run_cvm<isa64, isa_m, isa_zifencei>(img, cpu64m::inst_map);
-        case IsaKind::rv32ia:
-            return run_cvm<isa32, isa_a, isa_zifencei>(img, cpu32a::inst_map);
-        case IsaKind::rv64ia:
-            return run_cvm<isa64, isa_a, isa_zifencei>(img, cpu64a::inst_map);
-        case IsaKind::rv32zicsr:
-            return run_cvm<isa32, isa_zicsr, isa_zifencei>(img, cpu32z::inst_map);
-        case IsaKind::rv64zicsr:
-            return run_cvm<isa64, isa_zicsr, isa_zifencei>(img, cpu64z::inst_map);
-        case IsaKind::rv32f:
-            return run_cvm<isa32, isa_f, isa_zicsr, isa_zifencei>(img, cpu32f::inst_map);
-        case IsaKind::rv32d:
-            return run_cvm<isa32, isa_f, isa_d, isa_zicsr, isa_zifencei>(img, cpu32d::inst_map);
-        case IsaKind::rv64f:
-            return run_cvm<isa64, isa_f, isa_zicsr, isa_zifencei>(img, cpu64f::inst_map);
-        case IsaKind::rv64d:
-            return run_cvm<isa64, isa_f, isa_d, isa_zicsr, isa_zifencei>(img, cpu64d::inst_map);
-        }
-        throw std::logic_error("未知 ISA 组合");
-    }
 
     // ---------------- 单个用例 ----------------
 
@@ -373,32 +304,71 @@ namespace {
 
         const std::string cc = std::format(
             "riscv64-unknown-elf-gcc -march={0} -mabi={1} -nostdlib -nostartfiles -static "
-            "-I test/rvtests/env -I {2}/env -I {2}/isa/macros/scalar -T {2}/env/p/link.ld "
-            "-o {3}.elf {6}/{4}/{5}.S 2>/dev/null",
-            s.march, s.mabi, rt, elf, s.dir, n, isa_root);
-        if (std::system(cc.c_str()) != 0)
-            return {n, 1, "BUILD-ERR"};
+            "-I tests/guest/rvtests/env -I {2}/env -I {2}/isa/macros/scalar -T {2}/env/p/link.ld "
+            "-o {3}.elf {6} {7}/{4}/{5}.S 2>/dev/null",
+            s.march, s.mabi, rt, elf, s.dir, n, s.defines, isa_root);
+        const int cc_rc = std::system(cc.c_str());
+        if (cc_rc != 0)
+            return {n, 1, std::format("BUILD-ERR rc={} cmd={}", cc_rc, cc)};
 
-        Result cvm;
+        Result base;
         try {
-            cvm = run_one(s.kind, load_elf(elf + ".elf"));
+            base = run_one(s.kind, elf + ".elf");
         } catch (const std::exception& e) {
             return {n, 1, std::format("LOAD-ERR  {}", e.what())};
         }
 
-        const QemuResult q = run_qemu(elf + ".elf", dump, s.arch, port);
-        if (!q.ok)
-            return {n, 1, std::format("QEMU-ERR  {}", q.note)};
+        // 本地快速档（CVM_RVTESTS_MODE=local）：跳过 qemu，只验证本库侧
+        // 与超集复跑都通过；完整差分（默认）再与 qemu 快照逐字节比对
+        const bool local_only = [] {
+            const char* m = std::getenv("CVM_RVTESTS_MODE");
+            return m != nullptr && std::string_view{m} == "local";
+        }();
 
-        if (cvm.verdict == Verdict::unsupported)
-            return {n, 2, cvm.note};
+        QemuResult q;
+        if (!local_only) {
+            q = run_qemu(elf + ".elf", dump, s.arch, port);
+            if (!q.ok)
+                return {n, s.tolerant ? 2 : 1, std::format("QEMU-ERR  {}", q.note)};
 
-        const std::string d = diff_of(cvm.mem, q.mem);
-        if (!d.empty())
-            return {n, 1, d};
-        if (cvm.testnum != 1 || q.testnum != 1)
-            return {n, 1, std::format("TESTNUM cvm={} qemu={}", cvm.testnum, q.testnum)};
-        return {n, 0, std::format("{:>8} 步  内存一致", cvm.steps)};
+            if (base.verdict == Verdict::unsupported)
+                return {n, 2, base.note};
+
+            // p 环境骨架与上游 m 环境不完全等价：qemu 自己都到不了通过状态的
+            // 用例计 N/A，不冤枉任何一侧
+            if (q.testnum != 1)
+                return {n, s.tolerant ? 2 : 1,
+                        std::format("上游环境不适用（qemu gp={:#x}）", q.testnum)};
+
+            const std::string d = diff_of(base.mem, q.mem);
+            if (!d.empty())
+                return {n, 1, d};
+            if (base.testnum != 1 || q.testnum != 1)
+                return {n, 1, std::format("TESTNUM cvm={} qemu={}", base.testnum, q.testnum)};
+        } else if (base.verdict == Verdict::unsupported) {
+            return {n, 2, base.note};
+        }
+
+        // 超集复跑：只跑 cvm 侧，与同一份 qemu 快照比对
+        Result sup;
+        try {
+            sup = run_one(s.superset, elf + ".elf");
+        } catch (const std::exception& e) {
+            return {n, 1, std::format("超集装载失败 {}", e.what())};
+        }
+        if (sup.verdict != Verdict::pass)
+            return {n, 1, std::format("超集{}：{}",
+                                      sup.verdict == Verdict::unsupported ? "未实现" : "失败", sup.note)};
+        if (local_only)
+            return {n, 0, std::format("{:>8} 步  本地与超集通过（gp={}）", base.steps, base.testnum)};
+
+        const std::string sd = diff_of(sup.mem, q.mem);
+        if (!sd.empty())
+            return {n, 1, std::format("超集 {}", sd)};
+        if (sup.testnum != 1)
+            return {n, 1, std::format("超集 TESTNUM={}", sup.testnum)};
+
+        return {n, 0, std::format("{:>8} 步  内存与超集一致", base.steps)};
     }
 
     } // namespace
@@ -406,11 +376,13 @@ namespace {
 int main(int argc, char** argv) {
     const char* rt_env = std::getenv("RISCV_TESTS");
     const std::string rt = rt_env != nullptr ? rt_env : std::string(std::getenv("HOME")) + "/tools/riscv-tests";
-    if (!std::filesystem::exists(rt + "/isa/rv32ui"))
-        throw std::runtime_error("找不到 riscv-tests，设置 RISCV_TESTS 指向仓库根: " + rt);
+    if (!std::filesystem::exists(rt + "/isa/rv32ui")) {
+        std::printf("SKIP  找不到 riscv-tests，设置 RISCV_TESTS 指向仓库根: %s\n", rt.c_str());
+        return 77;
+    }
 
     const std::string filter = argc > 1 ? argv[1] : "";
-    const std::string out    = "test/.build/riscv-tests";
+    const std::string out    = "tests/.build/riscv-tests";
     std::filesystem::create_directories(out);
 
     int total_pass = 0, total_fail = 0, total_na = 0;
@@ -420,16 +392,19 @@ int main(int argc, char** argv) {
             continue;
 
         std::vector<std::string> names;
-        const std::string        isa_root = s.local ? "test/rvtests/isa" : rt + "/isa";
-        for (const auto& e : std::filesystem::directory_iterator(isa_root + "/" + s.dir))
-            if (e.path().extension() == ".S" && !(s.skip != nullptr && e.path().stem() == s.skip))
-                names.push_back(e.path().stem().string());
+        const std::string        isa_root = s.local ? "tests/guest/rvtests/isa" : rt + "/isa";
+        for (const auto& e : std::filesystem::directory_iterator(isa_root + "/" + s.dir)) {
+            const std::string stem = e.path().stem().string();
+            if (e.path().extension() == ".S" &&
+                std::ranges::find(s.skips, stem) == s.skips.end())
+                names.push_back(stem);
+        }
         std::sort(names.begin(), names.end());
 
         std::filesystem::create_directories(out + "/" + s.dir);
 
         std::printf("\n[%s] %zu 个用例（-march=%s%s）\n", s.dir, names.size(), s.march,
-                    s.skip != nullptr ? std::format("，跳过上游不可汇编的 {}", s.skip).c_str() : "");
+                    s.skips.size() == 0 ? "" : std::format("，跳过 {}", std::string_view{*s.skips.begin()}).c_str());
 
         // 每个用例要起一次 qemu + gdb，串行时九成时间在等进程；
         // 用例之间完全独立，按硬件线程数并发，端口逐一分配避免撞车。

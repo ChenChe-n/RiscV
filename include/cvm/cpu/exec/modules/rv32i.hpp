@@ -418,10 +418,13 @@ namespace cvm::detail::exec {
 
     namespace rv32i_c {
 
-        /// C.ADDI4SPN
+        /// C.ADDI4SPN。全零编码不是这条指令，是规范的非法指令（c.illegal），
+        /// 必须在此拦下——否则 pc 会静默滑过嵌入的裸零字
         struct addi4spn {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                if (raw == 0)
+                    return make_trap(illegal_instruction{raw});
                 const std::uint8_t  rd  = creg_of(field_of<cbits::rs2_3>(raw));
                 const std::uint32_t imm = cimm_of<4, cimm::addi4spn>(raw) << 2;
                 c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(2) + static_cast<xreg_t<Regs>>(imm)));

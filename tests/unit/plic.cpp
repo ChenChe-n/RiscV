@@ -44,6 +44,7 @@ namespace {
     constexpr std::uint16_t csr_sstatus  = 0x100;
     constexpr std::uint16_t csr_sie      = 0x104;
     constexpr std::uint16_t csr_stvec    = 0x105;
+    constexpr std::uint16_t csr_mideleg = 0x303;
     constexpr std::uint16_t csr_mstatus  = 0x300;
     constexpr std::uint16_t csr_mie      = 0x304;
     constexpr std::uint16_t csr_mtvec    = 0x305;
@@ -213,8 +214,9 @@ CVMT_CASE(supervisor_delivery) {
         std::printf("-- 监督级端到端 --\n");
         vm_t m{mem_size};
         allow_all(m);
-        // 控制器只对监督级 context 放行；S 级外部中断按规范永远委派
+        // 控制器只对监督级 context 放行；S 级外部中断的委派由软件显式打开
         check(!mmio_store<std::uint32_t>(m, p_prio1, 1), "应能写优先级");
+        m.regs().csr.write(csr_mideleg, std::uint64_t{1} << 9);
         check(!mmio_store<std::uint32_t>(m, p_sen, src1_bit), "应能开监督级使能");
         raise_uart_line(m);
 

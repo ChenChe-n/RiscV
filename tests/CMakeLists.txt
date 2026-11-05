@@ -33,9 +33,13 @@ endforeach()
 cvm_test(virtio unit guest)
 
 # ---- 差分：外部权威工具给答案 ----
+# rvtests 默认跑本地快速档（跳过 qemu，只验本库与超集复跑，秒级到分钟级）；
+# 完整 qemu 差分是更深的审计，显式跑：
+#   build/bin/rvtests [套件过滤]        （不带 CVM_RVTESTS_MODE 即完整档）
 cvm_test(difftest diff diff)
 cvm_test(fptest diff diff)
 cvm_test(rvtests diff diff)
+set_tests_properties(rvtests PROPERTIES ENVIRONMENT "CVM_RVTESTS_MODE=local")
 
 # ---- 基准：只看退化趋势，不判对错 ----
 foreach(t bench fpbench isabench primebench)

@@ -29,7 +29,7 @@ namespace cvm::detail::reg {
         | ((isa::has<isa::zba, Ext...> && isa::has<isa::zbb, Ext...> && isa::has<isa::zbs, Ext...>)
                ? 1ull << 1
                : 0ull)                                                // B
-        | (::cvm::detail::xlen_v<Ext...> == 64 ? 2ull << 62 : 1ull << 62);          // MXL
+        | (::cvm::detail::xlen_v<Ext...> == 64 ? 2ull << 62 : 1ull << 30);          // MXL：位在最高两位，随位宽走
 
     template <class... Ext>
     struct reg_groups_of<isa::zicsr, Ext...> {

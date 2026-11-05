@@ -90,9 +90,89 @@
 #endif
 
 /* ------------------------------------------------------------------
- * 代码段骨架
+ * 代码段骨架。
+ * 挂了 zicsr 的配置（驱动以 CVM_TRAPS 标出）额外装好陷入向量：
+ *   环境调用视为测试结束，定义了 mtvec_handler 的用例转交，
+ *   其余异常置位 TESTNUM 后落进停靠点——与上游 trap_vector 语义一致。
+ * 有 PMP 的配置（CVM_PMP）放开整段物理内存，监督级才跑得起来；
+ * 有监督级的配置（CVM_SUPERVISOR）把页错误委派给 stvec_handler。
  * ------------------------------------------------------------------ */
-#define RVTEST_CODE_BEGIN                                               \
+/* 有 zicsr 的配置：装好陷入向量（环境调用=结束，mtvec_handler 转交，
+ * 其余异常置位 TESTNUM 后落进停靠点）；有 PMP/监督级的配置再加对应初始化 */
+#ifdef CVM_TRAPS
+# define RVTEST_TRAP_SETUP                                              \
+        csrwi mie, 0;                                                   \
+        csrwi medeleg, 0;                                               \
+        csrwi mideleg, 0;                                               \
+        la t0, trap_vector;                                             \
+        csrw mtvec, t0;
+#else
+# define RVTEST_TRAP_SETUP
+#endif
+
+#ifdef CVM_PMP
+# define RVTEST_PMP_SETUP                                               \
+        la t0, 1f;                                                      \
+        csrw mtvec, t0;                                                 \
+        li t0, (1 << (31 + (__riscv_xlen / 64) * (53 - 31))) - 1;       \
+        csrw pmpaddr0, t0;                                              \
+        li t0, (3 << 3) | 0x07;                                         \
+        csrw pmpcfg0, t0;                                               \
+        .align 2;                                                       \
+1:
+#else
+# define RVTEST_PMP_SETUP
+#endif
+
+#ifdef CVM_SUPERVISOR
+# define RVTEST_SUPERVISOR_SETUP                                        \
+        la t0, stvec_handler;                                           \
+        beqz t0, 1f;                                                    \
+        csrw stvec, t0;                                                 \
+        li t0, (1 << 13) | (1 << 15);                                   \
+        csrs medeleg, t0;                                               \
+1:
+#else
+# define RVTEST_SUPERVISOR_SETUP
+#endif
+
+#ifdef CVM_TRAPS
+# define RVTEST_CODE_BEGIN                                              \
+        .section .text.init;                                            \
+        .align  6;                                                      \
+        .weak stvec_handler;                                            \
+        .weak mtvec_handler;                                            \
+        .globl _start;                                                  \
+_start:                                                                 \
+        j reset_vector;                                                 \
+        .align 2;                                                       \
+trap_vector:                                                            \
+        csrr t5, mcause;                                                \
+        li t6, CAUSE_USER_ECALL;                                        \
+        beq t5, t6, 2f;                                                 \
+        li t6, CAUSE_SUPERVISOR_ECALL;                                  \
+        beq t5, t6, 2f;                                                 \
+        li t6, CAUSE_MACHINE_ECALL;                                     \
+        beq t5, t6, 2f;                                                 \
+        la t5, mtvec_handler;                                           \
+        beqz t5, 1f;                                                    \
+        jr t5;                                                          \
+1:      ori TESTNUM, TESTNUM, 1337;                                     \
+2:      fence;                                                          \
+        j test_end;                                                     \
+reset_vector:                                                           \
+        INIT_XREG;                                                      \
+        li TESTNUM, 0;                                                  \
+        RVTEST_PMP_SETUP;                                               \
+        RVTEST_SUPERVISOR_SETUP;                                        \
+        RVTEST_TRAP_SETUP;                                              \
+        init;                                                           \
+        EXTRA_INIT;                                                     \
+        EXTRA_INIT_TIMER;                                               \
+        CHECK_XLEN;                                                     \
+1:
+#else
+# define RVTEST_CODE_BEGIN                                              \
         .section .text.init;                                            \
         .align  6;                                                      \
         .globl _start;                                                  \
@@ -106,6 +186,7 @@ reset_vector:                                                           \
         EXTRA_INIT_TIMER;                                               \
         CHECK_XLEN;                                                     \
 1:
+#endif
 
 /* 停在原地：两侧都以此为「测试结束」的观察点 */
 #define RVTEST_CODE_END                                                 \

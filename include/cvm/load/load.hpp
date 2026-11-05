@@ -27,7 +27,8 @@ namespace cvm::load {
     struct image {
         std::vector<std::byte> bytes;
         std::uint64_t          entry = 0;
-        std::uint64_t          stop  = 0; ///< _stop 符号；自写裸机程序的停表约定，没有则为零
+        std::uint64_t          stop  = 0; ///< 停表点：_stop 符号（自写程序约定），
+                                         ///< 没有时退回 riscv-tests 的 test_end，再没有则为零
         std::vector<segment>   segs;
     };
 
@@ -145,9 +146,12 @@ namespace cvm::load {
                         return out;
                     }
                     const auto* cs = reinterpret_cast<const char*>(b.data() + slot);
-                    if (std::memcmp(cs, "_stop", 5) != 0)
+                    if (std::memcmp(cs, "_stop", 5) == 0)
+                        out.img.stop = at(p + (is64 ? 8 : 4));
+                    else if (std::memcmp(cs, "test_end", 8) == 0 && out.img.stop == 0)
+                        out.img.stop = at(p + (is64 ? 8 : 4));
+                    else
                         continue;
-                    out.img.stop = at(p + (is64 ? 8 : 4));
                     break;
                 }
                 break;
