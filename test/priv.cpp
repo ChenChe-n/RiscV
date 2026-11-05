@@ -88,6 +88,7 @@ namespace {
     constexpr std::uint16_t csr_mideleg = 0x303;
     constexpr std::uint16_t csr_mie     = 0x304;
     constexpr std::uint16_t csr_mtvec   = 0x305;
+    constexpr std::uint16_t csr_mcounteren = 0x306;
     constexpr std::uint16_t csr_menvcfg = 0x30A;
     constexpr std::uint16_t csr_mstateen0 = 0x30C;
     constexpr std::uint16_t csr_mcountinhibit = 0x320;
@@ -635,6 +636,7 @@ namespace {
         set_csr(m, csr_mideleg, 1ull << 5);
         set_csr(m, csr_mie, 1ull << 5);
         set_csr(m, csr_menvcfg, 1ull << 63); // STCE：监督级定时器比较值可用
+        set_csr(m, csr_mcounteren, 1ull << 1); // TM：低特权级可见 time 一族
         set_csr(m, csr_stimecmp, 1001); // 还差一格
         set_csr(m, csr_mepc, u_code);
         // 同样先写 mstatus 再写 sstatus：SIE 在 mstatus 的可写字段里
@@ -791,7 +793,7 @@ namespace {
             check(get_csr(m, csr_mcause) == 2, "监督级读 mstateen0 应非法");
             check(m.pc() == m_trap, "非法访问应落在机器模式向量");
         }
-        // 计数抑制：只实现 CY / TM / IR，其余位收敛为零
+        // 计数抑制：只有 CY 与 IR 可写，bit1 按规范硬连零
         {
             vm_t m = machine();
             put(m, m_code, {csrrw(5, csr_mcountinhibit, 6), addi(7, 0, 1),
@@ -801,7 +803,7 @@ namespace {
             m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
             m.step();
             check(m.regs().x.ld(5) == 0, "csrrw 应读回抑制位旧值");
-            check(get_csr(m, csr_mcountinhibit) == 7, "未实现的抑制位应收敛为零");
+            check(get_csr(m, csr_mcountinhibit) == 5, "只有 CY / IR 保留，bit1 硬连零");
             const std::uint64_t c0 = m.regs().ctr.cycle;
             const std::uint64_t r0 = m.regs().ctr.instret;
             m.step();
@@ -818,23 +820,22 @@ namespace {
             check(m.regs().ctr.cycle > c0 && m.regs().ctr.instret > r0,
                   "解除后两个计数恢复推进");
         }
-        // TM 抑制的是 time CSR 的读值，底层时间照走，定时器不受影响
+        // time 是共享 mtime 的影子，不可被单 hart 抑制：写全 1 也留不住 bit1，
+        // 时间计数与定时器中断照常推进
         {
             vm_t m = machine();
             m.regs().ctr.time_frozen = true;
             m.regs().ctr.time_base   = 777;
-            set_csr(m, csr_mcountinhibit, 2);
+            set_csr(m, csr_mcountinhibit, ~std::uint64_t{0});
+            check(get_csr(m, csr_mcountinhibit) == 5, "写全 1 后 bit1 仍应读作零");
             m.regs().ctr.time_base = 999;
             put(m, m_code, {csrrs(5, csr_time, 0)});
             m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
             m.step();
-            check(m.regs().x.ld(5) == 777, "TM=1 时 time CSR 读值应冻结");
-            check(m.regs().ctr.time_now() == 999, "TM 不该冻结底层时间");
+            check(m.regs().x.ld(5) == 999, "time CSR 应随 mtime 推进，不受抑制");
+            check(m.regs().ctr.time_now() == 999, "底层时间同样推进");
             set_csr(m, csr_mcountinhibit, 0);
-            put(m, m_code, {csrrs(6, csr_time, 0)});
-            m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
-            m.step();
-            check(m.regs().x.ld(6) == 999, "解除 TM 后应读回当下的时间");
+            check(get_csr(m, csr_mcountinhibit) == 0, "抑制位应可清除");
         }
         // 计数抑制是机器级寄存器
         {
@@ -894,6 +895,29 @@ namespace {
             set_csr(m, csr_menvcfg, 0);
             m.step();
             check((m.regs().csr.mip() & (1ull << 5)) == 0, "关掉 STCE 后 STIP 应落下");
+        }
+        // Sstc 的第二道门：低特权级访问 stimecmp 还要过 mcounteren.TM。
+        // 它是「time 一族可见性」的复用，关掉时不该留一个能绕过它编程定时器的口子
+        {
+            vm_t m = machine();
+            set_csr(m, csr_menvcfg, 1ull << 63);
+            enter(m, mode_s, u_code, m_trap);
+            put(m, u_code, {csrrs(5, csr_stimecmp, 0)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(u_code);
+            m.step();
+            check(get_csr(m, csr_mcause) == 2, "mcounteren.TM=0 时监督级读 stimecmp 应非法");
+            check(m.pc() == m_trap, "非法访问应落在机器模式向量");
+        }
+        {
+            vm_t m = machine();
+            set_csr(m, csr_menvcfg, 1ull << 63);
+            set_csr(m, csr_mcounteren, 1ull << 1);
+            enter(m, mode_s, u_code, m_trap);
+            put(m, u_code, {csrrs(5, csr_stimecmp, 0)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(u_code);
+            m.step();
+            check(m.pc() == u_code + 4 && get_csr(m, csr_mcause) == 0,
+                  "mcounteren.TM=1 时监督级应能读 stimecmp");
         }
         // RV32 的高半部视图映射到同一个开关与同一个比较值
         {

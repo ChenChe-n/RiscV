@@ -144,7 +144,9 @@ namespace cvm::detail::privilege {
     /// 定时器：STIP 由 time 与 stimecmp 的比较直接产生（Sstc），
     /// MTIP 由平台的 mtimecmp 产生。两者都是「比较即置位」的位，软件只读。
     /// 监督级那一路受 menvcfg.STCE 约束：开关没打开时 stimecmp 对监督级
-    /// 等于不存在，STIP 也不能由它产生；顺手清掉上一次可能留下的挂起位
+    /// 等于不存在，STIP 也不能由它产生；顺手清掉上一次可能留下的挂起位。
+    /// mcounteren.TM 只管「低特权级能不能访问 stimecmp」，不影响底层比较，
+    /// 所以这里不看它——关掉可见性时计数器照样走，中断照样置位
     template <class Regs, class Io>
     void refresh_timer(Regs& r, const Io& io) {
         if constexpr (reg::has_counters<Regs>::value) {

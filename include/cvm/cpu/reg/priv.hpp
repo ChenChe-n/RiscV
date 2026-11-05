@@ -195,7 +195,8 @@ namespace cvm::detail::reg {
             return (status_ & status_bits::tsr) != 0;
         }
 
-        /// Sstc：只有这一位打开了，监督级才看得见 stimecmp、才会按它置起 STIP
+        /// Sstc：只有这一位打开了，监督级才看得见 stimecmp、才会按它置起 STIP。
+        /// 访问权还要再过一道 mcounteren.TM，判定在 stimecmp_visible 里
         bool stce() const noexcept {
             return (menvcfg_ & envcfg_stce) != 0;
         }
@@ -262,7 +263,8 @@ namespace cvm::detail::reg {
             return ((addr >> 8) & 3u) <= level_;
         }
 
-        /// 读计数器要先过 mcounteren，用户态再过分级时的 scounteren
+        /// time 一族的可见性：读计数器与访问 stimecmp 共用这一道判定。
+        /// 先过 mcounteren，用户态再过分级时的 scounteren
         bool counter_ok(unsigned idx) const noexcept {
             if (level_ == static_cast<std::uint8_t>(mode_m))
                 return true;
@@ -331,14 +333,13 @@ namespace cvm::detail::reg {
                     if constexpr (Xlen == 32) { out = 0; return true; }
                     return false;
                 case csr_addr::stimecmp:
-                    // STCE 关闭时这个寄存器对监督级等于不存在；机器级始终可访问
-                    if (level_ != static_cast<std::uint8_t>(mode_m) && !stce())
+                    if (!stimecmp_visible())
                         return false;
                     out = half_view(this->stimecmp, false);
                     return true;
                 case csr_addr::stimecmph:
                     if constexpr (Xlen == 32) {
-                        if (level_ != static_cast<std::uint8_t>(mode_m) && !stce())
+                        if (!stimecmp_visible())
                             return false;
                         out = half_view(this->stimecmp, true);
                         return true;
@@ -429,7 +430,7 @@ namespace cvm::detail::reg {
                         if (addr == csr_addr::stimecmph)
                             return false;
                     }
-                    if (level_ != static_cast<std::uint8_t>(mode_m) && !stce())
+                    if (!stimecmp_visible())
                         return false;
                     this->stimecmp = half_merge(this->stimecmp, v, addr == csr_addr::stimecmph);
                     return true;
@@ -564,6 +565,13 @@ namespace cvm::detail::reg {
         }
 
     private:
+        /// stimecmp 的可见性：机器级不受约束；低于机器级要同时过 STCE 与
+        /// mcounteren.TM。后者是 Sstc 的要求——time 一族是可被屏蔽的共享时基，
+        /// 关掉可见性时不该留一个能绕过它编程定时器的口子
+        bool stimecmp_visible() const noexcept {
+            return level_ == static_cast<std::uint8_t>(mode_m) || (stce() && counter_ok(1));
+        }
+
         /// menvcfg 里唯一真正接线的位。RV32 上它排在 menvcfgh 的 bit 31，
         /// 存进同一个 64 位字段后仍是 bit 63，两级不必写两套判定
         static constexpr std::uint64_t envcfg_stce = 1ull << 63;

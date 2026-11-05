@@ -6,9 +6,11 @@
 /// 时钟源只读，纪元与基值都在机器状态里，库内没有可变的全局。
 ///
 /// mcountinhibit 也归这一组：它抑制的是计数器本身，没有计数器的配置里
-/// 连这个寄存器都不该出现。只实现 CY / TM / IR 三位，高性能计数器未实现，
-/// 其余位按 WARL 硬连零。TM 抑制的是 time CSR 的读值——这个寄存器只是
-/// 平台 mtime 的影子，底层时钟与定时器中断照常推进。
+/// 连这个寄存器都不该出现。只实现 CY 与 IR 两位，高性能计数器未实现，
+/// 其余位按 WARL 硬连零。bit1 必须硬连零：time CSR 只是平台 mtime 的
+/// 只读影子，而 mtime 可能跨核共享，单个 hart 无权抑制它——规范原文说
+/// 「Because the time counter can be shared between multiple cores, it
+/// cannot be inhibited with the mcountinhibit mechanism」。
 
 #include <chrono>
 #include <cstdint>
@@ -31,12 +33,11 @@ namespace cvm::detail::reg {
         inline constexpr std::uint16_t mcountinhibit = 0x320;
     } // namespace csr_addr
 
-    /// 计数抑制位；下标与 counter_index 的三个计数器一一对应
+    /// 计数抑制位。bit1 在规范的字段图里就是常数 0，不属于可写位
     namespace count_inhibit {
         inline constexpr std::uint32_t cy    = 1u << 0;
-        inline constexpr std::uint32_t tm    = 1u << 1;
         inline constexpr std::uint32_t ir    = 1u << 2;
-        inline constexpr std::uint32_t wmask = cy | tm | ir;
+        inline constexpr std::uint32_t wmask = cy | ir;
     } // namespace count_inhibit
 
     /// 时间的标称频率：1 MHz，64 位可以覆盖几十万年
@@ -56,12 +57,10 @@ namespace cvm::detail::reg {
         std::uint64_t time_base   = 0;
         /// 冻结后时间恒为基值，供需要可重放的场合关掉真实时钟
         bool          time_frozen = false;
-        /// TM 抑制时 time CSR 读值停在按下抑制那一刻；底层时钟照走
-        std::uint64_t time_hold   = 0;
-        bool          time_held   = false;
 
         /// 当前时间：基值加上复位以来按恒定频率走过的格数。
-        /// 这是平台的 mtime，定时器中断按它判定，不受 mcountinhibit 影响
+        /// 这是平台的 mtime，也是 time CSR 的读值；定时器中断按它判定，
+        /// 两者都不受 mcountinhibit 影响
         std::uint64_t time_now() const noexcept {
             if (time_frozen)
                 return time_base;
@@ -73,25 +72,12 @@ namespace cvm::detail::reg {
             return time_base + static_cast<std::uint64_t>(ns) / ns_per_time_tick;
         }
 
-        /// time CSR 只是 mtime 的影子：TM 抑制它读到固定值，mtime 本身继续走
-        std::uint64_t time_csr() const noexcept {
-            return time_held ? time_hold : time_now();
-        }
-
         bool inhibited(unsigned idx) const noexcept {
             return (inhibit & (1u << idx)) != 0;
         }
 
-        /// 写 mcountinhibit。TM 抑制只冻结读值，不动纪元与基值：
-        /// 解除抑制后读回的是当下的 mtime，不会凭空倒退也不必补跳过的格
         void set_inhibit(std::uint64_t v) noexcept {
-            const std::uint32_t next = static_cast<std::uint32_t>(v) & count_inhibit::wmask;
-            if (((next ^ inhibit) & count_inhibit::tm) != 0) {
-                time_held = (next & count_inhibit::tm) != 0;
-                if (time_held)
-                    time_hold = time_now();
-            }
-            inhibit = next;
+            inhibit = static_cast<std::uint32_t>(v) & count_inhibit::wmask;
         }
 
         /// 宿主为访存等待、陷入惩罚等注入额外周期；不影响退休计数
@@ -138,7 +124,7 @@ namespace cvm::detail::reg {
                              bool            rv32) noexcept {
         switch (addr) {
         case csr_addr::cycle: out = c.cycle; return true;
-        case csr_addr::time: out = c.time_csr(); return true;
+        case csr_addr::time: out = c.time_now(); return true;
         case csr_addr::instret: out = c.instret; return true;
         case csr_addr::cycleh:
             if (!rv32) return false;
@@ -146,7 +132,7 @@ namespace cvm::detail::reg {
             return true;
         case csr_addr::timeh:
             if (!rv32) return false;
-            out = c.time_csr() >> 32;
+            out = c.time_now() >> 32;
             return true;
         case csr_addr::instreth:
             if (!rv32) return false;
