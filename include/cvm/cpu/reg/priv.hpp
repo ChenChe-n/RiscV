@@ -22,7 +22,6 @@
 
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/reg/core.hpp"
-#include "cvm/vram/mmu.hpp"
 
 namespace cvm::detail::reg {
 

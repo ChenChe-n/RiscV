@@ -5,7 +5,6 @@
 #include "cvm/inst/core.hpp"
 #include "cvm/tools/tools.hpp"
 #include "cvm/trap.hpp"
-#include "cvm/vram/vram.hpp"
 
 namespace cvm::cpu::inst {
 

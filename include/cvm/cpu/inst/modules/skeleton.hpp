@@ -11,8 +11,6 @@
 #include "cvm/inst/inst.hpp"
 #include "cvm/tools/tools.hpp"
 #include "cvm/trap.hpp"
-#include "cvm/vio/vio.hpp"
-#include "cvm/vram/vram.hpp"
 
 namespace cvm::cpu::inst {
 
