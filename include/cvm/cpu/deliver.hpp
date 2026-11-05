@@ -20,7 +20,7 @@
 #include "cvm/cpu/reg/counters.hpp"
 #include "cvm/time.hpp"
 #include "cvm/trap.hpp"
-#include "cvm/vram/mmu.hpp"
+#include "cvm/vram/ctx.hpp"
 
 namespace cvm::detail::deliver {
 

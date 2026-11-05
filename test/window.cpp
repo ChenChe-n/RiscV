@@ -7,7 +7,7 @@
 #include <cstdio>
 
 #include "cvm/cvm.hpp"
-#include "cvm/vram/base.hpp"
+#include "cvm/vram/bare.hpp"
 #include "cvm/vram/window.hpp"
 
 namespace {

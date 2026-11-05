@@ -13,8 +13,8 @@
 
 #include "cvm/cpu/isa.hpp"
 #include "cvm/vio/vio.hpp"
-#include "cvm/vram/base.hpp"
-#include "cvm/vram/mmu.hpp"
+#include "cvm/vram/bare.hpp"
+#include "cvm/vram/ctx.hpp"
 #include "cvm/vram/reservation.hpp"
 #include "cvm/vram/storage.hpp"
 #include "cvm/vram/sv32.hpp"

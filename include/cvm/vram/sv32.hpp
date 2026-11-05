@@ -10,7 +10,7 @@
 #include <type_traits>
 
 #include "cvm/trap.hpp"
-#include "cvm/vram/mmu.hpp"
+#include "cvm/vram/ctx.hpp"
 #include "cvm/vram/storage.hpp"
 
 namespace cvm::detail::vram {
