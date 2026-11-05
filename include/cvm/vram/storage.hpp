@@ -80,13 +80,12 @@ namespace cvm::detail::vram {
             prot_.set_priv(code, data);
         }
 
-        /// 设备窗口装配；没有设备的配置里这是个被丢弃的模板——
-        /// 写成成员模板是因为约束成员的声明仍要可解析，非模板形式
-        /// 会在 no_window 的 void 别名上栽跟头
-        template <class W = Window>
-            requires W::present
-        void set_window(typename W::device_type& d) noexcept {
-            win_.dev = &d;
+        /// 设备窗口装配：按设备类型填槽位。写成成员模板是因为
+        /// 空窗口策略下这些声明仍要能被安全丢弃
+        template <class D>
+            requires windowed
+        void set_window(D& d) noexcept {
+            win_.template attach<D>(d);
         }
 
         /// 翻译后的物理访问仍要过保护判定；未装配保护时恒允许。
@@ -138,8 +137,9 @@ namespace cvm::detail::vram {
             }
             // 设备窗口：保护之后、地址空间之前。敲门铃这类有副作用的写从这里进设备
             if constexpr (windowed) {
-                if (win_.in_range(pa)) [[unlikely]]
-                    return win_.template store<T>(pa, value);
+                trap_ptr from_dev;
+                if (win_.template try_store<T>(pa, value, from_dev)) [[unlikely]]
+                    return from_dev;
             }
             if (!access_ok(pa, sizeof(T))) [[unlikely]]
                 return store_slow(pa, value);
@@ -210,8 +210,11 @@ namespace cvm::detail::vram {
                     return {T{}, make_trap(memory_fault{pa, sizeof(T), acc})};
             }
             if constexpr (windowed) {
-                if (!as_code && win_.in_range(pa)) [[unlikely]]
-                    return win_.template load<T>(pa);
+                if (!as_code) {
+                    load_result<T> from_dev{};
+                    if (win_.template try_load<T>(pa, from_dev)) [[unlikely]]
+                        return from_dev;
+                }
             }
             if (!access_ok(pa, sizeof(T))) [[unlikely]]
                 return load_slow<T>(pa, acc);
@@ -225,6 +228,8 @@ namespace cvm::detail::vram {
 
         template <class T>
         load_result<T> load_slow(std::uint64_t pa, memory_fault::access acc) const {
+            // 数据侧的窗口命中已被 try_load 收下，这里剩的是取指路径：
+            // 设备窗口里没有代码，落在里面的取指一律报失败，不读 RAM
             if constexpr (windowed) {
                 if (win_.in_range(pa)) [[unlikely]]
                     return {T{}, make_trap(memory_fault{pa, sizeof(T), acc})};
@@ -238,6 +243,8 @@ namespace cvm::detail::vram {
 
         template <class T>
         trap_ptr store_slow(std::uint64_t pa, T value) {
+            // 与读侧对称的兜底：已装配窗口的宽访问由 try_store 收下，
+            // 这里是防线，保证任何路径都不会把窗口地址当 RAM 搬运
             if constexpr (windowed) {
                 if (win_.in_range(pa)) [[unlikely]]
                     return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});

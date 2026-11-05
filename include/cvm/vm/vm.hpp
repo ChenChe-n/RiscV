@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <type_traits>
 
 #include "cvm/cpu/cpu.hpp"
 #include "cvm/cpu/inst/core.hpp"
@@ -31,8 +32,7 @@ namespace cvm {
         /// 有没有特权级可分；没有时单步与陷入的一切都由宿主经手
         static constexpr bool privileged = detail::privilege::enabled<regs_t>;
         /// 有没有设备窗口；没有时内存子系统里连判定代码都不存在
-        static constexpr bool windowed =
-            detail::isa::has<detail::isa::vio_virtio_blk, Ext...>;
+        static constexpr bool windowed = vio_t::has_devices;
 
         explicit vm(std::uint64_t mem_size)
             : mem_(mem_size) {
@@ -85,9 +85,18 @@ namespace cvm {
             // 退休之后才判定中断：定时器与外部设备都在这一刻被重新采样
             if constexpr (privileged) {
                 detail::privilege::refresh_timer(r, io_);
-                if constexpr (windowed)
-                    // 外部中断线是电平：每步按设备当前状态重算，应答之后自然落下
-                    r.csr.set_pending(detail::reg::irq_bits::meip, io_.blk.irq_line());
+                if constexpr (windowed) {
+                    // 外部中断线是电平：每步遍历全部设备重算，应答后自然落下。
+                    // 没有中断线的设备自动跳过，加设备不必改这里
+                    bool ext = false;
+                    io_.for_each([&](auto& d) {
+                        if constexpr (requires { d.irq_line(); }) {
+                            if (d.irq_line())
+                                ext = true;
+                        }
+                    });
+                    r.csr.set_pending(detail::reg::irq_bits::meip, ext);
+                }
                 detail::privilege::take_interrupt(r, mem_);
             }
             return nullptr;
@@ -136,14 +145,21 @@ namespace cvm {
             // 不过翻译不过保护，与真实设备看物理地址一致
             if constexpr (windowed) {
                 mem_.attach(io_);
-                io_.blk.attach_dma(
-                    &mem_,
-                    [](void* s, std::uint64_t pa, void* dst, std::uint64_t len) {
-                        return static_cast<vram_t*>(s)->read(pa, dst, len);
-                    },
-                    [](void* s, std::uint64_t pa, const void* src, std::uint64_t len) {
-                        return static_cast<vram_t*>(s)->write(pa, src, len);
-                    });
+                // 需要 DMA 的设备挂上宿主视图入口；不认内存子系统类型，
+                // 由无捕获函数指针转发。没有 DMA 的设备自动跳过
+                io_.for_each([this](auto& d) {
+                    using dev_t = std::remove_cvref_t<decltype(d)>;
+                    if constexpr (detail::dma_device<dev_t>) {
+                        d.attach_dma(
+                            &mem_,
+                            [](void* s, std::uint64_t pa, void* dst, std::uint64_t len) {
+                                return static_cast<vram_t*>(s)->read(pa, dst, len);
+                            },
+                            [](void* s, std::uint64_t pa, const void* src, std::uint64_t len) {
+                                return static_cast<vram_t*>(s)->write(pa, src, len);
+                            });
+                    }
+                });
             }
             if constexpr (privileged)
                 detail::privilege::sync(regs_, mem_);

@@ -51,10 +51,11 @@ int main() {
     const cvm::tools::image& img = res.img;
     const std::string img_path = out + "/disk.img";
     std::remove(img_path.c_str());
-    if (!m.io().blk.attach_file(img_path))
+    auto& blk = m.io().get<isa::vio_virtio_blk>();
+    if (!blk.attach_file(img_path))
         throw std::runtime_error("打不开盘文件 " + img_path);
-    m.io().blk.set_sectors(kSectors);
-    auto& disk = m.io().blk.disk();
+    blk.set_sectors(kSectors);
+    auto& disk = blk.disk();
     for (std::size_t i = 0; i < 512; ++i)
         disk[5 * 512 + i] = static_cast<std::byte>((i * 7u + 5u) & 0xFFu);
 

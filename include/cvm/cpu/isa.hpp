@@ -222,10 +222,15 @@ namespace cvm::detail {
         // 设备不引入指令，只有状态与一段内存映射窗口
         // ====================================================================
 
+        /// 设备标签的共同基类：所有 vio_* 标签都从它派生。
+        /// 「清单里有没有设备」「设备依赖 zicsr」按基类识别，加新设备
+        /// 不必回头逐个枚举标签
+        struct vio_device_tag {};
+
         /// virtio 块设备：virtio-mmio 传输层上的 modern（1.0）split ring。
         /// 控制面是 4 KiB 寄存器窗口，数据面由设备直接读写客户机物理内存（DMA）。
         /// 依赖 zicsr——没有控制状态寄存器，设备中断就无处落地
-        struct vio_virtio_blk {};
+        struct vio_virtio_blk : vio_device_tag {};
 
         /// 平台约束：推测执行下的内存权限模型（按需选择模型，不引入指令）
         struct supm {};
@@ -233,6 +238,11 @@ namespace cvm::detail {
         /// 标签是否在扩展列表里；供 vram / vio 推导策略用
         template <class E, class... Ext>
         inline constexpr bool has = (std::is_same_v<E, Ext> || ...);
+
+        /// 清单里是否出现了任意设备标签。设备各自的窗口、总线形态与中断线
+        /// 都由设备清单推导，这里只负责「有没有」这一层
+        template <class... Ext>
+        inline constexpr bool has_device = (std::is_base_of_v<vio_device_tag, Ext> || ...);
 
     } // namespace isa
 

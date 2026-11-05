@@ -40,6 +40,8 @@ namespace {
     // S 依赖 U（特权规范卷 II），监督级那半寄存器用 M+U+S 全集量
     using cpu32s  = cvm::vcpu<rv32, isa::zicsr, isa::mode_s, isa::mode_u>;
     using cpu32u  = cvm::vcpu<rv32, isa::zicsr, isa::mode_u>;
+    /// 设备标签依赖 zicsr；一台设备对应一个窗口槽位
+    using cpu32dev = cvm::vcpu<rv32, isa::zicsr, isa::vio_virtio_blk>;
     using regs32    = cpu32::regs_t;
     using regs32c   = cpu32c::regs_t;
     using regs32z   = cpu32z::regs_t;
@@ -84,6 +86,12 @@ namespace {
     struct has_quadrant : std::false_type {};
     template <class T>
     struct has_quadrant<T, std::void_t<decltype(std::declval<const T&>().by_quadrant)>> : std::true_type {};
+
+    /// 窗口布局接口只在有设备的内存形态上存在
+    template <class M, class = void>
+    struct has_layout : std::false_type {};
+    template <class M>
+    struct has_layout<M, std::void_t<decltype(M::window_layout())>> : std::true_type {};
 
     /// 函数指针直接比 nullptr 会被 -Waddress 判为恒真（constexpr 表折叠成具体 thunk）
     template <class Tab>
@@ -168,6 +176,17 @@ namespace {
         check(has_privilege<cpu32u::regs_t>::value, "只启用用户模式也应有特权级");
         check(sizeof(cpu32u::regs_t) < sizeof(cpu32s::regs_t), "用户模式比监督模式少半套寄存器");
         check(sizeof(cpu32u::vram_t) == sizeof(cpu32s::vram_t), "保护条目随特权级出现，与级数无关");
+
+        // 设备窗口：一台设备一个编译期槽位，没有设备标签时整块消失
+        check(std::is_same_v<cpu32z::vio_t, cvm::vio>, "无设备时总线仍是基础形态本身");
+        check(!cpu32z::vio_t::has_devices && cpu32dev::vio_t::has_devices,
+              "has_devices 应随设备标签变化");
+        check(sizeof(cpu32dev::vram_t) - sizeof(cpu32z::vram_t) == sizeof(void*),
+              "一台设备只给内存加一个窗口槽位指针");
+        check(!has_layout<cpu32z::vram_t>::value, "无设备时不应有窗口布局接口");
+        check(cpu32dev::vram_t::window_layout().size() == 1, "一台设备对应一段窗口布局");
+        check(cpu32dev::vram_t::window_layout()[0].base == cvm::virtio_blk::base_addr,
+              "布局里的地址应来自设备自身");
 
         std::printf("  vcpu<rv32i>=%zu B  vcpu<rv32i,c>=%zu B  vcpu<rv32i,zicsr>=%zu B\n",
                     sizeof(cpu32), sizeof(cpu32c), sizeof(cpu32z));

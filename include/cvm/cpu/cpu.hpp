@@ -38,8 +38,9 @@ namespace cvm {
         // M 恒在无需断言；U 可单独存在（M+U 合法）
         static_assert(!has<detail::isa::mode_s> || has<detail::isa::mode_u>,
                       "vcpu: s 依赖 u（特权规范卷 II，M+S 或单 S 非法）");
-        // 设备没有控制状态寄存器就收不到中断，协议握手也无处落地
-        static_assert(!has<detail::isa::vio_virtio_blk> || has<detail::isa::zicsr>,
+        // 设备没有控制状态寄存器就收不到中断，协议握手也无处落地。
+        // 按共同基类识别标签，加新设备时不必回头补这条断言
+        static_assert(!detail::isa::has_device<Ext...> || has<detail::isa::zicsr>,
                       "vcpu: vio 设备依赖 zicsr");
 
         static constexpr std::size_t   count = sizeof...(Ext);

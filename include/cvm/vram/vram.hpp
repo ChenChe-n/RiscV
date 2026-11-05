@@ -37,10 +37,21 @@ namespace cvm {
                                                   isa::has<isa::mode_u, Ext...>,
                                               protect, no_protect>;
 
-        /// 设备窗口由扩展清单唯一确定：清单里没有设备标签就没有窗口
+        /// 设备窗口由设备清单展开：清单里没有设备就没有窗口，
+        /// 有一台就一个槽位，有多台就一组槽位。总线形态用的是同一份清单
+        template <class List>
+        struct windows_of;
+        template <>
+        struct windows_of<detail::device_list<>> {
+            using type = no_window;
+        };
+        template <class... D>
+        struct windows_of<detail::device_list<D...>> {
+            using type = window_set<D...>;
+        };
+
         template <class... Ext>
-        using window_of = std::conditional_t<isa::has<isa::vio_virtio_blk, Ext...>,
-                                             window<cvm::virtio_blk>, no_window>;
+        using window_of = typename windows_of<detail::device_list_of<Ext...>>::type;
 
         /// 地址翻译策略由扩展列表唯一确定
         template <class... Ext>
@@ -74,12 +85,20 @@ namespace cvm {
         using base_t::load_phys;
         using base_t::store_phys;
 
-        /// 设备装配：把总线形态里的设备挂进物理窗口。
+        /// 设备装配：把总线形态里的每台设备挂进自己的窗口槽位。
         /// 没有设备的配置不存在这个成员——窗口与设备一起消失
         void attach(machine_t& machine)
             requires window_t::present
         {
-            this->set_window(machine.blk);
+            machine.for_each([this](auto& d) { this->set_window(d); });
+        }
+
+        /// 编译期布局表：宿主据此拼设备树的 MMIO 节点。
+        /// 地址只在这里写一次，设备树是它的序列化视图
+        static constexpr auto window_layout() noexcept
+            requires window_t::present
+        {
+            return window_t::layout;
         }
 
         /// 块映射的挂载与解除会换掉页指针，已缓存条目因此一并作废
