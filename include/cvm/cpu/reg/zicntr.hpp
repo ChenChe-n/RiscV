@@ -2,7 +2,8 @@
 
 /// 三个 64 位只读计数器：周期、时间、退休指令；32 位机器另有高半部视图。
 /// 三者互不相干：周期数模拟周期（一步一格，失败时照走）、
-/// 退休数只数执行完的指令、时间按宿主单调时钟以固定频率递增。
+/// 退休数只数执行完的指令、时间是平台时基的只读影子。
+/// 时基默认由本组的宿主单调时钟给出，挂了 mtime 设备时改由调用方注入。
 /// 时钟源只读，纪元与基值都在机器状态里，库内没有可变的全局。
 ///
 /// mcountinhibit 也归这一组：它抑制的是计数器本身，没有计数器的配置里
@@ -19,6 +20,7 @@
 
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/reg/core.hpp"
+#include "cvm/time.hpp"
 
 namespace cvm::detail::reg {
 
@@ -40,12 +42,6 @@ namespace cvm::detail::reg {
         inline constexpr std::uint32_t wmask = cy | ir;
     } // namespace count_inhibit
 
-    /// 时间的标称频率：1 MHz，64 位可以覆盖几十万年
-    inline constexpr std::uint64_t time_freq_hz     = 1'000'000;
-    inline constexpr std::uint64_t ns_per_time_tick = 1'000'000'000ull / time_freq_hz;
-    static_assert(ns_per_time_tick * time_freq_hz == 1'000'000'000ull,
-                  "TIME 频率须整除 1 GHz，才能用整数换算");
-
     struct counters {
         std::uint64_t cycle   = 0;
         std::uint64_t instret = 0;
@@ -59,17 +55,12 @@ namespace cvm::detail::reg {
         bool          time_frozen = false;
 
         /// 当前时间：基值加上复位以来按恒定频率走过的格数。
-        /// 这是平台的 mtime，也是 time CSR 的读值；定时器中断按它判定，
-        /// 两者都不受 mcountinhibit 影响
+        /// 没有 mtime 设备时它是平台时基，也是 time CSR 的读值；
+        /// 定时器中断按它判定。不受 mcountinhibit 影响
         std::uint64_t time_now() const noexcept {
             if (time_frozen)
                 return time_base;
-            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                std::chrono::steady_clock::now() - epoch)
-                                .count();
-            if (ns <= 0)
-                return time_base;
-            return time_base + static_cast<std::uint64_t>(ns) / ns_per_time_tick;
+            return time_base + ::cvm::detail::elapsed_ticks(epoch);
         }
 
         bool inhibited(unsigned idx) const noexcept {
@@ -117,6 +108,22 @@ namespace cvm::detail::reg {
         }
     }
 
+    /// time / timeh 是平台时基的只读影子。时基由调用方给出：挂了 mtime 设备
+    /// 就传设备读值，否则传计数器组那份，两个视图的格式在这里只有一套算法
+    inline bool time_read(std::uint16_t addr, std::uint64_t now, bool rv32,
+                          std::uint64_t& out) noexcept {
+        switch (addr) {
+        case csr_addr::time:
+            out = now;
+            return true;
+        case csr_addr::timeh:
+            if (!rv32) return false;
+            out = now >> 32;
+            return true;
+        default: return false;
+        }
+    }
+
     /// 只读寄存器：64 位直接给全值；32 位由调用方截断低半部，高半部单独读
     inline bool counter_read(const counters& c,
                              std::uint16_t   addr,
@@ -124,20 +131,18 @@ namespace cvm::detail::reg {
                              bool            rv32) noexcept {
         switch (addr) {
         case csr_addr::cycle: out = c.cycle; return true;
-        case csr_addr::time: out = c.time_now(); return true;
         case csr_addr::instret: out = c.instret; return true;
         case csr_addr::cycleh:
             if (!rv32) return false;
             out = c.cycle >> 32;
             return true;
-        case csr_addr::timeh:
-            if (!rv32) return false;
-            out = c.time_now() >> 32;
-            return true;
         case csr_addr::instreth:
             if (!rv32) return false;
             out = c.instret >> 32;
             return true;
+        case csr_addr::time:
+        case csr_addr::timeh:
+            return time_read(addr, c.time_now(), rv32, out);
         default: return false;
         }
     }

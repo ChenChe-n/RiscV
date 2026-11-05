@@ -5,6 +5,8 @@
 /// 基础形态只有定时器比较值——平台把它放在内存映射的设备里，没有设备窗口时
 /// 由宿主写这个字段扮演固件，与「宿主就是机器模式」这条分工一致。
 /// 清单里出现设备标签时，每个标签对应一台设备、一个编译期固定的窗口：
+/// 定时器那两个标签把比较值变成客户机可写的寄存器、把时基变成可读的寄存器，
+/// 而比较值本身始终只有总线里这一份。
 /// 设备逻辑都在本目录各设备自己的文件里，内存子系统只负责把落在窗口里的
 /// 访存转发过来——保护先行，窗口其次，RAM 最后。
 ///
@@ -16,6 +18,7 @@
 #include <type_traits>
 
 #include "cvm/cpu/isa.hpp"
+#include "cvm/vio/mtime.hpp"
 #include "cvm/vio/virtio_blk.hpp"
 
 namespace cvm {
@@ -45,6 +48,14 @@ namespace cvm {
         template <>
         struct device_of<isa::vio_virtio_blk> {
             using type = ::cvm::virtio_blk;
+        };
+        template <>
+        struct device_of<isa::vio_mtime> {
+            using type = ::cvm::mtime;
+        };
+        template <>
+        struct device_of<isa::vio_mtimecmp> {
+            using type = ::cvm::mtimecmp;
         };
 
         namespace device_detail {
@@ -82,6 +93,25 @@ namespace cvm {
         struct machine_of<device_list<D...>> : vio, device_slot<D>... {
             static constexpr bool has_devices = sizeof...(D) != 0;
 
+            /// 装配时把需要总线状态的设备绑上来
+            machine_of() noexcept {
+                bind();
+            }
+            // 设备窗口与比较值窗口都引用对象内部的状态，搬走之后指针会指向旧对象；
+            // 与需要 DMA 的设备一样，带设备的总线不许复制或移动
+            machine_of(const machine_of&)            = delete;
+            machine_of& operator=(const machine_of&) = delete;
+            machine_of(machine_of&&)                 = delete;
+            machine_of& operator=(machine_of&&)      = delete;
+
+            /// 平台时基的读值：只有挂了时基设备的总线才有这个成员。
+            /// CSR 的 time 与定时器判定都从它取值，未挂载时这一层整块不存在
+            std::uint64_t mtime() const noexcept
+                requires (std::is_same_v<D, ::cvm::mtime> || ...)
+            {
+                return get<isa::vio_mtime>().read();
+            }
+
             /// 按扩展标签取设备：标签与设备一一对应，写错标签编译期就拦下
             template <class Tag>
             auto& get() noexcept {
@@ -105,6 +135,18 @@ namespace cvm {
             template <class F>
             void for_each([[maybe_unused]] F&& f) const {
                 (f(static_cast<const device_slot<D>&>(*this).value), ...);
+            }
+
+        private:
+            /// 比较值只有一个真值，就在基础总线里；带窗口的设备拿到的是它的视图。
+            /// 按能力绑定，加设备不必改这里
+            void bind() noexcept {
+                for_each([this](auto& d) {
+                    if constexpr (requires {
+                                      d.attach_compare(static_cast<std::uint64_t*>(nullptr));
+                                  })
+                        d.attach_compare(&this->mtimecmp);
+                });
             }
         };
 

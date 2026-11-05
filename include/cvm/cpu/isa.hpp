@@ -233,6 +233,17 @@ namespace cvm::detail {
         /// 依赖 zicsr——没有控制状态寄存器，设备中断就无处落地
         struct vio_virtio_blk : vio_device_tag {};
 
+        /// 平台时基 mtime：8 字节只读 MMIO 寄存器，取宿主单调时钟按固定频率
+        /// 折算的真实时间。启用后 CSR 的 time / timeh 与定时器判定都改读它，
+        /// 未启用则仍读计数器组那份时基。它与 zicntr 互补：那个给 CSR 接口，
+        /// 这个给平台时基，设备本身不产生中断
+        struct vio_mtime : vio_device_tag {};
+
+        /// 机器级定时器比较值 mtimecmp：8 字节可写 MMIO 寄存器，客户机写它
+        /// 就是在写总线里的比较值，到点由平台时基置起 MTIP。与 vio_mtime
+        /// 各自独立启停：只挂比较值时，定时器按计数器组那份时基判定
+        struct vio_mtimecmp : vio_device_tag {};
+
         /// 平台约束：推测执行下的内存权限模型（按需选择模型，不引入指令）
         struct supm {};
 

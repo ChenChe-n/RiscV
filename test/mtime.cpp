@@ -1,0 +1,289 @@
+// 平台时基设备验收：两个标签的编译期裁切与窗口布局、MMIO 时基走真实时间、
+// CSR time 的映射与旧路径、比较值客户机可写且与宿主同源、定时器交付。
+//
+// 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include test/mtime.cpp
+
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <initializer_list>
+#include <thread>
+#include <type_traits>
+
+#include "cvm/cvm.hpp"
+
+namespace {
+
+    namespace isa = cvm::detail::isa;
+    namespace enc = cvm::inst;
+
+    int g_fails = 0;
+    void check(bool ok, const char* what) {
+        if (!ok) {
+            ++g_fails;
+            std::printf("  FAIL  %s\n", what);
+        }
+    }
+
+    constexpr std::uint64_t mem_size = 1ull << 20;
+    constexpr std::uint64_t code     = 0x1000;
+    constexpr std::uint64_t trap_vec = 0x3000;
+
+    constexpr std::uint16_t csr_mstatus = 0x300;
+    constexpr std::uint16_t csr_mie     = 0x304;
+    constexpr std::uint16_t csr_mtvec   = 0x305;
+    constexpr std::uint16_t csr_mcause  = 0x342;
+    constexpr std::uint16_t csr_time    = 0xC01;
+    constexpr std::uint16_t csr_timeh   = 0xC81;
+
+    using plain_t = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr>;
+    using time_t  = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::vio_mtime>;
+    using cmp_t   = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::vio_mtimecmp>;
+    /// 清单顺序故意与地址顺序相反：布局表仍该按基址排
+    using both_t   = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr,
+                             isa::vio_mtime, isa::vio_mtimecmp>;
+    using both32_t = cvm::vm<isa::rv32i, isa::zicsr, isa::zicntr,
+                             isa::vio_mtime, isa::vio_mtimecmp>;
+    /// 定时器中断要有可交付的特权级
+    using priv_t = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u,
+                           isa::vio_mtime, isa::vio_mtimecmp>;
+    using priv_cmp_t = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u,
+                               isa::vio_mtimecmp>;
+
+    template <class M>
+    concept has_layout = requires { M::window_layout(); };
+
+    static_assert(!cvm::detail::has_mtime<plain_t::vio_t>);
+    static_assert(!cvm::detail::has_mtime<cmp_t::vio_t>);
+    static_assert(cvm::detail::has_mtime<time_t::vio_t>);
+    static_assert(cvm::detail::has_mtime<both_t::vio_t>);
+    static_assert(!plain_t::windowed);
+    static_assert(time_t::windowed && cmp_t::windowed && both_t::windowed);
+    static_assert(!has_layout<plain_t::vram_t>);
+    static_assert(time_t::vram_t::window_layout().size() == 1);
+    static_assert(both_t::vram_t::window_layout().size() == 2);
+    static_assert(both_t::vram_t::window_layout()[0].base == cvm::mtimecmp::base_addr);
+    static_assert(both_t::vram_t::window_layout()[1].base == cvm::mtime::base_addr);
+    static_assert(cvm::mtime::freq_hz == 1'000'000);
+
+    template <class VM>
+    void put(VM& m, std::uint64_t addr, std::initializer_list<std::uint32_t> insts) {
+        std::uint64_t a = addr;
+        for (const std::uint32_t i : insts) {
+            m.mem().write(a, &i, sizeof(i));
+            a += 4;
+        }
+    }
+
+    std::uint32_t csrrs(std::uint8_t rd, std::uint16_t csr) {
+        return enc::I::encode(0x73, rd, 2, 0, csr);
+    }
+    std::uint32_t addi(std::uint8_t rd, std::uint8_t rs1, std::int32_t imm) {
+        return enc::I::encode(0x13, rd, 0, rs1, imm);
+    }
+
+    /// 用真实指令读一次 CSR，返回 rd 里的值
+    template <class VM>
+    std::uint64_t read_csr(VM& m, std::uint16_t csr, std::uint8_t rd) {
+        put(m, code, {csrrs(rd, csr)});
+        m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
+        const cvm::trap_ptr t = m.step();
+        check(!t, "读时间 CSR 不该失败");
+        return static_cast<std::uint64_t>(m.regs().x.ld(rd));
+    }
+
+    template <class T, class VM>
+    T mmio_read(VM& m, std::uint64_t pa) {
+        cvm::load_result<T> r = m.mem().template load<T>(pa);
+        check(!r.err, "MMIO 读不该失败");
+        return r.value;
+    }
+
+    template <class T, class VM>
+    cvm::trap_ptr mmio_store(VM& m, std::uint64_t pa, T v) {
+        return m.mem().template store<T>(pa, v);
+    }
+
+    template <class VM>
+    void enable_mtip(VM& m) {
+        m.regs().csr.write(csr_mtvec, trap_vec);
+        m.regs().csr.write(csr_mie, std::uint64_t{1} << 7);
+        m.regs().csr.write(csr_mstatus, std::uint64_t{1} << 3);
+        cvm::detail::privilege::sync(m.regs(), m.mem());
+    }
+
+    template <class VM>
+    std::uint64_t mcause_of(VM& m) {
+        std::uint64_t v = 0;
+        m.regs().csr.read(csr_mcause, v);
+        return v;
+    }
+
+    // ---------------------------------------------------------------- 真实时间
+
+    void real_time() {
+        std::printf("-- 时基走真实时间 --\n");
+        both_t m{mem_size};
+
+        const auto t0 = mmio_read<std::uint64_t>(m, cvm::mtime::base_addr);
+        const auto h0 = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        const auto h1 = std::chrono::steady_clock::now();
+        const auto t1 = mmio_read<std::uint64_t>(m, cvm::mtime::base_addr);
+
+        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(h1 - h0).count();
+        // 标称 1 MHz，一微秒一格。睡过的这段真实时间必须原样反映在时基上
+        const auto expected = static_cast<std::uint64_t>(ns) / 1000;
+        check(t1 > t0, "时基应随真实时间推进，而不是指令计数或常数");
+        check(t1 - t0 >= expected, "时基推进不应慢于真实时间");
+        check(t1 - t0 <= expected * 4 + 1'000'000, "时基推进不应凭空多出一大截");
+
+        const auto bus = m.io().mtime();
+        const auto reg = mmio_read<std::uint64_t>(m, cvm::mtime::base_addr);
+        check(bus >= t1 && bus - t1 < 1'000'000, "总线读值与窗口读值应同源");
+        check(reg >= bus && reg - bus < 1'000'000, "连续两次窗口读应单调不减");
+
+        // 基值只作整体平移，读值仍按真实速率走
+        auto& dev = m.io().get<isa::vio_mtime>();
+        check(dev.base() == 0, "基值默认零");
+        dev.set_base(1'000'000);
+        const auto shifted = mmio_read<std::uint64_t>(m, cvm::mtime::base_addr);
+        check(shifted >= reg + 1'000'000, "注入基值应整体平移时基");
+    }
+
+    // ---------------------------------------------------------------- CSR 时基
+
+    void csr_source() {
+        std::printf("-- CSR time 的时基来源 --\n");
+        {
+            plain_t m{mem_size};
+            m.regs().ctr.time_frozen = true;
+            m.regs().ctr.time_base   = 0x1234'5678ull;
+            check(read_csr(m, csr_time, 5) == 0x1234'5678ull,
+                  "未挂 mtime 时 time 应读计数器组那份时基");
+        }
+        {
+            cmp_t m{mem_size};
+            m.regs().ctr.time_frozen = true;
+            m.regs().ctr.time_base   = 777;
+            check(read_csr(m, csr_time, 5) == 777,
+                  "只挂 mtimecmp 不该改变 time 的来源");
+        }
+        {
+            both_t m{mem_size};
+            // 冻结计数器组也不该影响 time：这份状态此刻不是时基
+            m.regs().ctr.time_frozen = true;
+            m.regs().ctr.time_base   = 0xDEAD'BEEFull;
+            const auto before = mmio_read<std::uint64_t>(m, cvm::mtime::base_addr);
+            const auto csr    = read_csr(m, csr_time, 5);
+            const auto after  = mmio_read<std::uint64_t>(m, cvm::mtime::base_addr);
+            check(csr != 0xDEAD'BEEFull, "挂了 mtime 时 time 不应再读计数器组");
+            check(csr >= before && csr <= after + 1'000'000,
+                  "time 应与 MMIO 的 mtime 是同一个量");
+        }
+        {
+            both32_t m{mem_size};
+            const auto lo   = read_csr(m, csr_time, 5);
+            const auto hi   = read_csr(m, csr_timeh, 6);
+            const auto full = mmio_read<std::uint64_t>(m, cvm::mtime::base_addr);
+            const auto low_ref = full & 0xFFFF'FFFFull;
+            check(hi == (full >> 32), "RV32 的 timeh 应读到时基高半部");
+            check((lo >= low_ref ? lo - low_ref : low_ref - lo) < 1'000'000 ||
+                      lo < 1'000'000,
+                  "RV32 的 time 应读到时基低半部");
+        }
+    }
+
+    // ---------------------------------------------------------------- 比较值
+
+    void compare_register() {
+        std::printf("-- mtimecmp 客户机可写 --\n");
+        both_t m{mem_size};
+        constexpr std::uint64_t base = cvm::mtimecmp::base_addr;
+        check(m.io().mtimecmp == ~std::uint64_t{0}, "比较值初值应等于永不触发");
+
+        check(!mmio_store<std::uint64_t>(m, base, 0x1122'3344'5566'7788ull),
+              "客户机应能写整字比较值");
+        check(m.io().mtimecmp == 0x1122'3344'5566'7788ull, "客户机写与宿主字段同源");
+        check(mmio_read<std::uint64_t>(m, base) == 0x1122'3344'5566'7788ull,
+              "MMIO 应读回刚写的值");
+        check(m.io().get<isa::vio_mtimecmp>().read() == 0x1122'3344'5566'7788ull,
+              "设备视图与总线字段同源");
+
+        m.io().mtimecmp = 0xAABB'CCDD'EEFF'0011ull;
+        check(mmio_read<std::uint64_t>(m, base) == 0xAABB'CCDD'EEFF'0011ull,
+              "宿主写字段应经窗口对客户机可见");
+
+        check(!mmio_store<std::uint32_t>(m, base, 0x1234'5678u), "应能写低半部");
+        check((m.io().mtimecmp & 0xFFFF'FFFFull) == 0x1234'5678u, "低半部应为新值");
+        check((m.io().mtimecmp >> 32) == 0xAABB'CCDDu, "写低半部不该清掉高半部");
+        check(!mmio_store<std::uint32_t>(m, base + 4, 0xDEAD'BEEFu), "应能写高半部");
+        check(m.io().mtimecmp == 0xDEAD'BEEF'1234'5678ull, "高低两个半部应合成同一个值");
+
+        check(!!mmio_store<std::uint32_t>(m, base + 2, 1u),
+              "窗口内未对齐的宽访问应报失败，不能拆进 RAM");
+        check(!!mmio_store<std::uint64_t>(m, cvm::mtime::base_addr, std::uint64_t{0}),
+              "时基寄存器只读，写应报失败");
+
+        const auto full = mmio_read<std::uint64_t>(m, cvm::mtime::base_addr);
+        const auto lo   = mmio_read<std::uint32_t>(m, cvm::mtime::base_addr);
+        const auto hi   = mmio_read<std::uint32_t>(m, cvm::mtime::base_addr + 4);
+        check(hi == (full >> 32), "时基高半部 MMIO 视图应一致");
+        check(lo >= (full & 0xFFFF'FFFFu), "时基低半部 MMIO 视图应单调不减");
+    }
+
+    // ---------------------------------------------------------------- 定时器交付
+
+    void timer_delivery() {
+        std::printf("-- 定时器中断 --\n");
+        constexpr std::uint64_t base = cvm::mtimecmp::base_addr;
+        {
+            priv_t m{mem_size};
+            enable_mtip(m);
+            // 时基自设备构造起就是真实时间，比较值归零等于「早已到点」
+            check(!mmio_store<std::uint64_t>(m, base, std::uint64_t{0}),
+                  "应能经窗口清零比较值");
+            put(m, code, {addi(5, 0, 1)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
+            check(!m.step(), "定时器中断应由机器自行交付");
+            check(mcause_of(m) == 0x8000'0007ull,
+                  "机器定时器中断的原因号应为 7");
+            check(m.pc() == trap_vec, "pc 应落在 mtvec");
+        }
+        {
+            priv_t m{mem_size};
+            enable_mtip(m);
+            check(!mmio_store<std::uint64_t>(m, base, ~std::uint64_t{0}),
+                  "应能经窗口写回永不触发");
+            put(m, code, {addi(5, 0, 1)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
+            check(!m.step() && m.pc() == code + 4, "未到点不该中断");
+            check(mcause_of(m) == 0, "未到点不该写陷入原因");
+        }
+        {
+            // 只挂比较值时，时基仍取计数器组那份（旧路径）
+            priv_cmp_t m{mem_size};
+            m.regs().ctr.time_frozen = true;
+            m.regs().ctr.time_base   = 10;
+            enable_mtip(m);
+            check(!mmio_store<std::uint64_t>(m, base, std::uint64_t{5}),
+                  "只挂比较值时也应能写窗口");
+            put(m, code, {addi(5, 0, 1)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
+            check(!m.step() && m.pc() == trap_vec, "旧时基下比较值到点也应交付中断");
+            check(mcause_of(m) == 0x8000'0007ull,
+                  "旧时基下的中断原因号应为 7");
+        }
+    }
+
+} // namespace
+
+int main() {
+    std::printf("=== 平台时基设备 ===\n");
+    real_time();
+    csr_source();
+    compare_register();
+    timer_delivery();
+    std::printf("\n%s（%d 项失败）\n", g_fails == 0 ? "全部通过" : "存在失败", g_fails);
+    return g_fails == 0 ? 0 : 1;
+}

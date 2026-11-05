@@ -15,6 +15,7 @@
 | dispatch.md | 指令注册、分派表与路由 |
 | isa-extensions.md | 扩展清单与各扩展的实现状态 |
 | registers.md | 寄存器组、控制状态寄存器、计数器 |
+| time.md | 平台时基、真实时钟与时基来源的选择 |
 | memory.md | 稀疏存储、三种地址模式、保留集 |
 | traps.md | 失败与陷入的契约 |
 | machine.md | 虚拟机与设备总线 |

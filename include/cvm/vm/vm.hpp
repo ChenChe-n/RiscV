@@ -198,6 +198,7 @@ namespace cvm {
 
         void init() noexcept {
             regs_ = cpu_t{};
+            // 平台时基挂在总线上，不随处理器复位重取纪元：它是设备，不是 hart 状态
             if constexpr (detail::reg::has_counters<regs_t>::value)
                 regs_.ctr.epoch = std::chrono::steady_clock::now();
             // 保护条目是机器级状态，跟寄存器一起复位；内存内容不受影响

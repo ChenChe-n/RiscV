@@ -17,6 +17,7 @@
 #include "cvm/cpu/reg/f.hpp"
 #include "cvm/cpu/reg/priv.hpp"
 #include "cvm/cpu/reg/zicntr.hpp"
+#include "cvm/time.hpp"
 #include "cvm/trap.hpp"
 
 namespace cvm::cpu::inst {
@@ -106,8 +107,8 @@ namespace cvm::cpu::inst {
             }
 
             /// 读：特权文件 → 物理内存保护 → 只读计数器 → 浮点
-            template <class Regs, class Mem>
-            bool csr_read(Regs& c, Mem& mem, std::uint16_t addr, std::uint64_t& out) {
+            template <class Regs, class Mem, class Io>
+            bool csr_read(Regs& c, Mem& mem, Io& io, std::uint16_t addr, std::uint64_t& out) {
                 if (!c.csr.accessible(addr))
                     return false;
                 if (c.csr.read(addr, out))
@@ -118,9 +119,18 @@ namespace cvm::cpu::inst {
                     if (::cvm::detail::reg::counter_csr_read(c.ctr, addr, out))
                         return true;
                     const int idx = counter_index(addr);
-                    if (idx >= 0 && c.csr.counter_ok(static_cast<unsigned>(idx)) &&
-                        ::cvm::detail::reg::counter_read(c.ctr, addr, out, xlen_of<Regs> == 32))
-                        return true;
+                    if (idx >= 0 && c.csr.counter_ok(static_cast<unsigned>(idx))) {
+                        // 挂了 mtime 设备就把 time 接到平台时基上，其余计数器照旧
+                        if constexpr (::cvm::detail::has_mtime<Io>) {
+                            if (idx == 1 &&
+                                ::cvm::detail::reg::time_read(addr, io.mtime(),
+                                                              xlen_of<Regs> == 32, out))
+                                return true;
+                        }
+                        if (::cvm::detail::reg::counter_read(c.ctr, addr, out,
+                                                             xlen_of<Regs> == 32))
+                            return true;
+                    }
                 }
                 if constexpr (::cvm::detail::reg::has_freg<Regs>::value)
                     return ::cvm::detail::reg::fp_csr_read(c.f, addr, out);
@@ -146,13 +156,14 @@ namespace cvm::cpu::inst {
 
             /// 六个 csrr* 的公共动作：校验地址 → 算新值 → 按需写回 → 旧值落 rd。
             /// 本 CSR 文件的读没有副作用，故 rd = x0 时也照读一次，地址校验只留一处。
-            template <class Regs, class Mem>
-            trap_ptr csr_update(Regs& c, Mem& mem, std::uint32_t raw, write_mode mode, std::uint64_t src) {
+            template <class Regs, class Mem, class Io>
+            trap_ptr csr_update(Regs& c, Mem& mem, Io& io, std::uint32_t raw, write_mode mode,
+                                std::uint64_t src) {
                 const auto addr = static_cast<std::uint16_t>(field_of<csr_addr_bits>(raw));
                 const auto rd   = static_cast<std::uint8_t>(field_of<enc::bits::rd>(raw));
 
                 std::uint64_t old = 0;
-                if (!csr_read(c, mem, addr, old))
+                if (!csr_read(c, mem, io, addr, old))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t next = mode == write_mode::swap  ? src
@@ -179,7 +190,7 @@ namespace cvm::cpu::inst {
         template <detail::write_mode Mode, bool Immediate>
         struct csr_access {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 const auto rs1 = static_cast<std::uint8_t>(field_of<enc::bits::rs1>(raw));
 
                 std::uint64_t src = 0;
@@ -188,7 +199,7 @@ namespace cvm::cpu::inst {
                 else
                     src = c.x.ld(rs1);
 
-                return detail::csr_update<Regs>(c, mem, raw, Mode, src);
+                return detail::csr_update<Regs>(c, mem, io, raw, Mode, src);
             }
         };
 

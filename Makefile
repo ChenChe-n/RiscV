@@ -15,7 +15,7 @@ WSL    := wsl.exe -e bash -lc
 
 .PHONY: all test test-clang difftest difftest-clang fptest fptest-clang gating gating-clang \
 	amo amo-clang vram vram-clang envtrap envtrap-clang priv priv-clang virtio virtio-clang \
-	window window-clang \
+	window window-clang mtime mtime-clang \
 	rvtests bench bench-clang bench-fp bench-isa bench-flags bench-prime qemu-ref clean
 
 all: test
@@ -26,9 +26,10 @@ all: test
 # priv 钉住模式切换、陷入交付、CSR 权限、物理内存保护、MPRV 与定时器；
 # virtio 钉住设备窗口、virtio-mmio 握手、split-ring 收发与外部中断交付；
 # window 钉住多窗口的探测顺序、短路、未装配槽位、编译期布局与存储层闸门次序
-test: difftest fptest gating amo vram envtrap priv virtio window
+# mtime 钉住平台时基走真实时间、CSR 的时基来源、客户机可写的比较值与定时器交付
+test: difftest fptest gating amo vram envtrap priv virtio window mtime
 
-test-clang: difftest-clang fptest-clang gating-clang amo-clang vram-clang envtrap-clang priv-clang virtio-clang window-clang
+test-clang: difftest-clang fptest-clang gating-clang amo-clang vram-clang envtrap-clang priv-clang virtio-clang window-clang mtime-clang
 
 difftest:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
@@ -127,6 +128,18 @@ window-clang:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		clang++ $(CXXFLAGS) $(STRICT) test/window.cpp -o $(BUILD)/window-clang && \
 		$(BUILD)/window-clang"
+
+# 平台时基：两个设备标签各自裁切，MMIO 时基取宿主单调时钟，
+# CSR time 与定时器判定按清单换源，比较值客户机可写
+mtime:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		g++ $(CXXFLAGS) test/mtime.cpp -o $(BUILD)/mtime && \
+		$(BUILD)/mtime"
+
+mtime-clang:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		clang++ $(CXXFLAGS) $(STRICT) test/mtime.cpp -o $(BUILD)/mtime-clang && \
+		$(BUILD)/mtime-clang"
 
 # riscv-tests 差分：上游测试套件分别交给 cvm 与 qemu 执行，
 # 都停在 test_end 之后逐字节比对物理内存；SUITE=rv32ui 可只跑一组

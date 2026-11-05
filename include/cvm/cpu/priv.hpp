@@ -18,6 +18,7 @@
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/reg/priv.hpp"
 #include "cvm/cpu/reg/zicntr.hpp"
+#include "cvm/time.hpp"
 #include "cvm/trap.hpp"
 #include "cvm/vram/mmu.hpp"
 
@@ -141,16 +142,22 @@ namespace cvm::detail::privilege {
         sync(r, mem);
     }
 
-    /// 定时器：STIP 由 time 与 stimecmp 的比较直接产生（Sstc），
-    /// MTIP 由平台的 mtimecmp 产生。两者都是「比较即置位」的位，软件只读。
+    /// 定时器：STIP 由时基与 stimecmp 的比较直接产生（Sstc），
+    /// MTIP 由时基与 mtimecmp 的比较产生。两者都是「比较即置位」的位，软件只读。
+    /// 时基有两个来源：挂了 mtime 设备就读设备，否则读计数器组那份；
+    /// CSR 的 time 用同一条选取规则，两处看到的因此是同一个量。
     /// 监督级那一路受 menvcfg.STCE 约束：开关没打开时 stimecmp 对监督级
     /// 等于不存在，STIP 也不能由它产生；顺手清掉上一次可能留下的挂起位。
     /// mcounteren.TM 只管「低特权级能不能访问 stimecmp」，不影响底层比较，
-    /// 所以这里不看它——关掉可见性时计数器照样走，中断照样置位
+    /// 所以这里不看它——关掉可见性时时基照样走，中断照样置位
     template <class Regs, class Io>
     void refresh_timer(Regs& r, const Io& io) {
-        if constexpr (reg::has_counters<Regs>::value) {
-            const std::uint64_t now = r.ctr.time_now();
+        if constexpr (::cvm::detail::has_mtime<Io> || reg::has_counters<Regs>::value) {
+            std::uint64_t now = 0;
+            if constexpr (::cvm::detail::has_mtime<Io>)
+                now = io.mtime();
+            else
+                now = r.ctr.time_now();
             if constexpr (csr_t<Regs>::has_s)
                 r.csr.set_pending(ib::stip, r.csr.stce() && now >= r.csr.stimecmp_value());
             if constexpr (requires { io.mtimecmp; })
