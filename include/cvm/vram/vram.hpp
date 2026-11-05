@@ -26,35 +26,36 @@ namespace cvm {
     namespace detail::vram {
         /// 不启用 A 时占零空间的占位
         struct no_reservation {};
+
+        /// 策略选择是门面内部的事，不进公开命名空间：
+        /// 宿主只按扩展清单写 vm<...>，从不直接点名策略类型
+
+        /// 保护策略由扩展列表唯一确定：没有监督 / 用户模式就没有被保护的对象，
+        /// 条目与判定一起消失
+        template <class... Ext>
+        using protect_of = std::conditional_t<isa::has<isa::mode_s, Ext...> ||
+                                                  isa::has<isa::mode_u, Ext...>,
+                                              protect, no_protect>;
+
+        /// 设备窗口由扩展清单唯一确定：清单里没有设备标签就没有窗口
+        template <class... Ext>
+        using window_of = std::conditional_t<isa::has<isa::vio_virtio_blk, Ext...>,
+                                             window<cvm::virtio_blk>, no_window>;
+
+        /// 地址翻译策略由扩展列表唯一确定
+        template <class... Ext>
+        using memory_model = std::conditional_t<
+            isa::has<isa::sv39, Ext...>, sv39<protect_of<Ext...>, window_of<Ext...>>,
+            std::conditional_t<isa::has<isa::sv32, Ext...>,
+                               sv32<protect_of<Ext...>, window_of<Ext...>>,
+                               base<protect_of<Ext...>, window_of<Ext...>>>>;
     } // namespace detail::vram
 
-    /// 保护策略由扩展列表唯一确定：没有监督 / 用户模式就没有被保护的对象，
-    /// 条目与判定一起消失
     template <class... Ext>
-    using protect_of = std::conditional_t<detail::isa::has<detail::isa::mode_s, Ext...> ||
-                                              detail::isa::has<detail::isa::mode_u, Ext...>,
-                                          detail::vram::protect, detail::vram::no_protect>;
-
-    /// 设备窗口由扩展清单唯一确定：清单里没有设备标签就没有窗口
-    template <class... Ext>
-    using window_of =
-        std::conditional_t<detail::isa::has<detail::isa::vio_virtio_blk, Ext...>,
-                           detail::vram::window<cvm::virtio_blk>, detail::vram::no_window>;
-
-    /// 地址翻译策略由扩展列表唯一确定
-    template <class... Ext>
-    using memory_model = std::conditional_t<
-        detail::isa::has<detail::isa::sv39, Ext...>,
-        detail::vram::sv39<protect_of<Ext...>, window_of<Ext...>>,
-        std::conditional_t<detail::isa::has<detail::isa::sv32, Ext...>,
-                           detail::vram::sv32<protect_of<Ext...>, window_of<Ext...>>,
-                           detail::vram::base<protect_of<Ext...>, window_of<Ext...>>>>;
-
-    template <class... Ext>
-    class vram : public memory_model<Ext...> {
-        using base_t    = memory_model<Ext...>;
-        using window_t  = window_of<Ext...>;
-        using machine_t = vio_of<Ext...>;
+    class vram : public detail::vram::memory_model<Ext...> {
+        using base_t    = detail::vram::memory_model<Ext...>;
+        using window_t  = detail::vram::window_of<Ext...>;
+        using machine_t = detail::vio_of<Ext...>;
 
         static constexpr bool has_sv32 = detail::isa::has<detail::isa::sv32, Ext...>;
         static constexpr bool has_sv39 = detail::isa::has<detail::isa::sv39, Ext...>;

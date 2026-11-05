@@ -10,6 +10,7 @@
 | --- | --- |
 | overview.md | 项目定位、模块边界、总体不变量 |
 | tools.md | 位操作原语 |
+| elfload.md | 镜像装载接口与模块边界 |
 | encoding.md | 指令编码层 |
 | dispatch.md | 指令注册、分派表与路由 |
 | isa-extensions.md | 扩展清单与各扩展的实现状态 |

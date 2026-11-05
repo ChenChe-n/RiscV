@@ -10,11 +10,11 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 
-#include "../tools/elfload.hpp"
-#include "../tools/guest.hpp"
 #include "cvm/cvm.hpp"
+#include "tools/guest.hpp"
 
 namespace {
 
@@ -33,9 +33,9 @@ namespace {
 int main() {
     const std::string out = "test/.build/virtio";
 
-    const tools::target t{"rv64imac_zicsr", "lp64", "test/virtio/blk.c",
+    const guest::target t{"rv64imac_zicsr", "lp64", "test/virtio/blk.c",
                           "test/primebench/prime.ld", "blk.elf"};
-    tools::build(t, out);
+    guest::build(t, out);
 
     using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
                          isa::mode_s, isa::mode_u, isa::mode_m, isa::vio_virtio_blk>;
@@ -44,8 +44,11 @@ int main() {
     // 装载与背板：关联宿主文件（每次跑清空重来），扇区 5 的读参考预进背板，
     // 扇区 7 留给客户机写。文件背板下宿主直接改背板不同步文件，
     // 所以扇区 5 只用于客户机读，持久化校验只看客户机写出的扇区 7
-    const tools::image img = tools::load_elf(out + "/blk.elf");
-    tools::load_segments(m.mem(), img);
+    // 装载：库侧接口一次完成拷段与指入口；返回镜像只为拿停表点
+    cvm::tools::loaded res = cvm::tools::load_vm(m, out + "/blk.elf");
+    if (res.err.state != cvm::tools::load_fault::kind::none)
+        throw std::runtime_error("装载失败：blk.elf");
+    const cvm::tools::image& img = res.img;
     const std::string img_path = out + "/disk.img";
     std::remove(img_path.c_str());
     if (!m.io().blk.attach_file(img_path))
@@ -55,8 +58,7 @@ int main() {
     for (std::size_t i = 0; i < 512; ++i)
         disk[5 * 512 + i] = static_cast<std::byte>((i * 7u + 5u) & 0xFFu);
 
-    m.regs().pc = static_cast<decltype(m.regs().pc)>(img.entry);
-    const tools::run_result r = tools::run_until_stop(m, img.stop, 0, kMaxSteps);
+    const guest::run_result r = guest::run_until_stop(m, img.stop, 0, kMaxSteps);
     if (!r.err.empty()) {
         std::printf("virtio  失败：%s（步数 %llu）\n", r.err.c_str(),
                     static_cast<unsigned long long>(r.steps));

@@ -21,3 +21,4 @@
 #include "cvm/cpu/priv.hpp"
 
 #include "cvm/vm/vm.hpp"
+#include "cvm/tools/elfload.hpp" // vm 的自动化装载接口，宿主只需给路径

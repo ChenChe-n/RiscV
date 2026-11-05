@@ -29,9 +29,12 @@ namespace cvm {
         virtio_blk blk;
     };
 
-    /// 设备总线形态由扩展清单唯一确定
-    template <class... Ext>
-    using vio_of =
-        std::conditional_t<detail::isa::has<detail::isa::vio_virtio_blk, Ext...>, virtio_machine, vio>;
+    /// 形态选择是内部机制：宿主按扩展清单写 vm<...>，
+    /// 配置设备时用 io() 视图，不需要点名这个别名
+    namespace detail {
+        template <class... Ext>
+        using vio_of = std::conditional_t<isa::has<isa::vio_virtio_blk, Ext...>,
+                                          ::cvm::virtio_machine, ::cvm::vio>;
+    } // namespace detail
 
 } // namespace cvm

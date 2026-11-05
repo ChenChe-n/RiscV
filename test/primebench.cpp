@@ -5,18 +5,18 @@
 // 与 Sv39 四 KB 恒等映射（量翻译缓存命中路径的代价）。
 //
 // 正确性由宿主独立筛一遍判定：三份输出逐个比对，个数与每一个质数都要一致。
-// ELF 装载与运行循环在 tools/ 里，这里只给配置与校验。
+// ELF 装载走库侧的自动化接口，编译与停表循环是客户机测试骨架，不进库。
 //
 // 编译：g++ -std=c++23 -O2 -I include test/primebench.cpp -o test/.build/primebench-run
 
 #include <cstdint>
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
-#include "../tools/elfload.hpp"
-#include "../tools/guest.hpp"
 #include "cvm/cvm.hpp"
+#include "tools/guest.hpp"
 
 namespace {
 
@@ -103,6 +103,15 @@ namespace {
                                          " 个质数不一致");
     }
 
+    /// 库侧装载：段与 pc 一次到位，返回镜像只为拿停表点
+    template <class VM>
+    cvm::tools::image load(VM& m, const std::string& path) {
+        cvm::tools::loaded r = cvm::tools::load_vm(m, path);
+        if (r.err.state != cvm::tools::load_fault::kind::none)
+            throw std::runtime_error("装载失败：" + path);
+        return std::move(r.img);
+    }
+
     // ---------------------------------------------------------------- 运行
 
     struct Outcome {
@@ -112,28 +121,26 @@ namespace {
         std::string   err;
     };
 
-    Outcome finish(const char* name, tools::run_result r) {
+    Outcome finish(const char* name, guest::run_result r) {
         return {name, r.steps, r.sec, std::move(r.err)};
     }
 
-    Outcome run_rv32(const tools::image& img) {
+    Outcome run_rv32(const std::string& path) {
         using vm_t = cvm::vm<isa::rv32i>;
         vm_t m{kMemLimit};
-        tools::load_segments(m.mem(), img);
-        m.regs().pc = static_cast<decltype(m.regs().pc)>(img.entry);
-
-        Outcome o = finish("rv32i", tools::run_until_stop(m, img.stop, 0, kMaxSteps));
+        const auto img = load(m, path);
+        Outcome o = finish("rv32i", guest::run_until_stop(m, img.stop, 0, kMaxSteps));
         check_output(m, reference(), o.name);
         return o;
     }
 
     /// 三级特权配置。paging 决定进监督模式后翻不翻译——两行数字把
     /// 「特权级自身」与「翻译缓存命中路径」这两件事拆开
-    Outcome run_rv64(const tools::image& img, bool paging) {
+    Outcome run_rv64(const std::string& path, bool paging) {
         using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::f, isa::d, isa::c, isa::zicsr,
                              isa::zifencei, isa::mode_s, isa::mode_u, isa::mode_m, isa::sv39>;
         vm_t m{kMemLimit};
-        tools::load_segments(m.mem(), img);
+        const auto img = load(m, path);
 
         // 启用监督模式之后 S 模式的每次访问都要被条目放行：先放开整段物理空间。
         // NAPOT 的地址编码是「基址加半长再减一」，基址不能丢——丢了条目就只剩几字节
@@ -162,7 +169,7 @@ namespace {
 
         m.regs().pc = static_cast<decltype(m.regs().pc)>(img.entry);
         Outcome o   = finish(paging ? "rv64gc+usm  Sv39(4KB)" : "rv64gc+usm  裸地址",
-                             tools::run_until_stop(m, img.stop, kTrapLoop, kMaxSteps));
+                             guest::run_until_stop(m, img.stop, kTrapLoop, kMaxSteps));
         check_output(m, reference(), o.name);
         return o;
     }
@@ -172,30 +179,30 @@ namespace {
 int main() {
     const std::string out = "test/.build/primebench";
 
-    const tools::target t32{"rv32i", "ilp32", "test/primebench/prime.c",
+    const guest::target t32{"rv32i", "ilp32", "test/primebench/prime.c",
                             "test/primebench/prime.ld", "prime32.elf"};
-    const tools::target t64{"rv64gc", "lp64d", "test/primebench/prime.c",
+    const guest::target t64{"rv64gc", "lp64d", "test/primebench/prime.c",
                             "test/primebench/prime.ld", "prime64.elf"};
-    tools::build(t32, out);
-    tools::build(t64, out);
+    guest::build(t32, out);
+    guest::build(t64, out);
 
     const auto ref = reference();
     std::printf("=== 指令循环基准：筛 [2, %u]，%zu 个质数写入固定地址 ===\n\n", kLimit, ref.size());
 
+    const std::string p32 = out + "/prime32.elf", p64 = out + "/prime64.elf";
     std::vector<Outcome> results;
-    results.push_back(run_rv32(tools::load_elf(out + "/prime32.elf")));
-    const tools::image img64 = tools::load_elf(out + "/prime64.elf");
-    results.push_back(run_rv64(img64, false));
-    results.push_back(run_rv64(img64, true));
+    results.push_back(run_rv32(p32));
+    results.push_back(run_rv64(p64, false));
+    results.push_back(run_rv64(p64, true));
 
-    const double base_mops = results[0].steps / (results[0].sec * 1e6);
+    const double base_mops = static_cast<double>(results[0].steps) / (results[0].sec * 1e6);
     std::printf("%-26s %16s %9s %9s %8s %7s\n", "配置", "指令数", "秒", "Mop/s", "ns/op", "相对");
     for (const auto& r : results) {
         if (!r.err.empty()) {
             std::printf("%-26s  失败：%s\n", r.name, r.err.c_str());
             continue;
         }
-        const double mops = r.steps / (r.sec * 1e6);
+        const double mops = static_cast<double>(r.steps) / (r.sec * 1e6);
         const double ns   = r.sec / static_cast<double>(r.steps) * 1e9;
         std::printf("%-26s %16llu %9.3f %9.1f %8.2f %6.2fx\n", r.name,
                     static_cast<unsigned long long>(r.steps), r.sec, mops, ns, mops / base_mops);
