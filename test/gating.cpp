@@ -37,7 +37,8 @@ namespace {
     using cpu64a   = cvm::vcpu<rv64, isa::a>;
     /// 只写机器模式标签：机器级恒在，这一档不该改变任何东西
     using cpu32mm = cvm::vcpu<rv32, isa::mode_m>;
-    using cpu32s  = cvm::vcpu<rv32, isa::zicsr, isa::mode_s>;
+    // S 依赖 U（特权规范卷 II），监督级那半寄存器用 M+U+S 全集量
+    using cpu32s  = cvm::vcpu<rv32, isa::zicsr, isa::mode_s, isa::mode_u>;
     using cpu32u  = cvm::vcpu<rv32, isa::zicsr, isa::mode_u>;
     using regs32    = cpu32::regs_t;
     using regs32c   = cpu32c::regs_t;
@@ -170,7 +171,7 @@ namespace {
 
         std::printf("  vcpu<rv32i>=%zu B  vcpu<rv32i,c>=%zu B  vcpu<rv32i,zicsr>=%zu B\n",
                     sizeof(cpu32), sizeof(cpu32c), sizeof(cpu32z));
-        std::printf("  vcpu<rv32i,zicsr,s>=%zu B  vcpu<rv32i,zicsr,u>=%zu B\n",
+        std::printf("  vcpu<rv32i,zicsr,s,u>=%zu B  vcpu<rv32i,zicsr,u>=%zu B\n",
                     sizeof(cpu32s), sizeof(cpu32u));
         std::printf("  表 rv32i=%zu B  rv32i+c=%zu B\n", sizeof(cpu32::inst_map),
                     sizeof(cpu32c::inst_map));
