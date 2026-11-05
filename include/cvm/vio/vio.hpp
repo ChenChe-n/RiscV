@@ -1,13 +1,18 @@
 #pragma once
 
-/// 设备总线：留给块设备、网络、自定义协议的落点。
-/// 现在只有一个定时器比较值——平台把它放在内存映射的设备里，本库没有设备窗口，
-/// 于是由宿主写这个字段扮演固件，与「宿主就是机器模式」这条分工一致。
+/// 设备总线：形态由扩展清单唯一确定。
 ///
-/// 将来设备可以映射成内存窗口，也可以走自定义指令；两者都从这里分发，
-/// 不进 vram——vram 只管 RAM，A 的保留集与 PMP 也在那里，与设备无关。
+/// 基础形态只有定时器比较值——平台把它放在内存映射的设备里，没有设备窗口时
+/// 由宿主写这个字段扮演固件，与「宿主就是机器模式」这条分工一致。
+/// 清单里出现设备标签（如 vio_virtio_blk）时，选中的形态多挂对应设备：
+/// 设备逻辑都在本目录各设备自己的文件里，内存子系统只负责把落在窗口里的
+/// 访存转发过来——保护先行，窗口其次，RAM 最后。
 
 #include <cstdint>
+#include <type_traits>
+
+#include "cvm/cpu/isa.hpp"
+#include "cvm/vio/virtio_blk.hpp"
 
 namespace cvm {
 
@@ -17,5 +22,16 @@ namespace cvm {
         /// 初值为最大值，等于「永不触发」
         std::uint64_t mtimecmp = ~std::uint64_t{0};
     };
+
+    /// 带块设备的形态：定时器照旧，多一台 virtio-blk
+    class virtio_machine : public vio {
+    public:
+        virtio_blk blk;
+    };
+
+    /// 设备总线形态由扩展清单唯一确定
+    template <class... Ext>
+    using vio_of =
+        std::conditional_t<detail::isa::has<detail::isa::vio_virtio_blk, Ext...>, virtio_machine, vio>;
 
 } // namespace cvm

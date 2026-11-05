@@ -14,16 +14,16 @@
 
 namespace cvm::detail::vram {
 
-    template <class Protect = no_protect>
-    class base : public storage<Protect> {
+    template <class Protect = no_protect, class Window = no_window>
+    class base : public storage<Protect, Window> {
     public:
         /// 没有翻译上下文；对外类型用它决定要不要暴露设置上下文的能力
         static constexpr bool has_ctx = false;
 
-        using storage<Protect>::storage;
-        using storage<Protect>::load_code;
-        using storage<Protect>::load_phys;
-        using storage<Protect>::store_phys;
+        using storage<Protect, Window>::storage;
+        using storage<Protect, Window>::load_code;
+        using storage<Protect, Window>::load_phys;
+        using storage<Protect, Window>::store_phys;
 
         template <class T>
             requires std::is_trivially_copyable_v<T>

@@ -38,6 +38,9 @@ namespace cvm {
         // M 恒在无需断言；U 可单独存在（M+U 合法）
         static_assert(!has<detail::isa::mode_s> || has<detail::isa::mode_u>,
                       "vcpu: s 依赖 u（特权规范卷 II，M+S 或单 S 非法）");
+        // 设备没有控制状态寄存器就收不到中断，协议握手也无处落地
+        static_assert(!has<detail::isa::vio_virtio_blk> || has<detail::isa::zicsr>,
+                      "vcpu: vio 设备依赖 zicsr");
 
         static constexpr std::size_t   count = sizeof...(Ext);
         static constexpr std::uint32_t xlen  = compute_xlen();
@@ -49,7 +52,7 @@ namespace cvm {
         /// 这套扩展对应的内存与设备总线类型。指令层的 Mem / Io 就是它们，
         /// 由同样的扩展列表唯一确定，所以两边不会错配
         using vram_t = ::cvm::vram<Ext...>;
-        using vio_t  = ::cvm::vio;
+        using vio_t  = ::cvm::vio_of<Ext...>;
 
         /// 是否启用压缩指令；决定取指宽度、对齐要求与是否建 by_quadrant
         static constexpr bool compressed = has<detail::isa::c>;

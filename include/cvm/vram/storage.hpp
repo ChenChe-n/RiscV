@@ -20,6 +20,7 @@
 
 #include "cvm/trap.hpp"
 #include "cvm/vram/pmp.hpp"
+#include "cvm/vram/window.hpp"
 
 namespace cvm::detail::vram {
 
@@ -30,10 +31,12 @@ namespace cvm::detail::vram {
         bool       readonly = false;
     };
 
-    /// 存储层：所有地址模式共用。Protect 是保护策略，no_protect 时零状态
-    template <class Protect>
+    /// 存储层：所有地址模式共用。Protect 是保护策略，Window 是设备窗口策略，
+    /// 两者未启用时都是空类型、零状态
+    template <class Protect, class Window = no_window>
     class storage {
-        static constexpr bool guarded = Protect::present;
+        static constexpr bool guarded  = Protect::present;
+        static constexpr bool windowed = Window::present;
 
     public:
         /// 页粒度从翻译层引用：两处必须同一个值
@@ -75,6 +78,15 @@ namespace cvm::detail::vram {
             requires guarded
         {
             prot_.set_priv(code, data);
+        }
+
+        /// 设备窗口装配；没有设备的配置里这是个被丢弃的模板——
+        /// 写成成员模板是因为约束成员的声明仍要可解析，非模板形式
+        /// 会在 no_window 的 void 别名上栽跟头
+        template <class W = Window>
+            requires W::present
+        void set_window(typename W::device_type& d) noexcept {
+            win_.dev = &d;
         }
 
         /// 翻译后的物理访问仍要过保护判定；未装配保护时恒允许。
@@ -123,6 +135,11 @@ namespace cvm::detail::vram {
             if constexpr (guarded) {
                 if (!prot_.allows(pa, pmp_access::write, false)) [[unlikely]]
                     return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});
+            }
+            // 设备窗口：保护之后、地址空间之前。敲门铃这类有副作用的写从这里进设备
+            if constexpr (windowed) {
+                if (win_.in_range(pa)) [[unlikely]]
+                    return win_.template store<T>(pa, value);
             }
             if (!access_ok(pa, sizeof(T))) [[unlikely]]
                 return store_slow(pa, value);
@@ -182,14 +199,19 @@ namespace cvm::detail::vram {
         }
 
     private:
-        /// 保护判定之后才是地址空间判定：保护是架构的闸门，越界是存储的上限。
-        /// 取指查的是执行权，不是读权——「可读」不能冒充「可执行」
+        /// 保护判定之后才是设备窗口与地址空间判定：保护是架构的闸门，
+        /// 窗口是设备的领地，越界是存储的上限。
+        /// 取指查的是执行权、不分发设备——设备窗口里没有代码
         template <class T>
         load_result<T> load_at(std::uint64_t pa, bool as_code, memory_fault::access acc) const {
             if constexpr (guarded) {
                 const pmp_access need = as_code ? pmp_access::execute : pmp_access::read;
                 if (!prot_.allows(pa, need, as_code)) [[unlikely]]
                     return {T{}, make_trap(memory_fault{pa, sizeof(T), acc})};
+            }
+            if constexpr (windowed) {
+                if (!as_code && win_.in_range(pa)) [[unlikely]]
+                    return win_.template load<T>(pa);
             }
             if (!access_ok(pa, sizeof(T))) [[unlikely]]
                 return load_slow<T>(pa, acc);
@@ -203,6 +225,10 @@ namespace cvm::detail::vram {
 
         template <class T>
         load_result<T> load_slow(std::uint64_t pa, memory_fault::access acc) const {
+            if constexpr (windowed) {
+                if (win_.in_range(pa)) [[unlikely]]
+                    return {T{}, make_trap(memory_fault{pa, sizeof(T), acc})};
+            }
             if (!in_range(pa, sizeof(T))) [[unlikely]]
                 return {T{}, make_trap(memory_fault{pa, sizeof(T), acc})};
             T v;
@@ -212,6 +238,10 @@ namespace cvm::detail::vram {
 
         template <class T>
         trap_ptr store_slow(std::uint64_t pa, T value) {
+            if constexpr (windowed) {
+                if (win_.in_range(pa)) [[unlikely]]
+                    return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});
+            }
             if (!in_range(pa, sizeof(T))) [[unlikely]]
                 return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});
             return copy_in(pa, &value, sizeof(T));
@@ -230,12 +260,13 @@ namespace cvm::detail::vram {
         std::size_t                               used_  = 0;
         std::uint64_t                             limit_ = 0;
 
-        /// 保护策略；未启用特权级时是空类型，被空基类优化抹成零字节
+        /// 保护策略与设备窗口；未启用时都是空类型，被空基类优化抹成零字节
         [[no_unique_address]] Protect prot_{};
+        [[no_unique_address]] Window  win_{};
     };
 
-    template <class Protect>
-    inline std::size_t storage<Protect>::tables() const noexcept {
+    template <class Protect, class Window>
+    inline std::size_t storage<Protect, Window>::tables() const noexcept {
         std::size_t n = 0;
         for (const auto& t : index_)
             n += t != nullptr ? 1 : 0;
@@ -243,23 +274,23 @@ namespace cvm::detail::vram {
     }
 
     /// make_unique 的值初始化同时把整表清零，省掉单独的 memset
-    template <class Protect>
-    inline std::unique_ptr<page_ref[]> storage<Protect>::add_table() {
+    template <class Protect, class Window>
+    inline std::unique_ptr<page_ref[]> storage<Protect, Window>::add_table() {
         return std::make_unique<page_ref[]>(1ull << index_bits);
     }
 
     /// 页池：一块 slab 是 slab_pages 页，值初始化即全零，省掉逐页 memset
-    template <class Protect>
-    inline std::byte* storage<Protect>::add_page() {
+    template <class Protect, class Window>
+    inline std::byte* storage<Protect, Window>::add_page() {
         const std::size_t idx = used_++;
         if (idx % slab_pages == 0)
             slabs_.push_back(std::make_unique<std::byte[]>(slab_pages * page_size));
         return slabs_.back().get() + (idx % slab_pages) * page_size;
     }
 
-    template <class Protect>
-    inline trap_ptr storage<Protect>::map_borrowed(std::uint64_t pa, std::byte* host,
-                                                   std::uint64_t len, bool readonly) {
+    template <class Protect, class Window>
+    inline trap_ptr storage<Protect, Window>::map_borrowed(std::uint64_t pa, std::byte* host,
+                                                           std::uint64_t len, bool readonly) {
         if (len == 0)
             return nullptr;
         if (!in_range(pa, len)) [[unlikely]]
@@ -279,8 +310,8 @@ namespace cvm::detail::vram {
         return nullptr;
     }
 
-    template <class Protect>
-    inline trap_ptr storage<Protect>::unmap(std::uint64_t pa, std::uint64_t len) {
+    template <class Protect, class Window>
+    inline trap_ptr storage<Protect, Window>::unmap(std::uint64_t pa, std::uint64_t len) {
         if (len == 0)
             return nullptr;
         if (!in_range(pa, len)) [[unlikely]]
@@ -297,23 +328,23 @@ namespace cvm::detail::vram {
         return nullptr;
     }
 
-    template <class Protect>
-    inline trap_ptr storage<Protect>::read(std::uint64_t pa, void* buf, std::uint64_t len) const {
+    template <class Protect, class Window>
+    inline trap_ptr storage<Protect, Window>::read(std::uint64_t pa, void* buf, std::uint64_t len) const {
         if (!in_range(pa, len)) [[unlikely]]
             return make_trap(memory_fault{pa, len, memory_fault::access::load});
         copy_out(pa, buf, len);
         return nullptr;
     }
 
-    template <class Protect>
-    inline trap_ptr storage<Protect>::write(std::uint64_t pa, const void* buf, std::uint64_t len) {
+    template <class Protect, class Window>
+    inline trap_ptr storage<Protect, Window>::write(std::uint64_t pa, const void* buf, std::uint64_t len) {
         if (!in_range(pa, len)) [[unlikely]]
             return make_trap(memory_fault{pa, len, memory_fault::access::store});
         return copy_in(pa, buf, len);
     }
 
-    template <class Protect>
-    inline void storage<Protect>::copy_out(std::uint64_t pa, void* dst, std::uint64_t len) const {
+    template <class Protect, class Window>
+    inline void storage<Protect, Window>::copy_out(std::uint64_t pa, void* dst, std::uint64_t len) const {
         auto* out = static_cast<std::byte*>(dst);
         while (len != 0) {
             const std::uint64_t off  = pa & (page_size - 1);
@@ -330,8 +361,8 @@ namespace cvm::detail::vram {
         }
     }
 
-    template <class Protect>
-    inline trap_ptr storage<Protect>::copy_in(std::uint64_t pa, const void* src, std::uint64_t len) {
+    template <class Protect, class Window>
+    inline trap_ptr storage<Protect, Window>::copy_in(std::uint64_t pa, const void* src, std::uint64_t len) {
         auto* in = static_cast<const std::byte*>(src);
         while (len != 0) {
             const std::uint64_t off  = pa & (page_size - 1);

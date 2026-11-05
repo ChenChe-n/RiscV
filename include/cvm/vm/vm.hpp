@@ -30,6 +30,9 @@ namespace cvm {
 
         /// 有没有特权级可分；没有时单步与陷入的一切都由宿主经手
         static constexpr bool privileged = detail::privilege::enabled<regs_t>;
+        /// 有没有设备窗口；没有时内存子系统里连判定代码都不存在
+        static constexpr bool windowed =
+            detail::isa::has<detail::isa::vio_virtio_blk, Ext...>;
 
         explicit vm(std::uint64_t mem_size)
             : mem_(mem_size) {
@@ -82,6 +85,9 @@ namespace cvm {
             // 退休之后才判定中断：定时器与外部设备都在这一刻被重新采样
             if constexpr (privileged) {
                 detail::privilege::refresh_timer(r, io_);
+                if constexpr (windowed)
+                    // 外部中断线是电平：每步按设备当前状态重算，应答之后自然落下
+                    r.csr.set_pending(detail::reg::irq_bits::meip, io_.blk.irq_line());
                 detail::privilege::take_interrupt(r, mem_);
             }
             return nullptr;
@@ -125,6 +131,20 @@ namespace cvm {
             // 保护条目是机器级状态，跟寄存器一起复位；内存内容不受影响
             if constexpr (detail::vram::has_pmp<vram_t>)
                 mem_.pmp().clear();
+            // 设备窗口装配：内存子系统把落在窗口里的访存转发给设备；
+            // DMA 入口一并挂上——设备经宿主视图读写客户机物理内存，
+            // 不过翻译不过保护，与真实设备看物理地址一致
+            if constexpr (windowed) {
+                mem_.attach(io_);
+                io_.blk.attach_dma(
+                    &mem_,
+                    [](void* s, std::uint64_t pa, void* dst, std::uint64_t len) {
+                        return static_cast<vram_t*>(s)->read(pa, dst, len);
+                    },
+                    [](void* s, std::uint64_t pa, const void* src, std::uint64_t len) {
+                        return static_cast<vram_t*>(s)->write(pa, src, len);
+                    });
+            }
             if constexpr (privileged)
                 detail::privilege::sync(regs_, mem_);
         }

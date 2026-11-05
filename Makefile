@@ -14,7 +14,7 @@ WSLDIR := /mnt/$(shell echo '$(CURDIR)' | sed -E 's|^([A-Za-z]):/|\L\1/|')
 WSL    := wsl.exe -e bash -lc
 
 .PHONY: all test test-clang difftest difftest-clang fptest fptest-clang gating gating-clang \
-	amo amo-clang vram vram-clang envtrap envtrap-clang priv priv-clang \
+	amo amo-clang vram vram-clang envtrap envtrap-clang priv priv-clang virtio virtio-clang \
 	rvtests bench bench-clang bench-fp bench-isa bench-flags bench-prime qemu-ref clean
 
 all: test
@@ -22,10 +22,11 @@ all: test
 # 差分测试：整数、压缩、CSR 一条条比编码与执行结果；浮点整段跑完再比结果区；
 # gating 检查未启用的扩展是否真的零开销；amo 钉住 LR/SC 的保留与 AMO 的读改写；
 # vram 钉住稀疏页、块映射与三种地址模式；envtrap 钉住 ECALL/EBREAK 的精确异常与 pc 归属；
-# priv 钉住模式切换、陷入交付、CSR 权限、物理内存保护、MPRV 与定时器
-test: difftest fptest gating amo vram envtrap priv
+# priv 钉住模式切换、陷入交付、CSR 权限、物理内存保护、MPRV 与定时器；
+# virtio 钉住设备窗口、virtio-mmio 握手、split-ring 收发与外部中断交付
+test: difftest fptest gating amo vram envtrap priv virtio
 
-test-clang: difftest-clang fptest-clang gating-clang amo-clang vram-clang envtrap-clang priv-clang
+test-clang: difftest-clang fptest-clang gating-clang amo-clang vram-clang envtrap-clang priv-clang virtio-clang
 
 difftest:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
@@ -102,6 +103,17 @@ priv-clang:
 	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
 		clang++ $(CXXFLAGS) $(STRICT) test/priv.cpp -o $(BUILD)/priv-clang && \
 		$(BUILD)/priv-clang"
+
+# virtio-blk：裸机驱动（gcc -O2）经设备窗口走完 modern split-ring 全程
+virtio:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		g++ $(CXXFLAGS) test/virtio.cpp -o $(BUILD)/virtio-run && \
+		$(BUILD)/virtio-run"
+
+virtio-clang:
+	$(WSL) "cd $(WSLDIR) && mkdir -p $(BUILD) && \
+		clang++ $(CXXFLAGS) $(STRICT) test/virtio.cpp -o $(BUILD)/virtio-clang && \
+		$(BUILD)/virtio-clang"
 
 # riscv-tests 差分：上游测试套件分别交给 cvm 与 qemu 执行，
 # 都停在 test_end 之后逐字节比对物理内存；SUITE=rv32ui 可只跑一组

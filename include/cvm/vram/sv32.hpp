@@ -15,9 +15,9 @@
 
 namespace cvm::detail::vram {
 
-    template <class Protect = no_protect>
-    class sv32 : public storage<Protect>, private translation_cache {
-        using base_t  = storage<Protect>;
+    template <class Protect = no_protect, class Window = no_window>
+    class sv32 : public storage<Protect, Window>, private translation_cache {
+        using base_t  = storage<Protect, Window>;
         using cache_t = translation_cache;
 
     public:

@@ -12,12 +12,14 @@
 #include <type_traits>
 
 #include "cvm/cpu/isa.hpp"
+#include "cvm/vio/vio.hpp"
 #include "cvm/vram/base.hpp"
 #include "cvm/vram/mmu.hpp"
 #include "cvm/vram/reservation.hpp"
 #include "cvm/vram/storage.hpp"
 #include "cvm/vram/sv32.hpp"
 #include "cvm/vram/sv39.hpp"
+#include "cvm/vram/window.hpp"
 
 namespace cvm {
 
@@ -33,17 +35,26 @@ namespace cvm {
                                               detail::isa::has<detail::isa::mode_u, Ext...>,
                                           detail::vram::protect, detail::vram::no_protect>;
 
+    /// 设备窗口由扩展清单唯一确定：清单里没有设备标签就没有窗口
+    template <class... Ext>
+    using window_of =
+        std::conditional_t<detail::isa::has<detail::isa::vio_virtio_blk, Ext...>,
+                           detail::vram::window<cvm::virtio_blk>, detail::vram::no_window>;
+
     /// 地址翻译策略由扩展列表唯一确定
     template <class... Ext>
     using memory_model = std::conditional_t<
-        detail::isa::has<detail::isa::sv39, Ext...>, detail::vram::sv39<protect_of<Ext...>>,
+        detail::isa::has<detail::isa::sv39, Ext...>,
+        detail::vram::sv39<protect_of<Ext...>, window_of<Ext...>>,
         std::conditional_t<detail::isa::has<detail::isa::sv32, Ext...>,
-                           detail::vram::sv32<protect_of<Ext...>>,
-                           detail::vram::base<protect_of<Ext...>>>>;
+                           detail::vram::sv32<protect_of<Ext...>, window_of<Ext...>>,
+                           detail::vram::base<protect_of<Ext...>, window_of<Ext...>>>>;
 
     template <class... Ext>
     class vram : public memory_model<Ext...> {
-        using base_t = memory_model<Ext...>;
+        using base_t    = memory_model<Ext...>;
+        using window_t  = window_of<Ext...>;
+        using machine_t = vio_of<Ext...>;
 
         static constexpr bool has_sv32 = detail::isa::has<detail::isa::sv32, Ext...>;
         static constexpr bool has_sv39 = detail::isa::has<detail::isa::sv39, Ext...>;
@@ -61,6 +72,14 @@ namespace cvm {
         using base_t::load_code;
         using base_t::load_phys;
         using base_t::store_phys;
+
+        /// 设备装配：把总线形态里的设备挂进物理窗口。
+        /// 没有设备的配置不存在这个成员——窗口与设备一起消失
+        void attach(machine_t& machine)
+            requires window_t::present
+        {
+            this->set_window(machine.blk);
+        }
 
         /// 块映射的挂载与解除会换掉页指针，已缓存条目因此一并作废
         trap_ptr map_borrowed(std::uint64_t pa, std::byte* host, std::uint64_t len, bool readonly) {
