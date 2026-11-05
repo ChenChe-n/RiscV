@@ -5,9 +5,11 @@
 //
 // 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include test/virtio.cpp -o test/.build/virtio
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <string>
 
 #include "../tools/elfload.hpp"
@@ -39,9 +41,15 @@ int main() {
                          isa::mode_s, isa::mode_u, isa::mode_m, isa::vio_virtio_blk>;
     vm_t m{kMemLimit};
 
-    // 装载与背板预置：扇区 5 的读参考、扇区 7 留给客户机写
+    // 装载与背板：关联宿主文件（每次跑清空重来），扇区 5 的读参考预进背板，
+    // 扇区 7 留给客户机写。文件背板下宿主直接改背板不同步文件，
+    // 所以扇区 5 只用于客户机读，持久化校验只看客户机写出的扇区 7
     const tools::image img = tools::load_elf(out + "/blk.elf");
     tools::load_segments(m.mem(), img);
+    const std::string img_path = out + "/disk.img";
+    std::remove(img_path.c_str());
+    if (!m.io().blk.attach_file(img_path))
+        throw std::runtime_error("打不开盘文件 " + img_path);
     m.io().blk.set_sectors(kSectors);
     auto& disk = m.io().blk.disk();
     for (std::size_t i = 0; i < 512; ++i)
@@ -80,7 +88,23 @@ int main() {
         }
     }
 
-    std::printf("virtio  OK（握手 / 建环 / 读 / 写 / flush / 中断交付，%llu 步 %.2f 秒）\n",
+    // 持久化校验：绕开背板，直接从宿主文件读客户机写出的扇区。
+    // 穿写只覆盖扇区 7 那一段，文件前段按稀疏零读回
+    std::ifstream persisted(img_path, std::ios::binary);
+    if (!persisted)
+        throw std::runtime_error("盘文件不见了 " + img_path);
+    persisted.seekg(static_cast<std::streamoff>(7 * 512));
+    std::array<std::byte, 512> from_file{};
+    persisted.read(reinterpret_cast<char*>(from_file.data()), 512);
+    if (persisted.gcount() != 512)
+        throw std::runtime_error("盘文件长度不足，穿写没有落盘");
+    for (std::size_t i = 0; i < 512; ++i)
+        if (std::to_integer<unsigned>(from_file[i]) != ((i * 11u + 7u) & 0xFFu)) {
+            std::printf("virtio  失败：宿主文件里的扇区 7 不一致（第 %zu 字节）\n", i);
+            return 1;
+        }
+
+    std::printf("virtio  OK（握手 / 建环 / 读 / 写 / flush 落盘 / 中断交付，文件背板已校验，%llu 步 %.2f 秒）\n",
                 static_cast<unsigned long long>(r.steps), r.sec);
     return 0;
 }

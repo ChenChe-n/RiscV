@@ -12,7 +12,9 @@
 
 #include <bit>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "cvm/trap.hpp"
@@ -88,12 +90,47 @@ namespace cvm {
         static_assert(std::endian::native == std::endian::little,
                       "virtio 环结构按小端布局，本模块假定宿主与客户机同为小端");
 
+        virtio_blk() = default;
+        virtio_blk(const virtio_blk&)            = delete;
+        virtio_blk& operator=(const virtio_blk&) = delete;
+        ~virtio_blk() {
+            if (file_ != nullptr)
+                std::fclose(file_);
+        }
+
         // ---- 宿主侧装配 ----
 
         void attach_dma(void* self, dma_read_fn r, dma_write_fn w) noexcept {
             dma_self_  = self;
             dma_read_  = r;
             dma_write_ = w;
+        }
+
+        /// 关联宿主文件：现有内容读入为背板，文件不存在则建空盘。
+        /// 此后写请求穿写到文件，落盘请求刷宿主缓冲——flush 的语义就此落地。
+        /// 应先关联文件再定容量；关联后手工改背板不会同步到文件
+        bool attach_file(const std::string& path) {
+            std::FILE* f = std::fopen(path.c_str(), "r+b");
+            if (f == nullptr)
+                f = std::fopen(path.c_str(), "w+b");
+            if (f == nullptr)
+                return false;
+            if (file_ != nullptr)
+                std::fclose(file_);
+            file_ = f;
+            std::fseek(f, 0, SEEK_END);
+            const long n = std::ftell(f);
+            const auto bytes = n > 0 ? static_cast<std::size_t>(n) : 0u;
+            disk_.resize(bytes); // resize 即清零新位，短读的部分按零处理
+            if (bytes != 0) {
+                std::fseek(f, 0, SEEK_SET);
+                std::fread(disk_.data(), 1, bytes, f);
+            }
+            return true;
+        }
+
+        bool file_backed() const noexcept {
+            return file_ != nullptr;
         }
 
         /// 背板容量，单位扇区。分配即清零
@@ -241,6 +278,20 @@ namespace cvm {
             std::memcpy(p, &v, sizeof v);
         }
 
+        /// 穿写背板区间到宿主文件；未关联文件时无事可做。
+        /// 偏移超出文件现长时按需扩展——中间的空隙读作零
+        void write_back(std::uint64_t off, std::uint64_t len) {
+            if (file_ == nullptr || len == 0)
+                return;
+            std::fseek(file_, static_cast<long>(off), SEEK_SET);
+            std::fwrite(disk_.data() + off, 1, static_cast<std::size_t>(len), file_);
+        }
+
+        void flush_file() {
+            if (file_ != nullptr)
+                std::fflush(file_);
+        }
+
         // ---- 描述符与请求服务 ----
         struct descriptor {
             std::uint64_t addr  = 0;
@@ -328,11 +379,13 @@ namespace cvm {
                             out.status = s_ioerr;
                         else if (!dma_in(d.addr, disk_.data() + pos, d.len))
                             out.status = s_ioerr;
+                        else
+                            write_back(pos, d.len);
                         pos += d.len;
                     }
                     break;
                 case t_flush:
-                    // 落盘动作在单核同步模型里无事可做：写已按序生效
+                    flush_file(); // 落盘动作在单核同步模型里就是刷宿主缓冲
                     break;
                 default:
                     out.status = s_unsupp;
@@ -396,7 +449,8 @@ namespace cvm {
         dma_read_fn   dma_read_  = nullptr;
         dma_write_fn  dma_write_ = nullptr;
 
-        /// 背板：内容即盘面。文件落盘留给将来，协议面与它无关
+        /// 宿主文件背板；未关联时为空，背板只是内存
+        std::FILE*             file_ = nullptr;
         std::vector<std::byte> disk_;
     };
 
