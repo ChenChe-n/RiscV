@@ -5,7 +5,8 @@
 ///
 /// 单核单访问者：一台机器只有一份状态，没有并发握手。
 /// 内存侧的一切（地址翻译、原子扩展的保留集）都在内存子系统里，
-/// 设备侧的将来进总线，指令层把两者都当作透明的访存来源。
+/// 设备侧在总线上，指令层把两者都当作透明的访存来源。
+/// WFI 让单步可以跨越多步：等待期间机器停在指令上，宿主据此让出 CPU。
 
 #include <chrono>
 #include <cstdint>
@@ -53,16 +54,32 @@ namespace cvm {
         /// 特权级切换、pc 指向向量，这一条单步就结束在那里。判定若挪到取指之前，
         /// 交付完还得再执行处理器第一条指令——那一条已经不属于这条单步了。
         ///
+        /// 唯一的例外是 WFI：它把处理器留在指令上等中断，等待期间不取指、
+        /// 不推进周期与退休计数，每一次单步只重新采样中断源。唤醒时 WFI 才
+        /// 退休，pc 落到下一条，中断的恢复点因此是 WFI 之后。
+        ///
         /// 返回空指针表示本条已结束——要么正常退休，要么它引起的陷入已经交付完毕。
         /// 返回非空表示宿主必须接手，此时寄存器组与 pc 都停在这条指令执行前的状态。
         ///
         /// 目前只有机器模式的环境调用会交给宿主：宿主就是机器模式的固件，
         /// ECALL 的语义只存在于机器之外。其余陷入一律按委派位落到 M 或 S 的向量上。
         ///
-        /// 周期计数在失败时照走，退休计数只在成功退休后走
+        /// 周期计数在失败时照走，退休计数只在成功退休后走；等待期间两者都不走
         trap_ptr step() {
             // 指令层只认寄存器组，显式取基类引用挡住派生→基类的隐式推导
             regs_t& r = regs_;
+
+            if constexpr (privileged) {
+                if (r.csr.waiting()) {
+                    const bool woke = r.csr.consume_wake();
+                    sample_irqs(r);
+                    if (!r.csr.irq_requested() && !woke)
+                        return nullptr;
+                    finish_wait(r);
+                    return nullptr;
+                }
+            }
+
             detail::reg::tick_cycle(r);
 
             cpu::inst::fetch_result f = cpu::inst::fetch<cpu_t::compressed>(mem_, r.pc);
@@ -80,26 +97,44 @@ namespace cvm {
                 else
                     return err;
             }
-            detail::reg::tick_instret(r);
 
-            // 退休之后才判定中断：定时器与外部设备都在这一刻被重新采样
+            // 刚执行的可能是 WFI：它不推进 pc，是否立刻完成取决于这一刻的中断
             if constexpr (privileged) {
-                detail::privilege::refresh_timer(r, io_);
-                if constexpr (windowed) {
-                    // 外部中断线是电平：每步遍历全部设备重算，应答后自然落下。
-                    // 没有中断线的设备自动跳过，加设备不必改这里
-                    bool ext = false;
-                    io_.for_each([&](auto& d) {
-                        if constexpr (requires { d.irq_line(); }) {
-                            if (d.irq_line())
-                                ext = true;
-                        }
-                    });
-                    r.csr.set_pending(detail::reg::irq_bits::meip, ext);
+                if (r.csr.waiting()) {
+                    const bool woke = r.csr.consume_wake();
+                    sample_irqs(r);
+                    if (!r.csr.irq_requested() && !woke)
+                        return nullptr;
+                    finish_wait(r);
+                    return nullptr;
                 }
+            }
+
+            detail::reg::tick_instret(r);
+            if constexpr (privileged) {
+                sample_irqs(r);
                 detail::privilege::take_interrupt(r, mem_);
             }
             return nullptr;
+        }
+
+        /// 是否停在 WFI 上等中断。宿主的循环看到真值就该让出 CPU，
+        /// 而不是继续空转调用 step——库不替宿主决定等多久
+        bool waiting() const noexcept {
+            if constexpr (privileged)
+                return regs_.csr.waiting();
+            else
+                return false;
+        }
+
+        /// 宿主注入一次唤醒：设备事件、宿主定时器或调试请求都走这里。
+        /// 规范允许 WFI 因任何原因结束，下一次单步会让它退休。
+        /// 只在等待态接受，免得提前调用留下的标志误唤醒后面某条 WFI
+        void wake() noexcept {
+            if constexpr (privileged) {
+                if (regs_.csr.waiting())
+                    regs_.csr.request_wake();
+            }
         }
 
         cpu_t& cpu() noexcept {
@@ -133,6 +168,34 @@ namespace cvm {
         }
 
     private:
+        /// 重新采样全部中断源：定时器与设备中断线，每次单步恰好一次
+        void sample_irqs(regs_t& r) noexcept {
+            if constexpr (privileged) {
+                detail::privilege::refresh_timer(r, io_);
+                if constexpr (windowed) {
+                    // 外部中断线是电平：每步遍历全部设备重算，应答后自然落下。
+                    // 没有中断线的设备自动跳过，加设备不必改这里
+                    bool ext = false;
+                    io_.for_each([&](auto& d) {
+                        if constexpr (requires { d.irq_line(); }) {
+                            if (d.irq_line())
+                                ext = true;
+                        }
+                    });
+                    r.csr.set_pending(detail::reg::irq_bits::meip, ext);
+                }
+            }
+        }
+
+        /// WFI 结束：清等待、指令退休、把这一刻的中断交付掉。
+        /// pc 先落到下一条，中断现场里的恢复点才是 WFI 之后
+        void finish_wait(regs_t& r) noexcept {
+            r.csr.clear_wait();
+            r.pc += 4;
+            detail::reg::tick_instret(r);
+            detail::privilege::take_interrupt(r, mem_);
+        }
+
         void init() noexcept {
             regs_ = cpu_t{};
             if constexpr (detail::reg::has_counters<regs_t>::value)

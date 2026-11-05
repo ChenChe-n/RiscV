@@ -175,7 +175,8 @@ namespace cvm::detail {
         struct svnapot {};
         /// 细粒度翻译失效：SINVAL.VMA 与 SFENCE.W.INVAL / SFENCE.INVAL.IR
         struct svinval {};
-        /// 监督定时器中断：stimecmp 直接驱动 STIP，不必托机器模式代发
+        /// 监督定时器中断：menvcfg.STCE 打开后 stimecmp 直接驱动 STIP，
+        /// 不必托机器模式代发；开关关闭时比较值对监督级不可见
         struct sstc {};
         /// 性能计数器溢出：overflow 中断位 LCOFIP 与计数器的监督级委托
         struct sscofpmf {};

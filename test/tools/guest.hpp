@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace guest {
 
@@ -55,6 +56,12 @@ namespace guest {
             if (m.step()) {
                 o.err = "指令失败，陷入交还宿主";
                 break;
+            }
+            // 停在 WFI 上时让出 CPU：时间计数走真实时钟，睡过去定时器照样到点。
+            // 等待策略属于宿主，这里只是一份够用的默认值
+            if constexpr (requires { m.waiting(); }) {
+                if (m.waiting())
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
             }
             if (++o.steps > max_steps) {
                 o.err = "超出步数上限";

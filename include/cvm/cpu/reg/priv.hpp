@@ -10,6 +10,11 @@
 /// 有几处是平台的取舍，不是遗漏：启用浮点或向量时状态恒报脏（本机不做惰性
 /// 上下文保存，软件本来就该按「总是脏」处理），UXL 恒为 2，只读标识寄存器
 /// 一律读作零。这三个字段各自跟着扩展清单出现——没启用就没有，不是硬连成脏。
+///
+/// 状态使能与安全配置寄存器按「没有可选状态」实现：地址存在、读写合法、
+/// 每一位恒零。menvcfg 只有 STCE 接线，它决定 stimecmp 对监督级是否存在。
+/// 32 位机器上这几个 64 位量拆成高低两个视图，合成同一个内部值。
+/// 等待中断的停机状态也放在这里——它是处理器状态，不是某个 CSR 的字段。
 
 #include <bit>
 #include <cstdint>
@@ -28,6 +33,9 @@ namespace cvm::detail::reg {
         inline constexpr std::uint16_t stvec      = 0x105;
         inline constexpr std::uint16_t scounteren = 0x106;
         inline constexpr std::uint16_t senvcfg    = 0x10A;
+        /// Ssstateen：监督级状态使能。本机没有任何可选状态，全部位硬连零
+        inline constexpr std::uint16_t sstateen0  = 0x10C;
+        inline constexpr std::uint16_t sstateen0h = 0x11C; ///< RV32 高半部
         inline constexpr std::uint16_t sscratch   = 0x140;
         inline constexpr std::uint16_t sepc       = 0x141;
         inline constexpr std::uint16_t scause     = 0x142;
@@ -35,6 +43,7 @@ namespace cvm::detail::reg {
         inline constexpr std::uint16_t sip        = 0x144;
         /// Sstc：监督模式定时器比较值，到点直接置起 STIP
         inline constexpr std::uint16_t stimecmp  = 0x14D;
+        inline constexpr std::uint16_t stimecmph = 0x15D; ///< RV32 高半部
         inline constexpr std::uint16_t satp      = 0x180;
 
         // ---- 机器级 ----
@@ -45,12 +54,20 @@ namespace cvm::detail::reg {
         inline constexpr std::uint16_t mie        = 0x304;
         inline constexpr std::uint16_t mtvec      = 0x305;
         inline constexpr std::uint16_t mcounteren = 0x306;
+        /// Sstc 的开关在 STCE（bit 63）；RV32 上它落在 menvcfgh 的 bit 31
         inline constexpr std::uint16_t menvcfg    = 0x30A;
+        inline constexpr std::uint16_t mstateen0  = 0x30C;
+        inline constexpr std::uint16_t menvcfgh   = 0x31A; ///< RV32 高半部
+        inline constexpr std::uint16_t mstateen0h = 0x31C; ///< RV32 高半部
         inline constexpr std::uint16_t mscratch   = 0x340;
         inline constexpr std::uint16_t mepc       = 0x341;
         inline constexpr std::uint16_t mcause     = 0x342;
         inline constexpr std::uint16_t mtval      = 0x343;
         inline constexpr std::uint16_t mip        = 0x344;
+        /// Smepmp 与加强安全域都未实现，安全配置的所有位硬连零
+        inline constexpr std::uint16_t mseccfg    = 0x747;
+        inline constexpr std::uint16_t mseccfgh   = 0x757; ///< RV32 高半部
+        /// 机器级 0x320 是 mcountinhibit；状态与地址都归计数器组，见 zicntr.hpp
 
         // ---- 物理内存保护：16 条配置 + 16 条地址 ----
         inline constexpr std::uint16_t pmpcfg0  = 0x3A0;
@@ -116,7 +133,8 @@ namespace cvm::detail::reg {
     }
 
     /// 监督级状态。未启用 isa::mode_s 时整块不存在
-    struct s_csr {        std::uint64_t stvec      = 0;
+    struct s_csr {
+        std::uint64_t stvec      = 0;
         std::uint64_t scounteren = 0;
         std::uint64_t senvcfg    = 0;
         std::uint64_t sscratch   = 0;
@@ -175,6 +193,39 @@ namespace cvm::detail::reg {
         }
         bool tsr() const noexcept {
             return (status_ & status_bits::tsr) != 0;
+        }
+
+        /// Sstc：只有这一位打开了，监督级才看得见 stimecmp、才会按它置起 STIP
+        bool stce() const noexcept {
+            return (menvcfg_ & envcfg_stce) != 0;
+        }
+
+        /// 有没有「已挂起且在 mie 里使能」的中断。WFI 用它判断能否结束等待：
+        /// 规范不要求全局使能位也打开——挂起但被 MIE / SIE 挡住的中断同样要唤醒
+        bool irq_requested() const noexcept {
+            return (mip_ & mie_) != 0;
+        }
+
+        /// 等待中断的停机状态。它是处理器状态，不是某个 CSR 的字段：
+        /// WFI 置起，单步入口在中断到来时清掉并让指令退休
+        bool waiting() const noexcept {
+            return waiting_;
+        }
+        void wait() noexcept {
+            waiting_ = true;
+        }
+        void clear_wait() noexcept {
+            waiting_ = false;
+        }
+
+        /// 宿主唤醒是一次性事件，下一次单步消费掉；不在等待态时调用方不会置起
+        void request_wake() noexcept {
+            wake_ = true;
+        }
+        bool consume_wake() noexcept {
+            const bool v = wake_;
+            wake_       = false;
+            return v;
         }
 
         // ---------------------------------------------------------- 现场
@@ -238,7 +289,10 @@ namespace cvm::detail::reg {
             case csr_addr::mie: out = mie_; return true;
             case csr_addr::mtvec: out = mtvec_; return true;
             case csr_addr::mcounteren: out = mcounteren_; return true;
-            case csr_addr::menvcfg: out = menvcfg_; return true;
+            case csr_addr::menvcfg: out = half_view(menvcfg_, false); return true;
+            // 没有实现的可选状态与安全域：WARL 寄存器读出来恒为零
+            case csr_addr::mstateen0:
+            case csr_addr::mseccfg: out = 0; return true;
             case csr_addr::mscratch: out = mscratch_; return true;
             case csr_addr::mepc: out = mepc_; return true;
             case csr_addr::mcause: out = mcause_; return true;
@@ -249,6 +303,14 @@ namespace cvm::detail::reg {
             case csr_addr::mimpid:
             case csr_addr::mhartid:
             case csr_addr::mconfigptr: out = 0; return true;
+            // 高半部只在 RV32 上存在；RV64 上这些地址不是寄存器，读它要报非法指令
+            case csr_addr::menvcfgh:
+                if constexpr (Xlen == 32) { out = half_view(menvcfg_, true); return true; }
+                return false;
+            case csr_addr::mstateen0h:
+            case csr_addr::mseccfgh:
+                if constexpr (Xlen == 32) { out = 0; return true; }
+                return false;
             default: break;
             }
 
@@ -264,7 +326,24 @@ namespace cvm::detail::reg {
                 case csr_addr::scause: out = this->scause; return true;
                 case csr_addr::stval: out = this->stval; return true;
                 case csr_addr::sip: out = mip_ & irq_bits::s_mask; return true;
-                case csr_addr::stimecmp: out = this->stimecmp; return true;
+                case csr_addr::sstateen0: out = 0; return true;
+                case csr_addr::sstateen0h:
+                    if constexpr (Xlen == 32) { out = 0; return true; }
+                    return false;
+                case csr_addr::stimecmp:
+                    // STCE 关闭时这个寄存器对监督级等于不存在；机器级始终可访问
+                    if (level_ != static_cast<std::uint8_t>(mode_m) && !stce())
+                        return false;
+                    out = half_view(this->stimecmp, false);
+                    return true;
+                case csr_addr::stimecmph:
+                    if constexpr (Xlen == 32) {
+                        if (level_ != static_cast<std::uint8_t>(mode_m) && !stce())
+                            return false;
+                        out = half_view(this->stimecmp, true);
+                        return true;
+                    }
+                    return false;
                 case csr_addr::satp: out = this->satp; return true;
                 default: break;
                 }
@@ -285,7 +364,27 @@ namespace cvm::detail::reg {
             case csr_addr::mie: mie_ = v & mie_mask; return true;
             case csr_addr::mtvec: mtvec_ = tvec_of(v); return true;
             case csr_addr::mcounteren: mcounteren_ = v; return true;
-            case csr_addr::menvcfg: menvcfg_ = v; return true;
+            case csr_addr::menvcfg:
+            case csr_addr::menvcfgh: {
+                if constexpr (Xlen == 64) {
+                    if (addr == csr_addr::menvcfgh)
+                        return false;
+                }
+                // 只有 STCE 在本机有行为；其余字段没有对应实现，写入收敛为零
+                menvcfg_ = half_merge(menvcfg_, v, addr == csr_addr::menvcfgh) & envcfg_stce;
+                return true;
+            }
+            // 恒零的 WARL 寄存器：写合法但不保留任何位
+            case csr_addr::mstateen0:
+            case csr_addr::mstateen0h:
+            case csr_addr::mseccfg:
+            case csr_addr::mseccfgh: {
+                if constexpr (Xlen == 64) {
+                    if (addr == csr_addr::mstateen0h || addr == csr_addr::mseccfgh)
+                        return false;
+                }
+                return true;
+            }
             case csr_addr::mscratch: mscratch_ = v; return true;
             case csr_addr::mepc: mepc_ = v & epc_mask; return true;
             case csr_addr::mcause: mcause_ = v; return true;
@@ -316,7 +415,25 @@ namespace cvm::detail::reg {
                 case csr_addr::sip:
                     mip_ = (mip_ & ~irq_bits::ssip) | (v & irq_bits::ssip);
                     return true;
-                case csr_addr::stimecmp: this->stimecmp = v; return true;
+                case csr_addr::sstateen0:
+                case csr_addr::sstateen0h: {
+                    if constexpr (Xlen == 64) {
+                        if (addr == csr_addr::sstateen0h)
+                            return false;
+                    }
+                    return true;
+                }
+                case csr_addr::stimecmp:
+                case csr_addr::stimecmph: {
+                    if constexpr (Xlen == 64) {
+                        if (addr == csr_addr::stimecmph)
+                            return false;
+                    }
+                    if (level_ != static_cast<std::uint8_t>(mode_m) && !stce())
+                        return false;
+                    this->stimecmp = half_merge(this->stimecmp, v, addr == csr_addr::stimecmph);
+                    return true;
+                }
                 case csr_addr::satp: this->satp = satp_of(v); return true;
                 default: break;
                 }
@@ -447,6 +564,29 @@ namespace cvm::detail::reg {
         }
 
     private:
+        /// menvcfg 里唯一真正接线的位。RV32 上它排在 menvcfgh 的 bit 31，
+        /// 存进同一个 64 位字段后仍是 bit 63，两级不必写两套判定
+        static constexpr std::uint64_t envcfg_stce = 1ull << 63;
+        static constexpr std::uint64_t low_half    = 0xFFFF'FFFFull;
+
+        /// RV32 的几个 64 位寄存器拆成高低两个 32 位视图；RV64 直接给整值
+        static constexpr std::uint64_t half_view(std::uint64_t v, [[maybe_unused]] bool high) noexcept {
+            if constexpr (Xlen == 32)
+                return high ? v >> 32 : v & low_half;
+            else
+                return v;
+        }
+
+        static constexpr std::uint64_t half_merge(std::uint64_t cur, std::uint64_t v,
+                                                  [[maybe_unused]] bool high) noexcept {
+            if constexpr (Xlen == 32) {
+                const std::uint64_t part = v & low_half;
+                return high ? (cur & low_half) | (part << 32) : (cur & ~low_half) | part;
+            } else {
+                return v;
+            }
+        }
+
         static constexpr std::uint64_t mpp_of(std::uint64_t s) noexcept {
             const std::uint64_t v = (s >> 11) & 3;
             // 保留编码 2 收敛到机器模式：宁可要权限高的那个，也不要含糊状态
@@ -503,6 +643,10 @@ namespace cvm::detail::reg {
         }
 
         std::uint8_t  level_      = static_cast<std::uint8_t>(mode_m);
+        /// 等待中断的停机状态；WFI 置起，单步入口在唤醒时清掉
+        bool          waiting_    = false;
+        /// 宿主一次性唤醒标志，跟着特权级一起被裁掉
+        bool          wake_       = false;
         std::uint64_t status_     = 0;
         std::uint64_t medeleg_    = 0;
         std::uint64_t mideleg_    = 0;

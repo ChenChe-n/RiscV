@@ -73,11 +73,12 @@ namespace cvm::cpu::inst {
                     }
                 }
                 if (d.rs2 == 5) {
-                    // WFI 是提示：没有可等待的代理时按空操作走完。
-                    // TW 置起时低特权级不得用它，规范要求报非法指令
+                    // WFI 让处理器停在这条指令上等中断。TW 置起时低特权级
+                    // 不得用它，规范要求报非法指令。是否立刻结束等待由单步
+                    // 入口采样中断后决定——指令层不碰 pc，也不推进计数
                     if (!detail::in_machine(c) && c.csr.tw())
                         return make_trap(illegal_instruction{raw});
-                    c.pc += 4;
+                    c.csr.wait();
                     return nullptr;
                 }
                 return make_trap(illegal_instruction{raw});
@@ -93,7 +94,8 @@ namespace cvm::cpu::inst {
                 // 监督模式在 TVM 置起时不得执行，这是把翻页开关收归机器模式的手段
                 if (!detail::in_machine(c) && c.csr.tvm())
                     return make_trap(illegal_instruction{raw});
-                // 软件改页表后靠这条指令保证新映射可见；没有翻译缓存的机器它是空操作
+                // 软件改页表后靠这条指令保证新映射可见；没有翻译缓存的配置里
+                // 这个成员在编译期消失，指令就只剩权限判定
                 if constexpr (requires { mem.bump_version(); })
                     mem.bump_version();
                 c.pc += 4;

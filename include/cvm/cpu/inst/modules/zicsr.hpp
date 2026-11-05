@@ -115,6 +115,8 @@ namespace cvm::cpu::inst {
                 if (pmp_read(mem, addr, xlen_of<Regs>, out))
                     return true;
                 if constexpr (::cvm::detail::reg::has_counters<Regs>::value) {
+                    if (::cvm::detail::reg::counter_csr_read(c.ctr, addr, out))
+                        return true;
                     const int idx = counter_index(addr);
                     if (idx >= 0 && c.csr.counter_ok(static_cast<unsigned>(idx)) &&
                         ::cvm::detail::reg::counter_read(c.ctr, addr, out, xlen_of<Regs> == 32))
@@ -133,6 +135,10 @@ namespace cvm::cpu::inst {
                     return true;
                 if (pmp_write(mem, addr, xlen_of<Regs>, v))
                     return true;
+                if constexpr (::cvm::detail::reg::has_counters<Regs>::value) {
+                    if (::cvm::detail::reg::counter_csr_write(c.ctr, addr, v))
+                        return true;
+                }
                 if constexpr (::cvm::detail::reg::has_freg<Regs>::value)
                     return ::cvm::detail::reg::fp_csr_write(c.f, addr, v);
                 return false;

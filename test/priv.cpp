@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <type_traits>
 
 #include "cvm/cvm.hpp"
 
@@ -75,6 +76,7 @@ namespace {
     // ---- 控制状态寄存器地址 ----
     constexpr std::uint16_t csr_sstatus = 0x100;
     constexpr std::uint16_t csr_stvec   = 0x105;
+    constexpr std::uint16_t csr_sstateen0 = 0x10C;
     constexpr std::uint16_t csr_sepc    = 0x141;
     constexpr std::uint16_t csr_scause  = 0x142;
     constexpr std::uint16_t csr_stval   = 0x143;
@@ -86,9 +88,16 @@ namespace {
     constexpr std::uint16_t csr_mideleg = 0x303;
     constexpr std::uint16_t csr_mie     = 0x304;
     constexpr std::uint16_t csr_mtvec   = 0x305;
+    constexpr std::uint16_t csr_menvcfg = 0x30A;
+    constexpr std::uint16_t csr_mstateen0 = 0x30C;
+    constexpr std::uint16_t csr_mcountinhibit = 0x320;
     constexpr std::uint16_t csr_mepc    = 0x341;
     constexpr std::uint16_t csr_mcause  = 0x342;
     constexpr std::uint16_t csr_mtval   = 0x343;
+    constexpr std::uint16_t csr_mseccfg = 0x747;
+    constexpr std::uint16_t csr_cycle   = 0xC00;
+    constexpr std::uint16_t csr_time    = 0xC01;
+    constexpr std::uint16_t csr_instret = 0xC02;
     constexpr std::uint16_t csr_pmpcfg0 = 0x3A0;
     constexpr std::uint16_t csr_pmpaddr0 = 0x3B0;
 
@@ -161,6 +170,14 @@ namespace {
                 m.mem().pmp().set_cfg(i, static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF));
             return;
         }
+        // 有些辅助配置没有计数器组；那条分支在编译期就该消失
+        if constexpr (cvm::detail::reg::has_counters<
+                          std::remove_cvref_t<decltype(m.regs())>>::value) {
+            if (addr == csr_mcountinhibit) {
+                m.regs().ctr.set_inhibit(v);
+                return;
+            }
+        }
         if (m.regs().csr.write(addr, v))
             cvm::detail::privilege::sync(m.regs(), m.mem());
     }
@@ -168,6 +185,11 @@ namespace {
     template <class VM>
     std::uint64_t get_csr(VM& m, std::uint16_t addr) {
         std::uint64_t v = 0;
+        if constexpr (cvm::detail::reg::has_counters<
+                          std::remove_cvref_t<decltype(m.regs())>>::value) {
+            if (addr == csr_mcountinhibit)
+                return m.regs().ctr.inhibit;
+        }
         m.regs().csr.read(addr, v);
         return v;
     }
@@ -612,6 +634,7 @@ namespace {
         set_csr(m, csr_stvec, s_trap);
         set_csr(m, csr_mideleg, 1ull << 5);
         set_csr(m, csr_mie, 1ull << 5);
+        set_csr(m, csr_menvcfg, 1ull << 63); // STCE：监督级定时器比较值可用
         set_csr(m, csr_stimecmp, 1001); // 还差一格
         set_csr(m, csr_mepc, u_code);
         // 同样先写 mstatus 再写 sstatus：SIE 在 mstatus 的可写字段里
@@ -717,7 +740,191 @@ namespace {
             k.regs().pc = static_cast<decltype(k.regs().pc)>(m_code);
             check(!k.step() && k.pc() == m_code + 4, "机器模式执行 SFENCE.VMA 应正常前进");
         }
-        // WFI 在 TW 下对低特权级非法；否则当空操作
+        // 机器模式执行 MRET 需要 MPP 合法；SRET 在机器模式也允许（返回到 SPP）
+        {
+            vm_t m = machine();
+            set_csr(m, csr_mepc, m_code + 0x100);
+            put(m, m_code, {mret_inst});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
+            m.step();
+            check(m.pc() == m_code + 0x100, "机器模式执行 MRET 应跳到 mepc");
+        }
+    }
+
+    // ------------------------------------------------- 状态使能与安全配置
+
+    void misc_csr() {
+        std::printf("-- 状态使能、安全配置与计数抑制 --\n");
+        // 本机没有任何可选状态，三组 WARL 寄存器读恒零、写不保留
+        {
+            vm_t m = machine();
+            check(get_csr(m, csr_mseccfg) == 0, "mseccfg 复位为零");
+            check(get_csr(m, csr_mstateen0) == 0, "mstateen0 复位为零");
+            check(get_csr(m, csr_sstateen0) == 0, "sstateen0 复位为零");
+            set_csr(m, csr_mseccfg, ~std::uint64_t{0});
+            set_csr(m, csr_mstateen0, ~std::uint64_t{0});
+            set_csr(m, csr_sstateen0, ~std::uint64_t{0});
+            check(get_csr(m, csr_mseccfg) == 0 && get_csr(m, csr_mstateen0) == 0 &&
+                      get_csr(m, csr_sstateen0) == 0,
+                  "未实现的位不应被写入保留");
+
+            put(m, m_code, {csrrs(5, csr_mseccfg, 0), csrrs(6, csr_mstateen0, 0),
+                            csrrs(7, csr_sstateen0, 0)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
+            m.step();
+            m.step();
+            m.step();
+            check(m.regs().x.ld(5) == 0 && m.regs().x.ld(6) == 0 && m.regs().x.ld(7) == 0,
+                  "客户机读这三个寄存器都应得到零");
+            check(m.pc() == m_code + 12 && get_csr(m, csr_mcause) == 0,
+                  "读恒零寄存器不该报非法指令");
+        }
+        // 状态使能的可见性按地址分级：机器级那半监督模式看不到
+        {
+            vm_t m = machine();
+            enter(m, mode_s, u_code, m_trap);
+            put(m, u_code, {csrrs(5, csr_sstateen0, 0), csrrs(6, csr_mstateen0, 0)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(u_code);
+            m.step();
+            check(m.pc() == u_code + 4 && m.regs().x.ld(5) == 0, "监督级应能读 sstateen0");
+            m.step();
+            check(get_csr(m, csr_mcause) == 2, "监督级读 mstateen0 应非法");
+            check(m.pc() == m_trap, "非法访问应落在机器模式向量");
+        }
+        // 计数抑制：只实现 CY / TM / IR，其余位收敛为零
+        {
+            vm_t m = machine();
+            put(m, m_code, {csrrw(5, csr_mcountinhibit, 6), addi(7, 0, 1),
+                            csrrs(10, csr_cycle, 0), csrrs(11, csr_instret, 0),
+                            csrrw(0, csr_mcountinhibit, 0), addi(9, 0, 1)});
+            m.regs().x.st(6, 0xFF);
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
+            m.step();
+            check(m.regs().x.ld(5) == 0, "csrrw 应读回抑制位旧值");
+            check(get_csr(m, csr_mcountinhibit) == 7, "未实现的抑制位应收敛为零");
+            const std::uint64_t c0 = m.regs().ctr.cycle;
+            const std::uint64_t r0 = m.regs().ctr.instret;
+            m.step();
+            m.step();
+            m.step();
+            check(m.regs().ctr.cycle == c0, "CY=1 时周期计数不再推进");
+            check(m.regs().ctr.instret == r0, "IR=1 时退休计数不再推进");
+            check(m.regs().x.ld(7) == 1, "抑制计数不该挡住指令执行");
+            check(m.regs().x.ld(10) == c0 && m.regs().x.ld(11) == r0,
+                  "客户机读两个计数器也应看到冻结值");
+            m.step(); // 清抑制
+            check(get_csr(m, csr_mcountinhibit) == 0, "抑制位应可清除");
+            m.step();
+            check(m.regs().ctr.cycle > c0 && m.regs().ctr.instret > r0,
+                  "解除后两个计数恢复推进");
+        }
+        // TM 抑制的是 time CSR 的读值，底层时间照走，定时器不受影响
+        {
+            vm_t m = machine();
+            m.regs().ctr.time_frozen = true;
+            m.regs().ctr.time_base   = 777;
+            set_csr(m, csr_mcountinhibit, 2);
+            m.regs().ctr.time_base = 999;
+            put(m, m_code, {csrrs(5, csr_time, 0)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
+            m.step();
+            check(m.regs().x.ld(5) == 777, "TM=1 时 time CSR 读值应冻结");
+            check(m.regs().ctr.time_now() == 999, "TM 不该冻结底层时间");
+            set_csr(m, csr_mcountinhibit, 0);
+            put(m, m_code, {csrrs(6, csr_time, 0)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
+            m.step();
+            check(m.regs().x.ld(6) == 999, "解除 TM 后应读回当下的时间");
+        }
+        // 计数抑制是机器级寄存器
+        {
+            vm_t m = machine();
+            enter(m, mode_s, u_code, m_trap);
+            put(m, u_code, {csrrs(5, csr_mcountinhibit, 0)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(u_code);
+            m.step();
+            check(get_csr(m, csr_mcause) == 2, "监督级读 mcountinhibit 应非法");
+        }
+    }
+
+    // -------------------------------------------------- Sstc 的开关与位宽
+    // RV32 上 STCE 在 menvcfgh 的 bit 31、stimecmp 拆成高低两个 32 位视图
+
+    using vm32_t = cvm::vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::mode_s, isa::mode_u,
+                           isa::sv32>;
+
+    void stce() {
+        std::printf("-- menvcfg.STCE 与监督级定时器 --\n");
+        // 关闭时 stimecmp 对监督级等于不存在，也不会产生 STIP
+        {
+            vm_t m = machine();
+            m.regs().ctr.time_frozen = true;
+            m.regs().ctr.time_base   = 1000;
+            set_csr(m, csr_mtvec, m_trap);
+            set_csr(m, csr_mideleg, 1ull << 5);
+            set_csr(m, csr_mie, 1ull << 5);
+            set_csr(m, csr_stimecmp, 999); // 已经到点，但 STCE=0
+            check(get_csr(m, csr_stimecmp) == 999, "机器级写 stimecmp 不受 STCE 约束");
+            set_csr(m, csr_mepc, u_code);
+            set_csr(m, csr_mstatus, st_mpp_s);
+            put(m, m_code, {mret_inst});
+            put(m, u_code, {csrrs(5, csr_stimecmp, 0)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
+            m.step();
+            check(m.regs().csr.level() == mode_s, "应进入监督模式");
+            check((m.regs().csr.mip() & (1ull << 5)) == 0, "STCE=0 时到点也不该置起 STIP");
+            m.step();
+            check(get_csr(m, csr_mcause) == 2, "STCE=0 时监督级读 stimecmp 应非法");
+            check(m.pc() == m_trap, "非法访问应落在机器模式向量");
+        }
+        // 打开之后 stimecmp 可见、STIP 随之置起；关掉又落下
+        {
+            vm_t m = machine();
+            m.regs().ctr.time_frozen = true;
+            m.regs().ctr.time_base   = 1000;
+            set_csr(m, csr_menvcfg, 1ull << 63);
+            check(get_csr(m, csr_menvcfg) == (1ull << 63), "STCE 应可写可读");
+            set_csr(m, csr_stimecmp, 999);
+            set_csr(m, csr_mideleg, 1ull << 5);
+            set_csr(m, csr_mie, 1ull << 5);
+            put(m, m_code, {addi(5, 0, 1), addi(6, 0, 1)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
+            m.step();
+            check((m.regs().csr.mip() & (1ull << 5)) != 0, "STCE=1 时到点应置起 STIP");
+            set_csr(m, csr_menvcfg, 0);
+            m.step();
+            check((m.regs().csr.mip() & (1ull << 5)) == 0, "关掉 STCE 后 STIP 应落下");
+        }
+        // RV32 的高半部视图映射到同一个开关与同一个比较值
+        {
+            vm32_t k{mem_size};
+            std::uint64_t v = 0;
+            check(k.regs().csr.write(0x31A, 1u << 31), "RV32 应能写 menvcfgh");
+            check(k.regs().csr.read(0x31A, v) && v == (1u << 31), "menvcfgh 的 bit31 应保留");
+            check(k.regs().csr.stce(), "RV32 的 STCE 应接到同一个判定");
+            check(k.regs().csr.write(0x14D, 0x1234), "RV32 应能写 stimecmp 低半部");
+            check(k.regs().csr.write(0x15D, 0x5678), "RV32 应能写 stimecmph 高半部");
+            check(k.regs().csr.stimecmp_value() == 0x5678'0000'1234ull,
+                  "两个半部应拼成同一个比较值");
+            check(k.regs().csr.read(0x757, v) && v == 0, "RV32 上 mseccfgh 应存在且恒零");
+        }
+        // RV64 上高半部地址不是寄存器，读写都要报非法指令
+        {
+            vm_t m = machine();
+            std::uint64_t v = 0;
+            check(!m.regs().csr.read(0x31A, v) && !m.regs().csr.write(0x31A, 1u << 31),
+                  "RV64 不该有 menvcfgh");
+            check(!m.regs().csr.read(0x15D, v) && !m.regs().csr.write(0x15D, 0),
+                  "RV64 不该有 stimecmph");
+            check(!m.regs().csr.stce(), "RV64 的 STCE 不该被高半部地址改动");
+        }
+    }
+
+    // ------------------------------------------------------------ WFI
+
+    void wfi() {
+        std::printf("-- WFI 等待中断 --\n");
+        // TW 置起时低特权级仍不得执行
         {
             vm_t m = machine();
             set_csr(m, csr_mtvec, m_trap);
@@ -729,20 +936,53 @@ namespace {
             m.step();
             m.step();
             check(get_csr(m, csr_mcause) == 2, "TW=1 时监督模式执行 WFI 应非法");
-
-            vm_t k = machine();
-            put(k, m_code, {wfi_inst});
-            k.regs().pc = static_cast<decltype(k.regs().pc)>(m_code);
-            check(!k.step() && k.pc() == m_code + 4, "WFI 应按提示执行完并前进");
         }
-        // 机器模式执行 MRET 需要 MPP 合法；SRET 在机器模式也允许（返回到 SPP）
+        // 没有中断时停在这条指令上，两个计数都不动；宿主唤醒后继续
         {
             vm_t m = machine();
-            set_csr(m, csr_mepc, m_code + 0x100);
-            put(m, m_code, {mret_inst});
+            put(m, m_code, {wfi_inst, addi(5, 0, 1)});
             m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
             m.step();
-            check(m.pc() == m_code + 0x100, "机器模式执行 MRET 应跳到 mepc");
+            check(m.waiting(), "WFI 后应处于等待状态");
+            check(m.pc() == m_code, "等待时 pc 停在这条指令上");
+            const std::uint64_t c0 = m.regs().ctr.cycle;
+            const std::uint64_t r0 = m.regs().ctr.instret;
+            m.step();
+            m.step();
+            check(m.pc() == m_code && m.waiting(), "空步不应改变 pc 与等待状态");
+            check(m.regs().ctr.cycle == c0 && m.regs().ctr.instret == r0,
+                  "等待期间周期与退休计数都不推进");
+            m.wake();
+            m.step();
+            check(!m.waiting() && m.pc() == m_code + 4, "宿主唤醒后 WFI 应退休");
+            m.step();
+            check(m.regs().x.ld(5) == 1, "唤醒后应继续执行下一条指令");
+        }
+        // 非等待态的唤醒不该残留，否则会误唤醒后面某条 WFI
+        {
+            vm_t m = machine();
+            m.wake();
+            put(m, m_code, {wfi_inst});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
+            m.step();
+            check(m.waiting(), "提前唤醒不该被缓存到下一次等待");
+        }
+        // 中断已经挂起时立即完成，恢复点在 WFI 之后
+        {
+            vm_t m = machine();
+            m.regs().ctr.time_frozen = true;
+            m.regs().ctr.time_base   = 10;
+            set_csr(m, csr_mtvec, m_trap);
+            set_csr(m, csr_mie, 1ull << 7);
+            set_csr(m, csr_mstatus, st_mie);
+            m.io().mtimecmp = 5;
+            put(m, m_code, {wfi_inst, addi(5, 0, 1)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
+            m.step();
+            check(!m.waiting(), "已有中断时 WFI 不应等待");
+            check(get_csr(m, csr_mcause) == (0x8000'0000ull | 7), "机器定时器中断原因号应为 7");
+            check(m.pc() == m_trap, "中断应落在向量上");
+            check(get_csr(m, csr_mepc) == m_code + 4, "中断恢复点应是 WFI 之后那条指令");
         }
     }
 
@@ -760,6 +1000,9 @@ int main() {
     mprv();
     tlb_contract();
     timer();
+    misc_csr();
+    stce();
+    wfi();
     privileged_instructions();
     if (g_fails == 0)
         std::printf("priv OK\n");
