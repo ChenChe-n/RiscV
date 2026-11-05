@@ -25,7 +25,7 @@ namespace {
 
     namespace ci  = cvm::cpu::inst;
     namespace enc = cvm::inst;
-    namespace isa = cvm::detail::isa;
+    namespace isa = cvm::isa;
 
     using clock_ = std::chrono::steady_clock;
 

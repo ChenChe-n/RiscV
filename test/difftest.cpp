@@ -850,36 +850,36 @@ namespace {
         std::array<std::uint8_t, sample_size> sample{};
     };
 
-    using cpu32   = cvm::vcpu<cvm::detail::isa::rv32i>;
+    using cpu32   = cvm::vcpu<cvm::isa::rv32i>;
     using regs32  = typename cpu32::regs_t;
-    using cpu64   = cvm::vcpu<cvm::detail::isa::rv64i>;
+    using cpu64   = cvm::vcpu<cvm::isa::rv64i>;
     using regs64  = typename cpu64::regs_t;
 
     // 用例里有 fence.i，而它已拆到 Zifencei；六张表都挂上该标签
-    using fence = cvm::detail::isa::zifencei;
+    using fence = cvm::isa::zifencei;
     // 差分只验指令语义：没有分页、没有 A，裸存储就够，不必套 ISA 相关的 vram
     using bare_mem = cvm::detail::vram::base<cvm::detail::vram::no_protect>;
     constexpr auto table_rv32i =
-        cvm::cpu::inst::make_inst_map<regs32, bare_mem, cvm::vio, 32, cvm::detail::isa::rv32i, fence>();
+        cvm::cpu::inst::make_inst_map<regs32, bare_mem, cvm::vio, 32, cvm::isa::rv32i, fence>();
     constexpr auto table_rv64i =
-        cvm::cpu::inst::make_inst_map<regs64, bare_mem, cvm::vio, 64, cvm::detail::isa::rv64i, fence>();
+        cvm::cpu::inst::make_inst_map<regs64, bare_mem, cvm::vio, 64, cvm::isa::rv64i, fence>();
     // 走 isa::c 标签，与手动拼接完全等价
     constexpr auto table_rv32ic =
-        cvm::cpu::inst::make_inst_map<regs32, bare_mem, cvm::vio, 32, cvm::detail::isa::rv32i, fence, cvm::detail::isa::c>();
+        cvm::cpu::inst::make_inst_map<regs32, bare_mem, cvm::vio, 32, cvm::isa::rv32i, fence, cvm::isa::c>();
     constexpr auto table_rv64ic =
-        cvm::cpu::inst::make_inst_map<regs64, bare_mem, cvm::vio, 64, cvm::detail::isa::rv64i, fence, cvm::detail::isa::c>();
+        cvm::cpu::inst::make_inst_map<regs64, bare_mem, cvm::vio, 64, cvm::isa::rv64i, fence, cvm::isa::c>();
     constexpr auto table_rv32im =
-        cvm::cpu::inst::make_inst_map<regs32, bare_mem, cvm::vio, 32, cvm::detail::isa::rv32i, fence, cvm::detail::isa::m>();
+        cvm::cpu::inst::make_inst_map<regs32, bare_mem, cvm::vio, 32, cvm::isa::rv32i, fence, cvm::isa::m>();
     constexpr auto table_rv64im =
-        cvm::cpu::inst::make_inst_map<regs64, bare_mem, cvm::vio, 64, cvm::detail::isa::rv64i, fence, cvm::detail::isa::m>();
+        cvm::cpu::inst::make_inst_map<regs64, bare_mem, cvm::vio, 64, cvm::isa::rv64i, fence, cvm::isa::m>();
 
     // 编译期裁切自检：未启用 C 时没有 by_quadrant，取指也不走 16 位
     static_assert(!decltype(table_rv32i)::has_compressed);
     static_assert(decltype(table_rv32ic)::has_compressed);
     static_assert(sizeof(table_rv32ic) ==
                   sizeof(table_rv32i) + sizeof(decltype(table_rv32ic)::by_quadrant));
-    static_assert(!cvm::vcpu<cvm::detail::isa::rv32i>::compressed);
-    static_assert(cvm::vcpu<cvm::detail::isa::rv32i, cvm::detail::isa::c>::compressed);
+    static_assert(!cvm::vcpu<cvm::isa::rv32i>::compressed);
+    static_assert(cvm::vcpu<cvm::isa::rv32i, cvm::isa::c>::compressed);
     // 未启用 C：16 位编码一律未注册，不能撞到 opcode 相同的 32 位格子上
     static_assert(cvm::cpu::inst::lookup(table_rv32i, 0x0000'0001u) == nullptr); // c.nop
     static_assert(cvm::cpu::inst::lookup(table_rv32ic, 0x0000'0001u) != nullptr);

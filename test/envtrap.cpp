@@ -9,7 +9,7 @@
 
 namespace {
 
-    namespace isa = cvm::detail::isa;
+    namespace isa = cvm::isa;
     namespace enc = cvm::inst;
 
     using call = cvm::environment_call;

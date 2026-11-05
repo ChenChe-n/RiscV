@@ -68,14 +68,14 @@ namespace cvm {
         using window_t  = detail::vram::window_of<Ext...>;
         using machine_t = detail::vio_of<Ext...>;
 
-        static constexpr bool has_sv32 = detail::isa::has<detail::isa::sv32, Ext...>;
-        static constexpr bool has_sv39 = detail::isa::has<detail::isa::sv39, Ext...>;
-        static constexpr bool has_a    = detail::isa::has<detail::isa::a, Ext...>;
+        static constexpr bool has_sv32 = cvm::isa::has<cvm::isa::sv32, Ext...>;
+        static constexpr bool has_sv39 = cvm::isa::has<cvm::isa::sv39, Ext...>;
+        static constexpr bool has_a    = cvm::isa::has<cvm::isa::a, Ext...>;
 
         static_assert(!(has_sv32 && has_sv39), "vram: sv32 与 sv39 不能共存");
-        static_assert(!(has_sv32 && detail::isa::has<detail::isa::rv64i, Ext...>),
+        static_assert(!(has_sv32 && cvm::isa::has<cvm::isa::rv64i, Ext...>),
                       "vram: sv32 只用于 RV32");
-        static_assert(!(has_sv39 && detail::isa::has<detail::isa::rv32i, Ext...>),
+        static_assert(!(has_sv39 && cvm::isa::has<cvm::isa::rv32i, Ext...>),
                       "vram: sv39 只用于 RV64");
 
     public:

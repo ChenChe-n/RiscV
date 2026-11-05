@@ -44,7 +44,7 @@ namespace cvm {
         /// 内存内容保持
         void reset() noexcept {
             init();
-            if constexpr (::cvm::detail::isa::has<::cvm::detail::isa::a, Ext...>)
+            if constexpr (::cvm::isa::has<::cvm::isa::a, Ext...>)
                 mem_.resv().clear();
         }
 
@@ -248,6 +248,6 @@ namespace cvm {
     };
 
     /// RV32I 的最小可用配置
-    using vm32 = vm<detail::isa::rv32i>;
+    using vm32 = vm<cvm::isa::rv32i>;
 
 } // namespace cvm

@@ -12,7 +12,7 @@
 
 namespace {
 
-    namespace isa = cvm::detail::isa;
+    namespace isa = cvm::isa;
     namespace enc = cvm::inst;
 
     int g_fails = 0;

@@ -226,7 +226,7 @@ namespace cvm::cpu::inst {
         register_function<zicsr::csrrci, inst_info{0x73, 0x7, any}>());
 
     template <>
-    struct inst_set_of<::cvm::detail::isa::zicsr> {
+    struct inst_set_of<::cvm::isa::zicsr> {
         static constexpr auto value = zicsr_set;
     };
 

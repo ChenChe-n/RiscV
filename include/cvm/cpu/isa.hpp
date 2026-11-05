@@ -3,13 +3,12 @@
 #include <cstdint>
 #include <type_traits>
 
-namespace cvm::detail {
+namespace cvm::isa {
 
-    /// RISC-V 扩展标签。这里只固化「名字」，不承诺实现：
+/// RISC-V 扩展标签。这里只固化「名字」，不承诺实现：
     /// 带不带状态看寄存器组的特化，带不带指令看指令集合的特化。
     /// 两者都没特化的标签就是「已在册、待实现」，加名字本身零成本。
     /// 清单只收 RVA23 规定的扩展，按功能与模块分组，可选扩展等确定要用时再加。
-    namespace isa {
 
         // ====================================================================
         // 基础 ISA：决定 XLEN 与整数指令的底座，必须且只能选一个
@@ -270,7 +269,9 @@ namespace cvm::detail {
         template <class... Ext>
         inline constexpr bool has_device = (std::is_base_of_v<vio_device_tag, Ext> || ...);
 
-    } // namespace isa
+} // namespace cvm::isa
+
+namespace cvm::detail {
 
     /// 扩展的静态属性；未特化即不贡献位宽
     template <class E>
@@ -278,11 +279,11 @@ namespace cvm::detail {
         static constexpr std::uint32_t xlen = 0;
     };
     template <>
-    struct isa_traits<isa::rv32i> {
+    struct isa_traits<::cvm::isa::rv32i> {
         static constexpr std::uint32_t xlen = 32;
     };
     template <>
-    struct isa_traits<isa::rv64i> {
+    struct isa_traits<::cvm::isa::rv64i> {
         static constexpr std::uint32_t xlen = 64;
     };
 

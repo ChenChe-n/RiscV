@@ -756,7 +756,7 @@ if (auto e = store_mem(mem, io,
 
     /// 基础表；压缩指令不在这里，见下面的 compressed_set
     template <>
-    struct inst_set_of<::cvm::detail::isa::rv32i> {
+    struct inst_set_of<::cvm::isa::rv32i> {
         static constexpr auto value = rv32i_set;
     };
 

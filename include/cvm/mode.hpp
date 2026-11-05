@@ -14,7 +14,7 @@
 
 #include <cstdint>
 
-namespace cvm::detail {
+namespace cvm {
 
     /// 保留编码 2 不用：编码要与状态字对齐，所以 U 与 S 之间不留、S 与 M 之间留空
     enum class mode : std::uint8_t {
@@ -27,4 +27,4 @@ namespace cvm::detail {
     inline constexpr mode mode_s = mode::s;
     inline constexpr mode mode_m = mode::m;
 
-} // namespace cvm::detail
+} // namespace cvm

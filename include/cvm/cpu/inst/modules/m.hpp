@@ -285,13 +285,13 @@ namespace cvm::cpu::inst {
         register_function<rv64m::remuw, inst_info{0x3B, 0x7, 0x01}>());
 
     template <>
-    struct inst_set_of<::cvm::detail::isa::m> {
+    struct inst_set_of<::cvm::isa::m> {
         static constexpr auto value = m_set;
     };
 
     /// RV64 除基础八条外还要挂 *W；与 isa::c 一样按 Xlen 挑表
     template <>
-    struct inst_set_for<::cvm::detail::isa::m, 64> {
+    struct inst_set_for<::cvm::isa::m, 64> {
         static constexpr auto value = concat(m_set, rv64m_set);
     };
 

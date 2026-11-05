@@ -70,7 +70,7 @@ namespace cvm::cpu::inst {
         register_function<d::fcvt_d_s, inst_info{0x53, any, 0x21}>());
 
     template <>
-    struct inst_set_of<::cvm::detail::isa::d> {
+    struct inst_set_of<::cvm::isa::d> {
         static constexpr auto value = d_set;
     };
 

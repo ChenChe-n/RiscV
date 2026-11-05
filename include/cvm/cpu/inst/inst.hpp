@@ -48,7 +48,7 @@ namespace cvm::cpu::inst {
     };
 
     template <std::uint32_t Xlen>
-    struct inst_set_for<::cvm::detail::isa::c, Xlen> {
+    struct inst_set_for<::cvm::isa::c, Xlen> {
         static constexpr auto value = compressed_set<Xlen>::value;
     };
 
@@ -78,8 +78,8 @@ namespace cvm::cpu::inst {
         /// 一条压缩规则都不能进表，否则建表会误判 has_compressed。
         template <std::uint32_t Xlen, class... Isa>
         constexpr auto compressed_fp_of() {
-            constexpr bool has_f = has_isa<::cvm::detail::isa::f, Isa...>;
-            constexpr bool has_d = has_isa<::cvm::detail::isa::d, Isa...>;
+            constexpr bool has_f = has_isa<::cvm::isa::f, Isa...>;
+            constexpr bool has_d = has_isa<::cvm::isa::d, Isa...>;
             if constexpr (has_f && has_d)
                 return detail::concat(compressed_f_set<Xlen>::value,
                                       compressed_d_set<Xlen>::value);
@@ -94,8 +94,8 @@ namespace cvm::cpu::inst {
         /// 特权指令只在监督或用户模式启用时进表；两者都关掉就没有这几条编码
         template <std::uint32_t Xlen, class... Isa>
         constexpr auto privilege_of() {
-            if constexpr (has_isa<::cvm::detail::isa::mode_s, Isa...> ||
-                          has_isa<::cvm::detail::isa::mode_u, Isa...>)
+            if constexpr (has_isa<::cvm::isa::mode_s, Isa...> ||
+                          has_isa<::cvm::isa::mode_u, Isa...>)
                 return priv_set<Xlen>::value;
             else
                 return bundle<>{};
@@ -106,7 +106,7 @@ namespace cvm::cpu::inst {
         constexpr auto merged_set() {
             auto base = detail::concat(concat_all(bundle<>{}, inst_set_for<Isa, Xlen>::value...),
                                        privilege_of<Xlen, Isa...>());
-            if constexpr (has_isa<::cvm::detail::isa::c, Isa...>)
+            if constexpr (has_isa<::cvm::isa::c, Isa...>)
                 return detail::concat(base, compressed_fp_of<Xlen, Isa...>());
             else
                 return base;

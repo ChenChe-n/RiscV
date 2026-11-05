@@ -141,8 +141,8 @@ namespace {
         std::vector<std::byte> mem;
     };
 
-    using isa32 = cvm::detail::isa::rv32i;
-    using isa64 = cvm::detail::isa::rv64i;
+    using isa32 = cvm::isa::rv32i;
+    using isa64 = cvm::isa::rv64i;
 
     /// 访存失败的三种类别，报告里按它写「读 / 写 / 取指」
     constexpr const char* acc_name(cvm::memory_fault::access a) noexcept {
@@ -150,14 +150,14 @@ namespace {
                : a == cvm::memory_fault::access::instruction ? "取指"
                                                              : "读";
     }
-    using isa_c = cvm::detail::isa::c;
-    using isa_zicsr = cvm::detail::isa::zicsr;
-    using isa_m = cvm::detail::isa::m;
-    using isa_f = cvm::detail::isa::f;
-    using isa_d = cvm::detail::isa::d;
-    using isa_a = cvm::detail::isa::a;
+    using isa_c = cvm::isa::c;
+    using isa_zicsr = cvm::isa::zicsr;
+    using isa_m = cvm::isa::m;
+    using isa_f = cvm::isa::f;
+    using isa_d = cvm::isa::d;
+    using isa_a = cvm::isa::a;
     // p 系列的链接骨架里有 fence.i，Zifencei 独立后每个配置都得挂上
-    using isa_zifencei = cvm::detail::isa::zifencei;
+    using isa_zifencei = cvm::isa::zifencei;
 
     using cpu32   = cvm::vcpu<isa32, isa_zifencei>;
     using cpu32c  = cvm::vcpu<isa32, isa_zifencei, isa_c>;

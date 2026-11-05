@@ -32,7 +32,7 @@ namespace cvm::cpu::inst {
         merge(register_function<zifencei::fence_i, inst_info{0x0F, 0x1, any}>());
 
     template <>
-    struct inst_set_of<::cvm::detail::isa::zifencei> {
+    struct inst_set_of<::cvm::isa::zifencei> {
         static constexpr auto value = zifencei_set;
     };
 

@@ -16,7 +16,7 @@ namespace {
 
     namespace ci  = cvm::cpu::inst;
     namespace enc = cvm::inst;
-    namespace isa = cvm::detail::isa;
+    namespace isa = cvm::isa;
 
     using cpu32 = cvm::vcpu<isa::rv32i, isa::a>;
     using cpu64 = cvm::vcpu<isa::rv64i, isa::a>;

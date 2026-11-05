@@ -12,7 +12,7 @@
 
 namespace {
 
-    namespace isa  = cvm::detail::isa;
+    namespace isa  = cvm::isa;
     namespace vram = cvm::detail::vram;
 
     int failures = 0;

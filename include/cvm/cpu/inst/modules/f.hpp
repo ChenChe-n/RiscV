@@ -901,7 +901,7 @@ namespace cvm::cpu::inst {
         register_function<f::fcvt_from_int_s, inst_info{0x53, any, 0x68}>());
 
     template <>
-    struct inst_set_of<::cvm::detail::isa::f> {
+    struct inst_set_of<::cvm::isa::f> {
         static constexpr auto value = f_set;
     };
 

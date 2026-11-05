@@ -18,7 +18,7 @@
 
 namespace {
 
-    namespace isa = cvm::detail::isa;
+    namespace isa = cvm::isa;
 
     constexpr std::uint64_t kBase     = 0x8000'0000;
     constexpr std::uint64_t kMemSize  = 1ull << 26;   // 64 MiB：结果字在 0x8200'0000，上界必须盖过它

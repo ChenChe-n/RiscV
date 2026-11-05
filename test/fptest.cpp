@@ -507,34 +507,34 @@ int main(int argc, char** argv) {
         auto                run = [&]() -> std::string {
             if (j.compressed) {
                 if (!j.xlen64 && !j.with_d)
-                    return run_machine<cvm::detail::isa::rv32i,
-                                       cvm::detail::isa::f,
-                                       cvm::detail::isa::c,
-                                       cvm::detail::isa::zicsr>(text, data, end, want.size());
+                    return run_machine<cvm::isa::rv32i,
+                                       cvm::isa::f,
+                                       cvm::isa::c,
+                                       cvm::isa::zicsr>(text, data, end, want.size());
                 if (!j.xlen64)
-                    return run_machine<cvm::detail::isa::rv32i,
-                                       cvm::detail::isa::f,
-                                       cvm::detail::isa::d,
-                                       cvm::detail::isa::c,
-                                       cvm::detail::isa::zicsr>(text, data, end, want.size());
-                return run_machine<cvm::detail::isa::rv64i,
-                                   cvm::detail::isa::f,
-                                   cvm::detail::isa::d,
-                                   cvm::detail::isa::c,
-                                   cvm::detail::isa::zicsr>(text, data, end, want.size());
+                    return run_machine<cvm::isa::rv32i,
+                                       cvm::isa::f,
+                                       cvm::isa::d,
+                                       cvm::isa::c,
+                                       cvm::isa::zicsr>(text, data, end, want.size());
+                return run_machine<cvm::isa::rv64i,
+                                   cvm::isa::f,
+                                   cvm::isa::d,
+                                   cvm::isa::c,
+                                   cvm::isa::zicsr>(text, data, end, want.size());
             }
             if (!j.xlen64)
-                return run_machine<cvm::detail::isa::rv32i,
-                                   cvm::detail::isa::f,
-                                   cvm::detail::isa::zicsr>(text, data, end, want.size());
+                return run_machine<cvm::isa::rv32i,
+                                   cvm::isa::f,
+                                   cvm::isa::zicsr>(text, data, end, want.size());
             if (j.with_d)
-                return run_machine<cvm::detail::isa::rv64i,
-                                   cvm::detail::isa::f,
-                                   cvm::detail::isa::d,
-                                   cvm::detail::isa::zicsr>(text, data, end, want.size());
-            return run_machine<cvm::detail::isa::rv64i,
-                               cvm::detail::isa::f,
-                               cvm::detail::isa::zicsr>(text, data, end, want.size());
+                return run_machine<cvm::isa::rv64i,
+                                   cvm::isa::f,
+                                   cvm::isa::d,
+                                   cvm::isa::zicsr>(text, data, end, want.size());
+            return run_machine<cvm::isa::rv64i,
+                               cvm::isa::f,
+                               cvm::isa::zicsr>(text, data, end, want.size());
         };
 
         fails += report(j.name, run(), want, j.cases) == 0 ? 0 : 1;

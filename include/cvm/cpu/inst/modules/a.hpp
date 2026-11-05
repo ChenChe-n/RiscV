@@ -230,13 +230,13 @@ namespace cvm::cpu::inst {
         merge(register_function<a::dword, inst_info{0x2F, a::width_d, any}>());
 
     template <>
-    struct inst_set_of<::cvm::detail::isa::a> {
+    struct inst_set_of<::cvm::isa::a> {
         static constexpr auto value = a_set;
     };
 
     /// 双字宽只在 64 位注册；32 位上那一格保持空，查表即非法
     template <>
-    struct inst_set_for<::cvm::detail::isa::a, 64> {
+    struct inst_set_for<::cvm::isa::a, 64> {
         static constexpr auto value = concat(a_set, a_d_set);
     };
 

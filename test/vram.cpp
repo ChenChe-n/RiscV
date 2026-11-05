@@ -15,7 +15,7 @@
 
 namespace {
 
-    namespace isa = cvm::detail::isa;
+    namespace isa = cvm::isa;
 
     using mem_plain = cvm::vram<isa::rv32i>;
     using mem_a     = cvm::vram<isa::rv32i, isa::a>;
@@ -208,7 +208,7 @@ namespace {
 
         cvm::detail::vram::mmu_ctx ctx{};
         ctx.satp  = (1u << 31) | 1u; // MODE = Sv32，根 PPN = 1
-        ctx.level = cvm::detail::mode_s;
+        ctx.level = cvm::mode_s;
         mem.set_ctx(ctx);
         check(mem.paging(), "satp.MODE = 1 之后开始翻译");
 
@@ -263,7 +263,7 @@ namespace {
 
         cvm::detail::vram::mmu_ctx ctx{};
         ctx.satp  = (8ull << 60) | 1ull; // MODE = Sv39，根 PPN = 1
-        ctx.level = cvm::detail::mode_s;
+        ctx.level = cvm::mode_s;
         mem.set_ctx(ctx);
         check(mem.paging(), "satp.MODE = 8 之后开始翻译");
 
@@ -315,7 +315,7 @@ namespace {
 
         cvm::detail::vram::mmu_ctx ctx{};
         ctx.satp  = (1u << 31) | 1u;
-        ctx.level = cvm::detail::mode_s;
+        ctx.level = cvm::mode_s;
         mem.set_ctx(ctx);
 
         constexpr auto load_acc  = cvm::page_fault::access::load;

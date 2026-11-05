@@ -13,13 +13,13 @@
 
 namespace {
 
-    namespace isa = cvm::detail::isa;
+    namespace isa = cvm::isa;
     namespace enc = cvm::inst;
 
-    using cvm::detail::mode;
-    using cvm::detail::mode_m;
-    using cvm::detail::mode_s;
-    using cvm::detail::mode_u;
+    using cvm::mode;
+    using cvm::mode_m;
+    using cvm::mode_s;
+    using cvm::mode_u;
 
     using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr, isa::zifencei,
                          isa::mode_s, isa::mode_u, isa::sv39>;

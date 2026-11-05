@@ -11,11 +11,11 @@
 
 namespace {
 
-    namespace isa = cvm::detail::isa;
+    namespace isa = cvm::isa;
     namespace enc = cvm::inst;
 
-    using cvm::detail::mode_m;
-    using cvm::detail::mode_s;
+    using cvm::mode_m;
+    using cvm::mode_s;
 
     int g_fails = 0;
     void check(bool ok, const char* what) {
