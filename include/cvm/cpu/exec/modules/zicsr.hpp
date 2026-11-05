@@ -10,8 +10,8 @@
 #include <cstdint>
 #include <type_traits>
 
-#include "cvm/cpu/inst/inst.hpp"
-#include "cvm/cpu/inst/modules/skeleton.hpp"
+#include "cvm/cpu/exec/exec.hpp"
+#include "cvm/cpu/exec/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/priv.hpp"
 #include "cvm/cpu/reg/f.hpp"
@@ -20,7 +20,7 @@
 #include "cvm/time.hpp"
 #include "cvm/trap.hpp"
 
-namespace cvm::cpu::inst {
+namespace cvm::detail::exec {
 
     namespace zicsr {
 
@@ -230,4 +230,4 @@ namespace cvm::cpu::inst {
         static constexpr auto value = zicsr_set;
     };
 
-} // namespace cvm::cpu::inst
+} // namespace cvm::detail::exec

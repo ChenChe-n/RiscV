@@ -860,18 +860,18 @@ namespace {
     // 差分只验指令语义：没有分页、没有 A，裸存储就够，不必套 ISA 相关的 vram
     using bare_mem = cvm::detail::vram::base<cvm::detail::vram::no_protect>;
     constexpr auto table_rv32i =
-        cvm::cpu::inst::make_inst_map<regs32, bare_mem, cvm::vio, 32, cvm::isa::rv32i, fence>();
+        cvm::detail::exec::make_inst_map<regs32, bare_mem, cvm::vio, 32, cvm::isa::rv32i, fence>();
     constexpr auto table_rv64i =
-        cvm::cpu::inst::make_inst_map<regs64, bare_mem, cvm::vio, 64, cvm::isa::rv64i, fence>();
+        cvm::detail::exec::make_inst_map<regs64, bare_mem, cvm::vio, 64, cvm::isa::rv64i, fence>();
     // 走 isa::c 标签，与手动拼接完全等价
     constexpr auto table_rv32ic =
-        cvm::cpu::inst::make_inst_map<regs32, bare_mem, cvm::vio, 32, cvm::isa::rv32i, fence, cvm::isa::c>();
+        cvm::detail::exec::make_inst_map<regs32, bare_mem, cvm::vio, 32, cvm::isa::rv32i, fence, cvm::isa::c>();
     constexpr auto table_rv64ic =
-        cvm::cpu::inst::make_inst_map<regs64, bare_mem, cvm::vio, 64, cvm::isa::rv64i, fence, cvm::isa::c>();
+        cvm::detail::exec::make_inst_map<regs64, bare_mem, cvm::vio, 64, cvm::isa::rv64i, fence, cvm::isa::c>();
     constexpr auto table_rv32im =
-        cvm::cpu::inst::make_inst_map<regs32, bare_mem, cvm::vio, 32, cvm::isa::rv32i, fence, cvm::isa::m>();
+        cvm::detail::exec::make_inst_map<regs32, bare_mem, cvm::vio, 32, cvm::isa::rv32i, fence, cvm::isa::m>();
     constexpr auto table_rv64im =
-        cvm::cpu::inst::make_inst_map<regs64, bare_mem, cvm::vio, 64, cvm::isa::rv64i, fence, cvm::isa::m>();
+        cvm::detail::exec::make_inst_map<regs64, bare_mem, cvm::vio, 64, cvm::isa::rv64i, fence, cvm::isa::m>();
 
     // 编译期裁切自检：未启用 C 时没有 by_quadrant，取指也不走 16 位
     static_assert(!decltype(table_rv32i)::has_compressed);
@@ -881,26 +881,26 @@ namespace {
     static_assert(!cvm::vcpu<cvm::isa::rv32i>::compressed);
     static_assert(cvm::vcpu<cvm::isa::rv32i, cvm::isa::c>::compressed);
     // 未启用 C：16 位编码一律未注册，不能撞到 opcode 相同的 32 位格子上
-    static_assert(cvm::cpu::inst::lookup(table_rv32i, 0x0000'0001u) == nullptr); // c.nop
-    static_assert(cvm::cpu::inst::lookup(table_rv32ic, 0x0000'0001u) != nullptr);
-    static_assert(cvm::cpu::inst::lookup(table_rv32i, 0x0000'0093u) != nullptr); // addi x1
+    static_assert(cvm::detail::exec::lookup(table_rv32i, 0x0000'0001u) == nullptr); // c.nop
+    static_assert(cvm::detail::exec::lookup(table_rv32ic, 0x0000'0001u) != nullptr);
+    static_assert(cvm::detail::exec::lookup(table_rv32i, 0x0000'0093u) != nullptr); // addi x1
     // 判据纯粹是 inst[1:0]：同一个编码把低两位置成 0b11 就是合法的 32 位 lb
-    constexpr cvm::cpu::inst::handler_fn<regs32, bare_mem, cvm::vio> lb_handler =
-        &cvm::cpu::inst::thunk<regs32, bare_mem, cvm::vio, cvm::cpu::inst::rv32i::lb>;
-    static_assert(cvm::cpu::inst::lookup(table_rv32i, 0x0000'0003u) == lb_handler);
-    static_assert(cvm::cpu::inst::lookup(table_rv32ic, 0x0000'0003u) == lb_handler);
+    constexpr cvm::detail::exec::handler_fn<regs32, bare_mem, cvm::vio> lb_handler =
+        &cvm::detail::exec::thunk<regs32, bare_mem, cvm::vio, cvm::detail::exec::rv32i::lb>;
+    static_assert(cvm::detail::exec::lookup(table_rv32i, 0x0000'0003u) == lb_handler);
+    static_assert(cvm::detail::exec::lookup(table_rv32ic, 0x0000'0003u) == lb_handler);
     // M 未启用时乘除法不在表里；启用后 RV64 才多出 *W
-    constexpr std::uint32_t mul_code  = cvm::inst::R::encode(0x33, 5, 0, 6, 7, 0x01);
-    constexpr std::uint32_t mulw_code = cvm::inst::R::encode(0x3B, 5, 0, 6, 7, 0x01);
-    constexpr cvm::cpu::inst::handler_fn<regs32, bare_mem, cvm::vio> mul_handler =
-        &cvm::cpu::inst::thunk<regs32, bare_mem, cvm::vio, cvm::cpu::inst::m::mul>;
-    constexpr cvm::cpu::inst::handler_fn<regs64, bare_mem, cvm::vio> mulw_handler =
-        &cvm::cpu::inst::thunk<regs64, bare_mem, cvm::vio, cvm::cpu::inst::rv64m::mulw>;
-    static_assert(cvm::cpu::inst::lookup(table_rv32i, mul_code) == nullptr);
-    static_assert(cvm::cpu::inst::lookup(table_rv32im, mul_code) == mul_handler);
-    static_assert(cvm::cpu::inst::lookup(table_rv64i, mulw_code) == nullptr);
-    static_assert(cvm::cpu::inst::lookup(table_rv32im, mulw_code) == nullptr);
-    static_assert(cvm::cpu::inst::lookup(table_rv64im, mulw_code) == mulw_handler);
+    constexpr std::uint32_t mul_code  = cvm::detail::decode::R::encode(0x33, 5, 0, 6, 7, 0x01);
+    constexpr std::uint32_t mulw_code = cvm::detail::decode::R::encode(0x3B, 5, 0, 6, 7, 0x01);
+    constexpr cvm::detail::exec::handler_fn<regs32, bare_mem, cvm::vio> mul_handler =
+        &cvm::detail::exec::thunk<regs32, bare_mem, cvm::vio, cvm::detail::exec::m::mul>;
+    constexpr cvm::detail::exec::handler_fn<regs64, bare_mem, cvm::vio> mulw_handler =
+        &cvm::detail::exec::thunk<regs64, bare_mem, cvm::vio, cvm::detail::exec::rv64m::mulw>;
+    static_assert(cvm::detail::exec::lookup(table_rv32i, mul_code) == nullptr);
+    static_assert(cvm::detail::exec::lookup(table_rv32im, mul_code) == mul_handler);
+    static_assert(cvm::detail::exec::lookup(table_rv64i, mulw_code) == nullptr);
+    static_assert(cvm::detail::exec::lookup(table_rv32im, mulw_code) == nullptr);
+    static_assert(cvm::detail::exec::lookup(table_rv64im, mulw_code) == mulw_handler);
 
     /// 段地址与 C++ 侧共用同一组常量，避免两边各写一份
     std::string run_script() {
@@ -995,7 +995,7 @@ int run_suite(const char*               name,
         }
         r.pc = static_cast<xval>(d.addr);
 
-        if (const cvm::trap_ptr t = cvm::cpu::inst::execute(tab, r, mem, io, d.raw)) {
+        if (const cvm::trap_ptr t = cvm::detail::exec::execute(tab, r, mem, io, d.raw)) {
             const auto* e = std::get_if<cvm::environment_call>(t.get());
             if (e == nullptr) {
                 std::printf("[%02zu] %-26s 返回了非主动陷入的原因\n", k, c.text.c_str());

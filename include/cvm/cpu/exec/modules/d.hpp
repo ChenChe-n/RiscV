@@ -4,12 +4,12 @@
 /// 实现模板也在那边，这里只换宽度并补上双精度自己的编码。
 /// 两种格式之间的转换属于本扩展，只启用单精度时它们不在表里。
 
-#include "cvm/cpu/inst/inst.hpp"
-#include "cvm/cpu/inst/modules/c.hpp"
-#include "cvm/cpu/inst/modules/f.hpp"
+#include "cvm/cpu/exec/exec.hpp"
+#include "cvm/cpu/exec/modules/c.hpp"
+#include "cvm/cpu/exec/modules/f.hpp"
 #include "cvm/cpu/isa.hpp"
 
-namespace cvm::cpu::inst {
+namespace cvm::detail::exec {
 
     namespace d {
 
@@ -101,4 +101,4 @@ namespace cvm::cpu::inst {
         static constexpr auto value = d_c_set;
     };
 
-} // namespace cvm::cpu::inst
+} // namespace cvm::detail::exec

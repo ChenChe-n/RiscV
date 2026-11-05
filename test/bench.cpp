@@ -21,8 +21,8 @@
 
 namespace {
 
-    namespace ci  = cvm::cpu::inst;
-    namespace enc = cvm::inst;
+    namespace ci  = cvm::detail::exec;
+    namespace enc = cvm::detail::decode;
 
     using vm_t   = cvm::vm32;
     using regs_t = typename vm_t::regs_t;

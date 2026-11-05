@@ -13,12 +13,12 @@
 #include <type_traits>
 #include <utility>
 
-#include "cvm/cpu/inst/inst.hpp"
-#include "cvm/cpu/inst/modules/skeleton.hpp"
+#include "cvm/cpu/exec/exec.hpp"
+#include "cvm/cpu/exec/modules/skeleton.hpp"
 #include "cvm/cpu/priv.hpp"
 #include "cvm/trap.hpp"
 
-namespace cvm::cpu::inst {
+namespace cvm::detail::exec {
 
     namespace privilege {
 
@@ -119,4 +119,4 @@ namespace cvm::cpu::inst {
         static constexpr auto value = privilege_set;
     };
 
-} // namespace cvm::cpu::inst
+} // namespace cvm::detail::exec

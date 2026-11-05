@@ -6,16 +6,16 @@
 
 #include <cstdint>
 
-#include "cvm/cpu/inst/core.hpp"
-#include "cvm/cpu/inst/handler.hpp"
-#include "cvm/inst/inst.hpp"
+#include "cvm/cpu/exec/keys.hpp"
+#include "cvm/cpu/exec/keys.hpp"
+#include "cvm/cpu/decode/decode.hpp"
 #include "cvm/tools/tools.hpp"
 #include "cvm/trap.hpp"
 
-namespace cvm::cpu::inst {
+namespace cvm::detail::exec {
 
     /// 编码层（R/I/S/B/U/J）别名，避免与本命名空间重名
-    namespace enc = ::cvm::inst;
+    namespace enc = cvm::detail::decode;
 
     /// 通用寄存器位宽
     template <class Regs>
@@ -154,4 +154,4 @@ namespace cvm::cpu::inst {
         return tools::extract_bits<std::int32_t, std::uint32_t, tools::bit_span{0, 5}>(imm);
     }
 
-} // namespace cvm::cpu::inst
+} // namespace cvm::detail::exec

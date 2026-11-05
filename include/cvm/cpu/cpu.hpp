@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <type_traits>
 
-#include "cvm/cpu/inst/inst.hpp"
+#include "cvm/cpu/exec/exec.hpp"
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/reg/reg.hpp"
 #include "cvm/vio/vio.hpp"
@@ -60,6 +60,6 @@ namespace cvm {
 
         /// 本 CPU 的指令表。类内建表要求键类型完整，基类正好满足
         static constexpr auto inst_map =
-            cpu::inst::make_inst_map<regs_t, vram_t, vio_t, xlen, Ext...>();
+            detail::exec::make_inst_map<regs_t, vram_t, vio_t, xlen, Ext...>();
     };
 } // namespace cvm

@@ -1,12 +1,17 @@
 #pragma once
 
+/// 分派表的编码键与处理器约定：一条指令在表里的地址由
+/// opcode / funct3 / funct7（或压缩的 quadrant / funct3）构成，
+/// 处理器统一签名把寄存器组、内存与总线抽象成模板参数。
+
 #include <cstdint>
+#include <utility>
 
-#include "cvm/inst/core.hpp"
-#include "cvm/tools/tools.hpp"
+#include "cvm/cpu/decode/decode.hpp"
 #include "cvm/trap.hpp"
+#include "cvm/tools/tools.hpp"
 
-namespace cvm::cpu::inst {
+namespace cvm::detail::exec {
 
     /// 通配：该字段不参与匹配
     inline constexpr std::uint8_t any = 0xFF;
@@ -28,12 +33,12 @@ namespace cvm::cpu::inst {
 
     /// 分派用位段；funct3 / funct7 复用编码层的定义
     namespace bits {
-        using ::cvm::inst::bits::funct3;
-        using ::cvm::inst::bits::funct7;
+        using ::cvm::detail::decode::bits::funct3;
+        using ::cvm::detail::decode::bits::funct7;
 
-        inline constexpr tools::bit_span quadrant           = {0, 2};   // inst[1:0]
-        inline constexpr tools::bit_span opcode             = {2, 7};   // inst[6:2]，低两位恒为 0b11
-        inline constexpr tools::bit_span compressed_funct3  = {13, 16};  // inst[15:13]，压缩指令的 funct3
+        inline constexpr tools::bit_span quadrant          = {0, 2};   // inst[1:0]
+        inline constexpr tools::bit_span opcode            = {2, 7};   // inst[6:2]，低两位恒为 0b11
+        inline constexpr tools::bit_span compressed_funct3 = {13, 16};  // inst[15:13]，压缩指令的 funct3
     } // namespace bits
 
     namespace detail {
@@ -84,43 +89,26 @@ namespace cvm::cpu::inst {
         return is_compressed(inst) ? 2u : 4u;
     }
 
-    /// 取指结果：正常是一条编码，出错时带上原因
-    struct fetch_result {
-        std::uint32_t inst = 0;
-        trap_ptr      err;
+    /// 处理器统一签名。第一个参数是寄存器组，后两个是内存与设备总线的抽象，
+    /// 都是模板参数，指令层只依赖它们提供的访存能力。
+    /// 返回空指针表示成功；出错时返回原因，寄存器组与 pc 保持本条指令执行前的状态
+    template <class Regs, class Mem, class Io>
+    using handler_fn = trap_ptr (*)(Regs&, Mem&, Io&, std::uint32_t);
 
-        explicit operator bool() const noexcept {
-            return static_cast<bool>(err);
-        }
+    /// 处理器约定
+    template <class Func, class Regs, class Mem, class Io>
+    concept handler = requires(Regs& regs, Mem& mem, Io& io, std::uint32_t inst) {
+        { Func::template exec<Regs, Mem, Io>(regs, mem, io, inst) } -> std::convertible_to<trap_ptr>;
     };
 
-    /// 取指。是否启用压缩决定宽度与对齐要求：无压缩一次整字读、须四字节对齐；
-    /// 有压缩先读半字判长度、须两字节对齐。
-    /// 走的是内存的取指入口而不是数据入口：执行权限与取指一侧的有效特权级
-    /// 都在那里判，混用数据入口等于让「可读」冒充「可执行」
-    template <bool HasC, class Vram>
-    inline fetch_result fetch(const Vram& mem, std::uint64_t pc) {
-        if constexpr (HasC) {
-            if ((pc & 1u) != 0) [[unlikely]]
-                return {0, make_trap(misaligned_fetch{})};
-            // 半字一定对齐（上面刚查过）；整字可能与 4 的对齐差 2，规整走通用路径
-            load_result<std::uint16_t> half = mem.template fetch<std::uint16_t>(pc);
-            if (half.err) [[unlikely]]
-                return {0, std::move(half.err)};
-            if (is_compressed(half.value))
-                return {std::uint32_t{half.value}, {}};
-            load_result<std::uint32_t> word = mem.template fetch<std::uint32_t>(pc);
-            if (word.err) [[unlikely]]
-                return {0, std::move(word.err)};
-            return {word.value, {}};
-        } else {
-            if ((pc & 3u) != 0) [[unlikely]]
-                return {0, make_trap(misaligned_fetch{})};
-            load_result<std::uint32_t> word = mem.template fetch<std::uint32_t>(pc);
-            if (word.err) [[unlikely]]
-                return {0, std::move(word.err)};
-            return {word.value, {}};
-        }
+    /// 把处理器的模板版 exec 落成某个具体寄存器组与内存类型的函数指针
+    template <class Regs, class Mem, class Io, class Func>
+    constexpr trap_ptr thunk(Regs& regs, Mem& mem, Io& io, std::uint32_t inst) {
+        return Func::template exec<Regs, Mem, Io>(regs, mem, io, inst);
     }
 
-} // namespace cvm::cpu::inst
+    /// 处理器操作的寄存器宽度，随寄存器组的 xlen 变化
+    template <class Regs>
+    using xreg_t = decltype(std::declval<Regs&>().x.ld(std::uint8_t{0}));
+
+} // namespace cvm::detail::exec

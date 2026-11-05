@@ -5,13 +5,13 @@
 /// 这里只写 64 位特有的指令与压缩编码位置。
 /// 注册表各自独立——共享的是实现，不是指令表的归属。
 
-#include "cvm/cpu/inst/inst.hpp"
-#include "cvm/cpu/inst/modules/c.hpp"
-#include "cvm/cpu/inst/modules/rv32i.hpp"
-#include "cvm/cpu/inst/modules/skeleton.hpp"
+#include "cvm/cpu/exec/exec.hpp"
+#include "cvm/cpu/exec/modules/c.hpp"
+#include "cvm/cpu/exec/modules/rv32i.hpp"
+#include "cvm/cpu/exec/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
 
-namespace cvm::cpu::inst {
+namespace cvm::detail::exec {
 
     // ================================================================ RV64I
 
@@ -468,4 +468,4 @@ if (auto e = store_mem(mem, io,
         static constexpr auto value = rv64i_c_set;
     };
 
-} // namespace cvm::cpu::inst
+} // namespace cvm::detail::exec

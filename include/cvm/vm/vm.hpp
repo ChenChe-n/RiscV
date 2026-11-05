@@ -13,8 +13,8 @@
 #include <type_traits>
 
 #include "cvm/cpu/cpu.hpp"
-#include "cvm/cpu/inst/core.hpp"
-#include "cvm/cpu/inst/inst.hpp"
+#include "cvm/cpu/exec/keys.hpp"
+#include "cvm/cpu/exec/exec.hpp"
 #include "cvm/cpu/priv.hpp"
 #include "cvm/cpu/reg/zicntr.hpp"
 #include "cvm/vio/vio.hpp"
@@ -82,7 +82,7 @@ namespace cvm {
 
             detail::reg::tick_cycle(r);
 
-            cpu::inst::fetch_result f = cpu::inst::fetch<cpu_t::compressed>(mem_, r.pc);
+            detail::exec::fetch_result f = detail::exec::fetch<cpu_t::compressed>(mem_, r.pc);
             if (f.err) [[unlikely]] {
                 if constexpr (privileged)
                     return detail::privilege::deliver(r, mem_, std::move(f.err));
@@ -90,7 +90,7 @@ namespace cvm {
                     return std::move(f.err);
             }
 
-            trap_ptr err = cpu::inst::execute(cpu_t::inst_map, r, mem_, io_, f.inst);
+            trap_ptr err = detail::exec::execute(cpu_t::inst_map, r, mem_, io_, f.inst);
             if (err) {
                 if constexpr (privileged)
                     return detail::privilege::deliver(r, mem_, std::move(err));

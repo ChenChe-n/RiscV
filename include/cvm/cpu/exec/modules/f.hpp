@@ -20,15 +20,15 @@
 #    include <xmmintrin.h>
 #endif
 
-#include "cvm/cpu/inst/inst.hpp"
-#include "cvm/cpu/inst/modules/c.hpp"
-#include "cvm/cpu/inst/modules/skeleton.hpp"
+#include "cvm/cpu/exec/exec.hpp"
+#include "cvm/cpu/exec/modules/c.hpp"
+#include "cvm/cpu/exec/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/reg/f.hpp"
 #include "cvm/cpu/reg/reg.hpp"
 #include "cvm/trap.hpp"
 
-namespace cvm::cpu::inst {
+namespace cvm::detail::exec {
 
     namespace f {
 
@@ -933,4 +933,4 @@ namespace cvm::cpu::inst {
         static constexpr auto value = bundle<>{};
     };
 
-} // namespace cvm::cpu::inst
+} // namespace cvm::detail::exec

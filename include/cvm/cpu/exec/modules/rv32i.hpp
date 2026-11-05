@@ -4,14 +4,14 @@
 /// 基础表与压缩表分开导出，是否合并由使用方决定；
 /// 压缩指令的位段知识属于压缩扩展，这里只使用。
 
-#include "cvm/cpu/inst/inst.hpp"
-#include "cvm/cpu/inst/modules/c.hpp"
-#include "cvm/cpu/inst/modules/skeleton.hpp"
+#include "cvm/cpu/exec/exec.hpp"
+#include "cvm/cpu/exec/modules/c.hpp"
+#include "cvm/cpu/exec/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
 
 #include <atomic>
 
-namespace cvm::cpu::inst {
+namespace cvm::detail::exec {
 
     // ================================================================ RV32I
 
@@ -766,4 +766,4 @@ if (auto e = store_mem(mem, io,
         static constexpr auto value = rv32i_c_set;
     };
 
-} // namespace cvm::cpu::inst
+} // namespace cvm::detail::exec

@@ -13,7 +13,7 @@
 namespace {
 
     namespace isa = cvm::isa;
-    namespace enc = cvm::inst;
+    namespace enc = cvm::detail::decode;
 
     int g_fails = 0;
     void check(bool ok, const char* what) {

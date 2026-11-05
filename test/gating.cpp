@@ -16,8 +16,8 @@
 
 namespace {
 
-    namespace ci  = cvm::cpu::inst;
-    namespace enc = cvm::inst;
+    namespace ci  = cvm::detail::exec;
+    namespace enc = cvm::detail::decode;
     namespace isa = cvm::isa;
 
     using rv32    = isa::rv32i;

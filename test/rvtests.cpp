@@ -193,10 +193,10 @@ namespace {
             }
             // 这里绕开了 vm::step，手动复刻它的顺序：周期先走，成功才退休
             cvm::detail::reg::tick_cycle(regs);
-            auto f = cvm::cpu::inst::fetch<Tab::has_compressed>(machine.mem(), machine.pc());
+            auto f = cvm::detail::exec::fetch<Tab::has_compressed>(machine.mem(), machine.pc());
             cvm::trap_ptr err =
                 f.err ? std::move(f.err)
-                      : cvm::cpu::inst::execute(tab, regs, machine.mem(), machine.io(), f.inst);
+                      : cvm::detail::exec::execute(tab, regs, machine.mem(), machine.io(), f.inst);
             if (err) {
                 if (const auto* e = std::get_if<cvm::illegal_instruction>(err.get()))
                     r.note = std::format("非法指令 {:#010x} @ {:#x}", e->inst, machine.pc());

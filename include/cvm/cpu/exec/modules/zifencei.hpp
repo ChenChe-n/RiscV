@@ -10,10 +10,10 @@
 #include <atomic>
 #include <cstdint>
 
-#include "cvm/cpu/inst/inst.hpp"
+#include "cvm/cpu/exec/exec.hpp"
 #include "cvm/cpu/isa.hpp"
 
-namespace cvm::cpu::inst {
+namespace cvm::detail::exec {
 
     namespace zifencei {
 
@@ -36,4 +36,4 @@ namespace cvm::cpu::inst {
         static constexpr auto value = zifencei_set;
     };
 
-} // namespace cvm::cpu::inst
+} // namespace cvm::detail::exec

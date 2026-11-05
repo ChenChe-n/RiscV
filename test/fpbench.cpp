@@ -22,8 +22,8 @@
 
 namespace {
 
-    namespace ci  = cvm::cpu::inst;
-    namespace enc = cvm::inst;
+    namespace ci  = cvm::detail::exec;
+    namespace enc = cvm::detail::decode;
     namespace isa = cvm::isa;
 
     using vm32_t = cvm::vm<isa::rv32i, isa::f, isa::zicsr>;

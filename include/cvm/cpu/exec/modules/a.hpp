@@ -15,12 +15,12 @@
 #include <cstdint>
 #include <type_traits>
 
-#include "cvm/cpu/inst/inst.hpp"
-#include "cvm/cpu/inst/modules/skeleton.hpp"
+#include "cvm/cpu/exec/exec.hpp"
+#include "cvm/cpu/exec/modules/skeleton.hpp"
 #include "cvm/cpu/isa.hpp"
 #include "cvm/trap.hpp"
 
-namespace cvm::cpu::inst {
+namespace cvm::detail::exec {
 
     namespace a {
 
@@ -240,4 +240,4 @@ namespace cvm::cpu::inst {
         static constexpr auto value = concat(a_set, a_d_set);
     };
 
-} // namespace cvm::cpu::inst
+} // namespace cvm::detail::exec

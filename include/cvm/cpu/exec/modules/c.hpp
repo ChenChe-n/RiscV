@@ -6,14 +6,14 @@
 #include <array>
 #include <cstdint>
 
-#include "cvm/cpu/inst/modules/skeleton.hpp"
+#include "cvm/cpu/exec/modules/skeleton.hpp"
 #include "cvm/tools/tools.hpp"
 
-namespace cvm::cpu::inst {
+namespace cvm::detail::exec {
 
     /// 压缩指令的位段。第二个源寄存器字段比标准格式低得多，所以单列一份
     namespace cbits {
-        inline constexpr tools::bit_span rdf     = ::cvm::inst::bits::rd; // inst[11:7]
+        inline constexpr tools::bit_span rdf     = ::cvm::detail::decode::bits::rd; // inst[11:7]
         inline constexpr tools::bit_span rs2f    = {2, 7};                // inst[6:2]
         inline constexpr tools::bit_span rd3     = {7, 10};               // inst[9:7]，rd' / rs1'
         inline constexpr tools::bit_span rs2_3   = {2, 5};                // inst[4:2]，rs2'
@@ -171,4 +171,4 @@ namespace cvm::cpu::inst {
         return tools::sign_extend<std::uint32_t, std::int32_t, 6, 32>(v);
     }
 
-} // namespace cvm::cpu::inst
+} // namespace cvm::detail::exec

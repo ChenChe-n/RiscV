@@ -14,7 +14,7 @@
 namespace {
 
     namespace isa = cvm::isa;
-    namespace enc = cvm::inst;
+    namespace enc = cvm::detail::decode;
 
     using cvm::mode;
     using cvm::mode_m;
