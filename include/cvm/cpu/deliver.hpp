@@ -155,7 +155,7 @@ namespace cvm::detail::deliver {
         if constexpr (::cvm::detail::has_mtime<Io> || reg::has_counters<Regs>::value) {
             std::uint64_t now = 0;
             if constexpr (::cvm::detail::has_mtime<Io>)
-                now = io.mtime();
+                now = io.mtime_sampled(); // 判定走摊薄采样，读真值在 CSR time 那边
             else
                 now = r.ctr.time_now();
             if constexpr (csr_t<Regs>::has_s)

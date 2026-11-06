@@ -28,9 +28,24 @@ namespace cvm {
         static constexpr std::uint64_t freq_hz = ::cvm::timebase_freq_hz;
 
         /// 当前时基：纪元之后的真实时间加基值。基值只作整体平移，
-        /// 供宿主对齐实时钟；读值走的仍是真实速率
+        /// 供宿主对齐实时钟；读值走的仍是真实速率。
+        /// 客户机显式读时基给真值：jent 这类靠测执行抖动收熵的代码，
+        /// 时基冻结会毁掉它的测量
         std::uint64_t read() const noexcept {
             return base_ + ::cvm::detail::elapsed_ticks(epoch_);
+        }
+
+        /// 摊薄采样：每步一次的定时器中断判定也问时基，把 vDSO 调用摊到
+        /// 每 refresh_every 次一次，两次刷新之间时基冻结。冻结窗口换算成
+        /// 时基格是误差上限——解释器 8M 步/s 下约 8µs ≈ 8 格，对毫秒级的
+        /// 软件定时器不可见。与 read 的分工：判定要的是「到点没有」，
+        /// 不在乎几微秒的迟到；读值要的是真值
+        static constexpr unsigned refresh_every = 64;
+
+        std::uint64_t sample() const noexcept {
+            if ((++sample_reads_ & (refresh_every - 1u)) == 0u) [[unlikely]]
+                sample_cache_ = ::cvm::detail::elapsed_ticks(epoch_);
+            return base_ + sample_cache_;
         }
 
         void set_base(std::uint64_t v) noexcept {
@@ -68,6 +83,9 @@ namespace cvm {
         /// 时基是平台设备，不随处理器复位重取纪元：它与 hart 不绑定
         std::chrono::steady_clock::time_point epoch_ = std::chrono::steady_clock::now();
         std::uint64_t                        base_  = 0;
+        /// 摊薄采样的缓存；read 不经过它
+        mutable std::uint64_t                sample_cache_ = 0;
+        mutable std::uint32_t                sample_reads_ = 0;
     };
 
     /// 机器级定时器比较值：8 字节可写寄存器。单 hart 机只有一条

@@ -168,7 +168,12 @@ namespace cvm::detail::reg {
     /// WARL 读零写忽略。真触发器在路线图上，存根只是引导兼容，不进 isa 串
     inline bool pmu_dbg_stub(std::uint16_t addr) noexcept {
         switch (addr) {
-        case 0x321:            // OpenSBI 探测的 PMU 相关地址
+        case 0x321:            // PMU 事件块空洞（mhpmevent2 不在 Zihpm 编号内，
+        case 0x322:            // 但内核经 SBI PMU 会按索引摸到这里）
+        case 0x721:            // 上述两处的 RV32 高半部
+        case 0x722:
+        case 0xB01:            // 计数块空洞（mhpmcounter2 同上）
+        case 0xB02:
         case 0x7A0:            // tselect
         case 0x7A1:            // tdata1
         case 0x7A2:            // tdata2

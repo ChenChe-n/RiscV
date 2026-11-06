@@ -19,6 +19,7 @@
 #include "cvm/vio/uart.hpp"
 #include "cvm/vio/vio.hpp"
 #include "cvm/vio/virtio_blk.hpp"
+#include "cvm/vio/virtio_rng.hpp"
 
 namespace cvm::detail {
 
@@ -35,6 +36,10 @@ namespace cvm::detail {
     template <>
     struct device_of<isa::vio_virtio_blk> {
         using type = ::cvm::virtio_blk;
+    };
+    template <>
+    struct device_of<isa::vio_virtio_rng> {
+        using type = ::cvm::virtio_rng;
     };
     template <>
     struct device_of<isa::vio_mtime> {
@@ -108,6 +113,14 @@ namespace cvm::detail {
             requires(std::is_same_v<D, ::cvm::mtime> || ...)
         {
             return get<isa::vio_mtime>().read();
+        }
+
+        /// 摊薄采样的时基：每步一次的定时器中断判定走这里，
+        /// 把 vDSO 时钟调用摊薄（详见 mtime::sample 的注释）
+        std::uint64_t mtime_sampled() const noexcept
+            requires(std::is_same_v<D, ::cvm::mtime> || ...)
+        {
+            return get<isa::vio_mtime>().sample();
         }
 
         /// 外部中断控制器：机器把各设备的中断线按源号登记进来，

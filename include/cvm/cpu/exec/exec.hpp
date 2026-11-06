@@ -31,7 +31,19 @@ namespace cvm::detail::exec {
         if constexpr (HasC) {
             if ((pc & 1u) != 0) [[unlikely]]
                 return {0, make_trap(misaligned_fetch{})};
-            // 半字一定对齐（上面刚查过）；整字可能与 4 的对齐差 2，规整走通用路径
+            // 四字节对齐的 pc 一次整字读就同时拿到压缩判据与指令本体：
+            // 压缩位在低半字，非压缩时整字即指令。省掉的是第二次完整走
+            // 翻译缓存与权限复查——取指是每条指令都过的路，这里省一对最值钱
+            if ((pc & 2u) == 0) [[likely]] {
+                load_result<std::uint32_t> word = mem.template fetch<std::uint32_t>(pc);
+                if (word.err) [[unlikely]]
+                    return {0, std::move(word.err)};
+                if (is_compressed(word.value))
+                    return {word.value & 0xFFFFu, {}};
+                return {word.value, {}};
+            }
+            // 与 4 的对齐差 2：先读半字判长度，非压缩再整字读
+            //（整字可能跨 4 字节边界，规整走通用路径）
             load_result<std::uint16_t> half = mem.template fetch<std::uint16_t>(pc);
             if (half.err) [[unlikely]]
                 return {0, std::move(half.err)};

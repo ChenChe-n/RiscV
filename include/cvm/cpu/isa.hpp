@@ -235,6 +235,10 @@ namespace cvm::isa {
         /// 依赖 zicsr——没有控制状态寄存器，设备中断就无处落地
         struct vio_virtio_blk : vio_device_tag {};
 
+        /// virtio 熵源：同一传输层的单队列设备，驱动放一块可写缓冲、
+        /// 设备填宿主随机数。给内核一个可信熵源，收熵的慢路径不必走
+        struct vio_virtio_rng : vio_device_tag {};
+
         /// 平台时基 mtime：8 字节只读 MMIO 寄存器，取宿主单调时钟按固定频率
         /// 折算的真实时间。启用后 CSR 的 time / timeh 与定时器判定都改读它，
         /// 未启用则仍读计数器组那份时基。它与 zicntr 互补：那个给 CSR 接口，
