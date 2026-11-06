@@ -87,7 +87,8 @@ namespace cvm::detail::exec {
                         out = v;
                         return true;
                     }
-                    if (addr >= ca::pmpaddr0 && addr < ca::pmpaddr0 + 24) {
+                    if (addr >= ca::pmpaddr0 &&
+                        addr < ca::pmpaddr0 + ::cvm::detail::vram::pmp_entries) {
                         const unsigned i = static_cast<unsigned>(addr - ca::pmpaddr0);
                         out              = mem.pmp().addr(i);
                         return true;
@@ -107,7 +108,8 @@ namespace cvm::detail::exec {
                             mem.pmp().set_cfg(base + i, static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF));
                         return true;
                     }
-                    if (addr >= ca::pmpaddr0 && addr < ca::pmpaddr0 + 24) {
+                    if (addr >= ca::pmpaddr0 &&
+                        addr < ca::pmpaddr0 + ::cvm::detail::vram::pmp_entries) {
                         mem.pmp().set_addr(static_cast<unsigned>(addr - ca::pmpaddr0), v);
                         return true;
                     }
@@ -212,7 +214,7 @@ namespace cvm::detail::exec {
         template <detail::write_mode Mode, bool Immediate>
         struct csr_access {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 const auto rs1 = static_cast<std::uint8_t>(field_of<enc::bits::rs1>(raw));
 
                 std::uint64_t src = 0;

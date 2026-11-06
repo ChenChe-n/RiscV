@@ -415,7 +415,7 @@ namespace cvm::detail::exec {
             template <int Bits, arith A>
             struct binop {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -448,7 +448,7 @@ namespace cvm::detail::exec {
             template <int Bits>
             struct sqrt_op {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     if (d.rs2 != 0)
@@ -487,7 +487,7 @@ namespace cvm::detail::exec {
             template <int Bits, int Kind>
             struct fused {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                    = value<Bits>;
                     const auto rd              = static_cast<std::uint8_t>(field_of<enc::bits::rd>(raw));
                     const auto rs1             = static_cast<std::uint8_t>(field_of<enc::bits::rs1>(raw));
@@ -520,7 +520,7 @@ namespace cvm::detail::exec {
             template <int Bits>
             struct sign_op {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     const std::uint32_t   m = funct3_of(raw);
@@ -550,7 +550,7 @@ namespace cvm::detail::exec {
             template <int Bits>
             struct min_max {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     const std::uint32_t   m = funct3_of(raw);
@@ -590,7 +590,7 @@ namespace cvm::detail::exec {
             template <int Bits>
             struct compare {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     const std::uint32_t   m = funct3_of(raw);
@@ -622,7 +622,7 @@ namespace cvm::detail::exec {
             template <int Bits>
             struct classify {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -659,7 +659,7 @@ namespace cvm::detail::exec {
             template <int Bits>
             struct to_int {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -703,7 +703,7 @@ namespace cvm::detail::exec {
             template <int Bits>
             struct from_int {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -742,7 +742,7 @@ namespace cvm::detail::exec {
             template <int From, int To>
             struct convert {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using VFrom             = value<From>;
                     using VTo               = value<To>;
                     const enc::R::decoded d = enc::R::decode(raw);
@@ -779,7 +779,7 @@ namespace cvm::detail::exec {
             template <int Bits, bool ToInt>
             struct move {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
@@ -814,7 +814,7 @@ namespace cvm::detail::exec {
             template <int Bits, bool Store, bool Q0>
             struct compressed_memory {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                     using U = std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>;
                     regs_type& r = regs_of(c);
 
@@ -866,7 +866,7 @@ namespace cvm::detail::exec {
             template <int Bits, bool Store>
             struct memory {
                 template <class Regs, class Mem, class Io>
-                static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+                CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                     using U = std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>;
                     regs_type& r = regs_of(c);
 

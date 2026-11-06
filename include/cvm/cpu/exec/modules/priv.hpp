@@ -43,7 +43,7 @@ namespace cvm::detail::exec {
         /// MRET：把特权级还回 MPP。只能在机器模式执行
         struct mret {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 const enc::R::decoded d = enc::R::decode(raw);
                 if (d.rd != 0 || d.rs1 != 0 || d.rs2 != 2)
                     return make_trap(illegal_instruction{raw});
@@ -56,7 +56,7 @@ namespace cvm::detail::exec {
         /// SRET 与 WFI 共用 funct7=0x08：前者 rs2=2，后者 rs2=5
         struct system {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 const enc::R::decoded d = enc::R::decode(raw);
                 if (d.rd != 0 || d.rs1 != 0)
                     return make_trap(illegal_instruction{raw});
@@ -88,7 +88,7 @@ namespace cvm::detail::exec {
         /// SFENCE.VMA：翻译缓存按全局版本号失效，栅栏就是递增一次版本号。
         struct sfence_vma {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 if (enc::R::decode(raw).rd != 0)
                     return make_trap(illegal_instruction{raw});
                 // 监督模式在 TVM 置起时不得执行，这是把翻页开关收归机器模式的手段

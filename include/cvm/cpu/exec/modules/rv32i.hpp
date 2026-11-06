@@ -21,7 +21,7 @@ namespace cvm::detail::exec {
 
         struct addi {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a + b);
                 });
@@ -31,7 +31,7 @@ namespace cvm::detail::exec {
 
         struct slti {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(a) <
                                                      static_cast<sreg_t<Regs>>(b));
@@ -43,7 +43,7 @@ namespace cvm::detail::exec {
         /// 立即数按有符号扩展后再按无符号比较
         struct sltiu {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a < b);
                 });
@@ -53,7 +53,7 @@ namespace cvm::detail::exec {
 
         struct xori {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a ^ b);
                 });
@@ -63,7 +63,7 @@ namespace cvm::detail::exec {
 
         struct ori {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a | b);
                 });
@@ -73,7 +73,7 @@ namespace cvm::detail::exec {
 
         struct andi {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_i<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a & b);
                 });
@@ -83,7 +83,7 @@ namespace cvm::detail::exec {
 
         struct slli {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::I::decoded d = enc::I::decode(raw);
                 c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.x.ld(d.rs1) << imm_shamt<Regs>(d.imm)));
                 c.pc += 4;
@@ -93,7 +93,7 @@ namespace cvm::detail::exec {
 
         struct srli {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::I::decoded d = enc::I::decode(raw);
                 c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.x.ld(d.rs1) >> imm_shamt<Regs>(d.imm)));
                 c.pc += 4;
@@ -103,7 +103,7 @@ namespace cvm::detail::exec {
 
         struct srai {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::I::decoded d = enc::I::decode(raw);
                 c.x.st(d.rd,
                        static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(c.x.ld(d.rs1)) >>
@@ -117,7 +117,7 @@ namespace cvm::detail::exec {
 
         struct add {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a + b);
                 });
@@ -127,7 +127,7 @@ namespace cvm::detail::exec {
 
         struct sub {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a - b);
                 });
@@ -137,7 +137,7 @@ namespace cvm::detail::exec {
 
         struct sll {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::R::decoded d = enc::R::decode(raw);
                 c.x.st(d.rd,
                        static_cast<xreg_t<Regs>>(c.x.ld(d.rs1) << shift_amount<Regs>(c, d.rs2)));
@@ -148,7 +148,7 @@ namespace cvm::detail::exec {
 
         struct slt {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(a) <
                                                      static_cast<sreg_t<Regs>>(b));
@@ -159,7 +159,7 @@ namespace cvm::detail::exec {
 
         struct sltu {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a < b);
                 });
@@ -169,7 +169,7 @@ namespace cvm::detail::exec {
 
         struct xor_ {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a ^ b);
                 });
@@ -179,7 +179,7 @@ namespace cvm::detail::exec {
 
         struct srl {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::R::decoded d = enc::R::decode(raw);
                 c.x.st(d.rd,
                        static_cast<xreg_t<Regs>>(c.x.ld(d.rs1) >> shift_amount<Regs>(c, d.rs2)));
@@ -190,7 +190,7 @@ namespace cvm::detail::exec {
 
         struct sra {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::R::decoded d = enc::R::decode(raw);
                 c.x.st(d.rd,
                        static_cast<xreg_t<Regs>>(static_cast<sreg_t<Regs>>(c.x.ld(d.rs1)) >>
@@ -202,7 +202,7 @@ namespace cvm::detail::exec {
 
         struct or_ {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a | b);
                 });
@@ -212,7 +212,7 @@ namespace cvm::detail::exec {
 
         struct and_ {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a & b);
                 });
@@ -224,7 +224,7 @@ namespace cvm::detail::exec {
 
         struct lui {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::U::decoded d = enc::U::decode(raw);
                 c.x.st(d.rd, static_cast<xreg_t<Regs>>(d.imm));
                 c.pc += 4;
@@ -234,7 +234,7 @@ namespace cvm::detail::exec {
 
         struct auipc {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::U::decoded d = enc::U::decode(raw);
                 c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(d.imm)));
                 c.pc += 4;
@@ -244,7 +244,7 @@ namespace cvm::detail::exec {
 
         struct jal {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::J::decoded d = enc::J::decode(raw);
                 c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.pc + 4));
                 c.pc = static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(d.imm));
@@ -254,7 +254,7 @@ namespace cvm::detail::exec {
 
         struct jalr {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::I::decoded d      = enc::I::decode(raw);
                 xreg_t<Regs>          target = c.x.ld(d.rs1) + static_cast<xreg_t<Regs>>(d.imm);
                 // 规范要求目标地址最低位恒为 0
@@ -268,7 +268,7 @@ namespace cvm::detail::exec {
 
         struct beq {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return a == b;
                 });
@@ -278,7 +278,7 @@ namespace cvm::detail::exec {
 
         struct bne {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return a != b;
                 });
@@ -288,7 +288,7 @@ namespace cvm::detail::exec {
 
         struct blt {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<sreg_t<Regs>>(a) < static_cast<sreg_t<Regs>>(b);
                 });
@@ -298,7 +298,7 @@ namespace cvm::detail::exec {
 
         struct bge {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<sreg_t<Regs>>(a) >= static_cast<sreg_t<Regs>>(b);
                 });
@@ -308,7 +308,7 @@ namespace cvm::detail::exec {
 
         struct bltu {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return a < b;
                 });
@@ -318,7 +318,7 @@ namespace cvm::detail::exec {
 
         struct bgeu {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return a >= b;
                 });
@@ -330,56 +330,56 @@ namespace cvm::detail::exec {
 
         struct lb {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 return exec_load<Regs, std::uint8_t, true>(c, mem, raw);
             }
         };
 
         struct lh {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 return exec_load<Regs, std::uint16_t, true>(c, mem, raw);
             }
         };
 
         struct lw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 return exec_load<Regs, std::uint32_t, true>(c, mem, raw);
             }
         };
 
         struct lbu {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 return exec_load<Regs, std::uint8_t, false>(c, mem, raw);
             }
         };
 
         struct lhu {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 return exec_load<Regs, std::uint16_t, false>(c, mem, raw);
             }
         };
 
         struct sb {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 return exec_store<Regs, std::uint8_t>(c, mem, io, raw);
             }
         };
 
         struct sh {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 return exec_store<Regs, std::uint16_t>(c, mem, io, raw);
             }
         };
 
         struct sw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 return exec_store<Regs, std::uint32_t>(c, mem, io, raw);
             }
         };
@@ -391,7 +391,7 @@ namespace cvm::detail::exec {
         /// 获取释序足够，不需要单一总序；在强序平台上退化为纯编译器屏障
         struct fence {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t) {
                 std::atomic_thread_fence(std::memory_order_acq_rel);
                 c.pc += 4;
                             return nullptr;
@@ -402,7 +402,7 @@ namespace cvm::detail::exec {
         /// 主动陷入不推进 pc；恢复点由拿到结果的一方按长度算
         struct env {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t raw) {
                 const enc::R::decoded d = enc::R::decode(raw);
                 if (d.rd != 0 || d.rs1 != 0 || d.rs2 > 1)
                     return make_trap(illegal_instruction{raw});
@@ -422,7 +422,7 @@ namespace cvm::detail::exec {
         /// 必须在此拦下——否则 pc 会静默滑过嵌入的裸零字
         struct addi4spn {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 if (raw == 0)
                     return make_trap(illegal_instruction{raw});
                 const std::uint8_t  rd  = creg_of(field_of<cbits::rs2_3>(raw));
@@ -436,7 +436,7 @@ namespace cvm::detail::exec {
         /// C.LW：rd' = x8 + inst[4:2]，rs1' = x8 + inst[9:7]
         struct lw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 const std::uint8_t  rd  = creg_of(field_of<cbits::rs2_3>(raw));
                 const std::uint8_t  rs1 = creg_of(field_of<cbits::rd3>(raw));
                 const std::uint32_t imm = cimm_of<5, cimm::lw_sw>(raw) << 2;
@@ -452,7 +452,7 @@ namespace cvm::detail::exec {
 
         struct sw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 const std::uint8_t  rs1 = creg_of(field_of<cbits::rd3>(raw));
                 const std::uint8_t  rs2 = creg_of(field_of<cbits::rs2_3>(raw));
                 const std::uint32_t imm = cimm_of<5, cimm::lw_sw>(raw) << 2;
@@ -468,7 +468,7 @@ if (auto e = store_mem(mem, io,
         /// C.NOP / C.ADDI：rd 为 0 时写操作自行丢弃
         struct addi {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
                 const std::int32_t imm = c_simm6(cimm_of<2, cimm::ci>(raw));
                 c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) + static_cast<xreg_t<Regs>>(imm)));
@@ -480,7 +480,7 @@ if (auto e = store_mem(mem, io,
         /// C.JAL：返回地址写 x1
         struct jal {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::int32_t imm = sext_shl<11, 1>(cimm_of<8, cimm::cj>(raw));
                 c.x.st(1, static_cast<xreg_t<Regs>>(c.pc + 2));
                 c.pc = static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(imm));
@@ -490,7 +490,7 @@ if (auto e = store_mem(mem, io,
 
         struct li {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
                 const std::int32_t imm = c_simm6(cimm_of<2, cimm::ci>(raw));
                 c.x.st(rd, static_cast<xreg_t<Regs>>(imm));
@@ -502,7 +502,7 @@ if (auto e = store_mem(mem, io,
         /// Q1 funct3=3：rd 为 sp 是 C.ADDI16SP，否则 C.LUI
         struct addi16sp_lui {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t rd = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
                 if (rd == 2) {
                     const std::int32_t imm = sext_shl<6, 4>(cimm_of<5, cimm::addi16sp>(raw));
@@ -520,7 +520,7 @@ if (auto e = store_mem(mem, io,
         /// Q1 funct3=4：inst[11:10] 选 C.SRLI / C.SRAI / C.ANDI / 算术组
         struct shift_logic {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t  rd  = creg_of(field_of<cbits::rd3>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::ci>(raw);
 
@@ -574,7 +574,7 @@ if (auto e = store_mem(mem, io,
 
         struct j {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::int32_t imm = sext_shl<11, 1>(cimm_of<8, cimm::cj>(raw));
                 c.pc = static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(imm));
                             return nullptr;
@@ -583,7 +583,7 @@ if (auto e = store_mem(mem, io,
 
         struct beqz {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t rs1 = creg_of(field_of<cbits::rd3>(raw));
                 const std::int32_t imm = sext_shl<8, 1>(cimm_of<5, cimm::cb>(raw));
                 c.pc = c.x.ld(rs1) == 0
@@ -595,7 +595,7 @@ if (auto e = store_mem(mem, io,
 
         struct bnez {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t rs1 = creg_of(field_of<cbits::rd3>(raw));
                 const std::int32_t imm = sext_shl<8, 1>(cimm_of<5, cimm::cb>(raw));
                 c.pc = c.x.ld(rs1) != 0
@@ -607,7 +607,7 @@ if (auto e = store_mem(mem, io,
 
         struct slli {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t  rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::ci>(raw);
                 c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(rd) << c_shamt<Regs>(imm)));
@@ -618,7 +618,7 @@ if (auto e = store_mem(mem, io,
 
         struct lwsp {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 const std::uint8_t  rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
                 const std::uint32_t imm = cimm_of<3, cimm::lwsp>(raw) << 2;
                 load_result<std::uint32_t> m = mem.template load<std::uint32_t>(
@@ -633,7 +633,7 @@ if (auto e = store_mem(mem, io,
 
         struct swsp {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 const std::uint8_t  rs2 = static_cast<std::uint8_t>(field_of<cbits::rs2f>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::swsp>(raw) << 2;
 if (auto e = store_mem(mem, io,
@@ -648,7 +648,7 @@ if (auto e = store_mem(mem, io,
         /// Q2 funct3=4：inst[12] 与 rs2 一起区分 JR / MV / EBREAK / JALR / ADD
         struct stack {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
                 const std::uint8_t rs2 = static_cast<std::uint8_t>(field_of<cbits::rs2f>(raw));
                 const bool         b12 = field_of<cbits::bit12>(raw) != 0;

@@ -70,7 +70,7 @@ namespace cvm::detail::exec {
         /// 立即数形式
         struct addiw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::I::decoded d = enc::I::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::uint32_t>(c.x.ld(d.rs1) +
@@ -82,7 +82,7 @@ namespace cvm::detail::exec {
 
         struct slliw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::I::decoded d = enc::I::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::uint32_t>(c.x.ld(d.rs1)) <<
@@ -94,7 +94,7 @@ namespace cvm::detail::exec {
 
         struct srliw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::I::decoded d = enc::I::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::uint32_t>(c.x.ld(d.rs1)) >>
@@ -106,7 +106,7 @@ namespace cvm::detail::exec {
 
         struct sraiw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::I::decoded d = enc::I::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::int32_t>(c.x.ld(d.rs1)) >>
@@ -119,7 +119,7 @@ namespace cvm::detail::exec {
         /// 寄存器形式
         struct addw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, [](std::uint32_t a, std::uint32_t b) {
                     return a + b;
                 });
@@ -129,7 +129,7 @@ namespace cvm::detail::exec {
 
         struct subw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, [](std::uint32_t a, std::uint32_t b) {
                     return a - b;
                 });
@@ -139,7 +139,7 @@ namespace cvm::detail::exec {
 
         struct sllw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::R::decoded d = enc::R::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::uint32_t>(c.x.ld(d.rs1))
@@ -151,7 +151,7 @@ namespace cvm::detail::exec {
 
         struct srlw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::R::decoded d = enc::R::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::uint32_t>(c.x.ld(d.rs1)) >>
@@ -163,7 +163,7 @@ namespace cvm::detail::exec {
 
         struct sraw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::R::decoded d = enc::R::decode(raw);
                 c.x.st(d.rd,
                        sext_to<Regs>(static_cast<std::int32_t>(c.x.ld(d.rs1)) >>
@@ -177,14 +177,14 @@ namespace cvm::detail::exec {
 
         struct ld {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 return exec_load<Regs, std::uint64_t, true>(c, mem, raw);
             }
         };
 
         struct sd {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 return exec_store<Regs, std::uint64_t>(c, mem, io, raw);
             }
         };
@@ -192,7 +192,7 @@ namespace cvm::detail::exec {
         /// 32 位加载后零扩展，与 lw 的区别只在这里
         struct lwu {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 return exec_load<Regs, std::uint32_t, false>(c, mem, raw);
             }
         };
@@ -222,7 +222,7 @@ namespace cvm::detail::exec {
         /// 位段与 C.LW 相同，仅宽度与 Q0 的 funct3 不同
         struct ld {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 const std::uint8_t  rd  = creg_of(field_of<cbits::rs2_3>(raw));
                 const std::uint8_t  rs1 = creg_of(field_of<cbits::rd3>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::ld_sd>(raw) << 3;
@@ -238,7 +238,7 @@ namespace cvm::detail::exec {
 
         struct sd {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 const std::uint8_t  rs1 = creg_of(field_of<cbits::rd3>(raw));
                 const std::uint8_t  rs2 = creg_of(field_of<cbits::rs2_3>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::ld_sd>(raw) << 3;
@@ -254,7 +254,7 @@ if (auto e = store_mem(mem, io,
         /// C.ADDIW：32 位结果符号扩展，rd 不得为 x0（RV32 的同一编码位置是 C.JAL）
         struct addiw {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
                 const std::int32_t imm = c_simm6(cimm_of<2, cimm::ci>(raw));
                 c.x.st(rd,
@@ -268,7 +268,7 @@ if (auto e = store_mem(mem, io,
         /// Q1 funct3=4：inst[11:10] 选 C.SRLI / C.SRAI / C.ANDI / 算术组
         struct shift_logic {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t  rd  = creg_of(field_of<cbits::rd3>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::ci>(raw);
 
@@ -337,7 +337,7 @@ if (auto e = store_mem(mem, io,
         /// 立即数与 C.FLDSP 同构：6 位 uimm 按 8 缩放
         struct ldsp {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 const std::uint8_t  rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
                 const std::uint32_t imm = cimm_of<3, cimm::ldsp>(raw) << 3;
                 load_result<std::uint64_t> m = mem.template load<std::uint64_t>(
@@ -352,7 +352,7 @@ if (auto e = store_mem(mem, io,
 
         struct sdsp {
             template <class Regs, class Mem, class Io>
-            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 const std::uint8_t  rs2 = static_cast<std::uint8_t>(field_of<cbits::rs2f>(raw));
                 const std::uint32_t imm = cimm_of<2, cimm::sdsp>(raw) << 3;
 if (auto e = store_mem(mem, io,
