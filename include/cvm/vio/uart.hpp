@@ -89,8 +89,12 @@ namespace cvm {
         }
 
         /// 中断线电平：对应使能位打开且有可报的事件
+        /// THRE 中断是边沿语义：THR 空只挂起一次挂起态，读 IIR 领走后才算清，
+        /// 不再重发——真 8250 如此。若做成电平恒高，使能 THRI 的驱动会被
+        /// IRQ 风暴活活禁掉整根线（RX 同线陪葬）
         bool irq_line() const noexcept {
-            return ((ier_ & ier_rx) != 0 && has_rbr_) || (ier_ & ier_thre) != 0;
+            return ((ier_ & ier_rx) != 0 && has_rbr_) ||
+                   ((ier_ & ier_thre) != 0 && thre_pending_);
         }
 
         /// 上电复位：寄存器清空，输出缓冲保持（宿主可能还要翻历史）
@@ -105,6 +109,7 @@ namespace cvm {
             rbr_ = 0;
             has_rbr_ = false;
             lsr_     = lsr_thre | lsr_temt;
+            thre_pending_ = true;
         }
 
         // ---- 窗口访问（存储层转发；off 相对窗口基址，一字节宽）----
@@ -150,12 +155,15 @@ namespace cvm {
             }
         }
 
-        /// 识别码按优先级给：接收先于发送；位 0 清零表示有挂起
-        std::uint8_t read_iir() const noexcept {
+        /// 识别码按优先级给：接收先于发送；位 0 清零表示有挂起。
+        /// 领走 THRE 挂起态：读一次 IIR 后电平落，等 THR 再次空跳变才重挂
+        std::uint8_t read_iir() noexcept {
             if ((ier_ & ier_rx) != 0 && has_rbr_)
                 return iir_rx;
-            if ((ier_ & ier_thre) != 0)
+            if ((ier_ & ier_thre) != 0 && thre_pending_) {
+                thre_pending_ = false;
                 return iir_thre;
+            }
             return static_cast<std::uint8_t>(iir_none | (fcr_ & 0xC0));
         }
 
@@ -189,11 +197,13 @@ namespace cvm {
         void transmit(std::uint8_t c) {
             if (sink_ != nullptr) {
                 sink_(sink_self_, static_cast<char>(c));
+                thre_pending_ = true; ///< THR 满→空的边沿：THRE 中断重新挂起
                 return;
             }
             out_.push_back(static_cast<char>(c));
             if (out_.size() > output_limit)
                 out_.erase(0, out_.size() / 2);
+            thre_pending_ = true;
         }
 
         // ---- 寄存器状态 ----
@@ -208,6 +218,9 @@ namespace cvm {
         std::uint8_t lsr_ = lsr_thre | lsr_temt;
         bool         has_rbr_ = false;
         std::uint8_t rbr_     = 0;
+        /// THRE 中断的挂起态：复位即挂起（THR 空着），被 IIR 读领走后，
+        /// 只有发送再次发生（THR 满→空的边沿）才重新挂起
+        bool         thre_pending_ = true;
 
         // ---- 宿主侧 ----
         std::string out_;
