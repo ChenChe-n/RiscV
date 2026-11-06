@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "cvm/cvm.hpp"
+#include "../framework/framework.hpp"
 #include "../support/guest.hpp"
 
 namespace {
@@ -177,6 +178,15 @@ namespace {
 } // namespace
 
 int main() {
+    // 裸机客户机靠交叉 gcc 现编；工具链缺失时整档按跳过报告，
+    // 不让「编译失败」冒充基准结果
+    try {
+        cvmtest::require_tool("riscv64-unknown-elf-gcc");
+    } catch (const cvmtest::skipped& s) {
+        std::printf("SKIP  %s\n", s.why.c_str());
+        return 77;
+    }
+
     const std::string out = "tests/.build/primebench";
 
     const guest::target t32{"rv32i", "ilp32", "tests/guest/primebench/prime.c",

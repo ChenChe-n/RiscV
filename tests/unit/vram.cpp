@@ -174,8 +174,18 @@ CVMT_CASE(modes) {
         std::printf("     sizeof(vram<rv32i>)      = %zu B\n", sizeof(mem_plain));
         std::printf("     sizeof(vram<rv32i,a>)    = %zu B\n", sizeof(mem_a));
         std::printf("     sizeof(vram<rv32i,sv32>) = %zu B\n", sizeof(mem_sv32));
-        check(sizeof(mem_a) - sizeof(mem_plain) == 16, "启用 a 只多 16 B 的保留集");
-        check(sizeof(mem_plain) <= 64, "裸模式没有分页相关状态");
+        // 保留集本身 16 B，但末端成员可以落进基类尾部的填充里，实际多出来的
+        // 是 8 还是 16 由 ABI 决定（MSVC 复用尾部填充）。要守的性质是
+        // 「a 只带来保留集、不带来别的状态」，所以取上界而不是等号
+        check(sizeof(mem_a) - sizeof(mem_plain) <= sizeof(cvm::detail::vram::reservation),
+              "启用 a 只多出保留集本身");
+        // 裸模式只剩必需成员：两段容器 + 已用页数 + 上界。空策略对象靠
+        // CVM_NO_UNIQUE_ADDRESS 折零；MSVC 在「基类子对象之上再摆空成员」这一处
+        // 不肯折（14.51 实测多占一个指针），故上限留一个指针的余量，
+        // 判的是「没有分页状态」，不是某一家的字节数
+        constexpr std::size_t bare_min =
+            2 * sizeof(std::vector<std::byte>) + 2 * sizeof(std::uint64_t);
+        check(sizeof(mem_plain) <= bare_min + sizeof(void*), "裸模式没有分页相关状态");
 
         // 未启用 sv 时 set_ctx 根本不存在
         static_assert(!has_ctx<mem_plain>);

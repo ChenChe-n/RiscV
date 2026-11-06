@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "cvm/port.hpp"
 #include "cvm/cpu/isa.hpp"
 #include "cvm/vio/vio.hpp"
 #include "cvm/vram/bare.hpp"
@@ -124,7 +125,7 @@ namespace cvm {
         /// 客户机写：先按物理地址通知保留集，再交给翻译层
         template <class T>
             requires std::is_trivially_copyable_v<T>
-        [[gnu::always_inline]] trap_ptr store(std::uint64_t va, T value) {
+        CVM_FORCE_INLINE trap_ptr store(std::uint64_t va, T value) {
             if constexpr (has_a) {
                 if (!resv_.idle()) [[unlikely]]
                     note_store(va, sizeof(T));
@@ -164,7 +165,7 @@ namespace cvm {
         /// 翻译失败时写本身也不会发生，保留原样不动。
         /// 单独 noinline——启用分页时会把整段翻译带进来，内联进 store 会毁掉
         /// 每条普通写指令的叶子资格
-        [[gnu::noinline]] void note_store(std::uint64_t va, std::uint64_t len) {
+        CVM_NOINLINE void note_store(std::uint64_t va, std::uint64_t len) {
             phys_result first = this->phys_of(va, page_fault::access::store);
             if (first.err) [[unlikely]]
                 return;
@@ -182,7 +183,7 @@ namespace cvm {
             resv_.note_store(first.pa, len);
         }
 
-        [[no_unique_address]] std::conditional_t<has_a, detail::vram::reservation,
+        CVM_NO_UNIQUE_ADDRESS std::conditional_t<has_a, detail::vram::reservation,
                                                  detail::vram::no_reservation>
             resv_{};
     };

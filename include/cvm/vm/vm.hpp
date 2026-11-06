@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "cvm/port.hpp"
 #include "cvm/cpu/cpu.hpp"
 #include "cvm/cpu/exec/keys.hpp"
 #include "cvm/cpu/exec/exec.hpp"
@@ -65,7 +66,7 @@ namespace cvm {
         /// ECALL 的语义只存在于机器之外。其余陷入一律按委派位落到 M 或 S 的向量上。
         ///
         /// 周期计数在失败时照走，退休计数只在成功退休后走；等待期间两者都不走
-        [[gnu::always_inline]] trap_ptr step() {
+        CVM_FORCE_INLINE trap_ptr step() {
             // 指令层只认寄存器组，显式取基类引用挡住派生→基类的隐式推导
             regs_t& r = regs_;
 
@@ -179,7 +180,7 @@ namespace cvm {
         /// 唯一的代价是到点最多晚 timer_period 步被发现。取 128 步：一亿步每秒
         /// 时约 1.3µs，对毫秒级的软件定时器不可见。CSR 的 time 读的是真值，
         /// 靠测抖动收熵的代码不受影响
-        [[gnu::always_inline]] void sample_irqs(regs_t& r) noexcept {
+        CVM_FORCE_INLINE void sample_irqs(regs_t& r) noexcept {
             if constexpr (privileged) {
                 // 软件刚改过比较值就立刻重算，其余时候按步数摊薄
                 if (--timer_countdown_ == 0 || r.csr.timer_dirty()) {
@@ -195,7 +196,7 @@ namespace cvm {
         /// 与快照比一次——判定成本与设备数量无关。线翻转时才把位图送进控制器；
         /// 软件改使能、优先级或阈值也能改变仲裁结果，那些改动会置控制器的脏标记，
         /// 所以两个输出每步照读，读的是缓存
-        [[gnu::always_inline]] void sample_lines(regs_t& r) noexcept {
+        CVM_FORCE_INLINE void sample_lines(regs_t& r) noexcept {
             if constexpr (windowed) {
                 const bool moved = io_.irq_lines_changed();
                 if constexpr (detail::has_plic<vio_t>) {

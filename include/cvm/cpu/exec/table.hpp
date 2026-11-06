@@ -223,7 +223,8 @@ namespace cvm::detail::exec {
                             tab.by_funct7[slot.funct7_row][item.funct7] = fn;
                         } else {
                             for (std::uint32_t f7 = 0; f7 < 128; ++f7)
-                                if ((f7 & item.funct7_mask) == (item.funct7 & item.funct7_mask))
+                                if ((f7 & std::uint32_t{item.funct7_mask}) ==
+                                    (std::uint32_t{item.funct7} & std::uint32_t{item.funct7_mask}))
                                     tab.by_funct7[slot.funct7_row][f7] = fn;
                         }
                         if (item.funct3 != any)

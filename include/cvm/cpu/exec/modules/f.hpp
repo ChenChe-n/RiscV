@@ -13,10 +13,12 @@
 #include <limits>
 #include <type_traits>
 
+#include "cvm/port.hpp"
+
 // x86 上直接读写 MXCSR：标准库的清标志接口要走 x87 的保存与恢复，
-// 单次开销比整条解释器单步还大。定义 CVM_NO_MXCSR 可强制退回标准接口。
-#if defined(__SSE2__) && !defined(CVM_NO_MXCSR)
-#    define CVM_FP_MXCSR 1
+// 单次开销比整条解释器单步还大。能不能用由平台层判定，这里只取结果——
+// 三家编译器揭示 x86-64 的方式不一样，判据不能散在模块里
+#if defined(CVM_FP_MXCSR)
 #    include <xmmintrin.h>
 #endif
 
@@ -185,6 +187,66 @@ namespace cvm::detail::exec {
                 }
             }
 
+            /// 整数到目标格式，只舍入一次。不能拿 long double 当中间量：它的
+            /// 有效位宽度随平台而定，Windows 上就等同双精度的 53 位，64 位整数
+            /// 落进去先丢一次低位，再转目标格式就是两次舍入，RMM 的平局也判不
+            /// 出来。这里全程在整数域算，只有最后按 2 的幂缩放交给宿主——那一步
+            /// 是精确的，不引入第二次舍入。
+            template <int Bits, class I>
+            std::uint32_t from_integer(I v, std::uint32_t rm, float_t<Bits>& out) noexcept {
+                using F            = float_t<Bits>;
+                constexpr int need = std::numeric_limits<F>::digits;
+
+                bool          neg = false;
+                std::uint64_t mag = 0;
+                if constexpr (std::is_signed_v<I>) {
+                    neg = v < I{0};
+                    mag = neg ? ~static_cast<std::uint64_t>(v) + 1u : static_cast<std::uint64_t>(v);
+                } else {
+                    mag = static_cast<std::uint64_t>(v);
+                }
+                if (mag == 0) {
+                    out = F{0};
+                    return 0;
+                }
+
+                const unsigned width = std::bit_width(mag);
+                if (width <= static_cast<unsigned>(need)) {
+                    out = static_cast<F>(v); // 有效位装得下，这一步宿主也是精确的
+                    return 0;
+                }
+
+                // 目标格式只留 need 位，其余按舍入模式决定进位与否
+                const unsigned      shift = width - static_cast<unsigned>(need);
+                const std::uint64_t q     = mag >> shift;
+                const std::uint64_t rem   = mag & ((std::uint64_t{1} << shift) - 1u);
+                const std::uint64_t half  = std::uint64_t{1} << (shift - 1);
+
+                bool up = false;
+                switch (rm) {
+                case 1: break;                       // RTZ：截断
+                case 2: up = neg && rem != 0; break; // RDN：向负无穷
+                case 3: up = !neg && rem != 0; break;// RUP：向正无穷
+                case rm_rmm: up = rem >= half; break; // RMM：平局远离零
+                default: up = rem > half || (rem == half && (q & 1u) != 0); break;
+                }
+
+                std::uint64_t m = q;
+                unsigned      s = shift;
+                if (up) {
+                    ++m;
+                    if ((m >> need) != 0) { // 进位撞出 need 位：退一格重算指数
+                        m >>= 1;
+                        ++s;
+                    }
+                }
+
+                out = std::ldexp(static_cast<F>(m), static_cast<int>(s));
+                if (neg)
+                    out = -out;
+                return rem != 0 ? static_cast<std::uint32_t>(nx) : 0u;
+            }
+
 #if defined(CVM_FP_MXCSR)
             /// MXCSR：bit0 IE、bit1 DE、bit2 ZE、bit3 OE、bit4 UE、bit5 PE，bit13-14 是舍入方式
             inline constexpr unsigned mxcsr_flags = 0x3Fu;
@@ -273,13 +335,6 @@ namespace cvm::detail::exec {
 #else
                 return with_round_fenv(rm, fn);
 #endif
-            }
-
-            /// fcvt 从整数：要先把 long double 落成目标格式，这一步是 x87 的 fstp，
-            /// 受 x87 控制字而不是 MXCSR 管，所以这条指令只能整段交给 fenv。
-            template <class Fn>
-            std::uint32_t with_round_x87(std::uint32_t rm, Fn fn) {
-                return with_round_fenv(rm, fn);
             }
 
             /// RMM 是 ties-away-from-zero，宿主没有对应模式，靠 std::round 单独实现
@@ -656,34 +711,25 @@ namespace cvm::detail::exec {
                     const xreg_t<Regs> src = c.x.ld(d.rs1);
                     float_t<Bits>      out{};
 
-                    // 先落到 long double：x87 的 64 位有效位能精确容纳 int64，
-                    // 于是 RMM 的残差可以精确算出，且 int → 目标格式只舍入一次
-                    long double exact{};
+                    const std::uint32_t rm = round_mode(raw, r);
+                    std::uint32_t       fl = 0;
                     switch (d.rs2) {
-                    case 0: exact = static_cast<std::int32_t>(src); break;
-                    case 1: exact = static_cast<std::uint32_t>(src); break;
+                    case 0: fl = from_integer<Bits>(static_cast<std::int32_t>(src), rm, out); break;
+                    case 1: fl = from_integer<Bits>(static_cast<std::uint32_t>(src), rm, out); break;
                     case 2:
                         if constexpr (xlen_of<Regs> > 32)
-                            exact = static_cast<std::int64_t>(src);
+                            fl = from_integer<Bits>(static_cast<std::int64_t>(src), rm, out);
                         else
                             return make_trap(illegal_instruction{raw});
                         break;
                     case 3:
                         if constexpr (xlen_of<Regs> > 32)
-                            exact = static_cast<std::uint64_t>(src);
+                            fl = from_integer<Bits>(static_cast<std::uint64_t>(src), rm, out);
                         else
                             return make_trap(illegal_instruction{raw});
                         break;
                     default: return make_trap(illegal_instruction{raw});
                     }
-
-                    const std::uint32_t rm = round_mode(raw, r);
-                    const std::uint32_t fl = with_round_x87(rm, [&] {
-                        out = static_cast<float_t<Bits>>(exact);
-                    });
-                    if (rm == rm_rmm)
-                        out = rmm_tie<Bits>(
-                            out, static_cast<float_t<Bits>>(exact - static_cast<long double>(out)));
 
                     r.fcsr |= fl;
                     V::store(r, d.rd, out);

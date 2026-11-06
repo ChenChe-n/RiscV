@@ -1,4 +1,6 @@
 build/
+build-clang/
+build-msvc/
 .build/
 tests/.build/
 __pycache__/

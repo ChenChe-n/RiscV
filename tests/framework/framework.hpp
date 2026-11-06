@@ -6,9 +6,12 @@
 /// 需要外部工具链的用例以返回码 77 报告跳过，ctest 据此计为 skipped。
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace cvmtest {
@@ -33,11 +36,36 @@ namespace cvmtest {
             throw check_failed{std::format("{}（{} != {}）", what, a, b)};
     }
 
-    /// 外部工具在不在 PATH 上；不在就跳过整个用例
+    /// 外部工具在不在 PATH 上；不在就跳过整个用例。
+    /// 自己扫路径而不问 shell：宿主是哪一家的命令行不该影响判定，
+    /// 也不该为此起一个子进程
     inline void require_tool(const char* prog) {
-        const std::string probe = std::string("command -v ") + prog + " >/dev/null 2>&1";
-        if (std::system(probe.c_str()) != 0)
+        const char* path = std::getenv("PATH");
+        if (path == nullptr)
             throw skipped{std::string("找不到 ") + prog};
+#ifdef _WIN32
+        constexpr char sep = ';';
+        const std::string exts[] = {"", ".exe", ".bat", ".cmd"};
+#else
+        constexpr char sep = ':';
+        const std::string exts[] = {""};
+#endif
+        const std::string name = prog;
+        std::string       rest = path;
+        for (;;) {
+            const std::size_t cut = rest.find(sep);
+            const std::string dir = rest.substr(0, cut);
+            if (!dir.empty())
+                for (const auto& ext : exts) {
+                    std::error_code ec;
+                    if (std::filesystem::is_regular_file(std::filesystem::path(dir) / (name + ext), ec))
+                        return;
+                }
+            if (cut == std::string::npos)
+                break;
+            rest.erase(0, cut + 1);
+        }
+        throw skipped{std::string("找不到 ") + prog};
     }
 
     using case_fn = void (*)();

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "cvm/port.hpp"
 #include "cvm/trap.hpp"
 #include "cvm/vram/ctx.hpp"
 #include "cvm/vram/storage.hpp"
@@ -106,7 +107,7 @@ namespace cvm::detail::vram {
 
         template <class T>
             requires std::is_trivially_copyable_v<T>
-        [[gnu::always_inline]] trap_ptr store(std::uint64_t va, T value) {
+        CVM_FORCE_INLINE trap_ptr store(std::uint64_t va, T value) {
             if (!translates(ctx_.accessor()))
                 return this->template store_phys<T>(va, value);
             if (page_cross(va, sizeof(T))) [[unlikely]]

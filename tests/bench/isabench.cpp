@@ -41,8 +41,12 @@ namespace {
     /// 编译器屏障：阻止整段循环被归约掉。不生成指令
     template <class T>
     inline void keep(T& v) {
-#if defined(__GNUC__)
+#if defined(__GNUC__) || defined(__clang__)
         asm volatile("" : "+r"(v));
+#else
+        // 没有空内联汇编时退回一次 volatile 读，同上
+        const volatile T* sink = &v;
+        (void)*sink;
 #endif
     }
 

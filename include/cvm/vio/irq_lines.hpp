@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "cvm/port.hpp"
+
 namespace cvm::detail {
 
     /// 设备是否声明了中断源号。没声明的（时基、比较值、控制器自身）
@@ -77,8 +79,8 @@ namespace cvm::detail {
         }
 
         /// 每步比较用：整张表相等即「自上次快照以来没有任何线翻转」
-        [[gnu::always_inline]] friend bool operator==(const irq_lines& a,
-                                                      const irq_lines& b) noexcept {
+        friend CVM_FORCE_INLINE bool operator==(const irq_lines& a,
+                                                const irq_lines& b) noexcept {
             return a.v_ == b.v_;
         }
 

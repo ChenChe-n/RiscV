@@ -14,6 +14,7 @@
 
 #include <cstdint>
 
+#include "cvm/port.hpp"
 #include "cvm/trap.hpp"
 
 namespace cvm {
@@ -42,7 +43,7 @@ namespace cvm {
         /// 设备线电平变化才登记。电平没变时仲裁结果不可能变，
         /// 这里直接返回——退休后每步都会调用一次，省下的是 32 源 × 2 context
         /// 的整轮扫描（实测占单步开销的大头）
-        [[gnu::always_inline]] void set_line(unsigned src, bool level) noexcept {
+        CVM_FORCE_INLINE void set_line(unsigned src, bool level) noexcept {
             if (src == 0 || src >= sources)
                 return;
             const std::uint32_t bit = 1u << src;
@@ -56,7 +57,7 @@ namespace cvm {
 
         /// 整字更新：总线位图的位号就是源号，一次覆盖全部源。
         /// 没变化直接返回，稳态下是一次比较
-        [[gnu::always_inline]] void set_lines(std::uint32_t word) noexcept {
+        CVM_FORCE_INLINE void set_lines(std::uint32_t word) noexcept {
             if (word == lines_)
                 return;
             lines_   = word;
@@ -66,7 +67,7 @@ namespace cvm {
 
         /// 两个 context 的输出打包成两位：bit0 机器级、bit1 监督级。
         /// 退休路径每步只调一次，仲裁结果的缓存也只需要查一遍脏
-        [[gnu::always_inline]] unsigned irq_mask() const noexcept {
+        CVM_FORCE_INLINE unsigned irq_mask() const noexcept {
             sync();
             return (m_irq_ ? 1u : 0u) | (s_irq_ ? 2u : 0u);
         }
@@ -103,7 +104,7 @@ namespace cvm {
         /// 软件改使能/优先级/阈值；另外认领会清掉挂起位，而线还高着的话
         /// 下一拍必须重挂——挂起位的唯一来源是线，所以直接由 lines_ 重建。
         /// 重挂推迟到下一次查询，与「逐拍重算」的时序一致
-        [[gnu::always_inline]] void sync() const noexcept {
+        CVM_FORCE_INLINE void sync() const noexcept {
             // 认领清掉的挂起位在这里按线电平重建：线还高着就等于还挂起，
             // 线已落下自然不再挂——与「下一拍重算」的时序一致
             if (rehang_) {

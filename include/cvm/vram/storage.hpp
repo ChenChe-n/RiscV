@@ -18,6 +18,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "cvm/port.hpp"
 #include "cvm/trap.hpp"
 #include "cvm/vram/pmp.hpp"
 #include "cvm/vram/window.hpp"
@@ -130,7 +131,7 @@ namespace cvm::detail::vram {
 
         template <class T>
             requires std::is_trivially_copyable_v<T>
-        [[gnu::always_inline]] trap_ptr store_phys(std::uint64_t pa, T value) {
+        CVM_FORCE_INLINE trap_ptr store_phys(std::uint64_t pa, T value) {
             if constexpr (guarded) {
                 if (!prot_.allows(pa, pmp_access::write, false)) [[unlikely]]
                     return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});
@@ -180,7 +181,7 @@ namespace cvm::detail::vram {
         }
 
         /// 页登记项；未映射则分配一页。只读检查留给调用方——它才知道访问宽度
-        [[gnu::always_inline]] page_ref& page_for_write(std::uint64_t pa) {
+        CVM_FORCE_INLINE page_ref& page_for_write(std::uint64_t pa) {
             auto& tab = index_[pa >> span_bits];
             if (!tab) [[unlikely]]
                 tab = add_table();
@@ -268,8 +269,8 @@ namespace cvm::detail::vram {
         std::uint64_t                             limit_ = 0;
 
         /// 保护策略与设备窗口；未启用时都是空类型，被空基类优化抹成零字节
-        [[no_unique_address]] Protect prot_{};
-        [[no_unique_address]] Window  win_{};
+        CVM_NO_UNIQUE_ADDRESS Protect prot_{};
+        CVM_NO_UNIQUE_ADDRESS Window  win_{};
     };
 
     template <class Protect, class Window>

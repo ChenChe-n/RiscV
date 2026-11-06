@@ -4,6 +4,7 @@
 //
 // 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include tests/unit/linux.cpp
 
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -47,7 +48,6 @@ namespace {
         }
         void run() {
             const std::byte *p   = b + struct_off;
-            int              depth = 0;
             bool             in_uart = false;
             for (;;) {
                 const std::uint32_t tok = be(p);
@@ -61,12 +61,10 @@ namespace {
                     ++p;
                     while (reinterpret_cast<std::uintptr_t>(p) % 4)
                         ++p;
-                    ++depth;
                     if (name == "uart@10010000" || name == "cpus" || name == "soc")
                         seen_nodes.push_back(name);
                     in_uart = name == "uart@10010000";
                 } else if (tok == 2) {
-                    --depth;
                     in_uart = false;
                 } else if (tok == 3) {
                     const std::uint32_t len = be(p);
@@ -127,7 +125,7 @@ CVMT_CASE(linux_adapter) {
     auto be_at = [&blob](std::size_t off) {
         std::uint32_t v = 0;
         std::memcpy(&v, blob.data() + off, 4);
-        return __builtin_bswap32(v);
+        return std::byteswap(v);
     };
     walker w;
     w.b           = blob.data();

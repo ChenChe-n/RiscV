@@ -77,6 +77,31 @@ CTest 默认用它当快速闸门；完整档再与模拟器快照逐字节比�
 而不判失败——p 环境骨架与上游 m 环境不完全等价，不冤枉任何一侧。
 这一层抓出过自写用例漏掉的浮点缺陷，不能省。
 
+## 平台矩阵
+
+同一套验收要在三档编译器上跑通，缺一档不算完：GCC（WSL）、Clang（WSL）、
+MSVC（Windows x64）。前两档：
+
+    cmake -S . -B build       -DCMAKE_BUILD_TYPE=Release && cmake --build build -j8 && ctest --test-dir build
+    cmake -S . -B build-clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
+                              && cmake --build build-clang -j8 && ctest --test-dir build-clang
+
+Windows 侧先把 MSVC 与 Windows SDK 的路径摆进环境，再用 Ninja 生成：
+编译器、资源编译器、清单工具都显式给，不依赖 vcvars 的自动探测。
+
+    $msvc = "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\<版本>"
+    $sdk  = "C:\Program Files (x86)\Windows Kits\10"
+    $env:INCLUDE = "$msvc\include;$sdk\Include\<SDK 版本>\ucrt;$sdk\Include\<SDK 版本>\shared;..."
+    $env:LIB     = "$msvc\lib\x64;$sdk\Lib\<SDK 版本>\ucrt\x64;..."
+
+不要从 Git Bash 里调 vcvars64.bat：路径会被 POSIX 转换拆坏，
+"Program Files" 中间的斜杠变成命令行分隔符。要么用 PowerShell 直接设两个变量，
+要么在纯 Windows 的 shell 里进。
+
+三档的差别只在被跳过的用例上：Windows 上没有交叉工具链与 qemu，
+rvtests、primebench、virtio、sbi、linux 五档按返回码 77 计 skipped，
+其余必须全绿。跳过不等于失败，但也不等于验过——发版前那几档要在 WSL 里补跑。
+
 ## 注意事项
 
 测试与基准一律在优化打开的情况下编译。关掉优化测出来的东西

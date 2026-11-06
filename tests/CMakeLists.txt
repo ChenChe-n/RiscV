@@ -11,17 +11,38 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 # 优化级别钉在 -O2：浮点层在运行期改宿主 FP 环境，gcc 14.2 在 -O3 下会
 # 对舍入敏感的运算产生错误结果（官方差分 rv32ud/fadd 实证，见 doc/conventions.md）。
 # 修掉之前 -O3 的验收门不开
-set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
+if(MSVC)
+    set(CMAKE_CXX_FLAGS_RELEASE "/O2 /DNDEBUG")
+else()
+    set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
+endif()
 
 # 测试公共编译旗标：全部常规告警并视警告为错误（严格转换档在 CI 的
 # clang 任务里单独开，见 doc/testing.md 的分层）。
-# 后两个是库的硬性编译要求：浮点层在运行期改宿主舍入模式（fesetround /
+#
+# 浮点那两条是库的硬性编译要求：浮点层在运行期改宿主舍入模式（fesetround /
 # MXCSR），编译器默认按「恒为就近舍入」做常量折叠与重排，-O3 下会产生
 # 错误的舍入结果。-frounding-math 声明舍入模式可能变化，-ffp-contract=off
 # 禁止乘加融合改写舍入次数。消费方编译本库头文件时必须带上，见 doc/conventions.md
+#
+# MSVC 侧对应的是 /fp:precise：它同样禁止跨浮点运算重排与乘加融合，
+# 但不像 /fp:strict 那样把每条浮点指令钉成屏障——后者会让测试慢到不可用。
+# /utf-8 是必需的：源文件全中文注释，不上这个旗标时 MSVC 按本地代码页解析。
 add_library(cvm_flags INTERFACE)
-target_compile_options(cvm_flags INTERFACE -Wall -Wextra -Werror
-    -frounding-math -ffp-contract=off)
+if(MSVC)
+    # /wd4458、/wd4459 是「局部名遮蔽成员 / 遮蔽全局」，对应 gcc 的 -Wshadow——
+    # 那一档在 gcc 侧本来就没开，MSVC 侧也不单方面加码。
+    # /wd4702 是「无法访问的代码」：模板里 if constexpr 走掉的那半支，
+    # 在实例化之后就是死代码，gcc 侧同样报不了也不报（-Wunreachable-code 不在 -Wall 里）。
+    # _CRT_SECURE_NO_WARNINGS 关掉的是 MSVC 对 C 标准库函数的「更安全版本」
+    # 推销（fopen、getenv），不是真问题，换了平台就没有这条。
+    target_compile_options(cvm_flags INTERFACE /W4 /WX /utf-8 /fp:precise
+        /wd4458 /wd4459 /wd4702)
+    target_compile_definitions(cvm_flags INTERFACE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(cvm_flags INTERFACE -Wall -Wextra -Werror
+        -frounding-math -ffp-contract=off)
+endif()
 
 function(cvm_test name dir label)
     add_executable(${name} ${dir}/${name}.cpp)

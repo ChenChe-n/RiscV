@@ -113,13 +113,6 @@ namespace {
                                     std::uint8_t rm = 0) {
         return r_type(0x43, rd, rm, rs1, rs2, static_cast<std::uint8_t>((rs3 << 2) | 0x0));
     }
-    constexpr std::uint32_t fmadd_d(std::uint8_t rd,
-                                    std::uint8_t rs1,
-                                    std::uint8_t rs2,
-                                    std::uint8_t rs3,
-                                    std::uint8_t rm = 0) {
-        return r_type(0x43, rd, rm, rs1, rs2, static_cast<std::uint8_t>((rs3 << 2) | 0x1));
-    }
     constexpr std::uint32_t flw(std::uint8_t rd, std::uint8_t rs1, std::int32_t imm) {
         return i_type(0x07, rd, 0x2, rs1, imm);
     }

@@ -30,6 +30,7 @@
 
 #include "cvm/cvm.hpp"
 #include "cvm/debug/debug.hpp"
+#include "../framework/framework.hpp"
 
 namespace {
 
@@ -236,8 +237,10 @@ namespace {
         IsaKind     superset;
         const char* defines = "-DCVM_TRAPS"; // 骨架的条件编译：陷入向量 / PMP / 委派
         bool        local = false;  // 用例来自 tests/guest/rvtests/isa，而非 riscv-tests 仓库
-        std::initializer_list<const char*> skips = {}; // 跳过名单：上游无法汇编的、
-                                                       // 或依赖本库未实现扩展的用例
+        // 跳过名单：上游无法汇编的、或依赖本库未实现扩展的用例。
+        // 默认初值必须显式值初始化：MSVC 不接受 initializer_list 的花括号默认初值
+        // （C2797），而 gcc 在聚合初始化漏项时又要求成员自带默认值才不报 -Wmissing-field-initializers
+        std::initializer_list<const char*> skips = std::initializer_list<const char*>();
         bool tolerant = false;      // p 环境骨架跑不全上游用例：qemu 自己不过的计 N/A
     };
 
@@ -374,10 +377,26 @@ namespace {
     } // namespace
 
 int main(int argc, char** argv) {
-    const char* rt_env = std::getenv("RISCV_TESTS");
-    const std::string rt = rt_env != nullptr ? rt_env : std::string(std::getenv("HOME")) + "/tools/riscv-tests";
-    if (!std::filesystem::exists(rt + "/isa/rv32ui")) {
+    // HOME 在 Windows 上通常不存在，USERPROFILE 才是本机主目录；两者都缺就当作
+    // 「没装 riscv-tests」，而不是拿空指针去构造 string
+    const std::string rt = [] {
+        if (const char* e = std::getenv("RISCV_TESTS"))
+            return std::string{e};
+        for (const char* name : {"HOME", "USERPROFILE"})
+            if (const char* h = std::getenv(name))
+                return std::string{h} + "/tools/riscv-tests";
+        return std::string{};
+    }();
+    if (rt.empty() || !std::filesystem::exists(rt + "/isa/rv32ui")) {
         std::printf("SKIP  找不到 riscv-tests，设置 RISCV_TESTS 指向仓库根: %s\n", rt.c_str());
+        return 77;
+    }
+
+    // 用例逐个靠交叉 gcc 现编；工具链缺失时整档跳过，不逐条报编译失败
+    try {
+        cvmtest::require_tool("riscv64-unknown-elf-gcc");
+    } catch (const cvmtest::skipped& s) {
+        std::printf("SKIP  %s\n", s.why.c_str());
         return 77;
     }
 

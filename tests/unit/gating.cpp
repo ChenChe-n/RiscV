@@ -147,10 +147,14 @@ CVMT_CASE(struct_checks) {
 
         // A：零状态扩展——保留集是内存的写监视，归 vram；编码按宽度各占一格
         check(sizeof(regs32a) == sizeof(regs32), "A 是零状态扩展，不该长寄存器组");
-        check(sizeof(cpu32a::vram_t) - sizeof(cpu32::vram_t) == 16,
-              "启用 A 只给内存加 16 B 的保留集");
-        check(sizeof(cpu64a::vram_t) - sizeof(cpu64::vram_t) == 16,
-              "RV64 上同样只多 16 B");
+        // 保留集本身 16 B，但末端成员可以落进基类尾部的填充里，实际多出来的
+        // 是 8 还是 16 由 ABI 决定（MSVC 复用尾部填充）。要守的性质是
+        // 「A 只带来保留集、不带来别的状态」，所以取上界而不是等号
+        constexpr std::size_t resv_bytes = sizeof(cvm::detail::vram::reservation);
+        check(sizeof(cpu32a::vram_t) - sizeof(cpu32::vram_t) <= resv_bytes,
+              "启用 A 只给内存加保留集本身");
+        check(sizeof(cpu64a::vram_t) - sizeof(cpu64::vram_t) <= resv_bytes,
+              "RV64 上同样只多保留集本身");
         check(sizeof(cpu32a::inst_map) == sizeof(cpu32::inst_map),
               "A 按宽度只占一格，不该新增 funct7 子表行");
         check(sizeof(cpu64a::inst_map) == sizeof(cpu64::inst_map),

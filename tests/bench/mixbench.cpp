@@ -27,9 +27,17 @@ namespace {
 
     std::uint64_t g_sink = 0;
 
+    /// 编译器屏障：阻止把整段循环归约成一条算式。不生成指令
     template <class T>
     inline void keep(T& v) {
+#if defined(__GNUC__) || defined(__clang__)
         asm volatile("" : "+r"(v));
+#else
+        // 没有空内联汇编时退回一次 volatile 读：让编译器看得见这个值被外部用掉，
+        // 循环也就归约不掉了
+        const volatile T* sink = &v;
+        (void)*sink;
+#endif
     }
 
     constexpr std::uint32_t addi(std::uint8_t rd, std::uint8_t rs1, std::int32_t imm) {

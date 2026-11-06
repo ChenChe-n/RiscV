@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "cvm/port.hpp"
 #include "cvm/cpu/isa.hpp"
 #include "cvm/vio/irq_lines.hpp"
 #include "cvm/vio/mtime.hpp"
@@ -107,7 +108,7 @@ namespace cvm::detail {
         /// 可写的总线对象。非 const 会让编译器假设这一步可能改写总线里的任何
         /// 字段（时基缓存也在里面），于是后面所有读都得重新加载——实测这一条
         /// 就能吃掉四成吞吐
-        [[gnu::always_inline]] bool irq_lines_changed() const noexcept {
+        CVM_FORCE_INLINE bool irq_lines_changed() const noexcept {
             if (lines_ == seen_)
                 return false;
             seen_ = lines_;
@@ -164,7 +165,7 @@ namespace cvm::detail {
             get<isa::vio_plic>().set_lines(word);
         }
         /// 一次取回两个 context 的输出，位 0 机器级、位 1 监督级
-        [[gnu::always_inline]] unsigned plic_irq_mask() const noexcept
+        CVM_FORCE_INLINE unsigned plic_irq_mask() const noexcept
             requires(std::is_same_v<D, ::cvm::plic> || ...)
         {
             return get<isa::vio_plic>().irq_mask();

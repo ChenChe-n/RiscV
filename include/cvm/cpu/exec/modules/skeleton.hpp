@@ -6,7 +6,7 @@
 
 #include <cstdint>
 
-#include "cvm/cpu/exec/keys.hpp"
+#include "cvm/port.hpp"
 #include "cvm/cpu/exec/keys.hpp"
 #include "cvm/cpu/decode/decode.hpp"
 #include "cvm/bits/bits.hpp"
@@ -60,7 +60,7 @@ namespace cvm::detail::exec {
     /// 写内存：所有客户机写的唯一出口。保留集的写监视挂在内存子系统的写路径上，
     /// 所以读改写与条件存储也自动让保留失效，这里不需要单独通知
     template <class Mem, class Io, class T>
-    [[gnu::always_inline]] inline trap_ptr store_mem(Mem& mem, Io&, std::uint64_t addr, T value) {
+    CVM_FORCE_INLINE trap_ptr store_mem(Mem& mem, Io&, std::uint64_t addr, T value) {
         return mem.template store<T>(addr, value);
     }
 

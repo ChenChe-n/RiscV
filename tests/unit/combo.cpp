@@ -36,7 +36,6 @@ namespace {
     constexpr std::uint64_t va_sup  = 0x9000;
     constexpr std::uint64_t pa_sup  = 0x3'1000;
 
-    constexpr std::uint16_t csr_sstatus = 0x100;
     constexpr std::uint16_t csr_stvec   = 0x105;
     constexpr std::uint16_t csr_scause  = 0x142;
     constexpr std::uint16_t csr_stval   = 0x143;
@@ -50,7 +49,6 @@ namespace {
     constexpr std::uint16_t csr_pmpcfg0  = 0x3A0;
     constexpr std::uint16_t csr_pmpaddr0 = 0x3B0;
 
-    constexpr std::uint64_t st_mie  = 1ull << 3;
     constexpr std::uint64_t st_mpp_s = 1ull << 11;
     constexpr std::uint64_t st_mprv = 1ull << 17;
     constexpr std::uint64_t fs_dirty = 3ull << 13;
@@ -72,9 +70,6 @@ namespace {
     constexpr std::uint32_t s_type(std::uint8_t opcode, std::uint8_t f3,
                                    std::uint8_t rs1, std::uint8_t rs2, std::int32_t imm) {
         return enc::S::encode(opcode, f3, rs1, rs2, imm);
-    }
-    constexpr std::uint32_t ld(std::uint8_t rd, std::uint8_t rs1, std::int32_t imm) {
-        return i_type(0x03, rd, 3, rs1, imm);
     }
     constexpr std::uint32_t lbu(std::uint8_t rd, std::uint8_t rs1, std::int32_t imm) {
         return i_type(0x03, rd, 4, rs1, imm);

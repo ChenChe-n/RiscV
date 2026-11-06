@@ -71,8 +71,11 @@ namespace cvm {
             constexpr std::uint32_t w = sizeof(T);
             if ((off & (w - 1)) != 0 || off > window_size - w)
                 return make_trap(memory_fault{off, w, memory_fault::access::store});
-            std::uint64_t mask = (w == 8) ? ~std::uint64_t{0}
-                                          : (std::uint64_t{1} << (w * 8)) - 1;
+            // 八字节时全宽掩码不能由移位拼出（1 << 64 无定义），
+            // 求值分支要按宽度在编译期分开，不能靠运行期的三目
+            std::uint64_t mask = ~std::uint64_t{0};
+            if constexpr (w != 8)
+                mask = (std::uint64_t{1} << (w * 8)) - 1;
             std::uint64_t next = (read() & ~(mask << (off * 8))) |
                                  ((static_cast<std::uint64_t>(v) & mask) << (off * 8));
             base_ = next - ::cvm::detail::elapsed_ticks(epoch_);
