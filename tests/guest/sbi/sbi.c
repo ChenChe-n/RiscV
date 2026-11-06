@@ -83,7 +83,12 @@ void sbi_main(void) {
     ms = (ms & ~(3UL << 11)) | (1UL << 11) | (1UL << 7);
     csr_write(0x300, ms);
 
-    asm volatile("mv a0, zero\n\tmv a1, zero\n\tmv a2, zero");
+    /* 设备树：宿主把它放在约定地址，魔数对才递给负载（大端魔数的
+     * 小端视图是 0xEDFE0DD0），否则 a1 置零——负载自己会走无树路径 */
+    ulong dtb = 0;
+    if (*(volatile uint32_t *)0x80100000UL == 0xEDFE0DD0UL)
+        dtb = 0x80100000UL;
+    asm volatile("mv a0, zero\n\tmv a1, %0\n\tmv a2, zero" :: "r"(dtb));
     asm volatile("mret");
     __builtin_unreachable();
 }

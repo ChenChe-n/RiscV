@@ -43,7 +43,7 @@ namespace cvm {
             constexpr std::uint32_t w = sizeof(T);
             if (w != 4 || off != 0)
                 return make_trap(memory_fault{off, w, memory_fault::access::store});
-            msip_ = v != 0;
+            msip_ = static_cast<unsigned long long>(v) != 0;
             return nullptr;
         }
 

@@ -1,0 +1,45 @@
+# 设备树（Linux 适配器）
+
+## 目标
+
+把「启动 Linux」前最后一块结构性的活干掉：机器自己描述自己。
+`cvm::dt::generate(vm)` 从扩展清单与窗口布局导出扁平设备树（DTB），
+固件按启动约定放进 a1，内核按自己的方式解析。设计原则的直接兑现：
+**设备树是布局的序列化视图而不是输入**——清单里有什么，树里写什么；
+裁掉一台设备，树里连节点都不出现。
+
+## 现状
+
+- 模块 `cvm::dt`（`include/cvm/dt/dtb.hpp`），返回
+  `std::vector<std::byte>`，4 字节对齐，魔数大端 d0 0d fe ed。
+- 节点随清单走：uart@10010000（ns16550a）、virtio@10000000
+  （virtio,mmio）、plic@c000000、aclint-mswi / aclint-mtimer（CLINT
+  三件套）。中断号取自设备自报的 irq_source，phandle 固定
+  （PLIC=1、cpu 内部中断控制器=2）。
+- `riscv,isa` 串从扩展标签如实生成——只写实现了的字母与扩展名，
+  多写一个就是撒谎；`mmu-type` 随 sv39/sv32 标签出现；
+  `riscv,svade` 恒写（A/D 位软件管，不声明内核 6.6+ 会死在页表遍历）。
+- `timebase-frequency` 用平台常量 `cvm::timebase_freq_hz`；
+  `memory` 节点从 `dram_base`（0x8000_0000）与内存上限算出；
+  `chosen/stdout-path` 指向 serial0（earlycon 入口）。
+
+SBI 侧的约定：宿主把 DTB 放在 0x8010_0000，固件校验大端魔数
+（小端视图 0xEDFE0DD0）通过后放进 a1，否则 a1 = 0——负载与内核
+都能按「没有树」退化。
+
+## 验收
+
+`tests/unit/linux.cpp`：宿主侧用最小 FDT 遍历核对 token 平衡、
+节点与属性齐全、串口 reg 等于设备自报基址、时间基准等于平台常量、
+isa 串如实（缺 f/d 的配置就不该出现 f/d）；端到端把 DTB 放进
+约定地址，负载按内核的方式解析出串口基址与时间基准，再在
+**发现的地址**上做 earlycon 打出 'L'——地址来自树而不是写死。
+
+## 注意事项
+
+- 遍历器（宿主与负载各一份）都只认 BEGIN_NODE / END_NODE /
+  PROP / NOP / END 五个 token；树坏了立即报错返回，不猜。
+- 层深约定：根节点占第 1 层，cpus 在第 2 层。
+- 内核真正跑起来时，ns16550a 还需要 `clock-frequency` 与
+  `current-speed`（已写）；8250 驱动的分频计算若与瞬时 UART
+  冲突，再按内核行为补 `reg-shift` 等属性。

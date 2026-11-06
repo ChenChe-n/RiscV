@@ -21,7 +21,9 @@ namespace {
     namespace isa = cvm::isa;
     using cvmtest::check;
 
-    constexpr std::uint64_t kMemSize = 0x8001'0000ull;
+    // RAM 要盖住 DTB 约定地址 0x8010_0000：固件无条件探测那里的魔数，
+    // 没树时读到零、校验自然落空——本测试走的就是无树路径
+    constexpr std::uint64_t kMemSize = 0x8100'0000ull;
 
     /// SBI 跑在机器模式、负载在监督级：设备全家桶——控制台、控制器、
     /// CLINT 三件套都在清单里，SBI 的服务面就是围绕它们搭的

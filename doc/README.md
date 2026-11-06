@@ -13,6 +13,7 @@
 | elfload.md | 镜像装载接口与模块边界 |
 | debug.md | 运行与观测工具：单步循环、停点、内存比对 |
 | sbi.md | 机器模式固件骨架与监督级负载，Linux 启动的第一级 |
+| dt.md | 设备树生成：从清单与布局序列化出 DTB，Linux 适配器 |
 | encoding.md | 指令编码层 |
 | dispatch.md | 指令注册、分派表与路由 |
 | isa-extensions.md | 扩展清单与各扩展的实现状态 |

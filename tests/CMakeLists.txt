@@ -42,6 +42,7 @@ endforeach()
 # ---- 部件级：需要交叉工具链编译裸机客户机 ----
 cvm_test(virtio unit guest)
 cvm_test(sbi unit guest)
+cvm_test(linux unit guest)
 
 # ---- 差分：外部权威工具给答案 ----
 # rvtests 默认跑本地快速档（跳过 qemu，只验本库与超集复跑，秒级到分钟级）；

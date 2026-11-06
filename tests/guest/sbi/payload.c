@@ -1,8 +1,10 @@
-/* 监督级负载：SBI 服务的异步串口验收。
+/* 监督级负载：SBI 服务的异步串口验收 + Linux 适配路径。
  *
  * 进来时 SBI 已布好 PMP、委派与 Sstc 门，a0 = hartid、a1 = DTB。
- * 负载只做四件事：经 SBI 打横幅并探测版本；开 PLIC 的 S context 与
- * 串口接收中断；请 SBI 设一枚 2 ms 的定时器；然后 WFI 等中断——
+ * a1 里有设备树时走 Linux 适配路径：解析 FDT 发现串口与时间基准，
+ * 用发现的地址做 earlycon 式输出——内核第一条打印要走的路。
+ * 没有树时走串口验收：开 PLIC 的 S context 与串口接收中断，
+ * 请 SBI 设一枚 2 ms 的定时器，WFI 等中断——
  * 之后的一切都由中断驱动：SEI 认领回显字符，STI 打 'T'，
  * SSI（SBI 从 msip 转发来的 IPI）打 'I'。收到 'q' 收尾。
  *
@@ -100,9 +102,126 @@ ulong s_trap_handler(ulong *f) {
         asm volatile("wfi");
 }
 
+/* ---- FDT 最小遍历：只认 BEGIN_NODE / END_NODE / PROP / END -------------- */
+
+static uint32_t be32at(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) |
+           (uint32_t)p[3];
+}
+
+static int str_eq(const char *a, const char *b) {
+    while (*a && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+/// 遍历结构块：抓 ns16550a 节点的 reg 基址与 cpus 的 timebase-frequency。
+/// 同一节点的 compatible 与 reg 先来后到，用标志在 END_NODE 处配对
+static void fdt_discover(ulong dtb, ulong *uart_out, ulong *tb_out) {
+    const uint8_t *b = (const uint8_t *)dtb;
+    if (be32at(b) != 0xD00DFEEDu) {
+        puts_legacy("dtb bad\n");
+        return;
+    }
+    const uint8_t *st = b + be32at(b + 8);
+    const uint8_t *ss = b + be32at(b + 12);
+
+    const uint8_t *p = st;
+    int      depth = 0;
+    int      in_cpus = 0;
+    int      uart_node = 0;
+    uint32_t reg_cells[4] = {0, 0, 0, 0};
+    char     name[64];
+
+    for (;;) {
+        uint32_t tok = be32at(p);
+        p += 4;
+        if (tok == 1) { /* BEGIN_NODE */
+            int n = 0;
+            while (*p) {
+                if (n < (int)sizeof(name) - 1)
+                    name[n++] = (char)*p;
+                ++p;
+            }
+            ++p;
+            while ((ulong)p % 4)
+                ++p;
+            ++depth;
+            /* 根节点占第 1 层，cpus 在第 2 层 */
+            in_cpus = (depth == 2 && n == 4 && name[0] == 'c' && name[1] == 'p' &&
+                       name[2] == 'u' && name[3] == 's');
+            uart_node = 0;
+            for (int i = 0; i < 4; ++i)
+                reg_cells[i] = 0;
+        } else if (tok == 2) { /* END_NODE */
+            if (uart_node && *uart_out == 0)
+                *uart_out = ((ulong)reg_cells[0] << 32) | reg_cells[1];
+            --depth;
+        } else if (tok == 3) { /* PROP */
+            uint32_t len = be32at(p);
+            p += 4;
+            const char *pn = (const char *)(ss + be32at(p));
+            p += 4;
+            const uint8_t *val = p;
+            p += len;
+            while ((ulong)p % 4)
+                ++p;
+            if (str_eq(pn, "compatible") && len >= 8 && val[0] == 'n' && val[1] == 's' &&
+                val[2] == '1' && val[3] == '6')
+                uart_node = 1;
+            if (str_eq(pn, "reg") && len >= 16)
+                for (int i = 0; i < 4; ++i)
+                    reg_cells[i] = be32at(val + 4 * i);
+            if (in_cpus && str_eq(pn, "timebase-frequency") && len >= 4)
+                *tb_out = be32at(val);
+        } else if (tok == 9) { /* END */
+            return;
+        } else if (tok != 4) { /* NOP 之外的未知 token：树坏了 */
+            puts_legacy("dtb walk fail\n");
+            return;
+        }
+    }
+}
+
+static void puts_hex(ulong v) {
+    for (int i = 60; i >= 0; i -= 4) {
+        char d = (char)((v >> i) & 0xF);
+        putchar_legacy(d < 10 ? '0' + d : 'a' + d - 10);
+    }
+}
+
+static void puts_dec(ulong v) {
+    char buf[20];
+    int  n = 0;
+    do {
+        buf[n++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    while (n)
+        putchar_legacy(buf[--n]);
+}
+
+/* Linux 适配路径：按内核的方式从设备树发现设备，再用发现的地址
+ * 做 earlycon 式输出——地址来自树而不是写死 */
+static void linux_path(ulong dtb) {
+    ulong uart = 0, tb = 0;
+    fdt_discover(dtb, &uart, &tb);
+    if (uart == 0) {
+        puts_legacy("dtb: uart not found\n");
+        return;
+    }
+    puts_legacy("uart=");
+    puts_hex(uart);
+    puts_legacy("\ntb=");
+    puts_dec(tb);
+    puts_legacy("\n");
+    *(volatile uint8_t *)uart = 'L'; /* earlycon：发现的基址直写 THR */
+}
+
 void payload_main(ulong hartid, ulong dtb) {
     (void)hartid;
-    (void)dtb;
 
     /* 先有向量再开中断：S 级陷入不能落在零地址 */
     csr_write(0x105, (ulong)s_trap_entry);
@@ -125,6 +244,16 @@ void payload_main(ulong hartid, ulong dtb) {
     puts_legacy("v");
     putchar_legacy((char)('0' + (char)((ver >> 24) & 0xF)));
     putchar_legacy('\n');
+
+    /* a1 里有设备树：走 Linux 适配路径——发现设备、earlycon、收工。
+     * 树在就到此为止，串口验收走无树的那份配置 */
+    if (dtb != 0) {
+        linux_path(dtb);
+        asm volatile("li gp, 1\n\t"
+                     "la t0, test_end\n\t"
+                     "jr t0");
+        __builtin_unreachable();
+    }
 
     /* IPI 链路：SBI 敲 msip → 机器级收下 → 转成 SSIP → 这里打 'I' */
     sbi_call(EID_IPI, 0, 0, 0);
