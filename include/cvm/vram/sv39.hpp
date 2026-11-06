@@ -89,15 +89,16 @@ namespace cvm::detail::vram {
                 if (auto err = check_permission(e->pte, page_fault::access::load, va))
                     return {T{}, std::move(err)};
                 const std::uint64_t off = va & (page_size - 1);
-                if (!this->allows(e->pa | off, pmp_access::read, false)) [[unlikely]]
-                    return {T{}, make_trap(memory_fault{e->pa | off, sizeof(T),
+                const std::uint64_t pa  = e->pa | off;
+                if (!this->allows_cached(e->pmp, pa, pmp_access::read, false)) [[unlikely]]
+                    return {T{}, make_trap(memory_fault{pa, sizeof(T),
                                                         memory_fault::access::load})};
                 if (e->page != nullptr) [[likely]] {
                     T v;
                     std::memcpy(&v, e->page + off, sizeof(T));
                     return {v, {}};
                 }
-                return this->template load_phys<T>(e->pa | off); // 未映射页读零
+                return this->template load_phys<T>(pa); // 未映射页读零
             }
             phys_result p = translate(va, page_fault::access::load);
             if (p.err) [[unlikely]]
@@ -117,7 +118,7 @@ namespace cvm::detail::vram {
                     return err;
                 const std::uint64_t off = va & (page_size - 1);
                 const std::uint64_t pa  = e->pa | off;
-                if (!this->allows(pa, pmp_access::write, false)) [[unlikely]]
+                if (!this->allows_cached(e->pmp, pa, pmp_access::write, false)) [[unlikely]]
                     return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});
                 // 只读页的拦截记在缓存里，与慢路径同一处语义
                 if ((e->pte & kRoFlag) != 0) [[unlikely]]
@@ -148,15 +149,16 @@ namespace cvm::detail::vram {
                 if (auto err = check_permission(e->pte, page_fault::access::instruction, va))
                     return {T{}, std::move(err)};
                 const std::uint64_t off = va & (page_size - 1);
-                if (!this->allows(e->pa | off, pmp_access::execute, true)) [[unlikely]]
-                    return {T{}, make_trap(memory_fault{e->pa | off, sizeof(T),
+                const std::uint64_t pa  = e->pa | off;
+                if (!this->allows_cached(e->pmp, pa, pmp_access::execute, true)) [[unlikely]]
+                    return {T{}, make_trap(memory_fault{pa, sizeof(T),
                                                         memory_fault::access::instruction})};
                 if (e->page != nullptr) [[likely]] {
                     T v;
                     std::memcpy(&v, e->page + off, sizeof(T));
                     return {v, {}};
                 }
-                return this->template load_code<T>(e->pa | off);
+                return this->template load_code<T>(pa);
             }
             phys_result p = translate(va, page_fault::access::instruction);
             if (p.err) [[unlikely]]
@@ -205,8 +207,11 @@ namespace cvm::detail::vram {
                     // 而内核的线性映射正落在这里
                     const std::uint64_t page_pa = pa & ~(page_size - 1);
                     const page_ref*     r       = this->find(page_pa);
+                    grant_summary       g{};
+                    if constexpr (Protect::present)
+                        g = this->pmp().summarize(page_pa);
                     fill(va, page_pa, r != nullptr ? r->ptr : nullptr,
-                         r != nullptr && r->readonly, static_cast<std::uint32_t>(pte & 0x3FFu));
+                         r != nullptr && r->readonly, static_cast<std::uint32_t>(pte & 0x3FFu), g);
                     return ok_phys(pa);
                 }
 

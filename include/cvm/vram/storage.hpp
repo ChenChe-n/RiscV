@@ -98,6 +98,18 @@ namespace cvm::detail::vram {
                 return true;
         }
 
+        /// 命中路径的保护判定：摘要与当下配置同源，就按当下有效级取整页算好的结果；
+        /// 配置改过、或该页内判定不恒定（空版本）时，退回逐地址查条目
+        bool allows_cached(const grant_summary& g, std::uint64_t pa, pmp_access acc,
+                           bool as_code) const noexcept {
+            if constexpr (guarded) {
+                if (g.rev == prot_.file().revision()) [[likely]]
+                    return g.map[grant_index(acc, prot_.level(as_code))] != 0;
+                return prot_.allows(pa, acc, as_code);
+            } else
+                return true;
+        }
+
         /// 可寻址的物理地址上界
         std::uint64_t limit() const noexcept {
             return limit_;

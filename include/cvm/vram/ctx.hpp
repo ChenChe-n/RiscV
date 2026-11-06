@@ -5,6 +5,7 @@
 /// 由控制状态寄存器的写入路径与特权级切换同步进来，内存子系统因此
 /// 不需要认识那些寄存器。
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -17,6 +18,18 @@ namespace cvm::detail::vram {
     inline constexpr std::uint64_t page_bits = 12;
     inline constexpr std::uint64_t page_size = 1ull << page_bits;
 
+    /// 保护放行摘要按「访问类型 × 特权级编码」索引：访问三种，级的编码占四个槽。
+    /// 编码值直接作下标，不另造一层映射
+    inline constexpr unsigned grant_slots = 3 * 4;
+    using grant_map                      = std::array<std::uint8_t, grant_slots>;
+
+    /// 一个物理页的保护判定摘要。版本为零表示不可用，命中路径须退回逐地址判定；
+    /// 保护配置的版本从一开始，零因此是安全的哨兵
+    struct grant_summary {
+        std::uint64_t rev = 0;
+        grant_map     map{};
+    };
+
     /// 翻译缓存：命中就不再走页表。
     ///
     /// 失效靠全局版本号递增，不清数组——凡是会让旧翻译失效的动作
@@ -28,9 +41,14 @@ namespace cvm::detail::vram {
     /// 保护判定做在物理地址上，权限复查（含访问位、脏位与用户页规则）
     /// 依赖当前特权级，翻译时它们还没定。只读页的拦截也记在标志里。
     ///
+    /// 保护判定自己也按物理页预先算成摘要随条目存下：命中时按当下的访问类型
+    /// 与有效特权级取值即可，不必每次重扫保护条目。摘要带配置版本，配置一改
+    /// 就不再同源；页内判定不恒定的条目则干脆不带摘要，退回逐地址判定。
+    ///
     /// 组相联两路，散列定组；组内顺序探测，都未命中时写入第一路。
-    /// 只缓存叶子在最低一级的映射——超级页保持完整遍历，
-    /// 它的物理区间在存储层不保证连续，页指针直取的捷径对它不成立。
+    /// 所有叶子一律按 4K 粒度缓存，超级页也不例外：大页基址与虚拟地址低位
+    /// 拼出的物理页号是确定的，条目存的只是单个 4K 页的指针，
+    /// 不要求整个大页在宿主页池里连续。
     class translation_cache {
     public:
         /// 旧翻译全部作废。栅栏指令、换根页表、宿主改写内存都走这里
@@ -45,11 +63,12 @@ namespace cvm::detail::vram {
         static constexpr std::uint32_t kRoFlag = 1u << 10;
 
         struct entry {
-            std::uint64_t version = 0;                     ///< 填入时的全局版本
-            std::uint64_t page_va = 0;                     ///< 虚拟页基址，作标签
-            std::uint64_t pa      = 0;                     ///< 物理页基址，保护判定按它查
-            std::byte*    page    = nullptr;               ///< 宿主页指针；未映射页为空，走慢路径
-            std::uint32_t pte     = 0;                     ///< 页表项低十位，外加只读标记
+            std::uint64_t  version = 0;                     ///< 填入时的全局版本
+            std::uint64_t  page_va = 0;                     ///< 虚拟页基址，作标签
+            std::uint64_t  pa      = 0;                     ///< 物理页基址，保护判定按它查
+            std::byte*     page    = nullptr;               ///< 宿主页指针；未映射页为空，走慢路径
+            std::uint32_t  pte     = 0;                     ///< 页表项低十位，外加只读标记
+            grant_summary  pmp{};                           ///< 该物理页的保护放行摘要
         };
 
         /// 组内两路顺序探测，命中返回条目，未命中返回空
@@ -64,10 +83,10 @@ namespace cvm::detail::vram {
             return nullptr;
         }
 
-        /// 写入第一路。页指针与只读标记由调用方查登记项得出——
-        /// 缓存这一层不认识存储层的页组织
+        /// 写入第一路。页指针、只读标记与保护摘要都由调用方按物理页算出——
+        /// 缓存这一层不认识存储层的页组织，也不认识保护条目的编码
         void fill(std::uint64_t va, std::uint64_t page_pa, std::byte* page, bool readonly,
-                  std::uint32_t pte) const noexcept {
+                  std::uint32_t pte, const grant_summary& pmp) const noexcept {
             const std::uint64_t vpn = va >> page_bits;
             const std::uint64_t h   = (vpn ^ (vpn >> 13)) & (kSets - 1);
             entry&              e   = entries_[h * kWays];
@@ -76,6 +95,7 @@ namespace cvm::detail::vram {
             e.pa                    = page_pa;
             e.page                  = page;
             e.pte                   = pte | (readonly ? kRoFlag : 0u);
+            e.pmp                   = pmp;
         }
 
         static constexpr unsigned kSets = 4096;

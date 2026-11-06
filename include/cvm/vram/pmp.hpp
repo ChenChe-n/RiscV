@@ -25,6 +25,13 @@ namespace cvm::detail::vram {
         execute,
     };
 
+    /// 放行摘要的下标：访问类型三种，特权级用自身编码占四个槽
+    constexpr unsigned grant_index(pmp_access acc, mode p) noexcept {
+        return static_cast<unsigned>(acc) * 4u + static_cast<unsigned>(p);
+    }
+    static_assert(static_cast<unsigned>(mode_m) < 4 &&
+                  grant_index(pmp_access::execute, mode_m) < grant_slots);
+
     class pmp_file {
     public:        // cfg 字节的位布局；A 字段是两位，四种取值见下
         static constexpr std::uint8_t r       = 1u << 0;
@@ -44,6 +51,7 @@ namespace cvm::detail::vram {
                 addr_[i] = 0;
             }
             live_ = 0;
+            ++rev_;
         }
 
         std::uint8_t cfg(unsigned i) const noexcept {
@@ -69,6 +77,7 @@ namespace cvm::detail::vram {
             else if ((cfg_[i] & a_mask) != a_off && (next & a_mask) == a_off)
                 --live_;
             cfg_[i] = next;
+            ++rev_;
         }
 
         /// 地址按 4 字节记，低两位不是地址的一部分
@@ -76,11 +85,34 @@ namespace cvm::detail::vram {
             if (locked(i))
                 return;
             addr_[i] = v;
+            ++rev_;
         }
 
         /// 当前有没有条目真的参与判定
         bool active() const noexcept {
             return live_ != 0;
+        }
+
+        /// 配置的版本：任何一次实际写入都换一版，翻译缓存据此认出旧摘要
+        std::uint64_t revision() const noexcept {
+            return rev_;
+        }
+
+        /// 按 4K 物理页预先算好所有级、所有访问类型的放行结果。
+        /// 只有整页判定恒定时才给摘要；有条目边界落在页内时返回空版本，
+        /// 让命中路径退回逐地址判定——页首的结果代表不了整页
+        grant_summary summarize(std::uint64_t page_pa) const noexcept {
+            if (!page_uniform(page_pa))
+                return {};
+            constexpr pmp_access accesses[] = {pmp_access::read, pmp_access::write,
+                                               pmp_access::execute};
+            constexpr mode levels[]         = {mode_u, mode_s, mode_m};
+            grant_summary s;
+            s.rev = rev_;
+            for (const pmp_access a : accesses)
+                for (const mode p : levels)
+                    s.map[grant_index(a, p)] = check(page_pa, a, p) ? 1u : 0u;
+            return s;
         }
 
         /// pa 处的这一类访问在 p 级是否允许
@@ -135,10 +167,51 @@ namespace cvm::detail::vram {
             return pa >= base && pa - base < size;
         }
 
+        /// 整页的保护判定是否只由页首决定：命中与否只看各条目的覆盖区间，
+        /// 区间边界都不落在页内时，第一个命中的条目在整页上就是同一条
+        bool page_uniform(std::uint64_t page_pa) const noexcept {
+            if (live_ == 0)
+                return true;
+            const std::uint64_t end = page_pa + page_size;
+            for (unsigned i = 0; i < pmp_entries; ++i) {
+                const std::uint8_t a = static_cast<std::uint8_t>(cfg_[i] & a_mask);
+                if (a == a_off)
+                    continue;
+                std::uint64_t lo = 0, hi = 0;
+                switch (a) {
+                case a_tor:
+                    lo = i == 0 ? 0 : addr_[i - 1] << 2;
+                    hi = addr_[i] << 2;
+                    break;
+                case a_na4:
+                    lo = addr_[i] << 2;
+                    hi = lo + 4;
+                    break;
+                default: {
+                    // 与命中判定同一套编码：全 1 的地址覆盖整段物理空间，
+                    // 那条没有内部边界；其余按尾部连续 1 的个数还原区间
+                    const std::uint64_t v = addr_[i];
+                    const unsigned      n = static_cast<unsigned>(std::countr_zero(~v));
+                    if (n >= 61)
+                        continue;
+                    const std::uint64_t mask = (std::uint64_t{1} << n) - 1;
+                    lo                       = (v & ~mask) << 2;
+                    hi                       = lo + (std::uint64_t{1} << (n + 3));
+                    break;
+                }
+                }
+                if ((lo > page_pa && lo < end) || (hi > page_pa && hi < end))
+                    return false;
+            }
+            return true;
+        }
+
         std::uint8_t  cfg_[pmp_entries]{};
         std::uint64_t addr_[pmp_entries]{};
         /// 非 OFF 的条目数：为零时走「机器模式全通」的捷径
         unsigned live_ = 0;
+        /// 从一开始递增；零留给「摘要不可用」，所以永不为零
+        std::uint64_t rev_ = 1;
     };
 
     /// 未启用监督 / 用户模式时的保护策略：零状态，判定整段在编译期消失。
@@ -171,7 +244,12 @@ namespace cvm::detail::vram {
 
         /// 取指按取指一侧的级判，数据访问按数据一侧的级判
         bool allows(std::uint64_t pa, pmp_access acc, bool as_code) const noexcept {
-            return file_.check(pa, acc, as_code ? code_ : data_);
+            return file_.check(pa, acc, level(as_code));
+        }
+
+        /// 当下这一侧的有效级：缓存摘要按它取下标，与逐地址判定同源
+        mode level(bool as_code) const noexcept {
+            return as_code ? code_ : data_;
         }
 
     private:
