@@ -43,6 +43,10 @@ endforeach()
 cvm_test(virtio unit guest)
 cvm_test(sbi unit guest)
 cvm_test(linux unit guest)
+# linuxboot 引导验收暂不进默认套件：引导链的固件兼容性还在排查
+# （OpenSBI 的 sbi_trap_error 停机，见 .disks/lb*.log 与会话日志），
+# 作为显式诊断运行：g++ -O2 -I include tests/unit/linuxboot.cpp
+# cvm_test(linuxboot unit guest)
 
 # ---- 差分：外部权威工具给答案 ----
 # rvtests 默认跑本地快速档（跳过 qemu，只验本库与超集复跑，秒级到分钟级）；

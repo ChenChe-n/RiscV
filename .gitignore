@@ -2,3 +2,4 @@ build/
 .build/
 tests/.build/
 __pycache__/
+.disks/

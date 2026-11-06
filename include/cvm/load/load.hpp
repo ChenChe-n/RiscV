@@ -189,4 +189,32 @@ namespace cvm::load {
         return r;
     }
 
+    /// 把裸二进制（如 U-Boot、内核 Image）整体摆到物理地址 base，
+    /// 不动 pc——由固件按约定地址接手。entry 记录 base 供调用者核对
+    template <class... Ext>
+    loaded load_flat(vm<Ext...>& m, const std::string& path, std::uint64_t base) {
+        loaded r;
+        std::ifstream f{path, std::ios::binary};
+        if (!f) {
+            r.err = {load_fault::kind::open, 0};
+            return r;
+        }
+        f.seekg(0, std::ios::end);
+        const std::streamoff size = f.tellg();
+        f.seekg(0);
+        r.img.bytes.resize(static_cast<std::size_t>(size));
+        f.read(reinterpret_cast<char*>(r.img.bytes.data()), size);
+        if (!f) {
+            r.err = {load_fault::kind::truncated, 0};
+            return r;
+        }
+        if (m.mem().write(base, r.img.bytes.data(), r.img.bytes.size())) {
+            r.err = {load_fault::kind::segment, base};
+            return r;
+        }
+        r.img.segs.push_back({base, 0, r.img.bytes.size()});
+        r.img.entry = base;
+        return r;
+    }
+
 } // namespace cvm::load

@@ -69,6 +69,11 @@ namespace cvm::dt {
                 prop(name, value.data(), value.size() + 1);
             }
 
+            /// 零长属性：ranges 空表、interrupt-controller 这类纯存在性标记
+            void prop_empty(const std::string &name) {
+                prop(name, nullptr, 0);
+            }
+
             void prop_u32(const std::string &name, std::uint32_t v) {
                 prop_cells(name, {v});
             }
@@ -171,6 +176,7 @@ namespace cvm::dt {
             add(isa::has<isa::zicsr, Ext...>, "zicsr");
             add(isa::has<isa::zifencei, Ext...>, "zifencei");
             add(isa::has<isa::zicntr, Ext...>, "zicntr");
+            add(isa::has<isa::zihpm, Ext...>, "zihpm");
             add(isa::has<isa::sstc, Ext...>, "sstc");
             return s;
         }
@@ -195,7 +201,7 @@ namespace cvm::dt {
             b.prop_str("stdout-path", "serial0:115200");
             b.end_node();
             b.begin_node("aliases");
-            b.prop_str("serial0", "uart");
+            b.prop_str("serial0", "/soc/uart@10010000");
             b.end_node();
         }
 
@@ -217,6 +223,7 @@ namespace cvm::dt {
         b.prop_str("riscv,svade", ""); // A/D 位由软件管：不声明会死在页表遍历上
         b.begin_node("interrupt-controller");
         b.prop_cells("#interrupt-cells", {1});
+        b.prop_str("compatible", "riscv,cpu-intc");
         b.prop_str("interrupt-controller", "");
         b.prop_u32("phandle", 2);
         b.end_node();
@@ -238,7 +245,7 @@ namespace cvm::dt {
         b.prop_cells("#address-cells", {2});
         b.prop_cells("#size-cells", {2});
         b.prop_str("compatible", "simple-bus");
-        b.prop_str("ranges", "");
+        b.prop_empty("ranges");
 
         if constexpr (io_t::has_devices) {
             m.io().for_each([&](auto &d) {
@@ -246,7 +253,6 @@ namespace cvm::dt {
                 if constexpr (std::is_same_v<D, ::cvm::uart>) {
                     b.begin_node("uart@10010000");
                     b.prop_str("compatible", "ns16550a");
-                    b.prop_u64("reg", D::base_addr);
                     b.prop_cells("reg", {0, static_cast<std::uint32_t>(D::base_addr),
                                          0, static_cast<std::uint32_t>(D::window_size)});
                     b.prop_u32("clock-frequency", 10000000);
@@ -264,11 +270,16 @@ namespace cvm::dt {
                     b.end_node();
                 } else if constexpr (std::is_same_v<D, ::cvm::plic>) {
                     b.begin_node("plic@c000000");
+                    // 多字符串兼容列表：串间以 NUL 分隔，尾部一个终止 NUL
+                    b.prop_str("compatible", std::string("sifive,plic-1.0.0") + '\0' + "riscv,plic0");
+                    b.prop_cells("#address-cells", {0});
                     b.prop_cells("#interrupt-cells", {1});
                     b.prop_str("interrupt-controller", "");
                     b.prop_cells("reg", {0, static_cast<std::uint32_t>(D::base_addr),
-                                         0, static_cast<std::uint32_t>(D::window_size)});
-                    b.prop_u32("riscv,ndev", 32);
+                                         0, 0x60'0000});
+                    b.prop_u32("riscv,ndev", 96);
+                    // M 与 S 两个上下文的 Supervisor 中断号：context0=M、context1=S
+                    b.prop_cells("interrupts-extended", {2, 11, 2, 9});
                     b.prop_u32("phandle", 1);
                     b.end_node();
                 } else if constexpr (std::is_same_v<D, ::cvm::msip>) {
@@ -280,7 +291,10 @@ namespace cvm::dt {
                 } else if constexpr (std::is_same_v<D, ::cvm::mtimecmp>) {
                     b.begin_node("aclint-mtimer@2004000");
                     b.prop_str("compatible", "riscv,aclint-mtimer");
-                    b.prop_cells("reg", {0, 0x02004000, 0, 0x7FF8});
+                    // 两段缺一不可：OpenSBI 按序号取——0 号是比较区、1 号是
+                    // 时值区，只有一段会在 timer init 报 NOT_SUPPORTED 起不来
+                    b.prop_cells("reg", {0, 0x02004000, 0, 0x7FF8,
+                                         0, 0x0200BFF8, 0, 0x8});
                     b.prop_cells("interrupts-extended", {2, 7});
                     b.end_node();
                 } else if constexpr (std::is_same_v<D, ::cvm::mtime>) {

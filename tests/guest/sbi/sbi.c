@@ -44,7 +44,9 @@ void sbi_main(void);
 ulong sbi_trap(ulong *f);
 
 extern void trap_entry(void);
+#ifndef SBI_JUMP_KERNEL
 extern void payload_main(ulong hartid, ulong dtb);
+#endif
 
 static void uart_putc(char ch) {
     while ((*(volatile uint8_t *)(UART_BASE + 5) & 0x20) == 0) {
@@ -78,20 +80,39 @@ void sbi_main(void) {
     csr_write(0x304, 1UL << 3);
 
     /* 进监督级：MPP=S、MPIE=1 */
-    csr_write(0x341, (ulong)payload_main);
     ulong ms = csr_read(0x300);
     ms = (ms & ~(3UL << 11)) | (1UL << 11) | (1UL << 7);
     csr_write(0x300, ms);
 
-    /* 设备树：宿主把它放在约定地址，魔数对才递给负载（大端魔数的
+    /* 设备树：宿主把它放在约定地址，魔数对才递给下一级（大端魔数的
      * 小端视图是 0xEDFE0DD0），否则 a1 置零——负载自己会走无树路径 */
     ulong dtb = 0;
     if (*(volatile uint32_t *)0x80100000UL == 0xEDFE0DD0UL)
         dtb = 0x80100000UL;
+
+#ifdef SBI_JUMP_KERNEL
+    /* 内核启动变体：按 Linux 启动约定交给 0x8020_0000 的下一级
+     * （U-Boot / 内核镜像），a0=hartid、a1=DTB。树必须有效——
+     * U-Boot 要靠它找设备，没有树就不该进这个变体 */
+    csr_write(0x341, 0x80200000UL);
     asm volatile("mv a0, zero\n\tmv a1, %0\n\tmv a2, zero" :: "r"(dtb));
+#else
+    csr_write(0x341, (ulong)payload_main);
+    asm volatile("mv a0, zero\n\tmv a1, %0\n\tmv a2, zero" :: "r"(dtb));
+#endif
     asm volatile("mret");
     __builtin_unreachable();
 }
+
+#ifdef SBI_JUMP_KERNEL
+/* 内核变体没有监督级负载：交接之前 S 级陷入不该发生，发生了就停机 */
+ulong s_trap_handler(ulong *f) {
+    (void)f;
+    for (;;)
+        asm volatile("wfi");
+    return 0;
+}
+#endif
 
 /* ---- 环境调用分派 -------------------------------------------------------- */
 
@@ -187,6 +208,10 @@ ulong sbi_trap(ulong *f) {
 
     ulong cause = mcause & 0xFFFF;
     if (cause == 8 || cause == 9 || cause == 11) {
+#ifdef SBI_JUMP_KERNEL
+        /* 调试：ecall 打 eid 低半字节，观察 U-Boot 挂前最后的服务请求 */
+        uart_putc((char)('0' + (char)(f[F_A7] & 0xF)));
+#endif
         if (f[F_A7] < 0x10) {
             /* v0.1 遗留：契约只碰 a0；写 a1 会冲掉调用者的活值 */
             f[F_A0] = sbi_legacy(f[F_A7], f[F_A0]);

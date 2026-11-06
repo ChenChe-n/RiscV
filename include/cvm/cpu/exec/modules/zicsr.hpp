@@ -48,7 +48,15 @@ namespace cvm::detail::exec {
                 case ::cvm::detail::reg::csr_addr::timeh: return 1;
                 case ::cvm::detail::reg::csr_addr::instret:
                 case ::cvm::detail::reg::csr_addr::instreth: return 2;
-                default: return -1;
+                default:
+                    // HPM 计数器：3..31 号，特权门控走同一套 counter_ok
+                    if (addr >= ::cvm::detail::reg::csr_addr::mhpmcounter3 &&
+                        addr < ::cvm::detail::reg::csr_addr::mhpmcounter3 + 29)
+                        return static_cast<int>(addr -
+                                                ::cvm::detail::reg::csr_addr::mhpmcounter3) + 3;
+                    if (addr >= 0xC03 && addr < 0xC03 + 29)
+                        return static_cast<int>(addr - 0xC03) + 3;
+                    return -1;
                 }
             }
 
@@ -118,6 +126,9 @@ namespace cvm::detail::exec {
                 if constexpr (::cvm::detail::reg::has_counters<Regs>::value) {
                     if (::cvm::detail::reg::counter_csr_read(c.ctr, addr, out))
                         return true;
+                    if (::cvm::detail::reg::hpm_csr_read(c.ctr, addr, out,
+                                                         xlen_of<Regs> == 32))
+                        return true;
                     const int idx = counter_index(addr);
                     if (idx >= 0 && c.csr.counter_ok(static_cast<unsigned>(idx))) {
                         // 挂了 mtime 设备就把 time 接到平台时基上，其余计数器照旧
@@ -147,6 +158,8 @@ namespace cvm::detail::exec {
                     return true;
                 if constexpr (::cvm::detail::reg::has_counters<Regs>::value) {
                     if (::cvm::detail::reg::counter_csr_write(c.ctr, addr, v))
+                        return true;
+                    if (::cvm::detail::reg::hpm_csr_write(c.ctr, addr, v))
                         return true;
                 }
                 if constexpr (::cvm::detail::reg::has_freg<Regs>::value)

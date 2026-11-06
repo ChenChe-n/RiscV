@@ -33,6 +33,11 @@ namespace cvm::detail::reg {
         inline constexpr std::uint16_t instreth = 0xC82;
         /// 计数抑制：机器级 CSR，状态就在 counters 里
         inline constexpr std::uint16_t mcountinhibit = 0x320;
+        /// 高性能计数器（Zihpm）：3 到 31 号，事件寄存器与计数器各一套，
+        /// 32 位另有高半部视图。存根实现：事件与计数值可写可读，
+        /// 但没有自动计数——固件探测存在性够了，性能分析另说
+        inline constexpr std::uint16_t mhpmcounter3  = 0xB03;
+        inline constexpr std::uint16_t mhpmevent3    = 0x323;
     } // namespace csr_addr
 
     /// 计数抑制位。bit1 在规范的字段图里就是常数 0，不属于可写位
@@ -42,10 +47,17 @@ namespace cvm::detail::reg {
         inline constexpr std::uint32_t wmask = cy | ir;
     } // namespace count_inhibit
 
+    /// Zihpm 的存根槽位数：3..31 号共 29 个
+    inline constexpr unsigned hpm_slots = 29;
+
     struct counters {
         std::uint64_t cycle   = 0;
         std::uint64_t instret = 0;
         std::uint32_t inhibit = 0; ///< mcountinhibit 的可写位
+        /// Zihpm 启用时为 29，否则 0——为 0 时 HPM 地址一律不存在
+        unsigned      hpm_count = 0;
+        std::uint64_t hpmcnt[hpm_slots]   = {};
+        std::uint64_t hpmevent[hpm_slots] = {};
 
         /// 复位时刻的宿主单调时间，时间计数从此刻的基值起算
         std::chrono::steady_clock::time_point epoch = std::chrono::steady_clock::now();
@@ -68,7 +80,11 @@ namespace cvm::detail::reg {
         }
 
         void set_inhibit(std::uint64_t v) noexcept {
-            inhibit = static_cast<std::uint32_t>(v) & count_inhibit::wmask;
+            // HPM 在场时 3 号以上的抑制位随 Zihpm 存在；bit1 恒零不变
+            std::uint32_t wmask = count_inhibit::wmask;
+            for (unsigned i = 0; i < hpm_count; ++i)
+                wmask |= 1u << (3 + i);
+            inhibit = static_cast<std::uint32_t>(v) & wmask;
         }
 
         /// 宿主为访存等待、陷入惩罚等注入额外周期；不影响退休计数
@@ -81,7 +97,7 @@ namespace cvm::detail::reg {
     template <class... Ext>
     struct reg_groups_of<isa::zicntr, Ext...> {
         static constexpr bool present = true;
-        counters              ctr;
+        counters              ctr{.hpm_count = isa::has<isa::zihpm, Ext...> ? hpm_slots : 0u};
     };
 
     /// 寄存器组是否带计数器槽——控制状态指令层据此把只读地址接进 CSR 空间
@@ -145,6 +161,86 @@ namespace cvm::detail::reg {
             return time_read(addr, c.time_now(), rv32, out);
         default: return false;
         }
+    }
+
+    /// PMU 溢出与调试触发器的兼容存根（Sscofpmf / Sdtrig 的 CSR 面只有
+    /// 「存在」没有行为）：OpenSBI 冷启动会探测这些地址，qemu 对它们全是
+    /// WARL 读零写忽略。真触发器在路线图上，存根只是引导兼容，不进 isa 串
+    inline bool pmu_dbg_stub(std::uint16_t addr) noexcept {
+        switch (addr) {
+        case 0x321:            // OpenSBI 探测的 PMU 相关地址
+        case 0x7A0:            // tselect
+        case 0x7A1:            // tdata1
+        case 0x7A2:            // tdata2
+        case 0x7A3:            // tdata3
+        case 0x7A8:            // mcontext
+        case 0x7A9:            // scontext
+        case 0xDA0:            // scountovf
+        case 0xFB0:            // OpenSBI 探测的调试面地址
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    /// HPM 地址 → 槽位；不是 HPM 地址返回 -1。三段：事件、计数、32 位高半部
+    inline int hpm_index(std::uint16_t addr) noexcept {
+        if (addr >= csr_addr::mhpmcounter3 && addr < csr_addr::mhpmcounter3 + hpm_slots)
+            return static_cast<int>(addr - csr_addr::mhpmcounter3);
+        if (addr >= csr_addr::mhpmevent3 && addr < csr_addr::mhpmevent3 + hpm_slots)
+            return static_cast<int>(addr - csr_addr::mhpmevent3);
+        return -1;
+    }
+
+    /// HPM 存根读写：值可存可取，但不自动计数。hpm_count 为零时
+    /// 一律不存在——「未启用即不存在」对 CSR 地址同样成立
+    inline bool hpm_csr_read(const counters& c, std::uint16_t addr,
+                             std::uint64_t& out, bool rv32) noexcept {
+        if (c.hpm_count == 0)
+            return false;
+        if (int i = hpm_index(addr); i >= 0) {
+            out = addr >= csr_addr::mhpmcounter3 ? c.hpmcnt[i] : c.hpmevent[i];
+            return true;
+        }
+        if (rv32) {
+            const std::uint16_t a = addr;
+            if (a >= 0xC03 && a < 0xC03 + hpm_slots) {
+                out = c.hpmcnt[a - 0xC03] >> 32;
+                return true;
+            }
+            if (a >= 0x723 && a < 0x723 + hpm_slots) {
+                out = c.hpmevent[a - 0x723] >> 32;
+                return true;
+            }
+        }
+        if (pmu_dbg_stub(addr)) {
+            out = 0;
+            return true;
+        }
+        return false;
+    }
+
+    inline bool hpm_csr_write(counters& c, std::uint16_t addr, std::uint64_t v) noexcept {
+        if (c.hpm_count == 0)
+            return false;
+        if (int i = hpm_index(addr); i >= 0) {
+            if (addr >= csr_addr::mhpmcounter3)
+                c.hpmcnt[i] = v;
+            else
+                c.hpmevent[i] = v;
+            return true;
+        }
+        if (addr >= 0xC03 && addr < 0xC03 + hpm_slots) {
+            std::uint64_t cur = c.hpmcnt[addr - 0xC03];
+            c.hpmcnt[addr - 0xC03] = (cur & 0xFFFFFFFFull) | (v << 32);
+            return true;
+        }
+        if (addr >= 0x723 && addr < 0x723 + hpm_slots) {
+            std::uint64_t cur = c.hpmevent[addr - 0x723];
+            c.hpmevent[addr - 0x723] = (cur & 0xFFFFFFFFull) | (v << 32);
+            return true;
+        }
+        return pmu_dbg_stub(addr); // 写忽略：存根只有「在场」没有行为
     }
 
     /// mcountinhibit 归计数器组：没有计数器的配置里连这个地址都不存在

@@ -22,12 +22,13 @@ namespace guest {
         std::string ldscript;  ///< 链接脚本
         std::string name;      ///< 产物名，落在输出目录里
         std::string extra = {};///< 其余源文件（空格分隔），加在 source 之后，可空
+        std::string defines = {}; ///< 额外 -D 宏定义（空格分隔），可空
     };
 
     /// 编译裸机程序。关闭小数据段：freestanding 下没人初始化 gp
     inline void build(const target& t, const std::string& out_dir) {
         std::filesystem::create_directories(out_dir);
-        const std::string cmd = std::string("riscv64-unknown-elf-gcc -O2 -march=") + t.march +
+        const std::string cmd = std::string("riscv64-unknown-elf-gcc -O2 ") + t.defines + " -march=" + t.march +
                                 " -mabi=" + t.abi +
                                 " -mcmodel=medany -msmall-data-limit=0 -ffreestanding -nostdlib "
                                 "-nostartfiles -static -Wl,-T," +
