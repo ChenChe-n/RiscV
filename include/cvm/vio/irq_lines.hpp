@@ -78,10 +78,16 @@ namespace cvm::detail {
             return &v_[bit / 64];
         }
 
-        /// 每步比较用：整张表相等即「自上次快照以来没有任何线翻转」
+        /// 每步比较用：整张表相等即「自上次快照以来没有任何线翻转」。
+        /// 不能交给标准库：数组的相等比较会被降级成通用 memcmp，每步一次
+        /// 跨编译单元的函数调用，实测吃掉近两成吞吐。字数是编译期常量，
+        /// 手写循环展开后就是一到两条比较加一个分支
         friend CVM_FORCE_INLINE bool operator==(const irq_lines& a,
                                                 const irq_lines& b) noexcept {
-            return a.v_ == b.v_;
+            for (unsigned i = 0; i < words; ++i)
+                if (a.v_[i] != b.v_[i])
+                    return false;
+            return true;
         }
 
     private:
