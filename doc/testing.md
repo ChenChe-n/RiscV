@@ -80,9 +80,11 @@ CTest 默认用它当快速闸门；完整档再与模拟器快照逐字节比�
 ## 平台矩阵
 
 同一套验收要在三档编译器上跑通，缺一档不算完：GCC（WSL）、Clang（WSL）、
-MSVC（Windows x64）。前两档：
+MSVC（Windows x64）。三档各占一个构建目录，目录名带编译器后缀，
+互不覆盖、互不共用缓存——换编译器不需要删旧目录，改一处配置也不会
+只脏一半。前两档：
 
-    cmake -S . -B build       -DCMAKE_BUILD_TYPE=Release && cmake --build build -j8 && ctest --test-dir build
+    cmake -S . -B build-gcc   -DCMAKE_BUILD_TYPE=Release && cmake --build build-gcc -j8 && ctest --test-dir build-gcc
     cmake -S . -B build-clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
                               && cmake --build build-clang -j8 && ctest --test-dir build-clang
 

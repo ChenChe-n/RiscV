@@ -4,7 +4,7 @@
 #   make clean
 WSL   := wsl.exe -e bash -lc
 ROOT  := /mnt/$(shell echo '$(CURDIR)' | sed -E 's|^([A-Za-z]):/|\L\1/|')
-BUILD := $(ROOT)/build
+BUILD := $(ROOT)/build-gcc
 
 .PHONY: all test clean
 
