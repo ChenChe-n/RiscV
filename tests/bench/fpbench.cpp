@@ -12,8 +12,13 @@
 
 #include "cvm/cvm.hpp"
 
+// 版本串要能进 printf，所以数字宏得先转成字符串：MSVC 只给 _MSC_FULL_VER
+#define CVM_STR_(x) #x
+#define CVM_STR(x)  CVM_STR_(x)
 #if defined(__clang__)
 #    define COMPILER_TAG "clang " __clang_version__
+#elif defined(_MSC_VER)
+#    define COMPILER_TAG "msvc " CVM_STR(_MSC_FULL_VER)
 #elif defined(__GNUC__)
 #    define COMPILER_TAG "gcc " __VERSION__
 #else
