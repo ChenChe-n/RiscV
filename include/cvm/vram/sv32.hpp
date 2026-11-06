@@ -187,13 +187,14 @@ namespace cvm::detail::vram {
                         return {0, make_trap(page_fault{va, acc})};
                     const std::uint64_t low = (1ull << (page_bits + 10 * i)) - 1;
                     const std::uint64_t pa  = static_cast<std::uint64_t>(pte >> 10) << page_bits | (va & low);
-                    // 只缓存叶子在最低一级的映射：超级页的物理区间在存储层
-                    // 不保证连续，页指针直取的捷径对它不成立，保持完整遍历
-                    if (i == 0) [[likely]] {
-                        const page_ref* r = this->find(pa & ~(page_size - 1));
-                        fill(va, pa & ~(page_size - 1), r != nullptr ? r->ptr : nullptr,
-                             r != nullptr && r->readonly, pte & 0x3FFu);
-                    }
+                    // 叶子一律按 4K 粒度缓存，超级页也不例外：PTE 的 PPN 是大页
+                    // 基址，va 的低位给出大页内偏移，条目存的是单个 4K 页的指针，
+                    // 不要求整个大页在宿主页池里连续。超级页留在缓存外会让大页上
+                    // 的每次取指都重走页表
+                    const std::uint64_t page_pa = pa & ~(page_size - 1);
+                    const page_ref*     r       = this->find(page_pa);
+                    fill(va, page_pa, r != nullptr ? r->ptr : nullptr,
+                         r != nullptr && r->readonly, pte & 0x3FFu);
                     return ok_phys(pa);
                 }
 

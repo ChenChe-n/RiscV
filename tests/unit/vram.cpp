@@ -345,6 +345,40 @@ CVMT_CASE(sv39_fetch_cross_page) {
               "跨页取指对下一页判执行权限");
     }
 
+    /// 超级页也要进缓存：2MB 基址与 va 的低位拼出的 4K 物理页号是确定的。
+    /// 验证办法是翻译一次后改页表但不发栅栏——缓存生效就该继续看到旧页，
+    /// 发过栅栏才看到新页；不缓存的话两次都会跟着页表变
+    CVMT_CASE(sv39_superpage_cached) {
+        mem_sv39 mem{limit};
+        constexpr std::uint64_t root = 0x1000, lv1 = 0x2000;
+        constexpr std::uint64_t va   = 0x8000'0000ull;
+        constexpr std::uint64_t pa_big = 0x40'0000ull, pa_alt = 0x60'0000ull;
+        constexpr std::uint64_t pte_v = 1, pte_r = 2, pte_w = 4, pte_x = 8;
+        constexpr std::uint64_t pte_a = 64, pte_d = 128;
+        constexpr std::uint64_t leaf  = pte_v | pte_r | pte_w | pte_x | pte_a | pte_d;
+
+        const std::uint64_t slot = lv1 + ((va >> 21) & 0x1FF) * 8;
+        mem.store_phys<std::uint64_t>(root + ((va >> 30) & 0x1FF) * 8,
+                                      ((lv1 >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint64_t>(slot, ((pa_big >> 12) << 10) | leaf);
+
+        constexpr std::uint64_t old_value = 0x1111'2222'3333'4444ull;
+        constexpr std::uint64_t new_value = 0xAAAA'BBBB'CCCC'DDDDull;
+        mem.store_phys<std::uint64_t>(pa_big, old_value);
+        mem.store_phys<std::uint64_t>(pa_alt, new_value);
+
+        cvm::detail::vram::mmu_ctx ctx{};
+        ctx.satp  = (8ull << 60) | (root >> 12);
+        ctx.level = cvm::mode_s;
+        mem.set_ctx(ctx);
+
+        check(ld<std::uint64_t>(mem, va) == old_value, "超级页首次翻译读到 2MB 基址上的页");
+        mem.store_phys<std::uint64_t>(slot, ((pa_alt >> 12) << 10) | leaf);
+        check(ld<std::uint64_t>(mem, va) == old_value, "超级页翻译已缓存：未发栅栏时旧映射仍可见");
+        mem.bump_version();
+        check(ld<std::uint64_t>(mem, va) == new_value, "栅栏作废旧翻译后新映射生效");
+    }
+
     // ------------------------------------------------------- 保留集的物理地址
 
     /// 保留按物理地址记：两个虚拟地址映射同一物理页时，写其中一个要让另一个的保留失效。
