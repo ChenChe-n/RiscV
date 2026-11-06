@@ -4,9 +4,12 @@
 /// 比较值在窗口起点，时基在其后 0xBFF8。两台设备各自独立启停，
 /// 未启用就没有窗口、没有状态，也不需要中断线。
 ///
-/// 时基只读，取自宿主单调时钟按固定频率折算的计数值——不是指令计数，
-/// 也不随单步推进。比较值可写，它是总线里那个字段的窗口视图：客户机写
-/// 寄存器与宿主直接写字段落到同一个量，定时器判定也只读这一处。
+/// 时基按 ACLINT MTIMER 规范可写（SiFive CLINT 的旧约定是只读，ACLINT
+/// 把它改成了 RW，OpenSBI 暖启动同步时基就依赖这一点）。写入即校准：
+/// 把当前时刻对到写入值，此后仍按宿主真实速率前进。取值来自宿主单调
+/// 时钟按固定频率折算——不是指令计数，也不随单步推进。比较值可写，
+/// 它是总线里那个字段的窗口视图：客户机写寄存器与宿主直接写字段落到
+/// 同一个量，定时器判定也只读这一处。
 
 #include <chrono>
 #include <cstdint>
@@ -16,7 +19,7 @@
 
 namespace cvm {
 
-    /// 平台时基：8 字节只读寄存器，单 hart 机只有这一个时基
+    /// 平台时基：8 字节寄存器，单 hart 机只有这一个时基
     class mtime {
     public:
         static constexpr std::uint64_t base_addr   = 0x0200'BFF8;
@@ -45,9 +48,20 @@ namespace cvm {
             return {static_cast<T>(read() >> (off * 8)), trap_ptr{}};
         }
 
+        /// ACLINT MTIMER 的 MTIME 可写：写入即把当前时刻校准到写入值，
+        /// 校准后时基仍按真实速率前进（base 平移，纪元不动）。
+        /// 32 位软件分两次写高低半部：只改自己那半，别把另一半清掉
         template <class T>
-        trap_ptr store(std::uint64_t off, T) {
-            return make_trap(memory_fault{off, sizeof(T), memory_fault::access::store});
+        trap_ptr store(std::uint64_t off, T v) {
+            constexpr std::uint32_t w = sizeof(T);
+            if ((off & (w - 1)) != 0 || off > window_size - w)
+                return make_trap(memory_fault{off, w, memory_fault::access::store});
+            std::uint64_t mask = (w == 8) ? ~std::uint64_t{0}
+                                          : (std::uint64_t{1} << (w * 8)) - 1;
+            std::uint64_t next = (read() & ~(mask << (off * 8))) |
+                                 ((static_cast<std::uint64_t>(v) & mask) << (off * 8));
+            base_ = next - ::cvm::detail::elapsed_ticks(epoch_);
+            return nullptr;
         }
 
     private:

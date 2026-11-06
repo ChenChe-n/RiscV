@@ -17,6 +17,7 @@
 #include "cvm/cpu/reg/fp.hpp"
 #include "cvm/cpu/reg/csr.hpp"
 #include "cvm/cpu/reg/counters.hpp"
+#include "cvm/cpu/reg/stateen.hpp"
 #include "cvm/time.hpp"
 #include "cvm/trap.hpp"
 
@@ -123,6 +124,10 @@ namespace cvm::detail::exec {
                     return true;
                 if (pmp_read(mem, addr, xlen_of<Regs>, out))
                     return true;
+                if constexpr (::cvm::detail::reg::has_stateen<Regs>::value) {
+                    if (::cvm::detail::reg::stateen_csr_read(c.sten, addr, out))
+                        return true;
+                }
                 if constexpr (::cvm::detail::reg::has_counters<Regs>::value) {
                     if (::cvm::detail::reg::counter_csr_read(c.ctr, addr, out))
                         return true;
@@ -156,6 +161,10 @@ namespace cvm::detail::exec {
                     return true;
                 if (pmp_write(mem, addr, xlen_of<Regs>, v))
                     return true;
+                if constexpr (::cvm::detail::reg::has_stateen<Regs>::value) {
+                    if (::cvm::detail::reg::stateen_csr_write(c.sten, addr, v))
+                        return true;
+                }
                 if constexpr (::cvm::detail::reg::has_counters<Regs>::value) {
                     if (::cvm::detail::reg::counter_csr_write(c.ctr, addr, v))
                         return true;

@@ -219,8 +219,12 @@ CVMT_CASE(compare_register) {
 
         check(!!mmio_store<std::uint32_t>(m, base + 2, 1u),
               "窗口内未对齐的宽访问应报失败，不能拆进 RAM");
-        check(!!mmio_store<std::uint64_t>(m, cvm::mtime::base_addr, std::uint64_t{0}),
-              "时基寄存器只读，写应报失败");
+        // ACLINT MTIMER：MTIME 可写，写入即校准，读值从此继续前进
+        check(mmio_store<std::uint64_t>(m, cvm::mtime::base_addr, 0x1234'5678'9ABC'DEF0ull) ==
+                  nullptr,
+              "时基寄存器应可写（ACLINT 语义）");
+        const auto after = mmio_read<std::uint64_t>(m, cvm::mtime::base_addr);
+        check(after >= 0x1234'5678'9ABC'DEF0ull, "写入后读值应从校准点起算");
 
         const auto full = mmio_read<std::uint64_t>(m, cvm::mtime::base_addr);
         const auto lo   = mmio_read<std::uint32_t>(m, cvm::mtime::base_addr);

@@ -73,6 +73,9 @@ namespace cvm::isa {
         struct zifencei {};
         /// 基础计数器：cycle / time / instret 三个只读计数器；引入状态，不引入指令
         struct zicntr {};
+        /// Smstateen：状态使能寄存器（mstateen/sstateen）。寄存器面是全的，
+        /// 门控语义暂无可把守的状态——见 reg/stateen.hpp
+        struct smstateen {};
         /// 硬件性能计数器：mhpmcounter3…31 及其事件选择与使能寄存器
         struct zihpm {};
 

@@ -177,6 +177,7 @@ namespace cvm::dt {
             add(isa::has<isa::zifencei, Ext...>, "zifencei");
             add(isa::has<isa::zicntr, Ext...>, "zicntr");
             add(isa::has<isa::zihpm, Ext...>, "zihpm");
+            add(isa::has<isa::smstateen, Ext...>, "smstateen");
             add(isa::has<isa::sstc, Ext...>, "sstc");
             return s;
         }

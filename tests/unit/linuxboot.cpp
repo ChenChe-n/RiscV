@@ -61,7 +61,7 @@ CVMT_CASE(linux_disk_boot) {
     guest::build(t, out);
 
     using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
-                         isa::zihpm, isa::zifencei, isa::sv39, isa::mode_s, isa::mode_u,
+                         isa::zihpm, isa::smstateen, isa::zifencei, isa::sv39, isa::mode_s, isa::mode_u,
                          isa::vio_uart, isa::vio_plic, isa::vio_msip,
                          isa::vio_mtime, isa::vio_mtimecmp, isa::vio_virtio_blk>;
     static_assert(vm_t::windowed);
