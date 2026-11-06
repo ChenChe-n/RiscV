@@ -42,6 +42,8 @@ namespace cvm::detail::vram {
             for (unsigned i = 0; i < pmp_entries; ++i) {
                 cfg_[i]  = 0;
                 addr_[i] = 0;
+                base_[i] = 0;
+                size_[i] = 0;
             }
             live_ = 0;
         }
@@ -69,13 +71,18 @@ namespace cvm::detail::vram {
             else if ((cfg_[i] & a_mask) != a_off && (next & a_mask) == a_off)
                 --live_;
             cfg_[i] = next;
+            decode(i);
         }
 
-        /// 地址按 4 字节记，低两位不是地址的一部分
+        /// 地址按 4 字节记，低两位不是地址的一部分。
+        /// TOR 条目的下界取自前一条的地址，所以本条改地址时相邻下一条也要重解
         void set_addr(unsigned i, std::uint64_t v) noexcept {
             if (locked(i))
                 return;
             addr_[i] = v;
+            decode(i);
+            if (i + 1 < pmp_entries)
+                decode(i + 1);
         }
 
         /// 当前有没有条目真的参与判定
@@ -89,9 +96,10 @@ namespace cvm::detail::vram {
                 return p == mode_m;
 
             for (unsigned i = 0; i < pmp_entries; ++i) {
-                const std::uint8_t c = cfg_[i];
-                if ((c & a_mask) == a_off || !hit(i, pa))
+                // OFF 条目解码成空区间，与未命中同一处理
+                if (pa - base_[i] >= size_[i])
                     continue;
+                const std::uint8_t c = cfg_[i];
                 // 命中即定论：机器模式只被锁定条目约束
                 if (p == mode_m && (c & l) == 0)
                     return true;
@@ -107,36 +115,50 @@ namespace cvm::detail::vram {
                                               : x;
         }
 
-        /// 第 i 条是否覆盖 pa。区分 TOR / NA4 / NAPOT 三种编码
-        bool hit(unsigned i, std::uint64_t pa) const noexcept {
+        /// 把第 i 条的 cfg / addr 解码成「基址 + 大小」。
+        /// 解码做在写入侧：CSR 写是罕见事件，而区间判定在每次访存上都跑。
+        /// OFF 条目解码成零大小；NAPOT 全 1 地址给出整段物理空间。
+        /// 判定用减法比较（pa - base < size），越靠前的地址回绕成极大的数
+        /// 而不被判进区间，与逐次解码的旧判定逐位一致
+        void decode(unsigned i) noexcept {
             const std::uint64_t a = addr_[i];
             switch (cfg_[i] & a_mask) {
             case a_tor: {
-                const std::uint64_t lo = i == 0 ? 0 : addr_[i - 1] << 2;
+                // 上界不高于下界的畸形 TOR 是空区间，不能让减法回绕成巨数
                 const std::uint64_t hi = a << 2;
-                return pa >= lo && pa < hi;
+                base_[i] = i == 0 ? 0 : addr_[i - 1] << 2;
+                size_[i] = hi > base_[i] ? hi - base_[i] : 0;
+                break;
             }
-            case a_na4: return within(pa, a << 2, 4);
+            case a_na4:
+                base_[i] = a << 2;
+                size_[i] = 4;
+                break;
             case a_napot: {
-                // 尾部连续 1 的个数决定区间大小：n 个 1 就是 2^(n+3) 字节。
-                // 全 1 的地址给出整段物理空间，此处先截住，免得移位超过字宽
+                // 尾部连续 1 的个数决定区间大小：n 个 1 就是 2^(n+3) 字节
                 const unsigned n = static_cast<unsigned>(std::countr_zero(~a));
-                if (n >= 61)
-                    return true;
+                if (n >= 61) {
+                    base_[i] = 0;
+                    size_[i] = ~std::uint64_t{0};
+                    break;
+                }
                 const std::uint64_t mask = (std::uint64_t{1} << n) - 1;
-                return within(pa, (a & ~mask) << 2, std::uint64_t{1} << (n + 3));
+                base_[i] = (a & ~mask) << 2;
+                size_[i] = std::uint64_t{1} << (n + 3);
+                break;
             }
-            default: return false;
+            default:
+                base_[i] = 0;
+                size_[i] = 0;
+                break;
             }
-        }
-
-        /// 区间判定写成减法，越靠前的地址回绕成极大的数而不被判进区间
-        static constexpr bool within(std::uint64_t pa, std::uint64_t base, std::uint64_t size) noexcept {
-            return pa >= base && pa - base < size;
         }
 
         std::uint8_t  cfg_[pmp_entries]{};
         std::uint64_t addr_[pmp_entries]{};
+        /// 写入时解码出的区间 [base, base + size)；判定路径只碰这两个数组
+        std::uint64_t base_[pmp_entries]{};
+        std::uint64_t size_[pmp_entries]{};
         /// 非 OFF 的条目数：为零时走「机器模式全通」的捷径
         unsigned live_ = 0;
     };
