@@ -395,6 +395,7 @@ namespace cvm::detail::reg {
                 }
                 // 只有 STCE 在本机有行为；其余字段没有对应实现，写入收敛为零
                 menvcfg_ = half_merge(menvcfg_, v, addr == csr_addr::menvcfgh) & envcfg_stce;
+                timer_dirty_ = true;
                 return true;
             }
             // 恒零的 WARL 寄存器：写合法但不保留任何位
@@ -455,6 +456,7 @@ namespace cvm::detail::reg {
                     if (!stimecmp_visible())
                         return false;
                     this->stimecmp = half_merge(this->stimecmp, v, addr == csr_addr::stimecmph);
+                    timer_dirty_   = true;
                     return true;
                 }
                 // 同读侧：TVM 置起时监督级写 satp 视为不存在
@@ -572,6 +574,16 @@ namespace cvm::detail::reg {
                 level_  = static_cast<std::uint8_t>(back_to_s ? mode_s : mode_u);
                 return this->sepc & epc_mask;
             }
+        }
+
+        /// 定时器比较条件被软件改过：写 stimecmp 或 menvcfg.STCE 都算。
+        /// 判定按步数摊薄，但软件刚设完比较值就应当按新值比较，
+        /// 不能等满一个采样周期
+        bool timer_dirty() const noexcept {
+            return timer_dirty_;
+        }
+        void clear_timer_dirty() noexcept {
+            timer_dirty_ = false;
         }
 
         /// 置起或清除某一个中断位；定时器与外部设备用它驱动 mip
@@ -713,6 +725,8 @@ namespace cvm::detail::reg {
         std::uint64_t mcause_     = 0;
         std::uint64_t mtval_      = 0;
         std::uint64_t mip_        = 0;
+        /// 定时器比较条件被改过；初值置起，让第一拍就按当下取值比较一次
+        bool          timer_dirty_ = true;
     };
 
 } // namespace cvm::detail::reg

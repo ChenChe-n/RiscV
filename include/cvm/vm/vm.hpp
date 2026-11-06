@@ -65,13 +65,16 @@ namespace cvm {
         /// ECALL 的语义只存在于机器之外。其余陷入一律按委派位落到 M 或 S 的向量上。
         ///
         /// 周期计数在失败时照走，退休计数只在成功退休后走；等待期间两者都不走
-        trap_ptr step() {
+        [[gnu::always_inline]] trap_ptr step() {
             // 指令层只认寄存器组，显式取基类引用挡住派生→基类的隐式推导
             regs_t& r = regs_;
 
             if constexpr (privileged) {
                 if (r.csr.waiting()) {
                     const bool woke = r.csr.consume_wake();
+                    // 等待期间每拍都查时间：WFI 等的正是定时器，摊薄的采样
+                    // 周期在这里会把响应推后整整一个周期
+                    timer_countdown_ = 1;
                     sample_irqs(r);
                     if (!r.csr.irq_requested() && !woke)
                         return nullptr;
@@ -102,6 +105,7 @@ namespace cvm {
             if constexpr (privileged) {
                 if (r.csr.waiting()) {
                     const bool woke = r.csr.consume_wake();
+                    timer_countdown_ = 1;
                     sample_irqs(r);
                     if (!r.csr.irq_requested() && !woke)
                         return nullptr;
@@ -168,36 +172,48 @@ namespace cvm {
         }
 
     private:
-        /// 重新采样全部中断源：定时器、外部中断与软件中断，每次单步恰好一次
-        void sample_irqs(regs_t& r) noexcept {
+        /// 重新采样全部中断源：定时器、外部中断与软件中断。
+        ///
+        /// 定时器判定按步数摊薄：倒计时没到就不碰宿主时钟，比较位保持上次结果。
+        /// 时间不会倒退，所以「上一次没到点」的结论在两次采样之间始终成立，
+        /// 唯一的代价是到点最多晚 timer_period 步被发现。取 128 步：一亿步每秒
+        /// 时约 1.3µs，对毫秒级的软件定时器不可见。CSR 的 time 读的是真值，
+        /// 靠测抖动收熵的代码不受影响
+        [[gnu::always_inline]] void sample_irqs(regs_t& r) noexcept {
             if constexpr (privileged) {
-                detail::deliver::refresh_timer(r, io_);
-                if constexpr (detail::has_plic<vio_t>) {
-                    // 外部中断线先进控制器：设备按自报的源号登记电平，
-                    // 两个 context 各自仲裁，M / S 的外部中断位分开驱动
-                    io_.for_each([&](auto& d) {
-                        if constexpr (requires { d.irq_line(); d.irq_source; })
-                            io_.plic_set_line(d.irq_source, d.irq_line());
-                    });
-                    r.csr.set_pending(detail::reg::irq_bits::meip, io_.plic_m_irq());
-                    if constexpr (detail::deliver::csr_t<regs_t>::has_s)
-                        r.csr.set_pending(detail::reg::irq_bits::seip, io_.plic_s_irq());
-                } else if constexpr (windowed) {
-                    // 没有控制器时外部中断线直连机器外部中断位——电平语义，
-                    // 每步遍历全部设备重算，应答后自然落下。
-                    // 没有中断线的设备自动跳过，加设备不必改这里
-                    bool ext = false;
-                    io_.for_each([&](auto& d) {
-                        if constexpr (requires { d.irq_line(); }) {
-                            if (d.irq_line())
-                                ext = true;
-                        }
-                    });
-                    r.csr.set_pending(detail::reg::irq_bits::meip, ext);
+                // 软件刚改过比较值就立刻重算，其余时候按步数摊薄
+                if (--timer_countdown_ == 0 || r.csr.timer_dirty()) {
+                    timer_countdown_ = timer_period;
+                    r.csr.clear_timer_dirty();
+                    detail::deliver::refresh_timer(r, io_);
                 }
-                if constexpr (detail::has_msip<vio_t>)
-                    r.csr.set_pending(detail::reg::irq_bits::msip, io_.msip());
+                sample_lines(r);
             }
+        }
+
+        /// 设备线走总线位图：设备状态一变就自己置位，这里每步只把整张位图
+        /// 与快照比一次——判定成本与设备数量无关。线翻转时才把位图送进控制器；
+        /// 软件改使能、优先级或阈值也能改变仲裁结果，那些改动会置控制器的脏标记，
+        /// 所以两个输出每步照读，读的是缓存
+        [[gnu::always_inline]] void sample_lines(regs_t& r) noexcept {
+            if constexpr (windowed) {
+                const bool moved = io_.irq_lines_changed();
+                if constexpr (detail::has_plic<vio_t>) {
+                    if (moved)
+                        io_.plic_set_lines(io_.irq_lines_low32());
+                } else if (moved) {
+                    // 没有控制器时位图直连机器外部中断位
+                    r.csr.set_pending(detail::reg::irq_bits::meip, io_.irq_lines_any());
+                }
+            }
+            if constexpr (detail::has_plic<vio_t>) {
+                const unsigned mask = io_.plic_irq_mask();
+                r.csr.set_pending(detail::reg::irq_bits::meip, (mask & 1u) != 0);
+                if constexpr (detail::deliver::csr_t<regs_t>::has_s)
+                    r.csr.set_pending(detail::reg::irq_bits::seip, (mask & 2u) != 0);
+            }
+            if constexpr (detail::has_msip<vio_t>)
+                r.csr.set_pending(detail::reg::irq_bits::msip, io_.msip());
         }
 
         /// WFI 结束：清等待、指令退休、把这一刻的中断交付掉。
@@ -211,6 +227,7 @@ namespace cvm {
 
         void init() noexcept {
             regs_ = cpu_t{};
+            timer_countdown_ = 1;
             // 平台时基挂在总线上，不随处理器复位重取纪元：它是设备，不是 hart 状态
             if constexpr (detail::reg::has_counters<regs_t>::value)
                 regs_.ctr.epoch = std::chrono::steady_clock::now();
@@ -245,6 +262,10 @@ namespace cvm {
         cpu_t  regs_{};
         vram_t mem_;
         vio_t  io_{};
+
+        /// 定时器判定的步数倒计时；复位时置 1，让第一拍就采一次
+        static constexpr unsigned timer_period = 128;
+        unsigned                  timer_countdown_ = 1;
     };
 
     /// RV32I 的最小可用配置

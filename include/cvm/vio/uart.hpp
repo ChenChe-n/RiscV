@@ -88,6 +88,7 @@ namespace cvm {
             }
             rx_[(rx_head_ + rx_count_) % rx_depth] = c;
             ++rx_count_;
+            refresh_irq();
         }
 
         /// 接收就绪；宿主查询用，客户机看 LSR 的同一位
@@ -104,6 +105,13 @@ namespace cvm {
                    ((ier_ & ier_thre) != 0 && thre_pending_);
         }
 
+        /// 装配时由总线按源号分一位过来。此后状态一变就自己置位，
+        /// 机器每步只比位图，不再逐台问「你的线高不高」
+        void attach_irq_lines(std::uint64_t* word, unsigned bit) noexcept {
+            irq_word_ = word;
+            irq_mask_ = std::uint64_t{1} << bit;
+        }
+
         /// 上电复位：寄存器清空，输出缓冲保持（宿主可能还要翻历史）
         void reset() noexcept {
             ier_ = 0;
@@ -117,6 +125,7 @@ namespace cvm {
             rx_count_ = 0;
             lsr_     = lsr_thre | lsr_temt;
             thre_pending_ = true;
+            refresh_irq();
         }
 
         // ---- 窗口访问（存储层转发；off 相对窗口基址，一字节宽）----
@@ -143,6 +152,18 @@ namespace cvm {
             return (lcr_ & 0x80) != 0;
         }
 
+        /// 把线电平同步到总线那一位。所有会改变线的地方都得调它：
+        /// 收字节、读走字节、写使能、领走 THRE 挂起态、发送完成、复位。
+        /// 漏一处就是永久丢中断——位图不会自己回滚
+        void refresh_irq() noexcept {
+            if (irq_word_ == nullptr)
+                return;
+            if (irq_line())
+                *irq_word_ |= irq_mask_;
+            else
+                *irq_word_ &= ~irq_mask_;
+        }
+
         std::uint8_t read_reg(std::uint32_t off) {
             switch (off) {
             case reg_data:
@@ -154,6 +175,7 @@ namespace cvm {
                     const std::uint8_t c = rx_[rx_head_];
                     rx_head_ = (rx_head_ + 1) % rx_depth;
                     --rx_count_;
+                    refresh_irq();
                     return c;
                 }
             case reg_ier: return dlab() ? dlm_ : ier_;
@@ -173,6 +195,7 @@ namespace cvm {
                 return iir_rx;
             if ((ier_ & ier_thre) != 0 && thre_pending_) {
                 thre_pending_ = false;
+                refresh_irq();
                 return iir_thre;
             }
             return static_cast<std::uint8_t>(iir_none | (fcr_ & 0xC0));
@@ -194,8 +217,10 @@ namespace cvm {
             case reg_ier:
                 if (dlab())
                     dlm_ = v;
-                else
+                else {
                     ier_ = v;
+                    refresh_irq();
+                }
                 break;
             case reg_iir_fcr: fcr_ = v; break;
             case reg_lcr: lcr_ = v; break;
@@ -209,12 +234,14 @@ namespace cvm {
             if (sink_ != nullptr) {
                 sink_(sink_self_, static_cast<char>(c));
                 thre_pending_ = true; ///< THR 满→空的边沿：THRE 中断重新挂起
+                refresh_irq();
                 return;
             }
             out_.push_back(static_cast<char>(c));
             if (out_.size() > output_limit)
                 out_.erase(0, out_.size() / 2);
             thre_pending_ = true;
+            refresh_irq();
         }
 
         // ---- 寄存器状态 ----
@@ -234,6 +261,10 @@ namespace cvm {
         /// THRE 中断的挂起态：复位即挂起（THR 空着），被 IIR 读领走后，
         /// 只有发送再次发生（THR 满→空的边沿）才重新挂起
         bool         thre_pending_ = true;
+
+        /// 总线中断位图里属于本设备的那一位；未装配时为空，线状态只在本地算
+        std::uint64_t* irq_word_ = nullptr;
+        std::uint64_t  irq_mask_ = 0;
 
         // ---- 宿主侧 ----
         std::string out_;

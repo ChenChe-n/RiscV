@@ -13,6 +13,7 @@
 #include <type_traits>
 
 #include "cvm/cpu/isa.hpp"
+#include "cvm/vio/irq_lines.hpp"
 #include "cvm/vio/mtime.hpp"
 #include "cvm/vio/msip.hpp"
 #include "cvm/vio/plic.hpp"
@@ -96,6 +97,31 @@ namespace cvm::detail {
     struct machine_of<device_list<D...>> : vio, device_slot<D>... {
         static constexpr bool has_devices = sizeof...(D) != 0;
 
+        /// 中断线位图：宽度在编译期由设备清单的源号定死
+        using irq_lines_t = irq_lines<irq_width<D...>()>;
+
+        /// 退休后每步问一次「线翻了没有」。整张表与快照比较，一次就是全部开销；
+        /// 上一次快照由总线自己留着，机器不必认识位图类型。
+        ///
+        /// 这里必须是 const：它会出现在每条指令的退休路径上，而调用点持有的是
+        /// 可写的总线对象。非 const 会让编译器假设这一步可能改写总线里的任何
+        /// 字段（时基缓存也在里面），于是后面所有读都得重新加载——实测这一条
+        /// 就能吃掉四成吞吐
+        [[gnu::always_inline]] bool irq_lines_changed() const noexcept {
+            if (lines_ == seen_)
+                return false;
+            seen_ = lines_;
+            return true;
+        }
+
+        /// 当前线状态；PLIC 的挂起位图与源号对齐，直接吃这一个字
+        std::uint32_t irq_lines_low32() const noexcept {
+            return lines_.low32();
+        }
+        bool irq_lines_any() const noexcept {
+            return lines_.any();
+        }
+
         /// 装配时把需要总线状态的设备绑上来
         machine_of() noexcept {
             bind();
@@ -130,6 +156,20 @@ namespace cvm::detail {
         {
             get<isa::vio_plic>().set_line(src, level);
         }
+
+        /// 整字送进控制器：位图的位号就是源号，一次覆盖全部源
+        void plic_set_lines(std::uint32_t word) noexcept
+            requires(std::is_same_v<D, ::cvm::plic> || ...)
+        {
+            get<isa::vio_plic>().set_lines(word);
+        }
+        /// 一次取回两个 context 的输出，位 0 机器级、位 1 监督级
+        [[gnu::always_inline]] unsigned plic_irq_mask() const noexcept
+            requires(std::is_same_v<D, ::cvm::plic> || ...)
+        {
+            return get<isa::vio_plic>().irq_mask();
+        }
+
         bool plic_m_irq() const noexcept
             requires(std::is_same_v<D, ::cvm::plic> || ...)
         {
@@ -183,7 +223,21 @@ namespace cvm::detail {
                               })
                     d.attach_compare(&this->mtimecmp);
             });
+            // 中断线：有源号的设备各占一位，状态变化时自己置位。
+            // 位号就是源号，PLIC 那边不必再做一次翻译
+            for_each([this](auto& d) {
+                using dev = std::remove_cvref_t<decltype(d)>;
+                if constexpr (irq_source_of<dev>::present && requires {
+                                  d.attach_irq_lines(static_cast<std::uint64_t*>(nullptr), 0u);
+                              }) {
+                    constexpr unsigned bit = irq_source_of<dev>::value;
+                    d.attach_irq_lines(lines_.word_ptr(bit), bit % 64);
+                }
+            });
         }
+
+        irq_lines_t          lines_{};
+        mutable irq_lines_t  seen_{};
     };
 
     /// 没有设备时总线就是基础形态本身，不额外套一层派生类：
@@ -205,8 +259,10 @@ namespace cvm::detail {
     /// 总线挂没挂外部中断控制器与软件中断：按能力识别，
     /// 机器的采样逻辑据此决定外部中断走控制器还是直连
     template <class Io>
-    concept has_plic = requires(Io& io, unsigned src, bool level) {
+    concept has_plic = requires(Io& io, unsigned src, bool level, std::uint32_t word) {
         { io.plic_set_line(src, level) };
+        { io.plic_set_lines(word) };
+        { io.plic_irq_mask() } -> std::convertible_to<unsigned>;
         { io.plic_m_irq() } -> std::convertible_to<bool>;
         { io.plic_s_irq() } -> std::convertible_to<bool>;
     };

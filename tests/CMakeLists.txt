@@ -58,6 +58,6 @@ cvm_test(rvtests diff diff)
 set_tests_properties(rvtests PROPERTIES ENVIRONMENT "CVM_RVTESTS_MODE=local")
 
 # ---- 基准：只看退化趋势，不判对错 ----
-foreach(t bench fpbench isabench primebench)
+foreach(t bench fpbench isabench mixbench primebench)
     cvm_test(${t} bench bench)
 endforeach()

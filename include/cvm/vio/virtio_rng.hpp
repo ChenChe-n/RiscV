@@ -96,6 +96,12 @@ namespace cvm {
             return int_status_ != 0;
         }
 
+        /// 装配时由总线按源号分一位过来；状态一变就自己置位
+        void attach_irq_lines(std::uint64_t* word, unsigned bit) noexcept {
+            irq_word_ = word;
+            irq_mask_ = std::uint64_t{1} << bit;
+        }
+
         /// 上电复位：寄存器状态清空
         void reset() noexcept {
             status_           = 0;
@@ -110,6 +116,7 @@ namespace cvm {
             used_             = 0;
             last_avail_       = 0;
             int_status_       = 0;
+            refresh_irq();
         }
 
         // ---- 窗口访问（存储层转发；off 相对窗口基址）。无配置区 ----
@@ -133,6 +140,16 @@ namespace cvm {
         }
 
     private:
+        /// 把中断线同步到总线那一位：完成通知与应答都会改 int_status_
+        void refresh_irq() noexcept {
+            if (irq_word_ == nullptr)
+                return;
+            if (int_status_ != 0)
+                *irq_word_ |= irq_mask_;
+            else
+                *irq_word_ &= ~irq_mask_;
+        }
+
         // ---- 寄存器读 ----
         std::uint32_t read_reg(std::uint32_t off) const {
             switch (off) {
@@ -168,7 +185,7 @@ namespace cvm {
                 case reg_queue_num:      if (queue_sel_ == 0) queue_num_ = v; break;
                 case reg_queue_ready:    if (queue_sel_ == 0) queue_ready_ = v & 1; break;
                 case reg_queue_notify:   if (v == 0) serve_queue(); break;
-                case reg_interrupt_ack:  int_status_ &= ~v; break;
+                case reg_interrupt_ack:  int_status_ &= ~v; refresh_irq(); break;
                 case reg_status:         write_status(v); break;
                 case reg_queue_desc_low:  desc_ = (desc_ & ~0xFFFF'FFFFull) | v; break;
                 case reg_queue_desc_high: desc_ = (desc_ & 0xFFFF'FFFFull) |
@@ -310,6 +327,7 @@ namespace cvm {
                 ++last_avail_;
             }
             int_status_ |= 1; // used ring 更新通知
+            refresh_irq();
         }
 
         void push_used(std::uint16_t id, std::uint32_t len) {
@@ -335,6 +353,9 @@ namespace cvm {
         std::uint32_t queue_num_        = 0;
         std::uint32_t queue_ready_      = 0;
         std::uint32_t int_status_       = 0;
+        /// 总线中断位图里属于本设备的那一位；未装配时为空
+        std::uint64_t* irq_word_ = nullptr;
+        std::uint64_t  irq_mask_ = 0;
         std::uint64_t desc_             = 0;
         std::uint64_t avail_            = 0;
         std::uint64_t used_             = 0;

@@ -11,6 +11,8 @@
 /// 才把原因交还——那是机器模式的环境调用，它的语义在机器之外。
 
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -109,6 +111,36 @@ namespace cvm::detail::deliver {
             mem.resv().clear();
     }
 
+    /// 现场裁决探针：可疑陷入（野地址页错误、监督级非法指令）把 pc、
+    /// va 与那条指令的实际编码打到 stderr。编码是裁决的关键——
+    /// 它与盘上反汇编不符即客户机内存被改写，相符而 va 与寄存器配不上
+    /// 即解码或执行有洞。开关由环境变量控制， unset 时每陷阱只剩一次
+    /// 指针判空的成本（陷阱本身是罕见事件）
+    template <class Mem>
+    void probe_suspicious(const char* what, std::uint32_t cause, std::uint64_t pc,
+                          std::uint64_t va, const Mem& mem) noexcept {
+        static const bool on = std::getenv("CVM_FAULT_TRACE") != nullptr;
+        if (!on) [[unlikely]]
+            return;
+        std::fprintf(stderr, "CVM-PROBE %s cause=%u pc=%016llx va=%016llx",
+                     what, static_cast<unsigned>(cause),
+                     static_cast<unsigned long long>(pc),
+                     static_cast<unsigned long long>(va));
+        if constexpr (requires { mem.template load_code<std::uint16_t>(pc); }) {
+            auto lo = mem.template load_code<std::uint16_t>(pc);
+            if (!lo.err) {
+                if ((lo.value & 3u) != 3u) {
+                    std::fprintf(stderr, " inst=%04x(c)", lo.value);
+                } else {
+                    auto hi = mem.template load_code<std::uint32_t>(pc);
+                    if (!hi.err)
+                        std::fprintf(stderr, " inst=%08x", hi.value);
+                }
+            }
+        }
+        std::fprintf(stderr, "\n");
+    }
+
     /// 交付一次异常。返回空表示机器已自行处理；非空表示宿主必须接手，
     /// 此时寄存器状态一律未改动——目前只有机器模式的环境调用走这条路
     template <class Regs, class Mem>
@@ -121,6 +153,16 @@ namespace cvm::detail::deliver {
         // 它就是宿主自己的事
         if (d.cause == cause::ecall_m)
             return err;
+
+        // 监督级跑真实内核时的裁决点：野地址页错误与非法指令都打现场。
+        // 阈值取「内核映射区之外」——sv39 内核空间从 ffffffc0_00000000 起，
+        // 更高位的尾巴（…fffff000 附近）只有野指针才会到
+        if (to_s && (d.cause == 13 || d.cause == 15 || d.cause == 12 || d.cause == 2)) {
+            const bool wild = d.tval >= 0xffff'ffff'ffff'0000ull || d.tval < 0x1'0000ull ||
+                              d.cause == 2;
+            if (wild)
+                probe_suspicious("page", d.cause, r.pc, d.tval, mem);
+        }
 
         r.csr.enter(d.cause, d.tval, pc, to_s);
         r.pc = static_cast<decltype(r.pc)>(r.csr.vector(d.cause, false, to_s));
