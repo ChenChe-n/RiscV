@@ -29,7 +29,12 @@ namespace {
     /// 装配了物理内存保护的三级分页：保护放行结果会随翻译条目缓存
     using mem_sv39_pmp = cvm::vram<isa::rv64i, isa::mode_s, isa::mode_u, isa::sv39>;
 
-
+    /// 摘要掩码里「某一级的某类访问」对应的那一位
+    constexpr cvm::detail::vram::grant_mask
+    grant_bit(cvm::detail::vram::pmp_access a, cvm::mode p) noexcept {
+        return static_cast<cvm::detail::vram::grant_mask>(
+            cvm::detail::vram::grant_mask{1} << cvm::detail::vram::grant_index(a, p));
+    }
 
     template <class M>
     concept has_ctx = requires(M& m, cvm::detail::vram::mmu_ctx c) { m.set_ctx(c); };
@@ -405,35 +410,38 @@ CVMT_CASE(sv39_fetch_cross_page) {
     }
 
     /// 放行结果按物理页算好随条目存下，因此保护配置一改，旧摘要必须立刻不作数：
-    /// 不发栅栏、缓存仍命中的读要按新配置被拦下
+    /// 不发栅栏的读要按新配置被拦下。页表另起一段始终放行读，测的是目标页的
+    /// 结论；否则重走翻译时隐式页表读也会被新配置一起拦下，混入无关原因
     CVMT_CASE(pmp_grant_invalidation) {
         mem_sv39_pmp mem{limit};
         constexpr std::uint64_t va = 0x8000'0000ull, pa = 0x3'0000ull;
         constexpr std::uint64_t value = 0x1122'3344'5566'7788ull;
         map_one(mem, pa, va);
-        mem.pmp().set_addr(0, ((std::uint64_t{1} << 55) - 1) >> 2);
-        mem.pmp().set_cfg(0, 0x1F); // R|W|X|NAPOT，覆盖整段物理空间
+        mem.pmp().set_addr(0, 0x1'0000 >> 2);
+        mem.pmp().set_cfg(0, 0x0F); // TOR 到 0x10000：页表所在段 R|W|X
+        mem.pmp().set_addr(1, 0x4'0000 >> 2);
+        mem.pmp().set_cfg(1, 0x0F); // TOR 到 0x40000：目标页所在段 R|W|X
 
         const std::uint64_t rev = mem.pmp().revision();
         const auto          g   = mem.pmp().summarize(pa);
-        check(g.rev == rev &&
-                  g.map[cvm::detail::vram::grant_index(cvm::detail::vram::pmp_access::read,
-                                                       cvm::mode_s)] == 1,
-              "整页判定恒定时摘要可用且放行监督级读");
+        check((g & cvm::detail::vram::grant_valid) != 0 &&
+                  (g & grant_bit(cvm::detail::vram::pmp_access::read, cvm::mode_s)) != 0 &&
+                  mem.pmp().revision() == rev,
+              "整页判定恒定时掩码可用且放行监督级读，版本不随掩码存");
 
         mem.store<std::uint64_t>(va, value); // 首次翻译填入带摘要的条目
         check(ld<std::uint64_t>(mem, va) == value, "摘要同源时命中路径可读");
 
-        mem.pmp().set_cfg(0, 0x1C); // 只留执行权，配置换了一版，且不发栅栏
+        mem.pmp().set_cfg(1, 0x0C); // 目标页只留执行权，配置换了一版，且不发栅栏
         check(mem.pmp().revision() != rev, "保护配置改写换了版本");
         check(throws<cvm::memory_fault>([&] { return err_of(mem.load<std::uint64_t>(va)); }),
               "PMP 改写后旧放行结果不得继续生效");
         check(!mem.fetch<std::uint32_t>(va).err, "只给执行权时取指仍按新配置放行");
 
-        mem.pmp().set_cfg(0, 0x1F);
+        mem.pmp().set_cfg(1, 0x0F);
         check(ld<std::uint64_t>(mem, va) == value, "恢复放行后可读");
-        mem.bump_version(); // 重走翻译，让新一版摘要随条目填回
-        check(ld<std::uint64_t>(mem, va) == value, "重填后摘要同源，仍可读");
+        mem.bump_version(); // 重走翻译，让新一版掩码随条目填回
+        check(ld<std::uint64_t>(mem, va) == value, "重填后掩码同源，仍可读");
     }
 
     /// 保护区间的边界落在 4K 页内部时，页首的判定代表不了整页。
@@ -448,8 +456,9 @@ CVMT_CASE(sv39_fetch_cross_page) {
         mem.pmp().set_addr(1, (pa + 0x1000) >> 2);
         mem.pmp().set_cfg(1, 0x08); // TOR 到下一页，三位权限都不给
 
-        check(mem.pmp().summarize(pa).rev == 0, "页内有条目边界时摘要不可用");
-        check(mem.pmp().summarize(pa + 0x1000).rev != 0, "边界外的整页仍可摘要");
+        check(mem.pmp().summarize(pa) == 0, "页内有条目边界时摘要不可用");
+        check((mem.pmp().summarize(pa + 0x1000) & cvm::detail::vram::grant_valid) != 0,
+              "边界外的整页仍可摘要");
 
         constexpr std::uint64_t value = 0x1234'5678'9ABC'DEF0ull;
         mem.store<std::uint64_t>(va, value);
@@ -461,6 +470,32 @@ CVMT_CASE(sv39_fetch_cross_page) {
               "页尾的写同样被拦下");
         check(throws<cvm::memory_fault>([&] { return err_of(mem.fetch<std::uint32_t>(va + 0x800)); }),
               "页尾的取指同样被拦下");
+    }
+
+    /// 掩码按「访问 × 级」逐位落位：取错位号会让某一级的某类访问借到另一级的
+    /// 结论，而这类错在整页全通行时看不出来
+    CVMT_CASE(pmp_grant_mask_bits) {
+        using acc       = cvm::detail::vram::pmp_access;
+        mem_sv39_pmp mem{limit};
+        constexpr std::uint64_t pa = 0x3'0000ull;
+        mem.pmp().set_addr(0, ((std::uint64_t{1} << 55) - 1) >> 2);
+        mem.pmp().set_cfg(0, 0x1F); // R|W|X|NAPOT，覆盖整段物理空间
+
+        const auto all = mem.pmp().summarize(pa);
+        check((all & cvm::detail::vram::grant_valid) != 0, "整页可摘要");
+        for (const acc a : {acc::read, acc::write, acc::execute})
+            for (const cvm::mode p : {cvm::mode_u, cvm::mode_s, cvm::mode_m})
+                check((all & grant_bit(a, p)) != 0, "全通行时十二个放行位都为真");
+
+        mem.pmp().set_cfg(0, 0x1D); // 只撤掉 W，R 与 X 保留
+        const auto no_w = mem.pmp().summarize(pa);
+        check((no_w & grant_bit(acc::write, cvm::mode_u)) == 0 &&
+                  (no_w & grant_bit(acc::write, cvm::mode_s)) == 0,
+              "撤掉写权后两级的写位清零");
+        check((no_w & grant_bit(acc::write, cvm::mode_m)) != 0, "机器模式不受未锁定条目约束");
+        check((no_w & grant_bit(acc::read, cvm::mode_s)) != 0 &&
+                  (no_w & grant_bit(acc::execute, cvm::mode_s)) != 0,
+              "同页的读与执行位不受影响");
     }
 
     // ------------------------------------------------------- 保留集的物理地址

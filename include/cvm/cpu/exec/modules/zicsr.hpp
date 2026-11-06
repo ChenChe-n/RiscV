@@ -97,13 +97,8 @@ namespace cvm::detail::exec {
                 }
             }
 
-            /// 保护放行结果随翻译条目缓存：配置一改，整张旧翻译连同摘要一起出局
-            template <class Mem>
-            void drop_translations(Mem& mem) noexcept {
-                if constexpr (requires { mem.bump_version(); })
-                    mem.bump_version();
-            }
-
+            /// 写入换一版保护配置版本即可：翻译缓存查找时自己比对版本、作废旧翻译。
+            /// 失效责任只放那一处，客户机写与宿主写才走同一条路
             template <class Mem>
             bool pmp_write(Mem& mem, std::uint16_t addr, std::uint64_t xlen, std::uint64_t v) {
                 if constexpr (!has_pmp<Mem>) {
@@ -113,13 +108,11 @@ namespace cvm::detail::exec {
                     if (pmp_cfg_slot(addr, xlen, base, per)) {
                         for (unsigned i = 0; i < per; ++i)
                             mem.pmp().set_cfg(base + i, static_cast<std::uint8_t>((v >> (8 * i)) & 0xFF));
-                        drop_translations(mem);
                         return true;
                     }
                     if (addr >= ca::pmpaddr0 &&
                         addr < ca::pmpaddr0 + ::cvm::detail::vram::pmp_entries) {
                         mem.pmp().set_addr(static_cast<unsigned>(addr - ca::pmpaddr0), v);
-                        drop_translations(mem);
                         return true;
                     }
                     return false;

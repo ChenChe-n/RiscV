@@ -93,26 +93,27 @@ namespace cvm::detail::vram {
             return live_ != 0;
         }
 
-        /// 配置的版本：任何一次实际写入都换一版，翻译缓存据此认出旧摘要
+        /// 配置的版本：任何一次实际写入都换一版，翻译缓存据此作废旧翻译
         std::uint64_t revision() const noexcept {
             return rev_;
         }
 
-        /// 按 4K 物理页预先算好所有级、所有访问类型的放行结果。
-        /// 只有整页判定恒定时才给摘要；有条目边界落在页内时返回空版本，
-        /// 让命中路径退回逐地址判定——页首的结果代表不了整页
-        grant_summary summarize(std::uint64_t page_pa) const noexcept {
+        /// 按 4K 物理页预先算好所有级、所有访问类型的放行结果，压成位掩码。
+        /// 只有整页判定恒定时才给掩码；有条目边界落在页内时返回零，
+        /// 让命中路径退回逐地址判定——页首的结果代表不了整页。
+        /// 配置版本不随掩码存：翻译缓存自己比对，见地址翻译上下文那篇
+        grant_mask summarize(std::uint64_t page_pa) const noexcept {
             if (!page_uniform(page_pa))
-                return {};
+                return 0;
             constexpr pmp_access accesses[] = {pmp_access::read, pmp_access::write,
                                                pmp_access::execute};
             constexpr mode levels[]         = {mode_u, mode_s, mode_m};
-            grant_summary s;
-            s.rev = rev_;
+            grant_mask m                    = grant_valid;
             for (const pmp_access a : accesses)
                 for (const mode p : levels)
-                    s.map[grant_index(a, p)] = check(page_pa, a, p) ? 1u : 0u;
-            return s;
+                    if (check(page_pa, a, p))
+                        m |= static_cast<grant_mask>(grant_mask{1} << grant_index(a, p));
+            return m;
         }
 
         /// pa 处的这一类访问在 p 级是否允许
@@ -210,7 +211,7 @@ namespace cvm::detail::vram {
         std::uint64_t addr_[pmp_entries]{};
         /// 非 OFF 的条目数：为零时走「机器模式全通」的捷径
         unsigned live_ = 0;
-        /// 从一开始递增；零留给「摘要不可用」，所以永不为零
+        /// 从一开始递增，与缓存「尚未同步」的初值零区分开
         std::uint64_t rev_ = 1;
     };
 
