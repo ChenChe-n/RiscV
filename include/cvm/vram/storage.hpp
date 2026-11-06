@@ -98,28 +98,6 @@ namespace cvm::detail::vram {
                 return true;
         }
 
-        /// 保护配置的版本；翻译缓存拿它判断旧翻译要不要整体出局。
-        /// 未装配保护时恒为零，比较连同状态一起在编译期消失
-        std::uint64_t pmp_revision() const noexcept {
-            if constexpr (guarded)
-                return prot_.file().revision();
-            else
-                return 0;
-        }
-
-        /// 命中路径的保护判定：翻译缓存已经在查找时确认配置同源，这里只按当下
-        /// 有效级取整页算好的那一位；该页内判定不恒定（掩码为零）时退回逐地址查条目
-        bool allows_cached(grant_mask g, std::uint64_t pa, pmp_access acc,
-                           bool as_code) const noexcept {
-            if constexpr (guarded) {
-                if ((g & grant_valid) != 0) [[likely]]
-                    return (g & static_cast<grant_mask>(grant_mask{1} << grant_index(
-                                       acc, prot_.level(as_code)))) != 0;
-                return prot_.allows(pa, acc, as_code);
-            } else
-                return true;
-        }
-
         /// 可寻址的物理地址上界
         std::uint64_t limit() const noexcept {
             return limit_;

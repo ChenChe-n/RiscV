@@ -97,8 +97,6 @@ namespace cvm::detail::exec {
                 }
             }
 
-            /// 写入换一版保护配置版本即可：翻译缓存查找时自己比对版本、作废旧翻译。
-            /// 失效责任只放那一处，客户机写与宿主写才走同一条路
             template <class Mem>
             bool pmp_write(Mem& mem, std::uint16_t addr, std::uint64_t xlen, std::uint64_t v) {
                 if constexpr (!has_pmp<Mem>) {
