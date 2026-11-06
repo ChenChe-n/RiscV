@@ -32,10 +32,14 @@ namespace cvm::detail::exec {
     // 这是压缩编码本身的结构
 
     namespace cimm {
-        /// C.ADDI4SPN 的立即数
+        /// C.ADDI4SPN 的立即数：结果第 i 位对应规范 nzuimm 的第 i+2 位
+        /// （最终立即数 = nzuimm << 2）。规范散布：nzuimm[2]=inst[6]、
+        /// nzuimm[3]=inst[5]、nzuimm[5:4]=inst[12:11]、nzuimm[9:6]=inst[10:7]。
+        /// 注意前两位来源是交叉的（6 在前 5 在后），写反会让 8 变 4、
+        /// 4 变 8——栈帧寻址全错且极难察觉
         inline constexpr std::array<cvm::detail::bits::bit_span, 4> addi4spn = {
-            cvm::detail::bits::bit_span{5, 6},
             cvm::detail::bits::bit_span{6, 7},
+            cvm::detail::bits::bit_span{5, 6},
             cvm::detail::bits::bit_span{11, 13},
             cvm::detail::bits::bit_span{7, 11},
         };

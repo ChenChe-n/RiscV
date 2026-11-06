@@ -437,6 +437,12 @@ namespace {
         };
 
         add("c.addi4spn x8, sp, 60");
+        // 散布位 inst[5] 与 inst[6] 对应 nzuimm[3] 与 [2]，两者取值不同的
+        // 偏移才能暴露这两位写反的错误（60 的两位同为 1，交换后结果不变）
+        add("c.addi4spn x8, sp, 4");
+        add("c.addi4spn x8, sp, 8");
+        add("c.addi4spn x8, sp, 20");
+        add("c.addi4spn x8, sp, 24");
         add("c.lw   x8, 4(x9)", 9);
         {
             Case c     = mk("c.sw x8, 8(x9)", 4);
@@ -636,6 +642,12 @@ namespace {
         };
 
         add("c.addi4spn x8, sp, 60");
+        // 散布位 inst[5] 与 inst[6] 对应 nzuimm[3] 与 [2]，两者取值不同的
+        // 偏移才能暴露这两位写反的错误（60 的两位同为 1，交换后结果不变）
+        add("c.addi4spn x8, sp, 4");
+        add("c.addi4spn x8, sp, 8");
+        add("c.addi4spn x8, sp, 20");
+        add("c.addi4spn x8, sp, 24");
         add("c.lw   x8, 4(x9)", 9);
         add("c.ld   x8, 8(x9)", 9);
         {
