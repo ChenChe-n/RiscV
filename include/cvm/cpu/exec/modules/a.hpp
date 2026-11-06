@@ -203,7 +203,7 @@ namespace cvm::detail::exec {
         /// 单字宽
         struct word {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 return dispatch<Regs, Mem, Io, std::uint32_t>(c, mem, io, raw);
             }
         };
@@ -211,7 +211,7 @@ namespace cvm::detail::exec {
         /// 双字宽，只在 64 位上注册
         struct dword {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 if constexpr (xlen_of<Regs> > 32)
                     return dispatch<Regs, Mem, Io, std::uint64_t>(c, mem, io, raw);
                 else

@@ -214,7 +214,7 @@ namespace cvm::detail::exec {
         template <detail::write_mode Mode, bool Immediate>
         struct csr_access {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 const auto rs1 = static_cast<std::uint8_t>(field_of<enc::bits::rs1>(raw));
 
                 std::uint64_t src = 0;

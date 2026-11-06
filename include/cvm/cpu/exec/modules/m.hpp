@@ -137,7 +137,7 @@ namespace cvm::detail::exec {
 
         struct mul {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<xreg_t<Regs>>(a * b);
                 });
@@ -147,7 +147,7 @@ namespace cvm::detail::exec {
 
         struct mulh {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return mul_hi_ss<Regs>(a, b);
                 });
@@ -157,7 +157,7 @@ namespace cvm::detail::exec {
 
         struct mulhsu {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return mul_hi_su<Regs>(a, b);
                 });
@@ -167,7 +167,7 @@ namespace cvm::detail::exec {
 
         struct mulhu {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return mul_hi_uu<Regs>(a, b);
                 });
@@ -177,7 +177,7 @@ namespace cvm::detail::exec {
 
         struct div {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return div_s<Regs>(a, b);
                 });
@@ -187,7 +187,7 @@ namespace cvm::detail::exec {
 
         struct divu {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return div_u<Regs>(a, b);
                 });
@@ -197,7 +197,7 @@ namespace cvm::detail::exec {
 
         struct rem {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return rem_s<Regs>(a, b);
                 });
@@ -207,7 +207,7 @@ namespace cvm::detail::exec {
 
         struct remu {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_r<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return rem_u<Regs>(a, b);
                 });
@@ -223,7 +223,7 @@ namespace cvm::detail::exec {
 
         struct mulw {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, m::mul_w_op);
                             return nullptr;
             }
@@ -231,7 +231,7 @@ namespace cvm::detail::exec {
 
         struct divw {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, m::div_w_op);
                             return nullptr;
             }
@@ -239,7 +239,7 @@ namespace cvm::detail::exec {
 
         struct divuw {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, m::divu_w_op);
                             return nullptr;
             }
@@ -247,7 +247,7 @@ namespace cvm::detail::exec {
 
         struct remw {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, m::rem_w_op);
                             return nullptr;
             }
@@ -255,7 +255,7 @@ namespace cvm::detail::exec {
 
         struct remuw {
             template <class Regs, class Mem, class Io>
-            CVM_FORCE_INLINE static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 exec_rw<Regs>(c, raw, m::remu_w_op);
                             return nullptr;
             }
