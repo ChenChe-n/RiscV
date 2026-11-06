@@ -17,8 +17,12 @@
   三件套）。中断号取自设备自报的 irq_source，phandle 固定
   （PLIC=1、cpu 内部中断控制器=2）。
 - `riscv,isa` 串从扩展标签如实生成——只写实现了的字母与扩展名，
-  多写一个就是撒谎；`mmu-type` 随 sv39/sv32 标签出现；
-  `riscv,svade` 恒写（A/D 位软件管，不声明内核 6.6+ 会死在页表遍历）。
+  多写一个就是撒谎；`mmu-type` 随 sv39/sv32 标签出现。
+- 有 MMU 时 ISA 串末尾必须带 `_svade`：本库在页表遍历里查 A/D 位，
+  缺了就让客户机自己置位重试，规范把这件事定义为 svade 扩展。别只写
+  `riscv,svade` 属性——内核不读它，只认 ISA 串（或 `riscv,isa-extensions`
+  列表），漏了内核就按「硬件会更新 A/D」走，收到这个 fault 判成
+  spurious，直接给进程 SIGSEGV。属性照写，但那是给人看的。
 - `timebase-frequency` 用平台常量 `cvm::timebase_freq_hz`；
   `memory` 节点从 `dram_base`（0x8000_0000）与内存上限算出；
   `chosen/stdout-path` 指向 serial0（earlycon 入口）。

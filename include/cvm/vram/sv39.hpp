@@ -134,12 +134,16 @@ namespace cvm::detail::vram {
             return this->template store_phys<T>(p.pa, value);
         }
 
-        /// 取指：32 位指令 4 对齐、压缩指令 2 对齐，都不跨页，无需拆分
+        /// 取指：IALIGN=16 时 32 位指令可以落在页尾的两个字节上并跨到下一页。
+        /// 翻译缓存的单页捷径只能读一页，跨页必须逐字节翻译，否则高半字会
+        /// 从宿主页池的相邻页里取，拼出一条不存在的指令
         template <class T>
             requires std::is_trivially_copyable_v<T>
         load_result<T> fetch(std::uint64_t va) const {
             if (!translates(ctx_.current()))
                 return this->template load_code<T>(va);
+            if (page_cross(va, sizeof(T))) [[unlikely]]
+                return split_fetch<T>(va);
             if (const entry* e = lookup(va)) [[likely]] {
                 if (auto err = check_permission(e->pte, page_fault::access::instruction, va))
                     return {T{}, std::move(err)};
@@ -216,6 +220,25 @@ namespace cvm::detail::vram {
         /// 机器模式置起 MPRV 时数据一侧会降到 MPP，判定因此要按「哪一侧」分开问
         bool translates(mode who) const noexcept {
             return mode_ok_ && who != mode_m;
+        }
+
+        /// 跨页取指：与数据的 split 同构，但每个字节都按取指侧判权限、
+        /// 走 load_code 而不是 load_phys——MPRV 只降数据一侧的有效特权级，
+        /// 用数据路径等于让「可读」冒充「可执行」
+        template <class T>
+        load_result<T> split_fetch(std::uint64_t va) const {
+            T     v{};
+            auto* b = reinterpret_cast<std::byte*>(&v);
+            for (std::size_t i = 0; i < sizeof(T); ++i) {
+                phys_result p = translate(va + i, page_fault::access::instruction);
+                if (p.err) [[unlikely]]
+                    return {T{}, std::move(p.err)};
+                load_result<std::byte> r = this->template load_code<std::byte>(p.pa);
+                if (r.err) [[unlikely]]
+                    return {T{}, std::move(r.err)};
+                b[i] = r.value;
+            }
+            return {v, {}};
         }
 
         /// 跨页访问：两页各自翻译，逐字节搬。非原子是规范允许的

@@ -9,16 +9,24 @@
 // 抽输出；两方向的字节都不过夜。
 //
 // 用法：console <u-boot.bin> [dtb]，缺省用 .disks 下引导 Debian 盘的
-// 全套工件（OpenSBI + U-Boot + cvm 设备树）。
+// 全套工件（OpenSBI + U-Boot + cvm 设备树）。设 CVM_CONSOLE_STATS=1
+// 时每五秒往 stderr 报一次步率与等待次数，用来分辨「跑得慢」与
+// 「在等中断」——引导的时间花在实时时钟与访存上，不花在算术上。
+// 设 CVM_CONSOLE_FEED=<文件> 时按剧本自动喂输入：每行「等串<TAB>送串」，
+// 串口输出里出现等串才送下一段，全程不看墙钟。
 
 #include <fcntl.h>
 #include <poll.h>
 #include <termios.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <string>
+#include <vector>
 
 #include "cvm/cvm.hpp"
 #include "cvm/debug/debug.hpp"
@@ -57,11 +65,76 @@ struct raw_terminal {
     struct termios saved_ = {};
 };
 
+/// 串口输出滚动窗口。喂入剧本靠它判断「要等的东西到了没有」——
+/// 必须看客户机真实发出来的字节，而不是宿主墙钟：解释执行的进度
+/// 随负载漂移，按秒数猜提示符迟早错位。未启用剧本时它只占一块
+/// 固定内存，不参与任何判断。
+std::string tx_window;
+constexpr std::size_t tx_window_keep = 8192;
+
 /// 发送回调：客户机每写一个字节就落一个到 stdout
 void uart_to_stdout(void*, char c) {
     std::fputc(c, stdout);
     if (c == '\n')
         std::fflush(stdout);
+    tx_window.push_back(c);
+    if (tx_window.size() > tx_window_keep)
+        tx_window.erase(0, tx_window.size() - tx_window_keep);
+}
+
+/// 剧本里的一段：等 wait 出现在串口输出里，再把 send 送进客户机。
+/// send 支持 \r \n \t \\ 转义，其余字节原样。
+struct feed_step {
+    std::string wait;
+    std::string send;
+};
+
+/// 展开剧本里的转义。写 \r 是因为 U-Boot 与 shell 都以回车收行，
+/// 只发 \n 在原始模式下不进命令行。
+std::string unescape(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] != '\\' || i + 1 == raw.size()) {
+            out.push_back(raw[i]);
+            continue;
+        }
+        switch (raw[++i]) {
+        case 'r': out.push_back('\r'); break;
+        case 'n': out.push_back('\n'); break;
+        case 't': out.push_back('\t'); break;
+        case '\\': out.push_back('\\'); break;
+        default: out.push_back('\\'); out.push_back(raw[i]); break;
+        }
+    }
+    return out;
+}
+
+/// 读剧本：一行一段，等串与送串以制表符分隔，空行与 # 开头的行跳过。
+/// 文件打不开就当没有剧本——工具照常当纯终端用。
+std::vector<feed_step> load_feed(const char* path) {
+    std::vector<feed_step> steps;
+    if (path == nullptr)
+        return steps;
+    std::FILE* f = std::fopen(path, "rb");
+    if (f == nullptr) {
+        std::fprintf(stderr, "剧本打不开：%s\n", path);
+        return steps;
+    }
+    char line[4096];
+    while (std::fgets(line, sizeof line, f) != nullptr) {
+        std::string s{line};
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r'))
+            s.pop_back();
+        if (s.empty() || s[0] == '#')
+            continue;
+        const auto tab = s.find('\t');
+        if (tab == std::string::npos)
+            continue; ///< 没有等待条件就不发：宁可不动，也不瞎猜时机
+        steps.push_back({s.substr(0, tab), unescape(s.substr(tab + 1))});
+    }
+    std::fclose(f);
+    return steps;
 }
 
 } // namespace
@@ -123,6 +196,21 @@ int main(int argc, char** argv) {
         std::printf("== cvm 串口控制台（Ctrl-A X 退出）==\r\n");
     std::fflush(stdout);
 
+    // 吞吐观测：设 CVM_CONSOLE_STATS 时每五秒往 stderr 报一段速率。
+    // 引导是被访存、陷入与外设拖住的负载，步率天然远低于同期基准里的
+    // 算术循环；等待占比单独报出来，免得把「在等中断」读成「跑得慢」。
+    const bool stats     = std::getenv("CVM_CONSOLE_STATS") != nullptr;
+    const auto stats_t0  = std::chrono::steady_clock::now();
+    auto       stats_tp  = stats_t0;
+    long long  stats_mark = 0;   // 上一段结束时的步数
+    long long  idle_total = 0;   // 主循环里撞上 WFI 的次数
+
+    // 喂入剧本：设 CVM_CONSOLE_FEED 时按串口输出推进。脚本化的取证
+    // 只该等事件、不该等时间——引导每一步花多少墙钟取决于宿主此刻
+    // 在跑什么，按秒数对齐必然错位
+    const std::vector<feed_step> feed = load_feed(std::getenv("CVM_CONSOLE_FEED"));
+    std::size_t                  feed_at = 0;
+
     // 主循环：跑一段 → 抽输入 → 看退出键。poll 的零超时让宿主
     // 不忙等；模拟本身在单线程里交替推进
     bool     quit  = false;
@@ -136,6 +224,33 @@ int main(int argc, char** argv) {
             m.wake();
             m.step();
             ++total;
+            ++idle_total;
+        }
+
+        if (stats) {
+            const auto   now = std::chrono::steady_clock::now();
+            const double dt  = std::chrono::duration<double>(now - stats_tp).count();
+            if (dt >= 5.0) {
+                const double all = std::chrono::duration<double>(now - stats_t0).count();
+                std::fprintf(stderr,
+                             "[host] %.1fs 步数=%.2fG 本轮=%.1f Mops 平均=%.1f Mops "
+                             "等待=%lld 次\n",
+                             all, static_cast<double>(total) / 1e9,
+                             static_cast<double>(total - stats_mark) / dt / 1e6,
+                             static_cast<double>(total) / all / 1e6, idle_total);
+                stats_tp   = now;
+                stats_mark = total;
+            }
+        }
+
+        // 剧本推进：该等的串真出现在串口输出里，才发下一段。
+        // 发完就清窗口，免得后一段被前一段的旧输出误命中
+        if (feed_at < feed.size() &&
+            tx_window.find(feed[feed_at].wait) != std::string::npos) {
+            for (char ch : feed[feed_at].send)
+                uart.put_input(static_cast<std::uint8_t>(ch));
+            tx_window.clear();
+            ++feed_at;
         }
 
         // 非阻塞收键：有就全部喂给 UART，Ctrl-A X 退出

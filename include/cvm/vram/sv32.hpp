@@ -128,11 +128,15 @@ namespace cvm::detail::vram {
             return this->template store_phys<T>(p.pa, value);
         }
 
+        /// 取指：IALIGN=16 时 32 位指令可以落在页尾的两个字节上并跨到下一页，
+        /// 单页捷径读不满四个字节，必须逐字节翻译
         template <class T>
             requires std::is_trivially_copyable_v<T>
         load_result<T> fetch(std::uint64_t va) const {
             if (!translates(ctx_.current()))
                 return this->template load_code<T>(va);
+            if (page_cross(va, sizeof(T))) [[unlikely]]
+                return split_fetch<T>(va);
             if (const entry* e = lookup(va)) [[likely]] {
                 if (auto err = check_permission(e->pte, page_fault::access::instruction, va))
                     return {T{}, std::move(err)};
@@ -207,6 +211,25 @@ namespace cvm::detail::vram {
             return mode_ok_ && who != mode_m;
         }
 
+        /// 跨页取指：逐字节按取指侧判权限，物理读走 load_code，
+        /// 与数据侧的 split 只差这一条有效特权级
+        template <class T>
+        load_result<T> split_fetch(std::uint64_t va) const {
+            T     v{};
+            auto* b = reinterpret_cast<std::byte*>(&v);
+            for (std::size_t i = 0; i < sizeof(T); ++i) {
+                phys_result p = translate(va + i, page_fault::access::instruction);
+                if (p.err) [[unlikely]]
+                    return {T{}, std::move(p.err)};
+                load_result<std::byte> r = this->template load_code<std::byte>(p.pa);
+                if (r.err) [[unlikely]]
+                    return {T{}, std::move(r.err)};
+                b[i] = r.value;
+            }
+            return {v, {}};
+        }
+
+        /// 跨页访问：两页各自翻译，逐字节搬。非原子是规范允许的
         template <class T>
         load_result<T> split(std::uint64_t va, page_fault::access acc) const {
             T     v{};

@@ -179,6 +179,12 @@ namespace cvm::dt {
             add(isa::has<isa::zihpm, Ext...>, "zihpm");
             add(isa::has<isa::smstateen, Ext...>, "smstateen");
             add(isa::has<isa::sstc, Ext...>, "sstc");
+            // A/D 位：本库在页表遍历时检查，缺了就让客户机自己置位再重试
+            // （见 vram/sv39 的 check_permission）。规范把「不做硬件更新」
+            // 这件事本身定义成 svade 扩展，必须写进 ISA 串里内核才认：
+            // 只写个 riscv,svade 属性，内核不会去读，于是它按「硬件会更新
+            // A/D」处理，收到这个 fault 判成 spurious，直接给进程 SIGSEGV
+            add(isa::has<isa::sv39, Ext...> || isa::has<isa::sv32, Ext...>, "svade");
             return s;
         }
 
@@ -221,7 +227,9 @@ namespace cvm::dt {
             b.prop_str("mmu-type", "riscv,sv39");
         if constexpr (isa::has<isa::sv32, Ext...>)
             b.prop_str("mmu-type", "riscv,sv32");
-        b.prop_str("riscv,svade", ""); // A/D 位由软件管：不声明会死在页表遍历上
+        // 这一条是给读设备树的人看的提示，内核不读它——真正起作用的是
+        // 上面 ISA 串末尾的 _svade。两者别只留一个
+        b.prop_str("riscv,svade", "");
         b.begin_node("interrupt-controller");
         b.prop_cells("#interrupt-cells", {1});
         b.prop_str("compatible", "riscv,cpu-intc");

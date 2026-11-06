@@ -302,6 +302,49 @@ CVMT_CASE(sv39_translate) {
         check(ld<std::uint8_t>(mem, va) == static_cast<std::uint8_t>(0xEF), "清掉高位后恢复可读");
     }
 
+    /// IALIGN=16 时 32 位指令可以落在页尾两字节、跨到下一页。两个虚拟页映射到
+    /// 不连续的物理页，单页捷径若越过宿主页缓冲区，高半字就会来自页池里的
+    /// 无关页——曾让 Linux 在 epc 低 12 位为 0xffe 处执行出 ld a5,0(zero)
+CVMT_CASE(sv39_fetch_cross_page) {
+        mem_sv39 mem{limit};
+        constexpr std::uint64_t root = 0x1000, lv1 = 0x2000, lv0 = 0x3000;
+        constexpr std::uint64_t pa0  = 0x4000, pa1 = 0x6000; // 故意不连续
+        constexpr std::uint64_t va   = 0x8000'0000ull;
+        constexpr std::uint64_t pte_v = 1, pte_r = 2, pte_w = 4, pte_x = 8;
+        constexpr std::uint64_t pte_a = 64, pte_d = 128;
+        constexpr std::uint64_t leaf = pte_v | pte_r | pte_w | pte_x | pte_a | pte_d;
+
+        mem.store_phys<std::uint64_t>(root + ((va >> 30) & 0x1FF) * 8, ((lv1 >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint64_t>(lv1 + ((va >> 21) & 0x1FF) * 8, ((lv0 >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint64_t>(lv0 + 0 * 8, ((pa0 >> 12) << 10) | leaf);
+        mem.store_phys<std::uint64_t>(lv0 + 1 * 8, ((pa1 >> 12) << 10) | leaf);
+
+        // 分配顺序打乱，让页 A 之后不是页 B：越界读撞上的只能是零页
+        const std::uint8_t lo[2] = {0x83, 0x37}, hi[2] = {0x09, 0x02}, filler[2] = {0xDE, 0xAD};
+        mem.write(pa1, hi, 2);
+        mem.write(0x5000, filler, 2);
+        mem.write(pa0 + 0xffe, lo, 2);
+
+        cvm::detail::vram::mmu_ctx ctx{};
+        ctx.satp  = (8ull << 60) | 1ull;
+        ctx.level = cvm::mode_s;
+        mem.set_ctx(ctx);
+
+        check(mem.fetch<std::uint16_t>(va + 0xffe).value == 0x3783, "页尾半字仍从本页读");
+        check(mem.fetch<std::uint32_t>(va + 0xffe).value == 0x0209'3783u,
+              "跨页取指的高半字来自下一虚拟页");
+        check(mem.load<std::uint32_t>(va + 0xffe).value == 0x0209'3783u,
+              "取指与数据跨页结果一致");
+
+        // 下一页不可执行时，跨页取指必须报取指缺页，而不是借数据权限读出来
+        const std::uint64_t nx = ((pa1 >> 12) << 10) | (leaf & ~pte_x);
+        mem.write(lv0 + 1 * 8, &nx, sizeof(nx));
+        check(throws<cvm::page_fault>([&] {
+                  return err_of(mem.fetch<std::uint32_t>(va + 0xffe));
+              }),
+              "跨页取指对下一页判执行权限");
+    }
+
     // ------------------------------------------------------- 保留集的物理地址
 
     /// 保留按物理地址记：两个虚拟地址映射同一物理页时，写其中一个要让另一个的保留失效。
