@@ -71,10 +71,10 @@ int main(int argc, char** argv) {
     const char* disk  = argc > 2 ? argv[2] : ".disks/test-disk.raw";
 
     using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
-                         isa::zihpm, isa::smstateen, isa::zifencei, isa::sv39,
-                         isa::mode_s, isa::mode_u, isa::vio_uart, isa::vio_plic,
-                         isa::vio_msip, isa::vio_mtime, isa::vio_mtimecmp,
-                         isa::vio_virtio_blk>;
+                         isa::f, isa::d, isa::zihpm, isa::smstateen, isa::zifencei,
+                         isa::sv39, isa::mode_s, isa::mode_u, isa::vio_uart,
+                         isa::vio_plic, isa::vio_msip, isa::vio_mtime,
+                         isa::vio_mtimecmp, isa::vio_virtio_blk>;
     static_assert(vm_t::windowed);
 
     if (!std::filesystem::exists(uboot)) {
