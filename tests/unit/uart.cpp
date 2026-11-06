@@ -143,13 +143,26 @@ CVMT_CASE(receive_and_irq) {
         check(mmio_read<std::uint8_t>(m, uart_base + 2) == 0x01,
               "事件处理完后 IIR 应回到无挂起");
 
-        // 溢出：没读走又来一个字节，丢新的、记溢出位
+        // 环形缓冲：按序读回；写满后再来按溢出丢新、记溢出位
         uart.put_input('y');
         uart.put_input('z');
-        check(mmio_read<std::uint8_t>(m, uart_base + 5) == 0x63,
+        check(mmio_read<std::uint8_t>(m, uart_base) == 'y', "缓冲应按序吐出字节");
+        check(mmio_read<std::uint8_t>(m, uart_base) == 'z', "缓冲应按序吐出字节");
+        check(mmio_read<std::uint8_t>(m, uart_base) == 0, "读空之后应读到零");
+
+        // 溢出：写满整个环形缓冲再来一个字节，丢新的、记溢出位。
+        // 深度是实现取舍（文件头注释），规范值 16 对解释器必然丢键
+        for (unsigned i = 0; i < cvm::uart::rx_depth; ++i)
+            uart.put_input(static_cast<std::uint8_t>(i & 0xFF));
+        uart.put_input(0xFF);
+        check((mmio_read<std::uint8_t>(m, uart_base + 5) & cvm::uart::lsr_oe) != 0,
               "溢出应置起 LSR 的 OE 位");
-        check(mmio_read<std::uint8_t>(m, uart_base) == 'y',
-              "溢出时应保留前一个字节");
+        check(mmio_read<std::uint8_t>(m, uart_base) == 0,
+              "缓冲首字节应是注入序列的第一个");
+        for (unsigned i = 1; i < cvm::uart::rx_depth; ++i)
+            check(mmio_read<std::uint8_t>(m, uart_base) ==
+                      static_cast<std::uint8_t>(i & 0xFF),
+                  "环形缓冲应保持字节序");
         check(mmio_read<std::uint8_t>(m, uart_base) == 0, "读空之后应读到零");
 
         // 发送保持空那一路：使能即拉高，关闭即落下

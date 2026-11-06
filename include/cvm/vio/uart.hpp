@@ -6,11 +6,16 @@
 /// 覆盖 Linux 8250 驱动与 earlycon 会碰的那一批：数据、除数、
 /// 中断使能、中断识别、FIFO、线路与调制解调器控制、状态、暂存。
 /// 发送立即完成——写 THR 就把字节交给宿主，因此 THR 恒为空；
-/// 接收由宿主注入，一次一字节，塞满再来的字节按溢出丢弃。
+/// 接收由宿主注入，进环形缓冲。
+///
+/// 接收缓冲深度有意超出规范的 16 字节 FIFO：解释执行的机器中断
+/// 延迟以秒计，16 字节的窗口下人手打字都必然溢出丢键。缓冲深度
+/// 是实现取舍而非架构语义，溢出位照常报。
 ///
 /// 中断线是电平：接收就绪或发送保持空且对应使能位打开时拉高。
 /// 输出去向由宿主定——给了回调就实时转交，没给就攒进内部缓冲。
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -26,6 +31,8 @@ namespace cvm {
         static constexpr std::uint64_t window_size = 8;
         /// PLIC 的中断源号；没有控制器时这个号码不参与任何判定
         static constexpr unsigned irq_source = 1;
+        /// 接收环形缓冲深度：远大于 16 字节规范值，理由见文件头注释
+        static constexpr std::size_t rx_depth = 4096;
 
         // ---- 寄存器偏移 ----
         static constexpr std::uint32_t reg_data    = 0x0; ///< RBR / THR / DLL
@@ -72,20 +79,20 @@ namespace cvm {
             out_.clear();
         }
 
-        /// 宿主注入一个接收字节。前一个还没被读走就按溢出处理：丢新字节、
+        /// 宿主注入一个接收字节。缓冲满时按溢出处理：丢新字节、
         /// 记溢出位——与真实 UART 一致，谁丢了数据软件自己能看出来
         void put_input(std::uint8_t c) noexcept {
-            if (has_rbr_) {
+            if (rx_count_ == rx_depth) {
                 lsr_ |= lsr_oe;
                 return;
             }
-            rbr_     = c;
-            has_rbr_ = true;
+            rx_[(rx_head_ + rx_count_) % rx_depth] = c;
+            ++rx_count_;
         }
 
         /// 接收就绪；宿主查询用，客户机看 LSR 的同一位
         bool input_pending() const noexcept {
-            return has_rbr_;
+            return rx_count_ != 0;
         }
 
         /// 中断线电平：对应使能位打开且有可报的事件
@@ -93,7 +100,7 @@ namespace cvm {
         /// 不再重发——真 8250 如此。若做成电平恒高，使能 THRI 的驱动会被
         /// IRQ 风暴活活禁掉整根线（RX 同线陪葬）
         bool irq_line() const noexcept {
-            return ((ier_ & ier_rx) != 0 && has_rbr_) ||
+            return ((ier_ & ier_rx) != 0 && rx_count_ != 0) ||
                    ((ier_ & ier_thre) != 0 && thre_pending_);
         }
 
@@ -106,8 +113,8 @@ namespace cvm {
             scr_ = 0;
             dll_ = 0;
             dlm_ = 0;
-            rbr_ = 0;
-            has_rbr_ = false;
+            rx_head_  = 0;
+            rx_count_ = 0;
             lsr_     = lsr_thre | lsr_temt;
             thre_pending_ = true;
         }
@@ -141,10 +148,14 @@ namespace cvm {
             case reg_data:
                 if (dlab())
                     return dll_;
-                if (!has_rbr_)
+                if (rx_count_ == 0)
                     return 0;
-                has_rbr_ = false;
-                return rbr_;
+                {
+                    const std::uint8_t c = rx_[rx_head_];
+                    rx_head_ = (rx_head_ + 1) % rx_depth;
+                    --rx_count_;
+                    return c;
+                }
             case reg_ier: return dlab() ? dlm_ : ier_;
             case reg_iir_fcr: return read_iir();
             case reg_lcr: return lcr_;
@@ -158,7 +169,7 @@ namespace cvm {
         /// 识别码按优先级给：接收先于发送；位 0 清零表示有挂起。
         /// 领走 THRE 挂起态：读一次 IIR 后电平落，等 THR 再次空跳变才重挂
         std::uint8_t read_iir() noexcept {
-            if ((ier_ & ier_rx) != 0 && has_rbr_)
+            if ((ier_ & ier_rx) != 0 && rx_count_ != 0)
                 return iir_rx;
             if ((ier_ & ier_thre) != 0 && thre_pending_) {
                 thre_pending_ = false;
@@ -167,9 +178,9 @@ namespace cvm {
             return static_cast<std::uint8_t>(iir_none | (fcr_ & 0xC0));
         }
 
-        /// 接收就绪是派生状态：有没读走的字节就是 DR，读走即落
+        /// 接收就绪是派生状态：缓冲非空就是 DR，读走一个就减一
         std::uint8_t read_lsr() const noexcept {
-            return static_cast<std::uint8_t>(lsr_ | (has_rbr_ ? lsr_dr : 0));
+            return static_cast<std::uint8_t>(lsr_ | (rx_count_ != 0 ? lsr_dr : 0));
         }
 
         void write_reg(std::uint32_t off, std::uint8_t v) {
@@ -216,8 +227,10 @@ namespace cvm {
         std::uint8_t dlm_ = 0;
         /// LSR 的可保持部分：发送恒空、溢出 sticky；DR 派生自有没读走的字节
         std::uint8_t lsr_ = lsr_thre | lsr_temt;
-        bool         has_rbr_ = false;
-        std::uint8_t rbr_     = 0;
+        /// 接收环形缓冲：head 是弹出位，count 是在驻数
+        std::array<std::uint8_t, rx_depth> rx_ = {};
+        std::size_t  rx_head_  = 0;
+        std::size_t  rx_count_ = 0;
         /// THRE 中断的挂起态：复位即挂起（THR 空着），被 IIR 读领走后，
         /// 只有发送再次发生（THR 满→空的边沿）才重新挂起
         bool         thre_pending_ = true;
