@@ -219,12 +219,18 @@ namespace {
 #endif
     }
 
+    /// 计时：先不计时跑四分之一的工作量，把「icode 未进 L2、分支预测器未训练、
+    /// 宿主频率还没爬到稳态」这三笔账付掉，再取 rounds 轮最好。
+    ///
+    /// 浮点这条路径尤其吃这一条：fenv 的读写要进宿主管线，第一轮的代价
+    /// 与稳态差得最多。回调接一个步数参数，预热与正式计时跑同一段代码
     template <class F>
     Timing measure(std::uint64_t ops, int rounds, F f) {
+        f(ops / 4);
         double best = 1e18;
         for (int r = 0; r < rounds; ++r) {
             const auto t0 = clock_::now();
-            f();
+            f(ops);
             const auto t1 = clock_::now();
             best          = std::min(best, std::chrono::duration<double>(t1 - t0).count());
         }
@@ -278,9 +284,9 @@ namespace {
     Timing bench_loop(const char* name, VM& vm, const std::vector<std::uint32_t>& code, Reset reset,
                       std::uint64_t steps, int rounds) {
         load_code(vm, code_base, code);
-        const Timing t = measure(steps, rounds, [&] {
+        const Timing t = measure(steps, rounds, [&](std::uint64_t n) {
             reset(vm, code_base);
-            for (std::uint64_t i = 0; i < steps; ++i) {
+            for (std::uint64_t i = 0; i < n; ++i) {
                 if (cvm::trap_ptr t = vm.step()) {
                     if (const auto* e = std::get_if<cvm::illegal_instruction>(t.get()))
                         std::printf("  [%s] 非法指令 %08x @ pc=%05llx\n", name, e->inst,
@@ -300,11 +306,11 @@ namespace {
         reset(vm, code_base);
         const ci::handler_fn<typename VM::regs_t, typename VM::vram_t, typename VM::vio_t> fn =
             &ci::thunk<typename VM::regs_t, typename VM::vram_t, typename VM::vio_t, Func>;
-        const Timing t = measure(ops, rounds, [&] {
+        const Timing t = measure(ops, rounds, [&](std::uint64_t n) {
             typename VM::regs_t& r = vm.regs();
             typename VM::vram_t& m = vm.mem();
             typename VM::vio_t&  o = vm.io();
-            for (std::uint64_t i = 0; i < ops; ++i)
+            for (std::uint64_t i = 0; i < n; ++i)
                 fn(r, m, o, inst);
         });
         g_sink += vm.regs().f.ld(5);
@@ -315,7 +321,8 @@ namespace {
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    constexpr std::uint64_t steps  = 20'000'000;
+    // 每轮步数按「一轮不少于半秒」定：半秒是够热的下限，再短就是在量冷启动
+    constexpr std::uint64_t steps  = 40'000'000;
     constexpr int           rounds = 3;
 
     std::printf("=== cvm 浮点吞吐基准（1 MiB 内存，%llu 步/轮，取 %d 轮最好）===\n",
@@ -360,18 +367,18 @@ int main() {
     {
         float       a = 1.0f, b = 2.0f, c = 0.0f;
         std::uint64_t acc = 0;
-        const Timing  bare = measure(steps, rounds, [&] {
+        const Timing  bare = measure(steps, rounds, [&](std::uint64_t n) {
             acc = 0;
-            for (std::uint64_t i = 0; i < steps; ++i) {
+            for (std::uint64_t i = 0; i < n; ++i) {
                 c = a * b;
                 keep(c);
                 acc += static_cast<std::uint32_t>(std::bit_cast<std::uint32_t>(c) & 1u);
             }
         });
         report("  单精度乘（裸，仅下限）", bare);
-        const Timing fenced = measure(steps, rounds, [&] {
+        const Timing fenced = measure(steps, rounds, [&](std::uint64_t n) {
             acc = 0;
-            for (std::uint64_t i = 0; i < steps; ++i) {
+            for (std::uint64_t i = 0; i < n; ++i) {
                 std::feclearexcept(FE_ALL_EXCEPT);
                 c = a * b;
                 keep(c);
@@ -379,9 +386,9 @@ int main() {
             }
         });
         report("  + feclearexcept/fetestexcept", fenced);
-        const Timing rounded = measure(steps, rounds, [&] {
+        const Timing rounded = measure(steps, rounds, [&](std::uint64_t n) {
             acc = 0;
-            for (std::uint64_t i = 0; i < steps; ++i) {
+            for (std::uint64_t i = 0; i < n; ++i) {
                 const int saved = std::fegetround();
                 std::fesetround(FE_UPWARD);
                 std::feclearexcept(FE_ALL_EXCEPT);

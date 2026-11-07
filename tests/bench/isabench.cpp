@@ -37,7 +37,9 @@ namespace {
     constexpr std::uint64_t mem_size  = 1u << 20;
     constexpr std::uint64_t code_base = 0x1000;
     constexpr std::uint64_t data_base = 0x8000;
-    constexpr std::uint64_t steps     = 20'000'000;
+    // 每轮步数按「一轮不少于小半秒」定：这支基准横比十几份实例，总时长
+    // 是步数的十几倍，所以取够热的下限而不是越长越好
+    constexpr std::uint64_t steps     = 40'000'000;
     constexpr int           rounds    = 2;  ///< 每遍取 2 轮最好
     constexpr int           passes    = 3;  ///< 整个矩阵跑 3 遍，正反序交替以抵消频率漂移
 
@@ -60,12 +62,18 @@ namespace {
         std::uint64_t ops     = 0;
     };
 
+    /// 计时：先不计时跑四分之一的工作量，把「icode 未进 L2、分支预测器未训练、
+    /// 宿主频率还没爬到稳态」这三笔账付掉，再取 rounds 轮最好。
+    ///
+    /// 这支基准横比十几份模板实例，每份的代码布局都不同：冷态那一笔账
+    /// 与布局混在一起，最容易把布局差异记成开关的代价
     template <class F>
     Timing measure(std::uint64_t ops, int rounds, F f) {
+        f(ops / 4);
         double best = 1e18;
         for (int r = 0; r < rounds; ++r) {
             const auto t0 = clock_::now();
-            f();
+            f(ops);
             const auto t1 = clock_::now();
             best          = std::min(best, std::chrono::duration<double>(t1 - t0).count());
         }
@@ -175,9 +183,9 @@ namespace {
         load(vm, code);
         reset(vm);
 
-        const Timing t = measure(steps, reps, [&] {
+        const Timing t = measure(steps, reps, [&](std::uint64_t n) {
             reset(vm);
-            for (std::uint64_t i = 0; i < steps; ++i)
+            for (std::uint64_t i = 0; i < n; ++i)
                 vm.step();
             std::uint64_t acc = vm.regs().x.ld(5);
             keep(acc);
@@ -195,9 +203,9 @@ namespace {
         VM vm(mem_size);
         load(vm, prog_alu());
 
-        const Timing t = measure(steps, rounds, [&] {
+        const Timing t = measure(steps, rounds, [&](std::uint64_t n) {
             std::uint64_t acc = 0;
-            for (std::uint64_t i = 0; i < steps; ++i) {
+            for (std::uint64_t i = 0; i < n; ++i) {
                 const std::uint64_t a = code_base + (i & 15u) * 4u;
                 acc += ci::fetch<HasC>(vm.mem(), a).inst;
                 keep(acc);

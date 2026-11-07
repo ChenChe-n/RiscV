@@ -214,12 +214,19 @@ namespace {
 #endif
     }
 
+    /// 计时：先不计时跑四分之一的工作量，把「icode 未进 L2、分支预测器未训练、
+    /// 宿主频率还没爬到稳态」这三笔账付掉，再取 rounds 轮最好。
+    ///
+    /// 这三笔账若算进计时窗口，几个百分点的差别全被它盖住——每轮窗口只有
+    /// 零点几秒时，冷态本身就值几个百分点。回调接一个步数参数，好让预热与
+    /// 正式计时跑同一段代码、同一份状态
     template <class F>
     Timing measure(std::uint64_t ops, int rounds, F f) {
+        f(ops / 4);
         double best = 1e18;
         for (int r = 0; r < rounds; ++r) {
             const auto t0 = clock_::now();
-            f();
+            f(ops);
             const auto t1 = clock_::now();
             best          = std::min(best, std::chrono::duration<double>(t1 - t0).count());
         }
@@ -261,9 +268,9 @@ namespace {
         load(vm, code_base, code);
         reset(vm, code_base);
 
-        const Timing t = measure(steps, rounds, [&] {
+        const Timing t = measure(steps, rounds, [&](std::uint64_t n) {
             reset(vm, code_base);
-            for (std::uint64_t i = 0; i < steps; ++i) {
+            for (std::uint64_t i = 0; i < n; ++i) {
                 if (cvm::trap_ptr t = vm.step()) {
                     if (const auto* e = std::get_if<cvm::illegal_instruction>(t.get()))
                         std::printf("  [%s] 非法指令 %08x @ pc=%05llx\n", name, e->inst,
@@ -282,9 +289,9 @@ namespace {
     /// 只取指：命中同一地址，测 fetch 本身的成本
     Timing bench_fetch(vm_t& vm, std::uint64_t ops, int rounds) {
         std::uint64_t acc = 0;
-        const Timing  t   = measure(ops, rounds, [&] {
+        const Timing  t   = measure(ops, rounds, [&](std::uint64_t n) {
             acc = 0;
-            for (std::uint64_t i = 0; i < ops; ++i) {
+            for (std::uint64_t i = 0; i < n; ++i) {
                 acc += ci::fetch<vm_t::cpu_t::compressed>(
                            vm.mem(), code_base + static_cast<std::uint64_t>(i & 15) * 4)
                            .inst;
@@ -299,10 +306,10 @@ namespace {
     Timing bench_lookup(const std::vector<std::uint32_t>& mix, std::uint64_t ops, int rounds) {
         const auto&   tab = vm_t::cpu_t::inst_map;
         std::uint64_t acc = 0;
-        const Timing  t   = measure(ops, rounds, [&] {
+        const Timing  t   = measure(ops, rounds, [&](std::uint64_t n) {
             acc                    = 0;
             const std::uint32_t* p = mix.data();
-            for (std::uint64_t i = 0; i < ops; ++i) {
+            for (std::uint64_t i = 0; i < n; ++i) {
                 acc += reinterpret_cast<std::uintptr_t>(ci::lookup(tab, p[i & 15])) != 0 ? 1u : 0u;
                 keep(acc);
             }
@@ -314,9 +321,9 @@ namespace {
     /// 取指变体：一次读 4 字节，再用低两位判长度（32 位指令只读一次内存）
     Timing bench_fetch4(vm_t& vm, std::uint64_t ops, int rounds) {
         std::uint64_t acc = 0;
-        const Timing  t   = measure(ops, rounds, [&] {
+        const Timing  t   = measure(ops, rounds, [&](std::uint64_t n) {
             acc = 0;
-            for (std::uint64_t i = 0; i < ops; ++i) {
+            for (std::uint64_t i = 0; i < n; ++i) {
                 const std::uint32_t w = vm.mem()
                                             .load<std::uint32_t>(
                                                 code_base + static_cast<std::uint64_t>(i & 15) * 4)
@@ -335,10 +342,10 @@ namespace {
                              std::uint64_t                              ops,
                              int                                        rounds) {
         std::uint64_t acc = 0;
-        const Timing  t   = measure(ops, rounds, [&] {
+        const Timing  t   = measure(ops, rounds, [&](std::uint64_t n) {
             acc                    = 0;
             const std::uint32_t* p = mix.data();
-            for (std::uint64_t i = 0; i < ops; ++i) {
+            for (std::uint64_t i = 0; i < n; ++i) {
                 const std::uint32_t w = p[i & 15];
                 const std::uint32_t k =
                     (ci::opcode_of(w) << 10) | (ci::funct3_of(w) << 7) | ci::funct7_of(w);
@@ -352,12 +359,12 @@ namespace {
 
     /// 直接调用处理器（编译期可见，可内联），用来隔离函数指针调用的成本
     Timing bench_handler_inline(vm_t& vm, const std::vector<std::uint32_t>& mix, std::uint64_t ops, int rounds) {
-        const Timing t = measure(ops, rounds, [&] {
+        const Timing t = measure(ops, rounds, [&](std::uint64_t n) {
             regs_t&              r = vm.regs();
             mem_t&               m = vm.mem();
             io_t&                o = vm.io();
             const std::uint32_t* p = mix.data();
-            for (std::uint64_t i = 0; i < ops; ++i) {
+            for (std::uint64_t i = 0; i < n; ++i) {
                 ci::thunk<regs_t, mem_t, io_t, ci::rv32i::add>(r, m, o, p[i & 15]);
                 keep(r.pc);
             }
@@ -370,12 +377,12 @@ namespace {
     template <class Func>
     Timing bench_handler_of(vm_t& vm, const std::vector<std::uint32_t>& mix, std::uint64_t ops, int rounds) {
         const ci::handler_fn<regs_t, mem_t, io_t> fn = &ci::thunk<regs_t, mem_t, io_t, Func>;
-        const Timing                 t  = measure(ops, rounds, [&] {
+        const Timing                 t  = measure(ops, rounds, [&](std::uint64_t n) {
             regs_t&              r = vm.regs();
             mem_t&               m = vm.mem();
             io_t&                o = vm.io();
             const std::uint32_t* p = mix.data();
-            for (std::uint64_t i = 0; i < ops; ++i) {
+            for (std::uint64_t i = 0; i < n; ++i) {
                 fn(r, m, o, p[i & 15]);
                 keep(r.pc);
             }
@@ -388,7 +395,9 @@ namespace {
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    constexpr std::uint64_t steps  = 20'000'000;
+    /// 每轮步数按「一轮不少于半秒」定。这是够热的下限；再往上加不会更稳——
+    /// 轮间跳动多半来自宿主调度，不是窗口长度，加长只换来更慢的整套
+    constexpr std::uint64_t steps  = 100'000'000;
     constexpr int           rounds = 3;
 
     std::printf("=== cvm 指令吞吐基准（RV32I，1 MiB 内存，%llu 步/轮，取 %d 轮最好）===\n",
@@ -437,8 +446,8 @@ int main() {
     const Timing tlw    = bench_handler_of<ci::rv32i::lw>(vm, mix, steps, rounds);
     const Timing thi    = bench_handler_inline(vm, mix, steps, rounds);
     // 每步复位 pc：三段测的都是同一条 add，口径一致
-    const Timing tfull = measure(steps, rounds, [&] {
-        for (std::uint64_t i = 0; i < steps; ++i) {
+    const Timing tfull = measure(steps, rounds, [&](std::uint64_t n) {
+        for (std::uint64_t i = 0; i < n; ++i) {
             vm.regs().pc = static_cast<std::uint32_t>(code_base);
             vm.step();
         }
