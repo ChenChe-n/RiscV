@@ -379,6 +379,152 @@ CVMT_CASE(sv39_fetch_cross_page) {
         check(ld<std::uint64_t>(mem, va) == new_value, "栅栏作废旧翻译后新映射生效");
     }
 
+    // ------------------------------------------------------- 页槽失效与三档一致
+
+    /// 页槽只记「上一轮已经放行过的事实」，凡是能让结论翻转的东西都必须让槽
+    /// 失效：换特权级、改允许位、改保护条目、发栅栏。漏掉任一项都不会当场炸，
+    /// 只会在某个罕见的时序上放行一次不该放行的访存，所以四个维度各验一遍。
+    ///
+    /// 用带 S/U 与 PMP 的档：没有保护策略时 allows 恒真，保护那一维测不出来
+    CVMT_CASE(sv39_slot_stamp) {
+        using mem_t = cvm::vram<isa::rv64i, isa::mode_s, isa::mode_u, isa::sv39>;
+        using pmp_t = cvm::detail::vram::pmp_file;
+
+        mem_t mem{limit};
+
+        constexpr std::uint64_t va = 0x8000'0000ull;
+        constexpr std::uint64_t root = 0x1000, lv1 = 0x2000, lv0 = 0x3000, pa = 0x4000;
+        constexpr std::uint64_t pte_v = 1, pte_r = 2, pte_w = 4, pte_x = 8;
+        constexpr std::uint64_t pte_u = 16, pte_a = 64, pte_d = 128;
+        constexpr std::uint64_t leaf = pte_v | pte_r | pte_w | pte_x | pte_u | pte_a | pte_d;
+
+        mem.store_phys<std::uint64_t>(root + ((va >> 30) & 0x1FF) * 8, ((lv1 >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint64_t>(lv1 + ((va >> 21) & 0x1FF) * 8, ((lv0 >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint64_t>(lv0, ((pa >> 12) << 10) | leaf);
+
+        constexpr std::uint64_t value = 0x5A5A'1234'5678'9ABCull;
+        mem.store_phys<std::uint64_t>(pa, value);
+
+        // 一条条目都没有时，非机器模式一律被拒——先给整段物理空间放行，
+        // 否则下面第一次读就停在保护上，测不到翻译与页槽
+        auto& pmp = mem.pmp();
+        pmp.set_addr(0, ~std::uint64_t{0}); // NAPOT 全 1 = 整段物理空间
+        pmp.set_cfg(0, pmp_t::r | pmp_t::w | pmp_t::x | pmp_t::a_napot);
+
+        cvm::detail::vram::mmu_ctx ctx{};
+        ctx.satp  = (8ull << 60) | (root >> 12);
+        ctx.level = cvm::mode_u;
+        mem.set_ctx(ctx);
+
+        check(ld<std::uint64_t>(mem, va) == value, "用户级读用户页（顺带填槽）");
+
+        // 同一份 satp，只换特权级：用户页在监督级且 SUM 关闭时不可读。
+        // 槽若不跟着失效，这一次会直接按旧结论从页指针拷贝
+        ctx.level = cvm::mode_s;
+        ctx.sum   = false;
+        mem.set_ctx(ctx);
+        check(throws<cvm::page_fault>([&] { return err_of(mem.load<std::uint8_t>(va)); }),
+              "换特权级后数据槽不放行");
+        check(throws<cvm::page_fault>([&] { return err_of(mem.fetch<std::uint16_t>(va)); }),
+              "换特权级后取指槽不放行");
+
+        // SUM 是第二个能让结论翻转的方向位
+        ctx.sum = true;
+        mem.set_ctx(ctx);
+        check(ld<std::uint8_t>(mem, va) == static_cast<std::uint8_t>(value & 0xFF),
+              "SUM 打开后监督级可读用户页");
+
+        // 保护条目：写一次填槽，再单独拿掉写权
+        mem.store<std::uint64_t>(va, value);
+        check(ld<std::uint64_t>(mem, va) == value, "PMP 放行后写读往返");
+
+        pmp.set_cfg(0, pmp_t::r | pmp_t::x | pmp_t::a_napot);
+        check(throws<cvm::memory_fault>([&] { return err_of(mem.store<std::uint8_t>(va, 1)); }),
+              "拿掉写权后写槽不放行");
+        check(ld<std::uint8_t>(mem, va) == static_cast<std::uint8_t>(value & 0xFF),
+              "拿掉写权不影响读");
+
+        // 取指槽同理：先让用户级取一次指把槽填上，再单独拿掉执行权。
+        // 页本身是用户页，监督级取指本来就被页权限拦下，测不到保护那一维
+        pmp.set_cfg(0, pmp_t::r | pmp_t::w | pmp_t::x | pmp_t::a_napot);
+        ctx.level = cvm::mode_u;
+        mem.set_ctx(ctx);
+        check(!mem.fetch<std::uint16_t>(va).err, "用户级取指成功（顺带填槽）");
+
+        pmp.set_cfg(0, pmp_t::r | pmp_t::w | pmp_t::a_napot);
+        check(throws<cvm::memory_fault>([&] { return err_of(mem.fetch<std::uint16_t>(va)); }),
+              "拿掉执行权后取指槽不放行");
+
+        // 版本：栅栏之后改页表必须立刻生效，这一次改的是叶项指向
+        pmp.set_cfg(0, pmp_t::r | pmp_t::w | pmp_t::x | pmp_t::a_napot);
+        ctx.level = cvm::mode_s;
+        mem.set_ctx(ctx);
+        constexpr std::uint64_t pa2 = 0x6000;
+        mem.store_phys<std::uint64_t>(pa2, value ^ 0xFFFFull);
+        const std::uint64_t moved = ((pa2 >> 12) << 10) | leaf;
+        mem.store_phys<std::uint64_t>(lv0, moved); // 走物理写，不触发宿主改写的作废
+        check(ld<std::uint64_t>(mem, va) != (value ^ 0xFFFFull), "未发栅栏时旧翻译仍可见");
+        mem.bump_version();
+        check(ld<std::uint64_t>(mem, va) == (value ^ 0xFFFFull), "栅栏之后槽按新翻译取数");
+    }
+
+    /// 三档取指一致：裸地址、两级页表、三级页表对同一段字节给出同一条指令，
+    /// 页尾的 32 位取指在三档下也要拼出同一个字。裸模式靠物理连续，
+    /// 两种分页靠逐字节翻译——路径不同，结果必须相同
+    CVMT_CASE(modes_fetch_agree) {
+        constexpr std::uint32_t inst = 0x0209'3783u; // ld a5,0(zero) 的编码
+        constexpr std::uint8_t  bytes[4] = {0x83, 0x37, 0x09, 0x02};
+
+        // 裸地址：代码放在 0x4000；页尾那一份跨到物理相邻的下一页
+        mem_plain bare{limit};
+        bare.write(0x4000, bytes, sizeof(bytes));
+        bare.write(0x4FFE, bytes, sizeof(bytes));
+        check(bare.fetch<std::uint32_t>(0x4000).value == inst, "裸地址取指");
+        check(bare.fetch<std::uint32_t>(0x4FFE).value == inst, "裸地址页尾跨页取指");
+
+        // 两级页表：va 0x8000'0000 与 0x8000'1000 映到不连续的物理页
+        mem_sv32 m32{limit};
+        {
+            constexpr std::uint32_t va = 0x8000'0000u;
+            constexpr std::uint32_t root = 0x1000, tab = 0x2000, pa0 = 0x4000, pa1 = 0x6000;
+            constexpr std::uint32_t v = 1, r = 2, w = 4, x = 8, a = 64, d = 128;
+            m32.store_phys<std::uint32_t>(root + ((va >> 22) & 0x3FF) * 4, ((tab >> 12) << 10) | v);
+            m32.store_phys<std::uint32_t>(tab + ((va >> 12) & 0x3FF) * 4, ((pa0 >> 12) << 10) | (v | r | w | x | a | d));
+            m32.store_phys<std::uint32_t>(tab + (((va + 0x1000) >> 12) & 0x3FF) * 4, ((pa1 >> 12) << 10) | (v | r | w | x | a | d));
+            m32.write(pa0, bytes, sizeof(bytes));            // 页首的整条指令
+            m32.write(pa0 + 0xFFE, bytes, 2);                // 页尾那一半
+            m32.write(pa1, bytes + 2, 2);                    // 下一页页首的另一半
+            cvm::detail::vram::mmu_ctx c{};
+            c.satp  = (1u << 31) | (root >> 12);
+            c.level = cvm::mode_s;
+            m32.set_ctx(c);
+            check(m32.fetch<std::uint32_t>(va).value == inst, "Sv32 取指");
+            check(m32.fetch<std::uint32_t>(va + 0xFFE).value == inst, "Sv32 页尾跨页取指");
+        }
+
+        // 三级页表：同构，页表基址抬高
+        mem_sv39 m39{limit};
+        {
+            constexpr std::uint64_t va = 0x8000'0000ull;
+            constexpr std::uint64_t root = 0x1000, lv1 = 0x2000, lv0 = 0x3000;
+            constexpr std::uint64_t pa0 = 0x4000, pa1 = 0x6000;
+            constexpr std::uint64_t leaf = 1 | 2 | 4 | 8 | 64 | 128;
+            m39.store_phys<std::uint64_t>(root + ((va >> 30) & 0x1FF) * 8, ((lv1 >> 12) << 10) | 1);
+            m39.store_phys<std::uint64_t>(lv1 + ((va >> 21) & 0x1FF) * 8, ((lv0 >> 12) << 10) | 1);
+            m39.store_phys<std::uint64_t>(lv0, ((pa0 >> 12) << 10) | leaf);
+            m39.store_phys<std::uint64_t>(lv0 + 8, ((pa1 >> 12) << 10) | leaf);
+            m39.write(pa0, bytes, sizeof(bytes));
+            m39.write(pa0 + 0xFFE, bytes, 2);
+            m39.write(pa1, bytes + 2, 2);
+            cvm::detail::vram::mmu_ctx c{};
+            c.satp  = (8ull << 60) | (root >> 12);
+            c.level = cvm::mode_s;
+            m39.set_ctx(c);
+            check(m39.fetch<std::uint32_t>(va).value == inst, "Sv39 取指");
+            check(m39.fetch<std::uint32_t>(va + 0xFFE).value == inst, "Sv39 页尾跨页取指");
+        }
+    }
+
     // ------------------------------------------------------- 保留集的物理地址
 
     /// 保留按物理地址记：两个虚拟地址映射同一物理页时，写其中一个要让另一个的保留失效。
