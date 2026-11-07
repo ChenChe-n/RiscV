@@ -5,7 +5,8 @@
 /// 两条队列：0 号接收、1 号发送，与 Linux 的 virtio_net 驱动约定一致。
 /// 特性只给三项——VERSION_1、MAC、STATUS。少开一项就少一整条要维护的路径，
 /// 而且每一项都直接决定下面这些常量，改之前先回到规范核对：
-///   不开 MRG_RXBUF  ⇒ 一帧占一个缓冲、头部固定 10 字节（不含 num_buffers）
+///   不开 MRG_RXBUF  ⇒ 一帧占一个缓冲，num_buffers 恒零；但 VERSION_1
+///                      的头仍恒 12 字节，两个方向都按 12 字节读写
 ///   不开 CSUM/GSO   ⇒ 设备既不验校验和也不分段，帧原样进出宿主
 ///
 /// 两个方向不对称，这是与块设备最大的差别，也是引入它最容易踩的坑：
@@ -49,10 +50,12 @@ namespace cvm {
         static constexpr std::uint32_t queue_rx      = 0;
         static constexpr std::uint32_t queue_tx      = 1;
 
-        /// virtio_net_hdr：flags(1) gso_type(1) hdr_len(2) gso_size(2)
-        /// csum_start(2) csum_offset(2)。不开 MRG_RXBUF 就没有 num_buffers，
-        /// 因此是 10 字节而不是 12
-        static constexpr std::uint32_t hdr_size = 10;
+        /// virtio_net_hdr_v1：flags(1) gso_type(1) hdr_len(2) gso_size(2)
+        /// csum_start(2) csum_offset(2) num_buffers(2)。VERSION_1 设备的
+        /// 头恒 12 字节（num_buffers 无条件存在，位形与带 MRG_RXBUF 的
+        /// 旧布局一致）；本设备不开 MRG_RXBUF，num_buffers 恒零但不许少——
+        /// 少这 2 字节，客户机的帧就整体错位 2 字节，全部包被静默丢弃
+        static constexpr std::uint32_t hdr_size = 12;
 
         // ---- 寄存器偏移（virtio 1.0 §4.2.2，与其余 virtio 设备同一张表）----
         static constexpr std::uint32_t reg_magic_value         = 0x000;
@@ -236,18 +239,18 @@ namespace cvm {
             std::uint16_t next  = 0;
         };
 
-        /// 宿主与设备之间搬运的一帧。放数组里会占 1.5 KB，深度取八——
-        /// 突发时够吸收，常驻内存约 24 KB，对一个已经带 160 KB 翻译缓存的
-        /// 机器不算什么
+        /// 宿主与设备之间搬运的一帧，约 1.5 KB。收发各留一条深队列，
+        /// 宿主内存不是约束；设备对象由宿主堆分配，深度不占栈
         struct frame_buffer {
             std::uint32_t len  = 0;
             std::uint8_t  data[net_frame_max] = {};
         };
 
-        static constexpr unsigned backlog_depth = 8;
-        static constexpr unsigned chain_limit   = 32;
+        static constexpr unsigned backlog_depth = 4096;
+        static constexpr unsigned chain_limit   = 256;
 
-        /// 一条描述符链最多 32 段：再多按损坏处理，避免环里自指时死循环
+        /// 描述符链上限与 queue_num_max 对齐：再多按损坏处理，避免环里
+        /// 自指时死循环
         enum class delivery { ok, no_buffer, too_small, failed };
 
         // ---- 中断 ----

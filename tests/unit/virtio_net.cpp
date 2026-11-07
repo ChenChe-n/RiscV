@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -96,7 +97,9 @@ namespace {
     /// 握手过程照 virtio 1.0 §3.1 的顺序走一遍，任何一步漏掉后面的
     /// 队列都不会被服务——这正是要测的
     struct fixture {
-        vm_t       m{kMemLimit};
+        // 设备收发队列是深队列，VM 放堆上；栈上只留引用，测试用法不变
+        std::unique_ptr<vm_t> m_owner = std::make_unique<vm_t>(kMemLimit);
+        vm_t&                 m       = *m_owner;
         host_net   host;
         std::uint16_t rx_idx = 0;
         std::uint16_t tx_idx = 0;
@@ -308,7 +311,7 @@ CVMT_CASE(virtio_net_tx) {
     f.wr(net_t::reg_queue_notify, net_t::queue_tx);
 
     check_eq(f.host.sent.size(), std::size_t{1}, "后端应收到一帧");
-    check_eq(f.host.sent[0].size(), frame.size(), "帧长应剥掉 10 字节头");
+    check_eq(f.host.sent[0].size(), frame.size(), "帧长应剥掉 12 字节头");
     check(std::memcmp(f.host.sent[0].data(), frame.data(), frame.size()) == 0,
           "帧内容应与客户机写入的一致");
 
@@ -464,15 +467,14 @@ CVMT_CASE(virtio_net_rx_short_buffer) {
 CVMT_CASE(virtio_net_rx_backlog) {
     fixture f;
 
-    // 后端一次塞十帧、客户机一个缓冲都没挂。设备把暂存拉到上限就停手：
-    // 剩下的留在后端，由后端的队列去背压。设备侧主动丢弃只会让丢包
-    // 发生在一个看不见的地方，而 socket 后端本来就能自己流控
+    // 后端一次塞十帧、客户机一个缓冲都没挂。暂存是深队列，十帧全部
+    // 搬进来由设备背着；后端队列空出来才能继续收，避免 socket 侧丢包
     for (std::uint8_t i = 0; i < 10; ++i)
         f.host.incoming.push_back(fixture::make_frame(i));
 
     f.net().pump();
     check_eq(f.net().rx_dropped(), std::uint64_t{0}, "设备不该主动丢帧");
-    check_eq(f.host.incoming.size(), std::size_t{2}, "超出的两帧应留在后端");
+    check(f.host.incoming.empty(), "十帧应全被暂存吸收");
     check_eq(f.net().rx_frames(), std::uint64_t{0}, "没有缓冲时一帧都投不出去");
 
     // 挂八个缓冲：暂存里的八帧全部投出
@@ -484,7 +486,7 @@ CVMT_CASE(virtio_net_rx_backlog) {
     check_eq(f.net().rx_frames(), std::uint64_t{8}, "暂存里的八帧应全部投出");
     check_eq(f.used_idx(rx_used), std::uint16_t{8}, "used 环应对应八项");
 
-    // 再挂两个：后端剩下那两帧补投出去，全程零丢弃
+    // 再挂两个：暂存里剩下那两帧补投出去，全程零丢弃
     for (std::uint16_t i = 0; i < 2; ++i) {
         f.set_desc(rx_desc, static_cast<unsigned>(8 + i), rx_buf, 2048, net_t::d_write, 0);
         f.push_avail(rx_avail, f.rx_idx, static_cast<std::uint16_t>(8 + i));
@@ -493,6 +495,29 @@ CVMT_CASE(virtio_net_rx_backlog) {
     check_eq(f.net().rx_frames(), std::uint64_t{10}, "十帧最终都应投出");
     check_eq(f.net().rx_dropped(), std::uint64_t{0}, "全程零丢弃");
     check(f.host.incoming.empty(), "后端应已被取空");
+}
+
+CVMT_CASE(virtio_net_rx_deep_backlog) {
+    fixture f;
+
+    // 五百帧突发远超任何「够用」的小队列：暂存必须整批吸收、后端清空，
+    // 一帧都不许主动丢。深度是设备内部参数，测试不写死具体数值
+    constexpr std::size_t burst = 512;
+    for (std::size_t i = 0; i < burst; ++i)
+        f.host.incoming.push_back(fixture::make_frame(static_cast<std::uint8_t>(i)));
+
+    f.net().pump();
+    check_eq(f.net().rx_dropped(), std::uint64_t{0}, "大突发也不该主动丢帧");
+    check(f.host.incoming.empty(), "五百帧应全被暂存吸收");
+
+    // 挂上缓冲后暂存开始出料，深度不影响投递语义
+    for (std::uint16_t i = 0; i < 8; ++i) {
+        f.set_desc(rx_desc, i, rx_buf, 2048, net_t::d_write, 0);
+        f.push_avail(rx_avail, f.rx_idx, i);
+    }
+    f.net().pump();
+    check_eq(f.net().rx_frames(), std::uint64_t{8}, "暂存里的帧应投出八帧");
+    check_eq(f.net().rx_dropped(), std::uint64_t{0}, "全程零丢弃");
 }
 
 // ---------------------------------------------------------------- 队列与边界

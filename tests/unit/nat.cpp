@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -252,9 +253,11 @@ namespace {
 
     // ---- 测试夹具：一台 NAT，帧进 from_guest、帧出 pull ----
     struct fixture {
-        nat_t      nat;
-        fake_host  host;
-        std::uint64_t ms = 100;
+        // NAT 的出口帧队列按「突发不丢」给足，夹具自身留在栈上、对象放堆
+        std::unique_ptr<nat_t> nat_owner = std::make_unique<nat_t>();
+        nat_t&                 nat       = *nat_owner;
+        fake_host              host;
+        std::uint64_t          ms = 100;
 
         explicit fixture(bool icmp = true) {
             host.icmp_ok = icmp; // view() 在这里捕获绑定，之后再改无效
@@ -354,6 +357,34 @@ namespace {
         const std::uint8_t* h = f.data() + 14;
         const unsigned total = get16(h + 2);
         return {h + 20, total - 20};
+    }
+
+    std::uint16_t ones_sum(const std::uint8_t* p, unsigned n, std::uint32_t s = 0) {
+        for (unsigned i = 0; i + 1 < n; i += 2)
+            s += get16(p + i);
+        if (n & 1)
+            s += static_cast<std::uint16_t>(p[n - 1] << 8);
+        while (s >> 16)
+            s = (s & 0xFFFF) + (s >> 16);
+        return static_cast<std::uint16_t>(s);
+    }
+
+    /// ICMPv4 校验和只覆盖报文本身，绝不铺伪首部。含校验和字段一起
+    /// 求反码和应为全 1；用带伪首部的和会让客户机静默丢掉每个回应
+    bool icmp_cksum_ok(const std::uint8_t* p, unsigned n) {
+        return ones_sum(p, n) == 0xFFFF;
+    }
+
+    /// TCP/UDP 校验和：伪首部 + 报文一起求反码和应为全 1
+    bool l4_cksum_ok(cvm::ip4 src, cvm::ip4 dst, std::uint8_t proto,
+                     const std::uint8_t* p, unsigned n) {
+        std::uint8_t hdr[12];
+        put32(hdr, src);
+        put32(hdr + 4, dst);
+        hdr[8] = 0;
+        hdr[9] = proto;
+        put16(hdr + 10, static_cast<std::uint16_t>(n));
+        return ones_sum(p, n, ones_sum(hdr, 12)) == 0xFFFF;
     }
 
     struct tcp_view {
@@ -561,7 +592,17 @@ std::uint32_t handshake(fixture& f, cvm::ip4 dst, std::uint16_t sport,
     f.tick(1);
     f.nat.pump();
     check(f.has_frame(), "连接建立应回 SYN-ACK");
-    const tcp_view v = parse_tcp(f.pull());
+    const std::vector<std::uint8_t> synack = f.pull();
+    const std::uint8_t* ip                = synack.data() + 14;
+    check_eq(get32(ip + 12), dst, "源 IP 必须是真实对端而非网关");
+    check_eq(get32(ip + 16), kGuest, "目的 IP 必须是 guest 自己");
+    check(l4_cksum_ok(dst, kGuest, 6, ip + 20, get16(ip + 2) - 20),
+          "TCP 校验和伪首部要与 IP 头一致");
+    // 回帧四元组：源=服务端口、目的=guest 临时端口。写反了 guest 内核
+    // 找不到 socket，connect 会永远挂着
+    check_eq(get16(ip + 20), dport, "回帧源端口应为服务端口");
+    check_eq(get16(ip + 22), sport, "回帧目的端口应为 guest 临时端口");
+    const tcp_view v = parse_tcp(synack);
     check((v.flags & 0x12) == 0x12, "SYN|ACK");
     check_eq(v.ack, isn + 1, "ack = guest_isn + 1");
     check_eq(v.seq, 0xC0DE'0000u, "本机自编 ISN");
@@ -807,7 +848,7 @@ CVMT_CASE(nat_icmp_gateway) {
     check_eq(r.data()[14 + 9], 1u, "ICMP");
     check_eq(pl[0], 0u, "type 0 = echo reply");
     check_eq(get16(pl + 6), 1u, "identifier 原样");
-    (void)plen;
+    check(icmp_cksum_ok(pl, plen), "ICMP 校验和不带伪首部且自洽");
 }
 
 CVMT_CASE(nat_icmp_forward) {
@@ -831,6 +872,7 @@ CVMT_CASE(nat_icmp_forward) {
     check_eq(get16(h + 24), 0x1234u, "guest 的 identifier 原样");
     check_eq(get16(h + 26), 7u, "guest 的序号原样");
     check(std::memcmp(h + 28, "EFGH", 4) == 0, "回应载荷");
+    check(icmp_cksum_ok(h + 20, 8 + 4), "代发 echo 的校验和不带伪首部");
 }
 
 CVMT_CASE(nat_icmp_unreachable) {
@@ -841,7 +883,7 @@ CVMT_CASE(nat_icmp_unreachable) {
     auto [pl, plen] = ip_payload(r);
     check_eq(pl[0], 3u, "type 3 = destination unreachable");
     check_eq(pl[1], 1u, "code 1 = host unreachable");
-    (void)plen;
+    check(icmp_cksum_ok(pl, plen), "unreachable 校验和不带伪首部");
 }
 
 int main(int argc, char** argv) {

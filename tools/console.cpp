@@ -36,6 +36,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -237,7 +238,10 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    vm_t m{0xC000'0000ull};
+    // VM 内含设备帧队列与翻译缓存，必须是堆对象：放栈上会顶穿默认栈，
+    // 队列深度以后也只会往上调。栈上只留引用，下面全部用法不变
+    auto  m_owner = std::make_unique<vm_t>(0xC000'0000ull);
+    auto& m       = *m_owner;
     auto& blk = m.io().get<isa::vio_virtio_blk>();
     if (std::filesystem::exists(disk))
         blk.attach_file(disk);
@@ -279,7 +283,9 @@ int main(int argc, char** argv) {
         const char* v = std::getenv("CVM_NET");
         return v != nullptr && v[0] != '\0' && v[0] != '0';
     }();
-    cvm::ip_nat    nat;
+    // NAT 的出口帧队列是定长数组，同样只能在堆上承载
+    auto           nat_owner = std::make_unique<cvm::ip_nat>();
+    auto&          nat       = *nat_owner;
     cvm::net_host  net_host{};
     auto&          netdev = m.io().get<isa::vio_virtio_net>();
     const auto     net_t0 = std::chrono::steady_clock::now();
@@ -395,6 +401,30 @@ int main(int argc, char** argv) {
                              all, static_cast<double>(total) / 1e9,
                              static_cast<double>(total - stats_mark) / dt / 1e6,
                              static_cast<double>(total) / all / 1e6, idle_total);
+                if (net_on) {
+                    std::fprintf(stderr,
+                                 "[net] dev: guest发=%llu 丢=%llu 客户机收=%llu 丢=%llu "
+                                 "短缓冲=%llu | nat: 入=%llu(arp=%llu ip=%llu 其他=%llu) "
+                                 "出=%llu 丢=%llu 流=%u\n",
+                                 static_cast<unsigned long long>(netdev.tx_frames()),
+                                 static_cast<unsigned long long>(netdev.tx_dropped()),
+                                 static_cast<unsigned long long>(netdev.rx_frames()),
+                                 static_cast<unsigned long long>(netdev.rx_dropped()),
+                                 static_cast<unsigned long long>(netdev.rx_short()),
+                                 static_cast<unsigned long long>(nat.frames_in()),
+                                 static_cast<unsigned long long>(nat.frames_in_arp()),
+                                 static_cast<unsigned long long>(nat.frames_in_ip()),
+                                 static_cast<unsigned long long>(nat.frames_in_other()),
+                                 static_cast<unsigned long long>(nat.frames_out()),
+                                 static_cast<unsigned long long>(nat.frames_dropped()),
+                                 nat.flows_live());
+                    if (nat.frames_in() != 0) {
+                        std::fprintf(stderr, "[net] 末帧(%u):", nat.last_in_len());
+                        for (std::uint32_t i = 0; i < nat.last_in_len(); ++i)
+                            std::fprintf(stderr, " %02x", nat.last_in()[i]);
+                        std::fprintf(stderr, "\n");
+                    }
+                }
                 stats_tp   = now;
                 stats_mark = total;
             }

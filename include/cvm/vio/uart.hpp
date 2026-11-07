@@ -32,7 +32,7 @@ namespace cvm {
         /// PLIC 的中断源号；没有控制器时这个号码不参与任何判定
         static constexpr unsigned irq_source = 1;
         /// 接收环形缓冲深度：远大于 16 字节规范值，理由见文件头注释
-        static constexpr std::size_t rx_depth = 4096;
+        static constexpr std::size_t rx_depth = 65536;
 
         // ---- 寄存器偏移 ----
         static constexpr std::uint32_t reg_data    = 0x0; ///< RBR / THR / DLL
@@ -60,8 +60,8 @@ namespace cvm {
         static constexpr std::uint8_t iir_rx   = 0x04;
 
         /// 输出缓冲的上限：宿主一直不取时丢最旧的一半，别让失控的
-        /// 客户机把宿主内存吃穿
-        static constexpr std::size_t output_limit = 64 * 1024;
+        /// 客户机把宿主内存吃穿。深度给足，正常引导不会触发裁剪
+        static constexpr std::size_t output_limit = 4 * 1024 * 1024;
 
         using sink_fn = void (*)(void*, char);
 

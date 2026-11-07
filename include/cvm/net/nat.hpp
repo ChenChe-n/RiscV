@@ -49,17 +49,19 @@ namespace cvm {
         static constexpr ip4 dns_ip   = 0x0A00'0200 + 3;  ///< 10.0.2.3
         static constexpr ip4 netmask  = 0xFFFF'FF00;
 
-        static constexpr unsigned flow_max   = 64;
-        static constexpr unsigned uflow_max  = 16;
-        static constexpr unsigned ping_max   = 8;
-        static constexpr unsigned outq_max   = 128;
+        /// 表与队列一律按「突发不丢」给足，宿主内存不是约束。对象由宿主
+        /// 堆分配，放大这些常量不会挤占栈；真正受限的只有 MTU 那几项
+        static constexpr unsigned flow_max   = 1024;  ///< 并发 TCP 流
+        static constexpr unsigned uflow_max  = 1024;  ///< 并发 UDP 流
+        static constexpr unsigned ping_max   = 1024;  ///< 在途 echo 请求
+        static constexpr unsigned outq_max   = 4096;  ///< 待投递给设备的帧
         static constexpr unsigned eth_h      = 14;
-        static constexpr unsigned frame_cap  = 1514;
+        static constexpr unsigned frame_cap  = 1514;  ///< 以太 MTU，协议上限
         /// 1500 - 20(IP) - 20(TCP)，与 SYN 里通告的 MSS 一致
         static constexpr unsigned mss        = 1460;
         /// 单流发送队列上限：满了就不再从宿主套接字读，让内核替我们背
-        static constexpr std::uint32_t txq_cap = 128 * 1024;
-        /// 外网 echo 载荷上限（留出帧头余量）
+        static constexpr std::uint32_t txq_cap = 8 * 1024 * 1024;
+        /// 外网 echo 载荷上限：受 frame_cap 约束，不是可调深度
         static constexpr unsigned ping_pay_max = 1400;
 
         // ---- 超时（毫秒，tick 注入的时基）----
@@ -134,6 +136,15 @@ namespace cvm {
         // ---- 诊断计数 ----
         std::uint64_t frames_out() const noexcept { return frames_out_; }
         std::uint64_t frames_dropped() const noexcept { return frames_dropped_; }
+        /// 设备交来的帧总数（含被丢弃的）
+        std::uint64_t frames_in() const noexcept { return in_frames_; }
+        /// 入帧分类：ARP / IPv4 / 其它（IPv6 等，本机不接）
+        std::uint64_t frames_in_arp() const noexcept { return in_arp_; }
+        std::uint64_t frames_in_ip() const noexcept { return in_ip_; }
+        std::uint64_t frames_in_other() const noexcept { return in_other_; }
+        /// 最近一帧的前 14 字节采样（以太头），诊断用
+        const std::uint8_t* last_in() const noexcept { return last_in_; }
+        std::uint32_t last_in_len() const noexcept { return last_in_len_; }
         unsigned      flows_live() const noexcept {
             unsigned n = 0;
             for (const auto& f : flows_)
@@ -174,7 +185,9 @@ namespace cvm {
             return static_cast<std::uint16_t>(~s);
         }
 
-        /// TCP/UDP/ICMP 校验和：先铺伪头再算
+        /// TCP/UDP 校验和：先铺伪头再算。ICMPv4 绝不能走这里——它不带
+        /// 伪首部，只对自己那一段报文求反码和；用带伪头的和会让客户机
+        /// 内核把每个 echo reply 当坏包静默丢掉，表现是 ARP 通、ping 全丢
         static std::uint16_t l4_cksum(ip4 src, ip4 dst, std::uint8_t proto,
                                       const std::uint8_t* p, unsigned n) noexcept {
             std::uint8_t hdr[12];
@@ -261,13 +274,21 @@ namespace cvm {
 
         // ---- guest 来的帧 ----
         void from_guest(const std::uint8_t* f, std::uint32_t len) {
+            ++in_frames_;
+            last_in_len_ = len < 14 ? len : 14;
+            std::memcpy(last_in_, f, last_in_len_);
             if (len < eth_h + 2)
                 return;
             const std::uint16_t et = get16(f + 12);
-            if (et == 0x0806)
+            if (et == 0x0806) {
+                ++in_arp_;
                 arp_in(f, len);
-            else if (et == 0x0800 && len >= eth_h + 20)
+            } else if (et == 0x0800 && len >= eth_h + 20) {
+                ++in_ip_;
                 ip_in(f + eth_h, static_cast<unsigned>(len - eth_h), f + 6);
+            } else {
+                ++in_other_;
+            }
         }
 
         void arp_in(const std::uint8_t* f, std::uint32_t len) {
@@ -331,8 +352,7 @@ namespace cvm {
                 std::memcpy(out + eth_h + 20, p, len);
                 out[eth_h + 20] = 0;
                 put16(out + eth_h + 22, 0);
-                put16(out + eth_h + 22,
-                      l4_cksum(gw_ip, src, 1, out + eth_h + 20, len));
+                put16(out + eth_h + 22, cksum(out + eth_h + 20, len));
                 ip_frame(out, guest_mac, gw_ip, src, 1, static_cast<std::uint16_t>(len));
                 emit(out, static_cast<std::uint32_t>(eth_h + 20 + len));
                 return;
@@ -367,8 +387,8 @@ namespace cvm {
             l4[1] = 1; // host unreachable
             put16(l4 + 2, 0);
             put16(l4 + 4, 0);
-            std::memcpy(l4 + 8, p, 8 + 20); // 原始 IP 头 + 前 8 字节
-            put16(l4 + 2, l4_cksum(gw_ip, src, 1, l4, 36));
+            std::memcpy(l4 + 8, p - 20, 20 + 8); // 原始 IP 头 + 其载荷前 8 字节
+            put16(l4 + 2, cksum(l4, 36));
             emit(out, static_cast<std::uint32_t>(eth_h + 20 + 36));
         }
 
@@ -506,7 +526,7 @@ namespace cvm {
                     std::memcpy(l4 + 8, buf, static_cast<unsigned>(n));
                     // 源地址用被 ping 的那个，不是网关——guest 的 ping
                     // 套接字按五元组匹配回应
-                    put16(l4 + 2, l4_cksum(p.dst, guest_ip, 1, l4, 8u + static_cast<unsigned>(n)));
+                    put16(l4 + 2, cksum(l4, 8u + static_cast<unsigned>(n)));
                     ip_frame(out, p.mac, p.dst, guest_ip, 1,
                              static_cast<std::uint16_t>(8 + n));
                     emit(out, static_cast<std::uint32_t>(eth_h + 20 + 8 + n));
@@ -686,10 +706,15 @@ namespace cvm {
             const unsigned hlen = 20 + optlen;
             if (eth_h + 20 + hlen + len > frame_cap)
                 return false;
-            std::uint8_t* t = ip_frame(out, f.mac, gw_ip, f.dst, 6,
+            // 回给 guest 的段必须伪装成「对端发来的」：源是对端、目的才是
+            // guest。写成网关→对端会让客户机因目的 IP 不是自己而直接丢包
+            std::uint8_t* t = ip_frame(out, f.mac, f.dst, guest_ip, 6,
                                        static_cast<std::uint16_t>(hlen + len));
-            put16(t, f.sport);
-            put16(t + 2, f.dport);
+            // 回帧是「对端 → guest」：源端口是服务端口、目的端口才是 guest
+            // 的临时端口。写成 guest→对端的正序会让内核按四元组找不到
+            // socket，SYN-ACK 被静默丢弃——表现是永远停在 connect
+            put16(t, f.dport);
+            put16(t + 2, f.sport);
             put32(t + 4, seq);
             put32(t + 8, ack);
             t[12] = static_cast<std::uint8_t>(hlen << 2);
@@ -700,7 +725,7 @@ namespace cvm {
                 std::memcpy(t + 20, opt, optlen);
             if (len != 0)
                 std::memcpy(t + hlen, payload, len);
-            put16(t + 16, l4_cksum(gw_ip, f.dst, 6, t, hlen + len));
+            put16(t + 16, l4_cksum(f.dst, guest_ip, 6, t, hlen + len));
             return emit(out, static_cast<std::uint32_t>(eth_h + 20 + hlen + len));
         }
 
@@ -996,6 +1021,12 @@ namespace cvm {
 
         std::uint64_t frames_out_ = 0;
         std::uint64_t frames_dropped_ = 0;
+        std::uint64_t in_frames_ = 0;
+        std::uint64_t in_arp_ = 0;
+        std::uint64_t in_ip_ = 0;
+        std::uint64_t in_other_ = 0;
+        std::uint8_t  last_in_[14] = {};
+        std::uint32_t last_in_len_ = 0;
     };
 
 } // namespace cvm
