@@ -22,8 +22,14 @@ namespace {
     constexpr std::uint64_t mem_size  = 1u << 20;
     constexpr std::uint64_t code_base = 0x1000;
     constexpr std::uint64_t data_base = 0x8000;
-    constexpr std::uint64_t steps     = 20'000'000;
-    constexpr int           rounds    = 3;
+    /// 每档步数与计时轮数。下限不是「算得准不准」，而是「够不够热」：
+    /// 第 1 次跑这段代码要付 icode 未进 L2、分支预测器未训练、宿主频率
+    /// 还没爬到稳态三笔账。2000 万步（一轮约 0.15 秒）实测能给出三成以上的
+    /// 假差异——不是代码变了，是计时窗口落在了冷态里
+    constexpr std::uint64_t steps  = 200'000'000;
+    constexpr int           rounds = 3;
+    /// 预热步数：不计时，只把上面那三笔账付掉
+    constexpr std::uint64_t warmup = steps / 4;
 
     std::uint64_t g_sink = 0;
 
@@ -107,6 +113,19 @@ namespace {
         using VM = cvm::vm<Ext...>;
         VM vm(mem_size);
         load(vm, prog_alu());
+
+        // 比较值设成永不匹配。初始 0 会让每一次定时器采样都置起 mtip，
+        // 而中断的频率由宿主墙钟决定——跑得快的轮次墙钟更短、中断更少、
+        // 于是更快，形成正反馈。分档要测的是采样本身的固定开销，不是
+        // 中断频率，所以先把这路输入按死
+        if constexpr (requires { vm.io().mtimecmp; })
+            vm.io().mtimecmp = ~std::uint64_t{0};
+
+        // 预热不计时。取 min 只能保证「有一轮是热的」，显式预热之后
+        // 三轮都在同一状态，轮间离散度小一个量级
+        reset(vm);
+        for (std::uint64_t i = 0; i < warmup; ++i)
+            vm.step();
 
         double best = 1e18;
         for (int r = 0; r < rounds; ++r) {
