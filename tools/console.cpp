@@ -14,16 +14,27 @@
 // 「在等中断」——引导的时间花在实时时钟与访存上，不花在算术上。
 // 设 CVM_CONSOLE_FEED=<文件> 时按剧本自动喂输入：每行「等串<TAB>送串」，
 // 串口输出里出现等串才送下一段，全程不看墙钟。
+//
+// 另有一对与终端并存的文件通道，二者都可选、可只用其一：
+// 设 CVM_CONSOLE_FILEOUT=<文件> 时客户机输出在走 stdout 的同时追加进
+// 该文件，逐行落盘——会话日志不随进程退出丢失；多次运行累加，每次
+// 开头写一行会话标记。
+// 设 CVM_CONSOLE_FILEIN=<文件> 时约每 100ms 从头读一次该文件，把新增
+// 字节按序送进 UART，读完立即把文件清空：外部进程随时往里追加，这里
+// 追加多少消费多少。写入方一次写完整一段（命令+回车），读到与清空
+// 之间的追加才不会丢。文件输入不解析 Ctrl-A，纯粹透传字节。
 
 #include <fcntl.h>
 #include <poll.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -72,11 +83,20 @@ struct raw_terminal {
 std::string tx_window;
 constexpr std::size_t tx_window_keep = 8192;
 
-/// 发送回调：客户机每写一个字节就落一个到 stdout
+/// 文件输出通道：CVM_CONSOLE_FILEOUT 指定的日志文件，nullptr 即未启用
+std::FILE* file_out = nullptr;
+
+/// 发送回调：客户机每写一个字节就落一个到 stdout；启用文件输出时
+/// 同步追加进日志，同样逐行冲刷
 void uart_to_stdout(void*, char c) {
     std::fputc(c, stdout);
     if (c == '\n')
         std::fflush(stdout);
+    if (file_out != nullptr) {
+        std::fputc(c, file_out);
+        if (c == '\n')
+            std::fflush(file_out);
+    }
     tx_window.push_back(c);
     if (tx_window.size() > tx_window_keep)
         tx_window.erase(0, tx_window.size() - tx_window_keep);
@@ -137,6 +157,60 @@ std::vector<feed_step> load_feed(const char* path) {
     return steps;
 }
 
+/// 文件输入通道的一次扫掠：从头读入输入文件的全部新增字节按序送进
+/// UART，随后把文件清空——外部进程追加多少，这里就消费多少。文件
+/// 不存在当作这一轮为空（外部还没建它），不报错。读取与清空之间的
+/// 追加会丢失，约定写入方一次写完整一段。
+void drain_file_input(const char* path, cvm::uart& uart) {
+    std::FILE* f = std::fopen(path, "rb");
+    if (f == nullptr)
+        return;
+    char buf[4096];
+    const std::size_t n = std::fread(buf, 1, sizeof buf, f);
+    std::fclose(f);
+    if (n == 0)
+        return;
+    for (std::size_t i = 0; i < n; ++i)
+        uart.put_input(static_cast<std::uint8_t>(buf[i]));
+    ::truncate(path, 0); ///< 消费完毕：从头清空，等待下一段追加
+}
+
+/// WFI 等待时宿主该睡多久：睡到下一个时间比较值到点那一刻为止。
+///
+/// 时基 1MHz，一格就是 1µs，所以「还差几格」直接换成宿主纳秒睡过去，
+/// 醒来正好该发定时器中断——亚毫秒级的定时器也是准的，不会因为宿主
+/// 睡过头而迟到。比较值已经过期就睡很短一段，让紧接着的那次重采样
+/// 把它交付掉；没挂定时器的机器退化成 1ms 一轮。
+///
+/// 只认 mtimecmp：isa 里没有 sstc，监督级定时器一律经 SBI 落到 mtimecmp，
+/// 因此不存在「stimecmp 更早到点却睡过头」的情况。
+///
+/// 上限 5ms 管的是设备事件（串口收字节）的最坏发现延迟；键盘输入走的是
+/// ppoll 的同一个等待，有键立刻醒，不受这个上限影响。
+template <class VM>
+timespec idle_slice(VM& m) {
+    constexpr long long k_fallback_ns = 1'000'000; // 1ms
+    constexpr long long k_cap_ns      = 5'000'000; // 5ms
+    long long           ns            = k_fallback_ns;
+    if constexpr (requires { m.io().mtime(); m.io().mtimecmp; }) {
+        const std::uint64_t now = m.io().mtime();
+        const std::uint64_t cmp = m.io().mtimecmp;
+        if (cmp > now) {
+            const std::uint64_t ticks = cmp - now;
+            const auto          room  = static_cast<std::uint64_t>(k_cap_ns / 1000);
+            ns = static_cast<long long>(ticks < room ? ticks : room) * 1000;
+        } else {
+            // 比较值已过期：紧接的一次重采样就会把它交付掉，睡一小会儿即可。
+            // 不取 1µs 是为了兜住「过期但中断被屏蔽」的情形——那时客户机只能
+            // 等设备事件，1µs 轮询会把宿主空转成百万次每秒
+            ns = 50'000;
+        }
+    }
+    if (ns < 1000)
+        ns = 1000;
+    return timespec{ns / 1'000'000'000, ns % 1'000'000'000};
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -191,6 +265,26 @@ int main(int argc, char** argv) {
     auto& uart = m.io().get<isa::vio_uart>();
     uart.attach_sink(nullptr, uart_to_stdout);
 
+    // 文件输出：追加模式打开，写一行会话标记分隔各次运行
+    if (const char* fo = std::getenv("CVM_CONSOLE_FILEOUT");
+        fo != nullptr && *fo != '\0') {
+        file_out = std::fopen(fo, "ab");
+        if (file_out != nullptr) {
+            const std::time_t t0 = std::time(nullptr);
+            char stamp[32] = {};
+            std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S",
+                          std::localtime(&t0));
+            std::fprintf(file_out, "\n== cvm 会话开始 %s ==\n", stamp);
+            std::fflush(file_out);
+        } else {
+            std::fprintf(stderr, "日志文件打不开：%s\n", fo);
+        }
+    }
+    // 文件输入：外部追加命令的通道，主循环里定期扫掠
+    const char* file_in = std::getenv("CVM_CONSOLE_FILEIN");
+    if (file_in != nullptr && *file_in == '\0')
+        file_in = nullptr;
+
     raw_terminal raw{isatty(0) != 0};
     if (raw.on_)
         std::printf("== cvm 串口控制台（Ctrl-A X 退出）==\r\n");
@@ -211,20 +305,44 @@ int main(int argc, char** argv) {
     const std::vector<feed_step> feed = load_feed(std::getenv("CVM_CONSOLE_FEED"));
     std::size_t                  feed_at = 0;
 
+    // 文件输入的扫掠节流：约 100ms 一轮。主循环在 WFI 时每步一转，
+    // 不节流会变成每步一次打开文件
+    auto drain_tp = std::chrono::steady_clock::now();
+
+    // stdin 读到 EOF（重定向 /dev/null 之类）后不再轮询，否则每次主
+    // 循环都在对永远就绪的描述符空转
+    bool stdin_eof = false;
+
     // 主循环：跑一段 → 抽输入 → 看退出键。poll 的零超时让宿主
     // 不忙等；模拟本身在单线程里交替推进
     bool     quit  = false;
     bool     ctrl_a = false;
     long long total = 0;
+
     while (!quit) {
         // 跑 100 万步（约几十毫秒），期间输出经回调直上屏幕
         auto rep = cvm::debug::run_until(m, 0xdead'beef'0000'0000ull, 1'000'000ull);
         total += rep.steps;
-        if (m.waiting()) { // WFI：客户机在等中断，注入一个时钟续命
-            m.wake();
-            m.step();
-            ++total;
+        // WFI：客户机停在这条指令上等中断。这里不能无条件 wake() 硬叫醒它。
+        // 规范允许 WFI 因任何原因结束，但宿主每轮都叫醒一次，等于让客户机的
+        // 空闲循环以模拟器全速空转：宿主一个核被烧满，退休步数被空转灌水，
+        // 报出来的步率也就不再是「真干活」的速率。
+        // 该做的是把这一段宿主时间真正让出去，醒来只重采样一次中断源，
+        // 由定时器与设备自己决定 WFI 何时结束——客户机看到的 time 走宿主
+        // 时钟，睡过去不会让它落后，超时的时长一点没变，变的只是「到点被
+        // 发现」晚了不超过一个睡眠片
+        if (m.waiting()) {
             ++idle_total;
+            const timespec slice = idle_slice(m);
+            pollfd         in{0, POLLIN, 0};
+            if (stdin_eof) {
+                // 读端已 EOF：再 poll 它会永远就绪，只能按时间睡
+                nanosleep(&slice, nullptr);
+            } else {
+                // 定时器到点或键盘有键，先到先醒——键盘延迟不受这段睡眠影响
+                ppoll(&in, 1, &slice, nullptr);
+            }
+            m.step(); // 等待态：只重采样中断源，有中断才让 WFI 退休
         }
 
         if (stats) {
@@ -253,36 +371,57 @@ int main(int argc, char** argv) {
             ++feed_at;
         }
 
+        // 文件输入扫掠：节流到约 100ms 一轮
+        const auto now_in = std::chrono::steady_clock::now();
+        if (file_in != nullptr &&
+            std::chrono::duration<double>(now_in - drain_tp).count() >= 0.1) {
+            drain_tp = now_in;
+            drain_file_input(file_in, uart);
+        }
+
         // 非阻塞收键：有就全部喂给 UART，Ctrl-A X 退出
-        pollfd p{0, POLLIN, 0};
-        while (poll(&p, 1, 0) > 0) {
-            char buf[64];
-            ssize_t n = ::read(0, buf, sizeof buf);
-            if (n <= 0)
-                break;
-            for (ssize_t k = 0; k < n; ++k) {
-                if (ctrl_a) {
-                    ctrl_a = false;
-                    if (buf[k] == 'x' || buf[k] == 'X') {
-                        quit = true;
-                        break;
+        if (!stdin_eof) {
+            pollfd p{0, POLLIN, 0};
+            while (poll(&p, 1, 0) > 0) {
+                char buf[64];
+                ssize_t n = ::read(0, buf, sizeof buf);
+                if (n < 0)
+                    break;
+                if (n == 0) { // 输入端已关闭：此后不再看 stdin
+                    stdin_eof = true;
+                    break;
+                }
+                for (ssize_t k = 0; k < n; ++k) {
+                    if (ctrl_a) {
+                        ctrl_a = false;
+                        if (buf[k] == 'x' || buf[k] == 'X') {
+                            quit = true;
+                            break;
+                        }
+                        uart.put_input(static_cast<std::uint8_t>(0x01)); // 透传 Ctrl-A
                     }
-                    uart.put_input(static_cast<std::uint8_t>(0x01)); // 透传 Ctrl-A
+                    if (buf[k] == 0x01) { // Ctrl-A：进入转义
+                        ctrl_a = true;
+                        continue;
+                    }
+                    uart.put_input(static_cast<std::uint8_t>(buf[k]));
                 }
-                if (buf[k] == 0x01) { // Ctrl-A：进入转义
-                    ctrl_a = true;
-                    continue;
-                }
-                uart.put_input(static_cast<std::uint8_t>(buf[k]));
+                if (quit)
+                    break;
+                p = {0, POLLIN, 0};
             }
-            if (quit)
-                break;
-            p = {0, POLLIN, 0};
         }
         if (raw.on_)
             std::fflush(stdout);
     }
     if (raw.on_)
         std::printf("\r\n== 会话结束（%lld 步）==\r\n", total);
+    if (file_out != nullptr) {
+        const std::time_t t1 = std::time(nullptr);
+        char stamp[32] = {};
+        std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", std::localtime(&t1));
+        std::fprintf(file_out, "\n== 会话结束 %s（%lld 步）==\n", stamp, total);
+        std::fclose(file_out);
+    }
     return 0;
 }
