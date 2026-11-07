@@ -83,6 +83,14 @@ namespace cvm::detail::vram {
         load_result<T> load(std::uint64_t va) const {
             if (!translates(ctx_.accessor()))
                 return this->template load_phys<T>(va);
+            // 数据侧页快路径：与取指同一套戳，另加 SUM 与 MXR 两个方向位——
+            // 它们能让同一页的结论在特权级不变的前提下翻转
+            if (!page_cross(va, sizeof(T)) && data_fast_hit(va >> page_bits) &&
+                (dfast_allow_ & allow_read) != 0) [[likely]] {
+                T v;
+                std::memcpy(&v, dfast_page_ + (va & (page_size - 1)), sizeof(T));
+                return {v, {}};
+            }
             if (page_cross(va, sizeof(T))) [[unlikely]]
                 return split<T>(va, page_fault::access::load);
             if (const entry* e = lookup(va)) [[likely]] {
@@ -95,6 +103,7 @@ namespace cvm::detail::vram {
                 if (e->page != nullptr) [[likely]] {
                     T v;
                     std::memcpy(&v, e->page + off, sizeof(T));
+                    data_fast_note(va, e);
                     return {v, {}};
                 }
                 return this->template load_phys<T>(e->pa | off); // 未映射页读零
@@ -110,6 +119,11 @@ namespace cvm::detail::vram {
         CVM_FORCE_INLINE trap_ptr store(std::uint64_t va, T value) {
             if (!translates(ctx_.accessor()))
                 return this->template store_phys<T>(va, value);
+            if (!page_cross(va, sizeof(T)) && data_fast_hit(va >> page_bits) &&
+                (dfast_allow_ & allow_write) != 0) [[likely]] {
+                std::memcpy(dfast_page_ + (va & (page_size - 1)), &value, sizeof(T));
+                return nullptr;
+            }
             if (page_cross(va, sizeof(T))) [[unlikely]]
                 return split_store(va, value);
             if (const entry* e = lookup(va)) [[likely]] {
@@ -124,6 +138,7 @@ namespace cvm::detail::vram {
                     return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});
                 if (e->page != nullptr) [[likely]] {
                     std::memcpy(e->page + off, &value, sizeof(T));
+                    data_fast_note(va, e);
                     return nullptr;
                 }
                 return this->template store_phys<T>(pa, value); // 未映射页写时分配
@@ -142,6 +157,21 @@ namespace cvm::detail::vram {
         load_result<T> fetch(std::uint64_t va) const {
             if (!translates(ctx_.current()))
                 return this->template load_code<T>(va);
+            // 页内快路径：连续取指落在同一页上是常态，上一次已经把翻译、
+            // 权限与保护判定都做过；只要四项戳都没变，这一次就只剩一次比较
+            // 加一次拷贝。戳分别管：页表换了（翻译版本）、特权级换了、
+            // 保护条目被改过（PMP 代数）
+            //
+            // 放在不翻译的分支之后：不分页的配置压根不填这个槽，守卫要是不
+            // 在分页判定之后，那条路径上每步都要白付一次比较
+            if (fast_page_ != nullptr && !page_cross(va, sizeof(T)) &&
+                fast_vpn_ == (va >> page_bits) && fast_version_ == version_ &&
+                fast_mode_ == ctx_.current() &&
+                fast_pmp_ == this->pmp_generation()) [[likely]] {
+                T v;
+                std::memcpy(&v, fast_page_ + (va & (page_size - 1)), sizeof(T));
+                return {v, {}};
+            }
             if (page_cross(va, sizeof(T))) [[unlikely]]
                 return split_fetch<T>(va);
             if (const entry* e = lookup(va)) [[likely]] {
@@ -154,6 +184,12 @@ namespace cvm::detail::vram {
                 if (e->page != nullptr) [[likely]] {
                     T v;
                     std::memcpy(&v, e->page + off, sizeof(T));
+                    // 记下这一页：判定都过了，戳也一起记，失效由比较负责
+                    fast_vpn_     = va >> page_bits;
+                    fast_page_    = e->page;
+                    fast_version_ = version_;
+                    fast_mode_    = ctx_.current();
+                    fast_pmp_     = this->pmp_generation();
                     return {v, {}};
                 }
                 return this->template load_code<T>(e->pa | off);
@@ -310,6 +346,57 @@ namespace cvm::detail::vram {
         mmu_ctx ctx_{};
         /// satp 的模式字段是否指向本档翻译；与特权级分开存，因为两侧可以不同级
         bool mode_ok_ = false;
+
+        /// 数据侧快路径的许可位：填槽那一刻按页表项与当时的上下文算好
+        static constexpr std::uint32_t allow_read  = 1u;
+        static constexpr std::uint32_t allow_write = 2u;
+
+        /// 数据侧那几项会翻结论、又不在翻译版本里的上下文：有效级、SUM、MXR
+        std::uint32_t data_flags() const noexcept {
+            return static_cast<std::uint32_t>(ctx_.accessor()) | (ctx_.sum ? 4u : 0u) |
+                   (ctx_.mxr ? 8u : 0u);
+        }
+
+        /// 数据侧命中判定：页号、翻译版本、上下文、保护代数四项全对才算数
+        CVM_FORCE_INLINE bool data_fast_hit(std::uint64_t vpn) const noexcept {
+            return dfast_page_ != nullptr && dfast_vpn_ == vpn && dfast_version_ == version_ &&
+                   dfast_flags_ == data_flags() && dfast_pmp_ == this->pmp_generation();
+        }
+
+        /// 记下这一页。许可位在这里一次算完：读看 R 或 MXR 下的 X，写看 W 与
+        /// 脏位，只读标记照旧拦写。填的时候慢路径已经放行过，所以这里不再
+        /// 重复特权级规则——它已经折进戳里了
+        void data_fast_note(std::uint64_t va, const entry* e) const noexcept {
+            std::uint32_t allow = 0;
+            if ((e->pte & pte_r) != 0 || (ctx_.mxr && (e->pte & pte_x) != 0))
+                allow |= allow_read;
+            if ((e->pte & pte_w) != 0 && (e->pte & pte_d) != 0 && (e->pte & kRoFlag) == 0)
+                allow |= allow_write;
+            dfast_vpn_     = va >> page_bits;
+            dfast_page_    = e->page;
+            dfast_allow_   = allow;
+            dfast_version_ = version_;
+            dfast_flags_   = data_flags();
+            dfast_pmp_     = this->pmp_generation();
+        }
+
+        /// 取指页快路径的槽位：只记最后一页，命中即省掉查表、权限复查与
+        /// 保护扫描。四项戳任一不符就整条失效，慢路径照原样重来一遍，
+        /// 因此这里没有「另一份真值」，只是上一轮的结论
+        mutable std::uint64_t fast_vpn_     = ~std::uint64_t{0};
+        mutable std::uint64_t fast_version_ = 0;
+        mutable std::uint64_t fast_pmp_     = 0;
+        mutable std::byte*    fast_page_    = nullptr;
+        mutable mode          fast_mode_    = mode_m;
+
+        /// 数据侧同一套槽位，另带许可位与上下文位；取指与数据分开记，
+        /// 因为同一页的取指权与读写权本来就可以不同
+        mutable std::uint64_t dfast_vpn_      = ~std::uint64_t{0};
+        mutable std::uint64_t dfast_version_  = 0;
+        mutable std::uint64_t dfast_pmp_      = 0;
+        mutable std::uint32_t dfast_allow_    = 0;
+        mutable std::uint32_t dfast_flags_    = 0;
+        mutable std::byte*    dfast_page_     = nullptr;
     };
 
 } // namespace cvm::detail::vram

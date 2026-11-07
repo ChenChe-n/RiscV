@@ -46,6 +46,15 @@ namespace cvm::detail::vram {
                 size_[i] = 0;
             }
             live_ = 0;
+            ++gen_;
+        }
+
+        /// 判定的代数：任何一次会让结论变化的写入都把它加一。
+        ///
+        /// 访存侧按页缓存判定结果，靠这个数与缓存里的戳比对来失效——
+        /// 没有它，软件改一条 pmpcfg 之后旧结论会一直生效
+        std::uint64_t generation() const noexcept {
+            return gen_;
         }
 
         std::uint8_t cfg(unsigned i) const noexcept {
@@ -72,6 +81,7 @@ namespace cvm::detail::vram {
                 --live_;
             cfg_[i] = next;
             decode(i);
+            ++gen_;
         }
 
         /// 地址按 4 字节记，低两位不是地址的一部分。
@@ -83,6 +93,7 @@ namespace cvm::detail::vram {
             decode(i);
             if (i + 1 < pmp_entries)
                 decode(i + 1);
+            ++gen_;
         }
 
         /// 当前有没有条目真的参与判定
@@ -161,6 +172,8 @@ namespace cvm::detail::vram {
         std::uint64_t size_[pmp_entries]{};
         /// 非 OFF 的条目数：为零时走「机器模式全通」的捷径
         unsigned live_ = 0;
+        /// 判定代数：写入口每改一次就加一，供访存侧的判定缓存失效
+        std::uint64_t gen_ = 1;
     };
 
     /// 未启用监督 / 用户模式时的保护策略：零状态，判定整段在编译期消失。

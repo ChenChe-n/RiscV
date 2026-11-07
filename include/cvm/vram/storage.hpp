@@ -98,6 +98,15 @@ namespace cvm::detail::vram {
                 return true;
         }
 
+        /// 保护判定的代数：判定结果被按页缓存时，靠它决定缓存还作不作数。
+        /// 未装配保护时判定恒真，代数也就恒为零
+        std::uint64_t pmp_generation() const noexcept {
+            if constexpr (guarded)
+                return prot_.file().generation();
+            else
+                return 0;
+        }
+
         /// 可寻址的物理地址上界
         std::uint64_t limit() const noexcept {
             return limit_;
