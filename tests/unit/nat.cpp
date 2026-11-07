@@ -761,7 +761,8 @@ CVMT_CASE(nat_tcp_retx) {
     check_eq(rt.seq, base, "队首即发送基址");
 
     // guest 确认全部：重传停止
-    f.feed(tcp_frame(0x0808'0808, 40'000, 80, isn + 1, base + blob.size(),
+    f.feed(tcp_frame(0x0808'0808, 40'000, 80, isn + 1,
+                     base + static_cast<std::uint32_t>(blob.size()),
                      0x10, 0xFFFF, nullptr, 0));
     f.tick(nat_t::rto);
     f.nat.pump();

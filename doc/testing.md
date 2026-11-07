@@ -100,6 +100,10 @@ Windows 侧先把 MSVC 与 Windows SDK 的路径摆进环境，再用 Ninja 生�
 "Program Files" 中间的斜杠变成命令行分隔符。要么用 PowerShell 直接设两个变量，
 要么在纯 Windows 的 shell 里进。
 
+单测与基准也走同一套「警告即错误」。协议字段是定宽整数，与 std::size_t
+混合运算后必须显式收窄到字段宽度再传参：MSVC 会以 C4267 拦下隐式丢失数据，
+全局屏蔽这条警告会连真正的截断一起盖住。
+
 三档的差别只在被跳过的用例上：Windows 上没有交叉工具链与 qemu，
 rvtests、primebench、virtio、sbi、linux 五档按返回码 77 计 skipped，
 其余必须全绿。跳过不等于失败，但也不等于验过——发版前那几档要在 WSL 里补跑。
