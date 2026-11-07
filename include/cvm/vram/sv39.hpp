@@ -6,6 +6,7 @@
 ///
 /// 物理地址的上界由存储层决定，与虚拟地址位宽无关。
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -85,10 +86,12 @@ namespace cvm::detail::vram {
                 return this->template load_phys<T>(va);
             // 数据侧页快路径：与取指同一套戳，另加 SUM 与 MXR 两个方向位——
             // 它们能让同一页的结论在特权级不变的前提下翻转
-            if (!page_cross(va, sizeof(T)) && slot_hit(load_slot_, va >> page_bits)) [[likely]] {
-                T v;
-                std::memcpy(&v, load_slot_.page + (va & (page_size - 1)), sizeof(T));
-                return {v, {}};
+            if (!page_cross(va, sizeof(T))) {
+                if (std::byte* p = slot_page(load_slots_, va >> page_bits); p != nullptr) [[likely]] {
+                    T v;
+                    std::memcpy(&v, p + (va & (page_size - 1)), sizeof(T));
+                    return {v, {}};
+                }
             }
             if (page_cross(va, sizeof(T))) [[unlikely]]
                 return split<T>(va, page_fault::access::load);
@@ -102,7 +105,7 @@ namespace cvm::detail::vram {
                 if (e->page != nullptr) [[likely]] {
                     T v;
                     std::memcpy(&v, e->page + off, sizeof(T));
-                    slot_note(load_slot_, va, e);
+                    slot_note(load_slots_, va, e);
                     return {v, {}};
                 }
                 return this->template load_phys<T>(e->pa | off); // 未映射页读零
@@ -118,9 +121,11 @@ namespace cvm::detail::vram {
         CVM_FORCE_INLINE trap_ptr store(std::uint64_t va, T value) {
             if (!translates(ctx_.accessor()))
                 return this->template store_phys<T>(va, value);
-            if (!page_cross(va, sizeof(T)) && slot_hit(store_slot_, va >> page_bits)) [[likely]] {
-                std::memcpy(store_slot_.page + (va & (page_size - 1)), &value, sizeof(T));
-                return nullptr;
+            if (!page_cross(va, sizeof(T))) {
+                if (std::byte* p = slot_page(store_slots_, va >> page_bits); p != nullptr) [[likely]] {
+                    std::memcpy(p + (va & (page_size - 1)), &value, sizeof(T));
+                    return nullptr;
+                }
             }
             if (page_cross(va, sizeof(T))) [[unlikely]]
                 return split_store(va, value);
@@ -136,7 +141,7 @@ namespace cvm::detail::vram {
                     return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});
                 if (e->page != nullptr) [[likely]] {
                     std::memcpy(e->page + off, &value, sizeof(T));
-                    slot_note(store_slot_, va, e);
+                    slot_note(store_slots_, va, e);
                     return nullptr;
                 }
                 return this->template store_phys<T>(pa, value); // 未映射页写时分配
@@ -345,11 +350,12 @@ namespace cvm::detail::vram {
         /// satp 的模式字段是否指向本档翻译；与特权级分开存，因为两侧可以不同级
         bool mode_ok_ = false;
 
-        /// 数据侧快路径槽位：读与写各一个。
+        /// 数据侧快路径槽位：读与写各一组。
         ///
         /// 只留一个槽时，拷贝类代码在源页与目标页之间来回换，每换一次就互相
-        /// 踢掉，快路径全废；而内核引导的主力正是拷贝。两个槽各自记「已经
-        /// 放行过的写」与「已经放行过的读」，互不干扰
+        /// 踢掉，快路径全废；而内核引导的主力正是拷贝。读写各一组之后，
+        /// 组内再分八路直接映射——真实负载的工作集不止一两页，单槽仍然会
+        /// 在几页之间反复自我踢掉
         struct fast_page_slot {
             std::uint64_t vpn     = ~std::uint64_t{0};
             std::uint64_t version = 0;
@@ -358,26 +364,36 @@ namespace cvm::detail::vram {
             std::byte*    page    = nullptr;
         };
 
+        static constexpr unsigned data_slots = 8;
+
         /// 数据侧那几项会翻结论、又不在翻译版本里的上下文：有效级、SUM、MXR
         std::uint32_t data_flags() const noexcept {
             return static_cast<std::uint32_t>(ctx_.accessor()) | (ctx_.sum ? 4u : 0u) |
                    (ctx_.mxr ? 8u : 0u);
         }
 
-        /// 命中判定：页号、翻译版本、上下文、保护代数四项全对才算数
-        CVM_FORCE_INLINE bool slot_hit(const fast_page_slot& s, std::uint64_t vpn) const noexcept {
-            return s.page != nullptr && s.vpn == vpn && s.version == version_ &&
-                   s.flags == data_flags() && s.pmp == this->pmp_generation();
+        /// 命中就给出那一页的宿主指针，否则返回空。页号、翻译版本、上下文、
+        /// 保护代数四项全对才算数
+        CVM_FORCE_INLINE std::byte*
+        slot_page(const std::array<fast_page_slot, data_slots>& set,
+                  std::uint64_t                                  vpn) const noexcept {
+            const fast_page_slot& s = set[vpn & (data_slots - 1)];
+            if (s.page != nullptr && s.vpn == vpn && s.version == version_ &&
+                s.flags == data_flags() && s.pmp == this->pmp_generation())
+                return s.page;
+            return nullptr;
         }
 
         /// 记下这一页。槽里只放「这一次慢路径已经放行过的事实」，
-        /// 所以不再另存许可位：写槽只由写填，读槽只由读填
-        void slot_note(fast_page_slot& s, std::uint64_t va, const entry* e) const noexcept {
-            s.vpn     = va >> page_bits;
-            s.page    = e->page;
-            s.version = version_;
-            s.flags   = data_flags();
-            s.pmp     = this->pmp_generation();
+        /// 所以不再另存许可位：写组只由写填，读组只由读填
+        void slot_note(std::array<fast_page_slot, data_slots>& set, std::uint64_t va,
+                       const entry* e) const noexcept {
+            fast_page_slot& s = set[(va >> page_bits) & (data_slots - 1)];
+            s.vpn             = va >> page_bits;
+            s.page            = e->page;
+            s.version         = version_;
+            s.flags           = data_flags();
+            s.pmp             = this->pmp_generation();
         }
 
         /// 取指页快路径的槽位：只记最后一页，命中即省掉查表、权限复查与
@@ -389,10 +405,10 @@ namespace cvm::detail::vram {
         mutable std::byte*    fast_page_    = nullptr;
         mutable mode          fast_mode_    = mode_m;
 
-        /// 数据侧读写各一个槽位；取指与它们分开记，因为同一页的取指权
+        /// 数据侧读写各一组；取指与它们分开记，因为同一页的取指权
         /// 与读写权本来就可以不同
-        mutable fast_page_slot load_slot_{};
-        mutable fast_page_slot store_slot_{};
+        mutable std::array<fast_page_slot, data_slots> load_slots_{};
+        mutable std::array<fast_page_slot, data_slots> store_slots_{};
     };
 
 } // namespace cvm::detail::vram
