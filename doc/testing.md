@@ -108,6 +108,17 @@ Windows 侧先把 MSVC 与 Windows SDK 的路径摆进环境，再用 Ninja 生�
 rvtests、primebench、virtio、sbi、linux 五档按返回码 77 计 skipped，
 其余必须全绿。跳过不等于失败，但也不等于验过——发版前那几档要在 WSL 里补跑。
 
+另有可选的 `build-mingw`：用 MinGW-W64 的 GCC 在 Windows 原生编译，只作同版本
+GCC 跨宿主的对照，不进三档验收矩阵。编译器分支按 MSVC 变量判定，这一档与
+WSL GCC 共用同一套旗标；Windows 侧同样没有交叉工具链，primebench 按 77 跳过。
+
+    cmake -S . -B build-mingw -G Ninja \
+        -DCMAKE_CXX_COMPILER=<MinGW g++ 路径> -DCMAKE_BUILD_TYPE=Release
+
+UCRT 的 feclearexcept/fetestexcept 比 glibc 慢一个量级，fpbench 里那段纯 libc
+对照测量会因此拖长，解释器路径不受影响（浮点层在 x86 上直读 MXCSR）。这一档
+基准耗时明显高于 WSL GCC 时，先分清慢的是对照组还是模拟器，再判退化。
+
 性能基准用同一批三档构建跑，但只在一个编译器跑完再跑下一个：并发跑会互抢核心，
 数字能差一倍（实测并发时特权档从 160 掉到 60 Mop/s）。WSL 侧再加绑核，
 跨编译器只比「有没有离群」，不与其它编译器比绝对值，理由见性能那篇。
