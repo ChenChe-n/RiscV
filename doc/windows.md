@@ -17,6 +17,17 @@ console 的终端、等待与输入三处按平台分流：Windows 用控制台�
 MSVC 在模板实例化之后才出现的风格类警告级别——另外两个编译器不报这些，
 逐条屏蔽反而会把真正的问题一起盖住。
 
+可执行文件也能由 MinGW-W64 的 GCC 编出，与 MSVC 共用同一份 Windows
+socket 实现：
+
+    g++ -std=c++23 -O2 -Wall -Wextra -Werror -frounding-math -ffp-contract=off \
+        -static -I include tools/console.cpp tools/net/sock_win.cpp \
+        -o console.exe -lws2_32 -liphlpapi
+
+导入库由命令行给出；MSVC 专用的链接指令只在 MSVC 下参与编译，否则
+警告即错误会直接拦下。静态链接是必需的：动态版会把 MinGW 运行时 DLL
+带进发布目录，静态版只依赖系统内核、套接字、IP 助手与 UCRT。
+
 发布目录里放可执行文件、OpenSBI 与 U-Boot 固件、根盘镜像、启动脚本与
 自动配网剧本。启动脚本先切到自身所在目录，启用用户态网络并挂上串口日志
 与命令通道；网络参数由剧本在出现登录提示符后送入，脚本里同时给出手动

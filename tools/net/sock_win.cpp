@@ -16,8 +16,12 @@
 
 #include "cvm/net/host.hpp"
 
+// 只给 MSVC：MinGW 不认这条 pragma，警告即错误下会直接编译失败；
+// 换编译器时导入库由命令行显式给出，链接结果不变
+#ifdef _MSC_VER
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "iphlpapi.lib")
+#endif
 
 namespace cvm {
 namespace {
