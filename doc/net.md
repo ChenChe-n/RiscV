@@ -14,24 +14,53 @@
   只认帧进出，见 virtio 那篇。
 - **NAT 本体**（`cvm/net/nat.hpp`）：纯逻辑、零系统头。ARP 全部代答成
   网关 MAC；DHCP 四步完整（guest 拿 10.0.2.15，网关 10.0.2.2，DNS
-  10.0.2.3，掩码 /24）；DNS 只答标准查询，转发给宿主解析器取 A 记录，
-  AAAA 回空答案让客户机立刻回落；ICMP 只应答网关自己的 echo，去外网
-  的 ping 在用户态没有通道，回 destination-unreachable；TCP 转发所有
-  出站连接，非阻塞 connect 加每流独立的发送序号（宿主内核的 ISN 从
-  外面看不见，guest 看到的序号是本机自编、按字节推进的）。
+  10.0.2.3，掩码 /24）；DNS 在 10.0.2.3 本地终结，转发给宿主解析器取
+  A 记录，AAAA 回空答案让客户机立刻回落，解析失败回 NXDOMAIN；其余
+  UDP 按四元组建宿主套接字转发；ICMP 网关 echo 原样照回，外网 echo
+  经平台 ICMP 通道代发（见下），通道不可用回 destination-unreachable；
+  TCP 转发所有出站连接：非阻塞 connect + 每流自编发送序号 + 发送队列
+  重传 + 接收窗口遵守。
 - **平台绑定**（`tools/net/sock_posix.cpp` / `sock_win.cpp`）：同一个
   `net_host` 函数表的两份实现。差异只有 WSAStartup、closesocket、
-  非阻塞开关与错误码三态翻译，全部收在各自文件里；`select` 判非阻塞
-  connect 成败时 Windows 必须跟一次 `SO_ERROR`——它对失败的连接也报
-  可写，这是那个平台出了名的坑。
+  非阻塞开关与错误码三态翻译；`select` 判非阻塞 connect 成败时
+  Windows 必须跟一次 `SO_ERROR`——它对失败的连接也报可写。
 
-序列号翻译的含义要写清楚：每条流一份自编序号意味着**不重传**。guest
-的 ACK 只用于推进状态，不做严格校验；宿主侧的丢包直接表现为断流。
-这是用户态 NAT 的已知边界：依赖回环质量的网络（本机代理、局域网、
-云主机）完全够用，跨公网大文件传输不可靠。
+### TCP 的形状
 
-使用：console 设 `CVM_NET=1` 启用，客户机里 DHCP 拿地址后直接用。
-不设则设备以链路 down 状态存在，客户机看不见网络，机器行为与从前一致。
+序列号翻译：宿主内核的 ISN 从外面看不见，guest 看到的发送序号是
+本机自编的（SYN 占 1、FIN 占 1、数据按字节推进）。两个方向不对称：
+
+- **guest → 宿主**没有重排缓冲：只接受 `guest_nxt` 起的连续段，且只
+  ACK 宿主套接字真正收下的字节（`tcp_send` 收多少确认多少，收不下
+  就不确认）。发不进的部分 guest 自己会重传，这就是接收方向的全部
+  流控，不需要缓冲乱序段。
+- **宿主 → guest**有完整的发送队列：读进 `txq`，按 guest 通告的窗口
+  与 MSS 1460 切段发出，发出未确认的字节留在队列里；重复 ACK 三次
+  或 RTO（300ms）到点就从队首重传。出口队列满时数据段停手，下一轮
+  再发——丢不了。
+
+超时都走 `tick()` 注入的毫秒时基：连接 10s、RTO 300ms（重传 20 次
+放弃并 RST）、流空闲 10 分钟、UDP 流空闲 60s、ICMP 在途 3s。
+
+### ICMP 的通道
+
+用户态拿不到原始套接字，外网 echo 借各平台给 ping 的豁免通道：
+Linux 用 ICMP datagram socket（`SOCK_DGRAM + IPPROTO_ICMP`，需要
+`net.ipv4.ping_group_range` 覆盖当前用户组，内核不给就开不出来）；
+Windows 用 `IcmpSendEcho2` 异步事件。两者都是 `net_host` 的可选绑定
+（`icmp_ping/icmp_result/icmp_cancel`），绑定缺席或拒绝时 NAT 回
+destination-unreachable，诚实报不可达，不假装成功。回应按 NAT 分配
+的序号匹配，guest 的 identifier 与序号在回包里原样还原。
+
+## 验证
+
+单元测试 14 项（`tests/unit/nat.cpp`）：ARP/DHCP/DNS/NXDOMAIN、TCP
+握手双向数据、部分接受与重传去重、MSS 分段、RTO 重传、接收窗口、
+半关闭、UDP 双向转发、ICMP 网关与外网。宿主替身的坑记一笔：tcp_recv
+读空一个数据块后要把空块弹掉再返回，否则下一次调用误报「对端关闭」。
+
+使用：console 设 `CVM_NET=1` 启用。不设则设备以链路 down 状态存在，
+客户机看不见网络，机器行为与从前一致。
 
 ## 注意事项
 
@@ -40,8 +69,11 @@
 
 `grep -rn "sys/socket\|winsock2\|windows.h" include/` 必须为空：平台
 差异只允许出现在 `tools/net/` 的两个绑定文件里。NAT 本体在 Windows 与
-Linux 上必须逐位一致，验证入口在验证体系那篇（单元测试里的宿主替身
-覆盖 ARP/DHCP/DNS/TCP 全程）。
+Linux 上必须逐位一致。
 
 DNS 阻塞：解析是同步的，宿主 resolver 慢时客户机停在那里等。console
 是单线程同步循环，这是设计内的行为，不是卡死。
+
+时间注入：NAT 的超时全部依赖 `tick()` 喂进来的毫秒。宿主侧集成时
+忘了喂 tick，超时不会触发（now 恒 0），表现为坏流永不回收——集成点
+（console 主循环两个 pump 位点）必须先 tick 再 pump。

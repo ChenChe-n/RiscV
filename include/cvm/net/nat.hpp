@@ -8,25 +8,33 @@
 ///   地址计划 10.0.2.0/24：guest 10.0.2.15（DHCP 分配），网关与 DNS
 ///   各占 10.0.2.2 / 10.0.2.3，都是虚拟的。
 ///   ARP 全部代答成网关 MAC——guest 要去哪都先送到这里。
-///   DHCP 四步完整支持；DNS 只处理标准查询，转发给宿主解析器（A 记录，
-///   AAAA 回空答案让客户机立刻回落，不能不理——等超时要五秒）。
-///   ICMP 只答网关的 echo；去外网的 ping 在用户态没有通道，回
-///   destination-unreachable，诚实地失败，通断判定用 DNS 或 curl。
-///   TCP 转发所有出站连接：非阻塞 connect + 字节流重编号。
+///   DHCP 四步完整支持；DNS 在 10.0.2.3 本地终结，转发给宿主解析器
+///   （A 记录，AAAA 回空答案让客户机立刻回落，不能不理——等超时要
+///   五秒）；其余 UDP 按四元组建流转发给宿主套接字。
+///   ICMP：网关自己的 echo 原样照回；去外网的 echo 经 net_host 的
+///   可选 ICMP 通道代发（Linux ping socket / Windows IcmpSendEcho2），
+///   通道不可用时回 destination-unreachable，诚实报不可达。
+///   TCP 转发所有出站连接：非阻塞 connect + 字节流重编号 + 发送队列
+///   重传，与真实对端之间丢包由宿主内核兜，本机与 guest 之间的丢包
+///   （出口队列满）由重传兜。
 ///
 /// 序列号翻译的形状：宿主内核的 ISN 从外面看不见，所以 guest 看到的
-/// 发送序号是本机自己编的（每流一个计数器），不与宿主一一对应；guest
-/// 的 ACK 不做严格校验——不重传的实现里它只用来推进确认，装样子的话
-/// 反而要在每条流上背一份重传缓冲。代价写在这里：本机依赖回环质量，
-/// 丢包即断流，这是用户态 NAT 的已知边界，不是缺陷。
+/// 发送序号是本机自己编的（每流一个计数器，SYN 占 1、FIN 占 1、数据
+/// 按字节推进）。guest → 宿主方向没有重排缓冲：只接受 guest_nxt 起的
+/// 连续段，且只 ACK 宿主套接字真正收下的字节——发不进去的部分不确认，
+/// guest 自己会重传。宿主 → guest 方向有完整的发送队列与重传（重复
+/// ACK 三次或 RTO 超时重发），并遵守 guest 通告的接收窗口。
 ///
 /// 纯逻辑零系统头：宿主 socket 全部经 net_host 函数表，与 virtio-net
 /// 的 net_backend 一样是函数指针，测试用内存里的假宿主就能驱动全程。
+/// 时间由 tick() 注入毫秒，超时行为在测试里可控。
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 #include "cvm/net/host.hpp"
 #include "cvm/vio/virtio_network/backend.hpp"
@@ -41,10 +49,26 @@ namespace cvm {
         static constexpr ip4 dns_ip   = 0x0A00'0200 + 3;  ///< 10.0.2.3
         static constexpr ip4 netmask  = 0xFFFF'FF00;
 
-        static constexpr unsigned flow_max   = 32;
-        static constexpr unsigned outq_max   = 64;
+        static constexpr unsigned flow_max   = 64;
+        static constexpr unsigned uflow_max  = 16;
+        static constexpr unsigned ping_max   = 8;
+        static constexpr unsigned outq_max   = 128;
         static constexpr unsigned eth_h      = 14;
         static constexpr unsigned frame_cap  = 1514;
+        /// 1500 - 20(IP) - 20(TCP)，与 SYN 里通告的 MSS 一致
+        static constexpr unsigned mss        = 1460;
+        /// 单流发送队列上限：满了就不再从宿主套接字读，让内核替我们背
+        static constexpr std::uint32_t txq_cap = 128 * 1024;
+        /// 外网 echo 载荷上限（留出帧头余量）
+        static constexpr unsigned ping_pay_max = 1400;
+
+        // ---- 超时（毫秒，tick 注入的时基）----
+        static constexpr std::uint64_t connect_to  = 10'000;
+        static constexpr std::uint64_t rto         = 300;
+        static constexpr unsigned      retx_max    = 20;
+        static constexpr std::uint64_t tcp_idle_to = 600'000;
+        static constexpr std::uint64_t udp_idle_to = 60'000;
+        static constexpr std::uint64_t ping_to     = 3'000;
 
         ip_nat() = default;
         ip_nat(const ip_nat&)            = delete;
@@ -56,44 +80,23 @@ namespace cvm {
         void attach(const net_backend& dev, const net_host& host) noexcept {
             backend_ = dev;
             host_    = host;
-            if (udp_ == net_handle_none && host_.attached())
-                udp_ = host_.udp_open(host_.self);
         }
 
         bool attached() const noexcept {
             return backend_.attached() && host_.attached();
         }
 
-        /// 宿主主循环驱动：TCP 流维护 + 把宿主收到的数据封帧交给设备
+        /// 注入宿主毫秒时基。console 每轮主循环喂一次；不喂时所有超时
+        /// 都不触发（now 恒 0），测试里手动推进
+        void tick(std::uint64_t ms) noexcept { now_ms_ = ms; }
+
+        /// 宿主主循环驱动：TCP 流维护、UDP 回程、ICMP 回程
         void pump() {
             if (!attached())
                 return;
-            for (auto& f : flows_) {
-                if (!f.used)
-                    continue;
-                if (f.state == st_connecting) {
-                    const int s = host_.tcp_status(host_.self, f.h);
-                    if (s == 0) {
-                        if (++f.age > 200) { // 约 200 轮 pump 还没连上：按失败回 RST
-                            rst_guest(f);
-                            kill(f);
-                        }
-                        continue;
-                    }
-                    if (s < 0) {
-                        rst_guest(f);
-                        kill(f);
-                        continue;
-                    }
-                    f.state = st_established;
-                    syn_ack(f);
-                    continue;
-                }
-                if (f.state == st_established)
-                    drain_host(f);
-                if (f.state == st_fin_sent)
-                    kill(f); // 宿主侧已关：缓冲丢弃，等 guest 的 FIN/RST 扫尾
-            }
+            pump_tcp();
+            pump_udp();
+            pump_icmp();
         }
 
         // ---- 设备方向 ----
@@ -171,7 +174,7 @@ namespace cvm {
             return static_cast<std::uint16_t>(~s);
         }
 
-        /// TCP/UDP 校验和：先铺伪头再算
+        /// TCP/UDP/ICMP 校验和：先铺伪头再算
         static std::uint16_t l4_cksum(ip4 src, ip4 dst, std::uint8_t proto,
                                       const std::uint8_t* p, unsigned n) noexcept {
             std::uint8_t hdr[12];
@@ -190,6 +193,11 @@ namespace cvm {
             while (s >> 16)
                 s = (s & 0xFFFF) + (s >> 16);
             return static_cast<std::uint16_t>(~s);
+        }
+
+        /// TCP 序号比较：a 在 b 之前（含相等为假）。uint32 回绕安全
+        static bool seq_before(std::uint32_t a, std::uint32_t b) noexcept {
+            return static_cast<std::int32_t>(a - b) < 0;
         }
 
         // ---- 帧出口 ----
@@ -237,6 +245,8 @@ namespace cvm {
 
         void udp_out(const std::uint8_t* dst_mac, ip4 src, ip4 dst, std::uint16_t sport,
                      std::uint16_t dport, const std::uint8_t* payload, unsigned len) {
+            if (8 + len > frame_cap - eth_h - 20)
+                return;
             std::uint8_t out[frame_cap];
             std::uint8_t* u = ip_frame(out, dst_mac, src, dst, 17,
                                        static_cast<std::uint16_t>(8 + len));
@@ -269,7 +279,6 @@ namespace cvm {
             const std::uint32_t tpa = get32(a + 24);
             std::uint8_t out[eth_h + 28];
             std::memcpy(out, sha, 6);
-            std::memcpy(out + 6, a + 8, 6); // 占位，下面覆盖
             static const std::uint8_t my_mac[6] = {0x52, 0x54, 0x00, 0x55, 0x44, 0x33};
             std::memcpy(out + 6, my_mac, 6);
             put16(out + 12, 0x0806);
@@ -289,6 +298,8 @@ namespace cvm {
         void ip_in(const std::uint8_t* h, unsigned len, const std::uint8_t* guest_mac) {
             if ((h[0] >> 4) != 4 || (h[0] & 0xF) != 5 || len < 20)
                 return;
+            if ((get16(h + 6) & 0x3FFF) != 0)
+                return; // 分片（MF 或偏移非零）不接，本机没有重组缓冲
             const unsigned      total = get16(h + 2);
             const std::uint8_t  proto = h[9];
             const ip4           src   = get32(h + 12);
@@ -322,13 +333,34 @@ namespace cvm {
                 put16(out + eth_h + 22, 0);
                 put16(out + eth_h + 22,
                       l4_cksum(gw_ip, src, 1, out + eth_h + 20, len));
-                std::uint8_t* l4 = ip_frame(out, guest_mac, gw_ip, src, 1,
-                                            static_cast<std::uint16_t>(len));
-                (void)l4;
+                ip_frame(out, guest_mac, gw_ip, src, 1, static_cast<std::uint16_t>(len));
                 emit(out, static_cast<std::uint32_t>(eth_h + 20 + len));
                 return;
             }
-            // 去外网的 ping 用户态没有通道：诚实回不可达，让调用方知道
+            // 去外网的 echo：经平台 ICMP 通道代发；通道没有或载荷太大
+            // 时回 destination-unreachable，诚实报不可达
+            const unsigned dlen = len - 8;
+            if (host_.icmp_ping == nullptr || dlen > ping_pay_max) {
+                icmp_unreachable(src, dst, p, len, guest_mac);
+                return;
+            }
+            ping* q = alloc_ping();
+            if (q == nullptr)
+                return; // 在途太多：静默，guest 自己超时重试
+            q->dst  = dst;
+            q->id   = get16(p + 4);     // guest 的 identifier，回包要原样
+            q->gseq = get16(p + 6);     // guest 的序号
+            q->seq  = next_seq_++;      // 本机代发的序号，回包匹配键
+            std::memcpy(q->mac, guest_mac, 6);
+            q->deadline = now_ms_ + ping_to;
+            q->h = host_.icmp_ping(host_.self, dst, q->seq, p + 8, dlen);
+            if (q->h == net_handle_none)
+                *q = ping{}; // 通道拒绝：guest 侧超时，不假装成功
+        }
+
+        void icmp_unreachable(ip4 src, ip4 /*dst*/, const std::uint8_t* p, unsigned len,
+                              const std::uint8_t* guest_mac) {
+            (void)len;
             std::uint8_t out[frame_cap];
             std::uint8_t* l4 = ip_frame(out, guest_mac, gw_ip, src, 1, 36);
             l4[0] = 3; // destination unreachable
@@ -340,15 +372,158 @@ namespace cvm {
             emit(out, static_cast<std::uint32_t>(eth_h + 20 + 36));
         }
 
-        // ---- UDP：DHCP 与 DNS ----
-        void udp_in(ip4 src, ip4 /*dst*/, std::uint16_t sport, std::uint16_t dport,
+        // ---- UDP：DHCP、DNS 本地终结，其余按流转发 ----
+        void udp_in(ip4 src, ip4 dst, std::uint16_t sport, std::uint16_t dport,
                     const std::uint8_t* p, unsigned len, const std::uint8_t* guest_mac) {
-            if (dport == 67 && sport == 68)
+            if (dport == 67 && sport == 68) {
                 dhcp_in(p, len, guest_mac);
-            else if (dport == 53)
+                return;
+            }
+            if (dport == 53 && dst == dns_ip) {
                 dns_in(src, sport, p, len, guest_mac);
+                return;
+            }
+            // 通用转发：给这条流找一个宿主套接字。广播不给转——DHCP
+            // 已在上面截住，剩下的广播出去也是扰民
+            if (dst == 0xFFFF'FFFF || dst == (guest_ip | ~netmask) || dst == gw_ip)
+                return;
+            uflow* u = find_uflow(dst, dport, sport);
+            if (u == nullptr) {
+                if (host_.udp_open == nullptr)
+                    return;
+                u = alloc_uflow(dst, dport, sport, guest_mac);
+                if (u == nullptr)
+                    return;
+                u->h = host_.udp_open(host_.self);
+                if (u->h == net_handle_none) {
+                    *u = uflow{};
+                    return;
+                }
+            }
+            if (len != 0)
+                host_.udp_sendto(host_.self, u->h, p, len, dst, dport);
+            u->last_ms = now_ms_;
         }
 
+        struct uflow {
+            bool          used = false;
+            ip4           dst  = 0;
+            std::uint16_t dport = 0;
+            std::uint16_t sport = 0;
+            std::uint8_t  mac[6] = {};
+            net_handle    h    = net_handle_none;
+            std::uint64_t last_ms = 0;
+        };
+
+        uflow* find_uflow(ip4 dst, std::uint16_t dport, std::uint16_t sport) {
+            for (auto& u : uflows_)
+                if (u.used && u.dst == dst && u.dport == dport && u.sport == sport)
+                    return &u;
+            return nullptr;
+        }
+
+        uflow* alloc_uflow(ip4 dst, std::uint16_t dport, std::uint16_t sport,
+                           const std::uint8_t* guest_mac) {
+            for (auto& u : uflows_) {
+                if (u.used)
+                    continue;
+                u = uflow{};
+                u.used = true;
+                u.dst = dst;
+                u.dport = dport;
+                u.sport = sport;
+                std::memcpy(u.mac, guest_mac, 6);
+                return &u;
+            }
+            return nullptr;
+        }
+
+        /// UDP 回程：宿主套接字上到的报文按流反查封帧发回 guest
+        void pump_udp() {
+            for (auto& u : uflows_) {
+                if (!u.used)
+                    continue;
+                std::uint8_t buf[frame_cap - eth_h - 20 - 8];
+                for (int i = 0; i < 8; ++i) {
+                    ip4           src   = 0;
+                    std::uint16_t sport = 0;
+                    const int     n     = host_.udp_recvfrom(host_.self, u.h, buf, sizeof buf,
+                                                             &src, &sport);
+                    if (n <= 0)
+                        break;
+                    udp_out(u.mac, u.dst, guest_ip, u.dport, u.sport, buf,
+                            static_cast<unsigned>(n));
+                    u.last_ms = now_ms_;
+                }
+                if (now_ms_ - u.last_ms > udp_idle_to) {
+                    if (host_.udp_close != nullptr)
+                        host_.udp_close(host_.self, u.h);
+                    u = uflow{};
+                }
+            }
+        }
+
+        // ---- ICMP 在途表 ----
+        struct ping {
+            bool          used = false;
+            ip4           dst  = 0;
+            std::uint16_t id   = 0;    ///< guest 的 identifier
+            std::uint16_t gseq = 0;    ///< guest 的序号
+            std::uint16_t seq  = 0;    ///< 本机代发的序号（匹配键）
+            net_handle    h    = net_handle_none;
+            std::uint64_t deadline = 0;
+            std::uint8_t  mac[6] = {};
+        };
+
+        ping* alloc_ping() {
+            for (auto& p : pings_) {
+                if (!p.used) {
+                    p = ping{};
+                    p.used = true;
+                    return &p;
+                }
+            }
+            return nullptr;
+        }
+
+        /// ICMP 回程：代发的 echo 回来了就还原成 guest 的 id/seq 照回
+        void pump_icmp() {
+            for (auto& p : pings_) {
+                if (!p.used)
+                    continue;
+                std::uint8_t buf[ping_pay_max];
+                const int n = host_.icmp_result != nullptr
+                                  ? host_.icmp_result(host_.self, p.h, p.seq, buf, sizeof buf)
+                                  : -1;
+                if (n > 0) {
+                    std::uint8_t out[frame_cap];
+                    std::uint8_t* l4 = out + eth_h + 20;
+                    l4[0] = 0; // echo reply
+                    l4[1] = 0;
+                    put16(l4 + 2, 0);
+                    put16(l4 + 4, p.id);
+                    put16(l4 + 6, p.gseq);
+                    std::memcpy(l4 + 8, buf, static_cast<unsigned>(n));
+                    // 源地址用被 ping 的那个，不是网关——guest 的 ping
+                    // 套接字按五元组匹配回应
+                    put16(l4 + 2, l4_cksum(p.dst, guest_ip, 1, l4, 8u + static_cast<unsigned>(n)));
+                    ip_frame(out, p.mac, p.dst, guest_ip, 1,
+                             static_cast<std::uint16_t>(8 + n));
+                    emit(out, static_cast<std::uint32_t>(eth_h + 20 + 8 + n));
+                    drop_ping(p);
+                } else if (n < 0 || now_ms_ > p.deadline) {
+                    drop_ping(p);
+                }
+            }
+        }
+
+        void drop_ping(ping& p) {
+            if (host_.icmp_cancel != nullptr)
+                host_.icmp_cancel(host_.self, p.h);
+            p = ping{};
+        }
+
+        // ---- UDP：DHCP 与 DNS（本地终结的两样）----
         void dhcp_in(const std::uint8_t* p, unsigned len, const std::uint8_t* guest_mac) {
             if (len < 240 || get32(p + 236) != 0x6382'5363)
                 return;
@@ -442,7 +617,9 @@ namespace cvm {
                 put32(d + at + 12, answer);
                 at += 16;
             }
-            put16(d + 2, 0x8180); // 响应 + 递归可用；NXDOMAIN 由 rcode 表达
+            // 响应 + 递归可用；A 查询解析失败按 NXDOMAIN 表达，让客户机
+            // 的解析器立刻走下一台，别的类型（AAAA）回零条答案就好
+            put16(d + 2, static_cast<std::uint16_t>(0x8180 | (answer == 0 && qtype == 1 ? 3 : 0)));
             put16(d + 6, static_cast<std::uint16_t>(an));
             put16(d + 8, 0);
             put16(d + 10, 0);
@@ -451,19 +628,38 @@ namespace cvm {
 
         // ---- TCP ----
         enum : std::uint8_t { f_fin = 1, f_syn = 2, f_rst = 4, f_psh = 8, f_ack = 16 };
-        enum : int { st_connecting = 0, st_established = 1, st_fin_sent = 2 };
+        enum : int { st_connecting = 0, st_established = 1 };
+
+        /// 每流发送序号从这起（SYN 占一个序号，数据从 +1 起）
+        static constexpr std::uint32_t isn_base = 0xC0DE'0000u;
 
         struct flow {
             bool          used = false;
             ip4           dst  = 0;
             std::uint16_t dport = 0;
             std::uint16_t sport = 0;
+            std::uint8_t  mac[6] = {};
             net_handle    h    = net_handle_none;
             int           state = st_connecting;
+
             std::uint32_t guest_isn = 0;
-            std::uint32_t vseq     = 0; ///< 发往 guest 的下一个序号（本机自编）
-            std::uint32_t guest_nxt = 0; ///< guest 已发到的序号（供 ACK 回填）
-            unsigned      age = 0;
+            std::uint32_t guest_nxt = 0;  ///< guest 已被确认发出的下一序号
+            std::uint16_t guest_wnd = 0;  ///< guest 通告的接收窗口
+            std::uint32_t last_ack  = 0;  ///< guest 最近一次 ACK 值
+            unsigned      dup_ack   = 0;  ///< 重复 ACK 计数（三次触发重传）
+
+            std::vector<std::uint8_t> txq; ///< 已收未确认的发送队列
+            std::uint32_t tx_base  = isn_base + 1; ///< txq[0] 的序号
+            std::uint32_t sent_off = 0;   ///< txq 中已发出未确认的字节数
+            bool          host_fin = false; ///< 宿主套接字已关写
+            bool          guest_fin = false; ///< guest 已关（收到 FIN）
+            bool          fin_sent = false; ///< 我方 FIN 已发出
+            std::uint32_t fin_seq = 0;
+
+            std::uint64_t born_ms = 0;
+            std::uint64_t last_ms = 0;
+            std::uint64_t last_send_ms = 0;
+            unsigned      retx = 0;
         };
 
         flow* find(ip4 dst, std::uint16_t dport, std::uint16_t sport) {
@@ -479,13 +675,18 @@ namespace cvm {
             f = flow{};
         }
 
-        /// 发一个纯控制段的 TCP 包给 guest
-        void tcp_out(flow& f, const std::uint8_t* guest_mac, std::uint8_t flags,
-                     std::uint32_t seq, std::uint32_t ack, const std::uint8_t* payload,
-                     unsigned len, const std::uint8_t* opt = nullptr, unsigned optlen = 0) {
+        /// 发一个 TCP 段给 guest。出口满时返回 false——数据段调用方要
+        /// 据此停手（数据还在 txq 里，下一轮重试）
+        bool tcp_out(flow& f, std::uint8_t flags, std::uint32_t seq, std::uint32_t ack,
+                     const std::uint8_t* payload, unsigned len,
+                     const std::uint8_t* opt = nullptr, unsigned optlen = 0) {
+            if (len > mss && (flags & f_syn) == 0)
+                return false; // 超过 MSS 的段不该出现，防御性拦下
             std::uint8_t out[frame_cap];
             const unsigned hlen = 20 + optlen;
-            std::uint8_t* t = ip_frame(out, guest_mac, gw_ip, f.dst, 6,
+            if (eth_h + 20 + hlen + len > frame_cap)
+                return false;
+            std::uint8_t* t = ip_frame(out, f.mac, gw_ip, f.dst, 6,
                                        static_cast<std::uint16_t>(hlen + len));
             put16(t, f.sport);
             put16(t + 2, f.dport);
@@ -493,38 +694,163 @@ namespace cvm {
             put32(t + 8, ack);
             t[12] = static_cast<std::uint8_t>(hlen << 2);
             t[13] = flags;
-            put16(t + 14, 0xFFFF); // 窗口恒报满：不重传的实现里不流控
+            put16(t + 14, 0xFFFF); // 我方接收窗口恒满：guest → 宿主方向不限流
             put16(t + 16, 0);
             if (optlen != 0)
                 std::memcpy(t + 20, opt, optlen);
             if (len != 0)
                 std::memcpy(t + hlen, payload, len);
             put16(t + 16, l4_cksum(gw_ip, f.dst, 6, t, hlen + len));
-            emit(out, static_cast<std::uint32_t>(eth_h + 20 + hlen + len));
+            return emit(out, static_cast<std::uint32_t>(eth_h + 20 + hlen + len));
+        }
+
+        /// 纯 ACK 该用的发送序号：FIN 发过之后序号停在 FIN 之后
+        std::uint32_t ack_seq(const flow& f) const noexcept {
+            return f.fin_sent ? f.fin_seq + 1 : f.tx_base + f.sent_off;
         }
 
         void rst_guest(flow& f) {
-            const std::uint8_t mac[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
-            tcp_out(f, mac, f_rst | f_ack, f.vseq, f.guest_nxt, nullptr, 0);
+            tcp_out(f, f_rst | f_ack, ack_seq(f), f.guest_nxt, nullptr, 0);
         }
 
         void syn_ack(flow& f) {
-            const std::uint8_t mac[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
-            f.vseq = 0xC0DE'0000u; // 本机自编的发送序号，从这以后按字节推进
             std::uint8_t opt[4] = {2, 4, 0x05, 0xB4}; // MSS 1460
-            tcp_out(f, mac, f_syn | f_ack, f.vseq, f.guest_isn + 1, nullptr, 0, opt, 4);
-            f.vseq += 1; // SYN 占一个序号
+            tcp_out(f, f_syn | f_ack, isn_base, f.guest_isn + 1, nullptr, 0, opt, 4);
+            f.tx_base = isn_base + 1;
+        }
+
+        flow* alloc_flow(ip4 dst, std::uint16_t dport, std::uint16_t sport,
+                         const std::uint8_t* guest_mac) {
+            for (auto& f : flows_)
+                if (!f.used) {
+                    f          = flow{};
+                    f.used     = true;
+                    f.dst      = dst;
+                    f.dport    = dport;
+                    f.sport    = sport;
+                    std::memcpy(f.mac, guest_mac, 6);
+                    return &f;
+                }
+            return nullptr;
+        }
+
+        void pump_tcp() {
+            for (auto& f : flows_) {
+                if (!f.used)
+                    continue;
+                if (f.state == st_connecting) {
+                    const int s = host_.tcp_status(host_.self, f.h);
+                    if (s == 0) {
+                        if (now_ms_ - f.born_ms > connect_to) {
+                            rst_guest(f);
+                            kill(f);
+                        }
+                        continue;
+                    }
+                    if (s < 0) {
+                        rst_guest(f);
+                        kill(f);
+                        continue;
+                    }
+                    f.state = st_established;
+                    f.last_ms = now_ms_;
+                    syn_ack(f);
+                    continue;
+                }
+
+                // established：收宿主 → 排队 → 按窗口发出 → 超时重传
+                if (!f.host_fin)
+                    drain_host(f);
+                flush_tx(f);
+                if (f.sent_off != 0 && now_ms_ - f.last_send_ms >= rto) {
+                    if (++f.retx > retx_max) {
+                        rst_guest(f);
+                        kill(f);
+                        continue;
+                    }
+                    std::uint32_t n = f.sent_off;
+                    if (n > mss)
+                        n = mss;
+                    tcp_out(f, f_psh | f_ack, f.tx_base, f.guest_nxt, f.txq.data(), n);
+                    f.last_send_ms = now_ms_;
+                }
+                if (f.fin_sent && now_ms_ - f.last_send_ms >= rto) {
+                    if (++f.retx > retx_max) {
+                        kill(f);
+                        continue;
+                    }
+                    tcp_out(f, f_fin | f_ack, f.fin_seq, f.guest_nxt, nullptr, 0);
+                    f.last_send_ms = now_ms_;
+                }
+                // 宿主已关、队列发完：补发我方 FIN。两边都已关就直接收尾
+                if (f.host_fin && !f.fin_sent && f.sent_off == f.txq.size()) {
+                    f.fin_seq = f.tx_base + static_cast<std::uint32_t>(f.txq.size());
+                    if (tcp_out(f, f_fin | f_ack, f.fin_seq, f.guest_nxt, nullptr, 0)) {
+                        f.fin_sent = true;
+                        f.last_send_ms = now_ms_;
+                        if (f.guest_fin) {
+                            kill(f);
+                            continue;
+                        }
+                    }
+                }
+                if (now_ms_ - f.last_ms > tcp_idle_to)
+                    kill(f); // 空闲流回收，静默
+            }
+        }
+
+        /// 宿主套接字上有数据：读进发送队列。队列满就停手——内核发送
+        /// 缓冲会替我们背，guest 窗口才是真正的节流阀
+        void drain_host(flow& f) {
+            std::uint8_t buf[4096];
+            for (int i = 0; i < 16 && f.txq.size() < txq_cap; ++i) {
+                const int n = host_.tcp_recv(host_.self, f.h, buf, sizeof buf);
+                if (n < 0)
+                    return; // 暂时没有
+                if (n == 0) {
+                    f.host_fin = true; // 对端关闭：数据发完再补 FIN
+                    return;
+                }
+                f.txq.insert(f.txq.end(), buf, buf + n);
+                f.last_ms = now_ms_;
+            }
+        }
+
+        /// 把发送队列按 guest 窗口与 MSS 切段发出。发出的字节留在队列
+        /// 里直到被 ACK——重传从队首取
+        void flush_tx(flow& f) {
+            if (f.fin_sent)
+                return;
+            while (f.sent_off < f.txq.size()) {
+                const std::uint32_t snd_nxt = f.tx_base + f.sent_off;
+                const std::uint32_t wnd_end = f.last_ack + f.guest_wnd;
+                const std::int32_t  room    = static_cast<std::int32_t>(wnd_end - snd_nxt);
+                if (room <= 0)
+                    return; // guest 窗口用尽，等它的窗口更新
+                std::uint32_t n = static_cast<std::uint32_t>(f.txq.size() - f.sent_off);
+                if (n > mss)
+                    n = mss;
+                if (static_cast<std::uint32_t>(room) < n)
+                    n = static_cast<std::uint32_t>(room);
+                if (!tcp_out(f, f_psh | f_ack, snd_nxt, f.guest_nxt,
+                             f.txq.data() + f.sent_off, n))
+                    return; // 出口满，下一轮再发
+                f.sent_off += n;
+                f.last_send_ms = now_ms_;
+            }
         }
 
         void tcp_in(ip4 /*src*/, ip4 dst, const std::uint8_t* t, unsigned len,
-                    const std::uint8_t* /*guest_mac*/) {
+                    const std::uint8_t* guest_mac) {
             const unsigned      hlen = (t[12] >> 2) & 0x3C;
             if (hlen < 20 || hlen > len)
                 return;
             const std::uint16_t sport = get16(t);
             const std::uint16_t dport = get16(t + 2);
             const std::uint32_t seq   = get32(t + 4);
+            const std::uint32_t ackno = get32(t + 8);
             const std::uint8_t  flags = t[13];
+            const std::uint16_t wnd   = get16(t + 14);
             const unsigned      plen  = len - hlen;
             const std::uint8_t* pay   = t + hlen;
 
@@ -537,16 +863,20 @@ namespace cvm {
             if ((flags & f_syn) != 0 && (flags & f_ack) == 0) {
                 if (find(dst, dport, sport) != nullptr)
                     return; // 重传的 SYN：还没连上，等着
-                flow* f = alloc_flow(dst, dport, sport);
+                flow* f = alloc_flow(dst, dport, sport, guest_mac);
                 if (f == nullptr) {
                     flow tmp;
                     tmp.dst = dst; tmp.dport = dport; tmp.sport = sport;
-                    tmp.guest_isn = seq; tmp.guest_nxt = seq + 1; tmp.vseq = 0;
+                    tmp.guest_isn = seq; tmp.guest_nxt = seq + 1;
+                    std::memcpy(tmp.mac, guest_mac, 6);
                     rst_guest(tmp); // 表满：直接拒
                     return;
                 }
                 f->guest_isn = seq;
                 f->guest_nxt = seq + 1;
+                f->last_ack  = isn_base; // guest 对 SYN 的确认从这里起算
+                f->born_ms   = now_ms_;
+                f->last_ms   = now_ms_;
                 f->h         = host_.tcp_connect(host_.self, dst, dport);
                 if (f->h == net_handle_none) {
                     rst_guest(*f);
@@ -558,84 +888,111 @@ namespace cvm {
             flow* f = find(dst, dport, sport);
             if (f == nullptr)
                 return;
-            f->guest_nxt = seq + plen + ((flags & f_fin) != 0 ? 1 : 0);
+            f->last_ms   = now_ms_;
+            f->guest_wnd = wnd;
 
-            if (plen != 0 && f->state == st_established) {
-                const int sent = host_.tcp_send(host_.self, f->h, pay, plen);
-                const std::uint8_t mac[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
-                if (sent < 0) {
-                    rst_guest(*f);
-                    kill(*f);
-                    return;
-                }
-                // 回纯 ACK；发送不满按丢弃处理（不重传的实现边界）
-                tcp_out(*f, mac, f_ack, f->vseq, f->guest_nxt, nullptr, 0);
-            }
-
-            if ((flags & f_fin) != 0) {
-                const std::uint8_t mac[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
-                if (f->state == st_fin_sent) {
-                    // 两边都关了：ACK 收尾
-                    tcp_out(*f, mac, f_ack, f->vseq, f->guest_nxt, nullptr, 0);
-                    kill(*f);
+            // ---- guest → 宿主：只接受 guest_nxt 起的连续段，接受多少
+            // 确认多少。发不进宿主套接字的部分不 ACK，guest 自己重传，
+            // 这就是接收方向的全部流控——没有重排缓冲也不需要 ----
+            bool need_ack = false;
+            if (plen != 0) {
+                if (static_cast<std::int32_t>(seq + plen - f->guest_nxt) <= 0) {
+                    need_ack = true; // 纯重传段：宿主已收过，补个 ACK
+                } else if (static_cast<std::int32_t>(seq - f->guest_nxt) > 0) {
+                    // 超前的乱序段：不 ACK，guest 稍后重传
                 } else {
-                    // guest 先关：照办，宿主侧一并关
-                    tcp_out(*f, mac, f_fin | f_ack, f->vseq, f->guest_nxt, nullptr, 0);
-                    f->vseq += 1;
-                    f->state = st_fin_sent;
+                    const unsigned off  = f->guest_nxt - seq;
+                    const unsigned want = plen - off;
+                    const int sent = host_.tcp_send(host_.self, f->h, pay + off, want);
+                    if (sent < 0) {
+                        rst_guest(*f);
+                        kill(*f);
+                        return;
+                    }
+                    if (sent > 0) {
+                        f->guest_nxt += static_cast<std::uint32_t>(sent);
+                        need_ack = true;
+                    }
+                    // sent == 0：宿主发送缓冲满，不 ACK 就是背压
                 }
             }
-        }
 
-        flow* alloc_flow(ip4 dst, std::uint16_t dport, std::uint16_t sport) {
-            for (auto& f : flows_)
-                if (!f.used) {
-                    f          = flow{};
-                    f.used     = true;
-                    f.dst      = dst;
-                    f.dport    = dport;
-                    f.sport    = sport;
-                    return &f;
+            // ---- guest 的 ACK：推进发送队列；重复 ACK 三次触发重传 ----
+            if ((flags & f_ack) != 0) {
+                if (seq_before(f->last_ack, ackno)) {
+                    std::uint32_t done = ackno - f->tx_base;
+                    if (done > f->txq.size())
+                        done = static_cast<std::uint32_t>(f->txq.size());
+                    f->txq.erase(f->txq.begin(), f->txq.begin() + done);
+                    f->tx_base += done;
+                    f->sent_off = f->sent_off > done ? f->sent_off - done : 0;
+                    f->last_ack = ackno;
+                    f->dup_ack  = 0;
+                    f->retx     = 0;
+                } else if (ackno == f->last_ack && plen == 0 &&
+                           (flags & (f_syn | f_fin)) == 0 && f->sent_off != 0) {
+                    if (++f->dup_ack >= 3) {
+                        f->dup_ack = 0;
+                        std::uint32_t n = f->sent_off;
+                        if (n > mss)
+                            n = mss;
+                        tcp_out(*f, f_psh | f_ack, f->tx_base, f->guest_nxt,
+                                f->txq.data(), n);
+                        f->last_send_ms = now_ms_;
+                    }
                 }
-            return nullptr;
-        }
-
-        /// 宿主连接上有数据：全部读出封帧发 guest。读满 32KB 停手，
-        /// 剩下的下一轮 pump 再收——循环里不能让单条流占满出口队列
-        void drain_host(flow& f) {
-            const std::uint8_t mac[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
-            std::uint8_t buf[4096];
-            unsigned budget = 8;
-            for (;;) {
-                const int n = host_.tcp_recv(host_.self, f.h, buf, sizeof buf);
-                if (n < 0)
-                    break; // 暂时没有
-                if (n == 0) {
-                    // 对端关闭：转 FIN 给 guest，之后等它扫尾
-                    tcp_out(f, mac, f_fin | f_ack, f.vseq, f.guest_nxt, nullptr, 0);
-                    f.vseq += 1;
-                    f.state = st_fin_sent;
-                    return;
-                }
-                tcp_out(f, mac, f_psh | f_ack, f.vseq, f.guest_nxt, buf,
-                        static_cast<unsigned>(n));
-                f.vseq += static_cast<std::uint32_t>(n);
-                if (--budget == 0 || out_count_ > outq_max / 2)
-                    return; // 出口过半就收手，设备先消化
             }
+
+            // 我方 FIN 被确认：整条流收尾
+            if (f->fin_sent && (flags & f_ack) != 0 &&
+                static_cast<std::int32_t>(ackno - (f->fin_seq + 1)) >= 0) {
+                kill(*f);
+                return;
+            }
+
+            // guest 的 FIN：数据全部接受之后才认（否则 guest 会重传尾巴）
+            if ((flags & f_fin) != 0 && !f->guest_fin &&
+                static_cast<std::int32_t>(seq + plen - f->guest_nxt) == 0) {
+                f->guest_fin = true;
+                f->guest_nxt = seq + plen + 1;
+                need_ack = true;
+            }
+
+            // 两边都已关、数据全部送出：发 FIN 直接收尾（虚拟链路不丢帧，
+            // 最后一个 ACK 不值得为它留状态）
+            if (f->host_fin && f->guest_fin && !f->fin_sent &&
+                f->sent_off == f->txq.size()) {
+                f->fin_seq = f->tx_base + static_cast<std::uint32_t>(f->txq.size());
+                tcp_out(*f, f_fin | f_ack, f->fin_seq, f->guest_nxt, nullptr, 0);
+                kill(*f);
+                return;
+            }
+            // 我方 FIN 已发、guest 也关了：补最后一个 ACK 走人
+            if (f->fin_sent && f->guest_fin) {
+                tcp_out(*f, f_ack, f->fin_seq + 1, f->guest_nxt, nullptr, 0);
+                kill(*f);
+                return;
+            }
+
+            if (need_ack)
+                tcp_out(*f, f_ack, ack_seq(*f), f->guest_nxt, nullptr, 0);
+            flush_tx(*f); // guest 的 ACK 可能刚开了窗口
         }
 
         net_backend backend_{};
         net_host    host_{};
-        net_handle  udp_ = net_handle_none;
 
-        std::array<flow, flow_max> flows_{};
+        std::array<flow,  flow_max>  flows_{};
+        std::array<uflow, uflow_max> uflows_{};
+        std::array<ping,  ping_max>  pings_{};
         std::array<frame_buf, outq_max> outq_{};
         unsigned out_head_ = 0;
         unsigned out_tail_ = 0;
         unsigned out_count_ = 0;
         std::uint16_t ip_id_ = 0;
+        std::uint16_t next_seq_ = 1; ///< 代发 echo 的序号分配器
         ip4 answer_ip_ = 0; ///< resolve 的落点（单线程，一问一答）
+        std::uint64_t now_ms_ = 0;
 
         std::uint64_t frames_out_ = 0;
         std::uint64_t frames_dropped_ = 0;

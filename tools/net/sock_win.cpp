@@ -8,12 +8,16 @@
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <icmpapi.h>
 
 #include <cstring>
+#include <vector>
 
 #include "cvm/net/host.hpp"
 
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "iphlpapi.lib")
 
 namespace cvm {
 namespace {
@@ -161,6 +165,76 @@ namespace {
         return true;
     }
 
+    // ---- ICMP：IcmpSendEcho2 异步事件。一次请求一个事件句柄与一份
+    // 应答缓冲（IcmpSendEcho2 的应答缓冲必须活到完成），句柄就是请求
+    // 结构指针；结果按 NAT 分配的 seq 由 NAT 侧匹配，这里只管收发。
+    // IcmpCreateFile 的句柄留到进程结束，console 单实例可接受。----
+    struct icmp_req {
+        HANDLE               ev    = nullptr;
+        std::vector<std::uint8_t> reply;
+        bool                 done  = false;
+    };
+
+    net_handle icmp_ping_impl(void*, ip4 dst, std::uint16_t seq,
+                              const std::uint8_t* data, std::uint32_t len) {
+        (void)seq;
+        const HANDLE h = ::IcmpCreateFile();
+        if (h == INVALID_HANDLE_VALUE || h == nullptr)
+            return net_handle_none;
+        auto* r = new icmp_req;
+        r->ev = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        r->reply.resize(sizeof(ICMP_ECHO_REPLY) + len + 32);
+        const std::uint32_t nbo = ((dst & 0xFF) << 24) | ((dst & 0xFF00) << 8) |
+                                  ((dst >> 8) & 0xFF00) | (dst >> 24);
+        const DWORD n = ::IcmpSendEcho2(h, r->ev, nullptr, nullptr, nbo,
+                                        const_cast<std::uint8_t*>(data),
+                                        static_cast<WORD>(len), nullptr,
+                                        r->reply.data(),
+                                        static_cast<DWORD>(r->reply.size()), 0);
+        if (n != 0) {
+            r->done = true; // 同步完成，不用等事件
+        } else if (::GetLastError() != ERROR_IO_PENDING) {
+            if (r->ev != nullptr)
+                ::CloseHandle(r->ev);
+            delete r;
+            return net_handle_none;
+        }
+        return reinterpret_cast<net_handle>(r);
+    }
+
+    int icmp_result_impl(void*, net_handle req, std::uint16_t seq,
+                         std::uint8_t* buf, std::uint32_t cap) {
+        (void)seq;
+        auto* r = reinterpret_cast<icmp_req*>(req);
+        if (r == nullptr)
+            return -1;
+        if (!r->done) {
+            if (::WaitForSingleObject(r->ev, 0) != WAIT_OBJECT_0)
+                return 0; // 还在路上
+            r->done = true;
+        }
+        if (::IcmpParseReplies(r->reply.data(), 0) == 0)
+            return -1; // 超时或网络错误
+        const auto* e = reinterpret_cast<const ICMP_ECHO_REPLY*>(r->reply.data());
+        if (e->Status != IP_SUCCESS)
+            return -1;
+        const std::uint32_t n = e->DataSize;
+        if (n > cap)
+            return -1;
+        if (n != 0)
+            std::memcpy(buf, e->Data, n);
+        return static_cast<int>(n);
+    }
+
+    void icmp_cancel_impl(void*, net_handle req) {
+        auto* r = reinterpret_cast<icmp_req*>(req);
+        if (r == nullptr)
+            return;
+        if (r->ev != nullptr)
+            ::CloseHandle(r->ev);
+        delete r;
+    }
+
 } // namespace
 
 net_host make_net_host() {
@@ -176,6 +250,9 @@ net_host make_net_host() {
     h.tcp_recv     = &tcp_recv_impl;
     h.tcp_close    = &tcp_close_impl;
     h.resolve      = &resolve_impl;
+    h.icmp_ping    = &icmp_ping_impl;
+    h.icmp_result  = &icmp_result_impl;
+    h.icmp_cancel  = &icmp_cancel_impl;
     return h;
 }
 

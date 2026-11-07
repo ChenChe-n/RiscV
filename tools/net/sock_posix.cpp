@@ -7,19 +7,31 @@
 
 #include <arpa/inet.h>
 #include <cerrno>
-#include <poll.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <cstring>
+#include <vector>
 
 #include "cvm/net/host.hpp"
 
 namespace cvm {
 namespace {
+
+    /// 文件级单例：ICMP ping socket 一进程一条。console 单实例，够用；
+    /// 真要多实例时把它挪进 self 指着的状态结构即可
+    struct icmp_state {
+        int  fd    = -1;
+        bool tried = false;
+        bool has_stash = false;
+        std::uint16_t stash_seq = 0;
+        std::vector<std::uint8_t> stash; ///< 回应载荷（剥掉 ICMP 头）
+    };
+    icmp_state g_icmp;
 
     void fill_sa(sockaddr_in& sa, ip4 addr, std::uint16_t port) {
         std::memset(&sa, 0, sizeof sa);
@@ -130,6 +142,96 @@ namespace {
         return true;
     }
 
+    // ---- ICMP：Linux 的 ping socket（SOCK_DGRAM + IPPROTO_ICMP）。----
+    // 无特权可用，前提是 net.ipv4.ping_group_range 覆盖当前用户组；
+    // 内核不给就开不出来，icmp_ping 返回 0，NAT 回退到不可达应答。
+    // 回应按 seq 匹配：ping socket 会收到发给本进程的所有 echo 回应，
+    // 杂音按序号滤掉或暂存，不冲掉正在等的那个。
+    std::uint16_t get16h(const std::uint8_t* p) {
+        return static_cast<std::uint16_t>(p[0] << 8 | p[1]);
+    }
+
+    net_handle icmp_ping_impl(void*, ip4 dst, std::uint16_t seq,
+                              const std::uint8_t* data, std::uint32_t len) {
+        if (!g_icmp.tried) {
+            g_icmp.tried = true;
+            g_icmp.fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, IPPROTO_ICMP);
+        }
+        if (g_icmp.fd < 0)
+            return net_handle_none;
+        // 自己铺 echo 包：type 8 code 0，校验和现场算（内核若重算也是
+        // 同一个值，两边都对）
+        std::vector<std::uint8_t> pkt(8 + len, 0);
+        pkt[0] = 8;
+        pkt[4] = static_cast<std::uint8_t>(seq >> 8);
+        pkt[5] = static_cast<std::uint8_t>(seq);
+        std::memcpy(pkt.data() + 8, data, len);
+        std::uint32_t s = 0;
+        for (std::size_t i = 0; i + 1 < pkt.size(); i += 2)
+            s += get16h(pkt.data() + i);
+        if (pkt.size() & 1)
+            s += static_cast<std::uint16_t>(pkt.back() << 8);
+        while (s >> 16)
+            s = (s & 0xFFFF) + (s >> 16);
+        const std::uint16_t sum = static_cast<std::uint16_t>(~s);
+        pkt[2] = static_cast<std::uint8_t>(sum >> 8);
+        pkt[3] = static_cast<std::uint8_t>(sum);
+        sockaddr_in a{};
+        fill_sa(a, dst, 0);
+        if (::sendto(g_icmp.fd, pkt.data(), pkt.size(), 0,
+                     reinterpret_cast<sockaddr*>(&a), sizeof a) < 0)
+            return net_handle_none;
+        return static_cast<net_handle>(seq);
+    }
+
+    int icmp_result_impl(void*, net_handle req, std::uint16_t seq,
+                         std::uint8_t* buf, std::uint32_t cap) {
+        if (req == net_handle_none)
+            return -1;
+        // 上回暂存的杂音恰好就是这一单的回应
+        if (g_icmp.has_stash && g_icmp.stash_seq == seq) {
+            g_icmp.has_stash = false;
+            const std::uint32_t n = static_cast<std::uint32_t>(g_icmp.stash.size());
+            if (n > cap)
+                return -1;
+            std::memcpy(buf, g_icmp.stash.data(), n);
+            return static_cast<int>(n);
+        }
+        std::uint8_t tmp[2048];
+        const ssize_t n = ::recvfrom(g_icmp.fd, tmp, sizeof tmp, 0, nullptr, nullptr);
+        if (n <= 0)
+            return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : -1;
+        // ping socket 的回包带着 IP 头，剥到 ICMP 头
+        const std::uint8_t* p = tmp;
+        unsigned m = static_cast<unsigned>(n);
+        if (m >= 24 && (p[0] >> 4) == 4 && p[9] == 1) {
+            const unsigned ihl = (p[0] & 0xF) * 4;
+            if (ihl + 8 > m)
+                return 0;
+            p += ihl;
+            m -= ihl;
+        }
+        if (m < 8 || p[0] != 0)
+            return 0; // 不是 echo reply（可能是对端报错），忽略
+        const std::uint16_t rseq = get16h(p + 6);
+        const unsigned      dl   = m - 8;
+        if (rseq != seq) {
+            // 别人在等的回应：暂存一份（单槽，在途请求本来就不多）
+            g_icmp.has_stash = true;
+            g_icmp.stash_seq = rseq;
+            g_icmp.stash.assign(p + 8, p + 8 + dl);
+            return 0;
+        }
+        if (dl > cap)
+            return -1;
+        std::memcpy(buf, p + 8, dl);
+        return static_cast<int>(dl);
+    }
+
+    void icmp_cancel_impl(void*, net_handle) {
+        // ping socket 无在途对象，句柄只是序号本身
+    }
+
 } // namespace
 
 net_host make_net_host() {
@@ -145,6 +247,9 @@ net_host make_net_host() {
     h.tcp_recv    = &tcp_recv_impl;
     h.tcp_close   = &tcp_close_impl;
     h.resolve     = &resolve_impl;
+    h.icmp_ping   = &icmp_ping_impl;
+    h.icmp_result = &icmp_result_impl;
+    h.icmp_cancel = &icmp_cancel_impl;
     return h;
 }
 

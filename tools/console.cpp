@@ -282,6 +282,7 @@ int main(int argc, char** argv) {
     cvm::ip_nat    nat;
     cvm::net_host  net_host{};
     auto&          netdev = m.io().get<isa::vio_virtio_net>();
+    const auto     net_t0 = std::chrono::steady_clock::now();
     if (net_on) {
         net_host = cvm::make_net_host();
         nat.attach(nat.device_view(), net_host);
@@ -350,6 +351,8 @@ int main(int argc, char** argv) {
         // 网络推进：TCP 流维护与帧交换。WFI 等待分支里也要来一轮，
         // 否则客户机睡觉期间到的包要等它醒来才被看见
         if (net_on) {
+            nat.tick(std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now() - net_t0).count());
             nat.pump();
             netdev.pump();
         }
@@ -373,6 +376,8 @@ int main(int argc, char** argv) {
                 ppoll(&in, 1, &slice, nullptr);
             }
             if (net_on) {
+                nat.tick(std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - net_t0).count());
                 nat.pump();
                 netdev.pump();
             }

@@ -59,6 +59,28 @@ namespace cvm {
         /// 会回 NXDOMAIN，让客户机的解析器自己走下一台
         bool (*resolve)(void* self, const char* name, ip4* out) = nullptr;
 
+        // ---- ICMP echo 代发（可选：icmp_ping 为空 = 平台不支持）----
+        // 用户态没有原始套接字的常规权限，echo 只能借各平台给 ping 的
+        // 特权豁免通道（Linux 的 ICMP datagram socket、Windows 的
+        // IcmpSendEcho2）。通道开不出来时绑定自己返回 0/失败，NAT 回退
+        // 到 destination-unreachable，诚实报不可达。
+        //
+        // 请求句柄只用于在途请求的标识与取消，回应按 seq 匹配：seq 由
+        // NAT 分配并保证在途不重复，绑定实现可以用它过滤共享通道上的
+        // 杂音（POSIX 的 ping socket 收所有回应，按序号挑自己的）。
+
+        /// 代发一次 echo request。返回请求句柄，0 表示发不出
+        net_handle (*icmp_ping)(void* self, ip4 dst, std::uint16_t seq,
+                                const std::uint8_t* data, std::uint32_t len) = nullptr;
+
+        /// 查一次回应：>0 回应载荷字节数（echo reply 的数据部分，已剥
+        /// 头），0 还没到，<0 请求失败。句柄用完（含失败）必须 icmp_cancel
+        int (*icmp_result)(void* self, net_handle req, std::uint16_t seq,
+                           std::uint8_t* buf, std::uint32_t cap) = nullptr;
+
+        /// 丢弃一个在途请求（ NAT 侧超时或已取走回应时调用）
+        void (*icmp_cancel)(void* self, net_handle req) = nullptr;
+
         bool attached() const noexcept {
             return udp_open != nullptr;
         }

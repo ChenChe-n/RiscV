@@ -1,9 +1,10 @@
 // 用户态 NAT 验收：宿主 socket 用内存替身，帧从 net_backend 两个落点进出，
 // 与真实链路（virtio-net 设备 → NAT → 宿主 socket）同一条路径。
 //
-// 覆盖：ARP 代答、DHCP 四步、DNS A 解析、TCP 三次握手与双向数据、
-// 网关 echo。校验和由 NAT 自己重算，进包不验——测试因此可以填零，
-// 真实驱动不会填零，不影响判定。
+// 覆盖：ARP 代答、DHCP 四步、DNS A 解析与 NXDOMAIN、TCP 握手与双向数据、
+// 部分接受与重传、MSS 分段、RTO 重传、接收窗口、半关闭、UDP 通用转发、
+// ICMP 网关 echo 与外网 echo 代发。校验和由 NAT 自己重算，进包不验——
+// 测试因此可以填零，真实驱动不会填零，不影响判定。
 //
 // 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include tests/unit/nat.cpp
 
@@ -51,34 +52,86 @@ namespace {
     // ---- 宿主 socket 替身：应用层收发都落进内存 ----
     struct fake_host {
         struct conn {
-            bool                        connecting = true;
-            bool                        broken     = false;
-            std::vector<std::uint8_t>   to_app;   ///< guest 发来的数据
-            std::vector<std::vector<std::uint8_t>> from_app; ///< 应用要发往 guest 的
+            bool                      connecting = true;
+            bool                      broken     = false;
+            bool                      closed     = false; ///< 对端关写：读空了回 0
+            int                       send_limit = -1;    ///< >=0 时单次只收这么多
+            std::vector<std::uint8_t> to_app;             ///< guest 发来的数据
+            std::vector<std::vector<std::uint8_t>> from_app; ///< 要发往 guest 的
         };
 
-        std::vector<std::vector<std::uint8_t>> udp_in;
-        cvm::ip4                               udp_src = 0;
-        std::uint16_t                          udp_sport = 0;
-        std::vector<conn*>                     conns;
-        bool                                   resolve_ok = true;
-        cvm::ip4                               resolved   = 0x0808'0808;
-        std::string                            resolved_name;
+        struct udg {
+            struct pkt {
+                cvm::ip4                  src = 0;
+                std::uint16_t             sport = 0;
+                std::vector<std::uint8_t> data;
+            };
+            std::vector<pkt> replies; ///< 测试注入的应答，recvfrom 弹出
+        };
+        struct sent_udp {
+            cvm::ip4                  dst = 0;
+            std::uint16_t             dport = 0;
+            std::vector<std::uint8_t> data;
+        };
+
+        struct pend_ping {
+            cvm::ip4                  dst = 0;
+            std::uint16_t             seq = 0;
+            std::vector<std::uint8_t> data;   ///< 请求载荷
+            bool                      has = false; ///< 测试已填好回应
+            std::vector<std::uint8_t> reply;
+        };
+
+        std::vector<udg*>      udps;
+        std::vector<sent_udp>  udp_sent;
+        std::vector<pend_ping> pings;
+        std::vector<conn*>     conns;
+        bool                   icmp_ok    = true;
+        bool                   resolve_ok = true;
+        cvm::ip4               resolved   = 0x0808'0808;
+        std::string            resolved_name;
 
         static cvm::net_handle udp_open(void* self) {
-            return static_cast<fake_host*>(self)->conns.size() + 0x10; // 占位句柄
+            auto* h = static_cast<fake_host*>(self);
+            h->udps.push_back(new udg);
+            return reinterpret_cast<cvm::net_handle>(h->udps.back());
         }
         static int udp_sendto(void* self, cvm::net_handle, const std::uint8_t* d,
-                              std::uint32_t n, cvm::ip4, std::uint16_t) {
+                              std::uint32_t n, cvm::ip4 dst, std::uint16_t dport) {
             auto* h = static_cast<fake_host*>(self);
-            h->udp_in.emplace_back(d, d + n);
+            h->udp_sent.push_back({dst, dport, std::vector<std::uint8_t>(d, d + n)});
             return static_cast<int>(n);
         }
-        static int udp_recvfrom(void*, cvm::net_handle, std::uint8_t*, std::uint32_t,
-                                cvm::ip4*, std::uint16_t*) {
-            return -1; // 不模拟 UDP 应答
+        static int udp_recvfrom(void* self, cvm::net_handle h, std::uint8_t* buf,
+                                std::uint32_t cap, cvm::ip4* src, std::uint16_t* sport) {
+            auto* u = reinterpret_cast<udg*>(h);
+            for (auto* e : static_cast<fake_host*>(self)->udps)
+                if (e == u) {
+                    if (e->replies.empty())
+                        return -1;
+                    auto& r = e->replies.front();
+                    const std::uint32_t n =
+                        static_cast<std::uint32_t>(r.data.size()) < cap
+                            ? static_cast<std::uint32_t>(r.data.size())
+                            : cap;
+                    std::memcpy(buf, r.data.data(), n);
+                    *src   = r.src;
+                    *sport = r.sport;
+                    e->replies.erase(e->replies.begin());
+                    return static_cast<int>(n);
+                }
+            return -1;
         }
-        static void udp_close(void*, cvm::net_handle) {}
+        static void udp_close(void* self, cvm::net_handle h) {
+            auto* u = reinterpret_cast<udg*>(h);
+            auto& v = static_cast<fake_host*>(self)->udps;
+            for (std::size_t i = 0; i < v.size(); ++i)
+                if (v[i] == u) {
+                    delete u;
+                    v.erase(v.begin() + static_cast<long>(i));
+                    return;
+                }
+        }
 
         static cvm::net_handle tcp_connect(void* self, cvm::ip4, std::uint16_t) {
             auto* h = static_cast<fake_host*>(self);
@@ -94,6 +147,8 @@ namespace {
                             std::uint32_t n) {
             auto* c = reinterpret_cast<conn*>(h);
             (void)self;
+            if (c->send_limit >= 0 && static_cast<std::uint32_t>(c->send_limit) < n)
+                n = static_cast<std::uint32_t>(c->send_limit);
             c->to_app.insert(c->to_app.end(), d, d + n);
             return static_cast<int>(n);
         }
@@ -102,12 +157,14 @@ namespace {
             auto* c = reinterpret_cast<conn*>(h);
             (void)self;
             if (c->from_app.empty())
-                return -1;
+                return c->closed ? 0 : -1;
             auto& f = c->from_app.front();
             const std::uint32_t n =
                 static_cast<std::uint32_t>(f.size()) < cap ? static_cast<std::uint32_t>(f.size()) : cap;
             std::memcpy(buf, f.data(), n);
             f.erase(f.begin(), f.begin() + n);
+            if (f.empty())
+                c->from_app.erase(c->from_app.begin()); // 读空的块要弹掉，否则下次误报关闭
             return static_cast<int>(n);
         }
         static void tcp_close(void* self, cvm::net_handle h) {
@@ -127,6 +184,52 @@ namespace {
             return true;
         }
 
+        static cvm::net_handle icmp_ping(void* self, cvm::ip4 dst, std::uint16_t seq,
+                                         const std::uint8_t* d, std::uint32_t n) {
+            auto* h = static_cast<fake_host*>(self);
+            if (!h->icmp_ok)
+                return cvm::net_handle_none;
+            h->pings.push_back({dst, seq, std::vector<std::uint8_t>(d, d + n), false, {}});
+            return seq;
+        }
+        static int icmp_result(void* self, cvm::net_handle, std::uint16_t seq,
+                               std::uint8_t* buf, std::uint32_t cap) {
+            auto* h = static_cast<fake_host*>(self);
+            for (std::size_t i = 0; i < h->pings.size(); ++i) {
+                auto& p = h->pings[i];
+                if (p.seq == seq && p.has) {
+                    const std::uint32_t n =
+                        static_cast<std::uint32_t>(p.reply.size()) < cap
+                            ? static_cast<std::uint32_t>(p.reply.size())
+                            : cap;
+                    std::memcpy(buf, p.reply.data(), n);
+                    h->pings.erase(h->pings.begin() + static_cast<long>(i));
+                    return static_cast<int>(n);
+                }
+            }
+            return 0;
+        }
+        static void icmp_cancel(void* self, cvm::net_handle req) {
+            auto* h = static_cast<fake_host*>(self);
+            const auto seq = static_cast<std::uint16_t>(req);
+            for (std::size_t i = 0; i < h->pings.size(); ++i)
+                if (h->pings[i].seq == seq) {
+                    h->pings.erase(h->pings.begin() + static_cast<long>(i));
+                    return;
+                }
+        }
+
+        /// 填一个在途 echo 的回应载荷
+        void set_ping_reply(std::uint16_t seq, const void* d, std::size_t n) {
+            for (auto& p : pings)
+                if (p.seq == seq && !p.has) {
+                    p.has   = true;
+                    p.reply.assign(static_cast<const std::uint8_t*>(d),
+                                   static_cast<const std::uint8_t*>(d) + n);
+                    return;
+                }
+        }
+
         cvm::net_host view() {
             cvm::net_host h{};
             h.self         = this;
@@ -140,6 +243,9 @@ namespace {
             h.tcp_recv     = &tcp_recv;
             h.tcp_close    = &tcp_close;
             h.resolve      = &resolve;
+            h.icmp_ping    = icmp_ok ? &icmp_ping : nullptr;
+            h.icmp_result  = icmp_ok ? &icmp_result : nullptr;
+            h.icmp_cancel  = icmp_ok ? &icmp_cancel : nullptr;
             return h;
         }
     };
@@ -148,9 +254,17 @@ namespace {
     struct fixture {
         nat_t      nat;
         fake_host  host;
+        std::uint64_t ms = 100;
 
-        fixture() {
+        explicit fixture(bool icmp = true) {
+            host.icmp_ok = icmp; // view() 在这里捕获绑定，之后再改无效
             nat.attach(nat.device_view(), host.view());
+            nat.tick(ms);
+        }
+
+        void tick(std::uint64_t delta) {
+            ms += delta;
+            nat.tick(ms);
         }
 
         /// 把一帧送进 NAT（设备发来的方向）
@@ -203,6 +317,36 @@ namespace {
         return u + 8;
     }
 
+    /// 造一条 guest 发出的 TCP 帧
+    std::vector<std::uint8_t> tcp_frame(cvm::ip4 dst, std::uint16_t sport,
+                                        std::uint16_t dport, std::uint32_t seq,
+                                        std::uint32_t ack, std::uint8_t flags,
+                                        std::uint16_t wnd, const std::uint8_t* data,
+                                        unsigned n) {
+        std::vector<std::uint8_t> f(14 + 40 + n, 0);
+        std::memcpy(f.data(), kGwMac, 6);
+        std::memcpy(f.data() + 6, kGuestMac, 6);
+        put16(f.data() + 12, 0x0800);
+        std::uint8_t* h = f.data() + 14;
+        h[0] = 0x45;
+        put16(h + 2, static_cast<std::uint16_t>(40 + n));
+        h[8] = 64;
+        h[9] = 6;
+        put32(h + 12, kGuest);
+        put32(h + 16, dst);
+        std::uint8_t* t = h + 20;
+        put16(t, sport);
+        put16(t + 2, dport);
+        put32(t + 4, seq);
+        put32(t + 8, ack);
+        t[12] = 0x50;
+        t[13] = flags;
+        put16(t + 14, wnd);
+        if (n != 0)
+            std::memcpy(t + 20, data, n);
+        return f;
+    }
+
     /// 解析 NAT 回帧的以太网/IP 头，返回 IP 载荷起点与长度
     std::pair<const std::uint8_t*, unsigned> ip_payload(const std::vector<std::uint8_t>& f) {
         check(f.size() >= 34, "回帧至少有以太网与 IP 头");
@@ -210,6 +354,50 @@ namespace {
         const std::uint8_t* h = f.data() + 14;
         const unsigned total = get16(h + 2);
         return {h + 20, total - 20};
+    }
+
+    struct tcp_view {
+        std::uint32_t        seq = 0;
+        std::uint32_t        ack = 0;
+        std::uint8_t         flags = 0;
+        const std::uint8_t*  payload = nullptr;
+        unsigned             plen = 0;
+    };
+
+    tcp_view parse_tcp(const std::vector<std::uint8_t>& f) {
+        check_eq(static_cast<unsigned>(f.data()[14 + 9]), 6u, "应是 TCP");
+        auto [pl, plen] = ip_payload(f);
+        tcp_view v;
+        v.seq     = get32(pl + 4);
+        v.ack     = get32(pl + 8);
+        v.flags   = pl[13];
+        const unsigned hl = pl[12] >> 2;
+        v.payload = pl + hl;
+        v.plen    = plen - hl;
+        return v;
+    }
+
+    /// 造一条 guest 发出的 ICMP echo request 帧
+    std::vector<std::uint8_t> icmp_frame(cvm::ip4 dst, std::uint16_t id,
+                                         std::uint16_t seq, const void* data,
+                                         unsigned n) {
+        std::vector<std::uint8_t> f(14 + 20 + 8 + n, 0);
+        std::memcpy(f.data(), kGwMac, 6);
+        std::memcpy(f.data() + 6, kGuestMac, 6);
+        put16(f.data() + 12, 0x0800);
+        std::uint8_t* h = f.data() + 14;
+        h[0] = 0x45;
+        put16(h + 2, static_cast<std::uint16_t>(20 + 8 + n));
+        h[8] = 64;
+        h[9] = 1;
+        put32(h + 12, kGuest);
+        put32(h + 16, dst);
+        std::uint8_t* i = h + 20;
+        i[0] = 8;
+        put16(i + 4, id);
+        put16(i + 6, seq);
+        std::memcpy(i + 8, data, n);
+        return f;
     }
 
 } // namespace
@@ -289,9 +477,9 @@ CVMT_CASE(nat_dhcp) {
     check(router, "option 3 应为网关");
 }
 
-CVMT_CASE(nat_dns) {
-    fixture f;
-    // A 查询 deb.debian.org：两个 label + 根
+// 一条 A 查询的 DNS 报文
+std::vector<std::uint8_t> dns_query(const char* a, const char* b, const char* c,
+                                    std::uint16_t qtype) {
     std::vector<std::uint8_t> q;
     auto label = [&q](const char* s) {
         const auto n = static_cast<std::uint8_t>(std::strlen(s));
@@ -299,24 +487,30 @@ CVMT_CASE(nat_dns) {
         q.insert(q.end(), s, s + n);
     };
     std::uint8_t hdr[12] = {};
-    put16(hdr, 0x0BEE); // id
-    hdr[5] = 1;         // qdcount = 1
+    put16(hdr, 0x0BEE);
+    hdr[5] = 1; // qdcount
     q.insert(q.begin(), hdr, hdr + 12);
-    label("deb");
-    label("debian");
-    label("org");
+    label(a);
+    label(b);
+    label(c);
     q.push_back(0);
-    // qtype A、qclass IN
+    // qtype + qclass：A(1) / IN(1)
+    q.push_back(static_cast<std::uint8_t>(qtype >> 8));
+    q.push_back(static_cast<std::uint8_t>(qtype));
     q.push_back(0);
     q.push_back(1);
-    q.push_back(0);
-    q.push_back(1);
+    return q;
+}
+
+CVMT_CASE(nat_dns) {
+    fixture f;
+    std::vector<std::uint8_t> q = dns_query("deb", "debian", "org", 1);
 
     std::vector<std::uint8_t> frame(14);
     std::memcpy(frame.data(), kGwMac, 6);
     std::memcpy(frame.data() + 6, kGuestMac, 6);
     put16(frame.data() + 12, 0x0800);
-    ip_udp(frame, kGuest, kDns, 53'000 % 65'535, 53, q.data(), static_cast<unsigned>(q.size()));
+    ip_udp(frame, kGuest, kDns, 40'000, 53, q.data(), static_cast<unsigned>(q.size()));
     f.feed(frame);
 
     check_eq(f.host.resolved_name, std::string("deb.debian.org"), "解析名应传给宿主");
@@ -327,137 +521,327 @@ CVMT_CASE(nat_dns) {
     check_eq(get16(d), 0x0BEEu, "id 原样");
     check_eq(static_cast<unsigned>(get16(d + 2)) & 0x8000u, 0x8000u, "QR 位应置起");
     check_eq(get16(d + 6), 1u, "一条应答记录");
-    // 应答记录：指针 0xC00C、A、IN、TTL、rdlen 4、地址
     // 应答记录紧跟 question：question 区 = 12 字节头 + qname + 4 字节
     const std::size_t an = q.size();
     check_eq(get16(d + an), 0xC00Cu, "域名指针");
     check_eq(get32(d + an + 12), f.host.resolved, "A 记录地址");
+    (void)plen;
+}
+
+CVMT_CASE(nat_dns_nx) {
+    fixture f;
+    f.host.resolve_ok = false;
+    std::vector<std::uint8_t> q = dns_query("no", "such", "host", 1);
+    std::vector<std::uint8_t> frame(14);
+    std::memcpy(frame.data(), kGwMac, 6);
+    std::memcpy(frame.data() + 6, kGuestMac, 6);
+    put16(frame.data() + 12, 0x0800);
+    ip_udp(frame, kGuest, kDns, 40'001, 53, q.data(), static_cast<unsigned>(q.size()));
+    f.feed(frame);
+
+    check(f.has_frame(), "解析失败也要应答");
+    const std::vector<std::uint8_t> r = f.pull();
+    auto [pl, plen] = ip_payload(r);
+    const std::uint8_t* d = pl + 8;
+    check_eq(get16(d + 2) & 0xFu, 3u, "rcode 应为 NXDOMAIN");
+    check_eq(get16(d + 6), 0u, "零条答案");
+    (void)plen;
+}
+
+// 握手辅助：SYN → pump → SYN-ACK → guest 确认。返回 guest 侧期望的
+// 发送基址；最后一步确认把 guest 的接收窗口开到 64K，宿主数据才流得动
+std::uint32_t handshake(fixture& f, cvm::ip4 dst, std::uint16_t sport,
+                        std::uint16_t dport, std::uint32_t isn) {
+    f.feed(tcp_frame(dst, sport, dport, isn, 0, 0x02, 0xFFFF, nullptr, 0));
+    check(f.host.conns.size() == 1, "SYN 应建立宿主连接");
+    f.tick(1);
+    f.nat.pump(); // 连接中：无帧
+    check(!f.has_frame(), "连接未成前不应回包");
+    f.host.conns[0]->connecting = false;
+    f.tick(1);
+    f.nat.pump();
+    check(f.has_frame(), "连接建立应回 SYN-ACK");
+    const tcp_view v = parse_tcp(f.pull());
+    check((v.flags & 0x12) == 0x12, "SYN|ACK");
+    check_eq(v.ack, isn + 1, "ack = guest_isn + 1");
+    check_eq(v.seq, 0xC0DE'0000u, "本机自编 ISN");
+    const std::uint32_t base = v.seq + 1; // 数据从这起
+    f.feed(tcp_frame(dst, sport, dport, isn + 1, base, 0x10, 0xFFFF, nullptr, 0));
+    check(!f.has_frame(), "guest 的纯 ACK 无回应");
+    return base;
 }
 
 CVMT_CASE(nat_tcp_flow) {
     fixture f;
+    constexpr std::uint32_t isn = 0x1000'0000;
+    const std::uint32_t base = handshake(f, 0x0808'0808, 40'000, 80, isn);
 
-    // ---- 握手：SYN → 宿主 connect → pump → SYN-ACK ----
-    std::vector<std::uint8_t> syn(14 + 20 + 20, 0);
-    std::memcpy(syn.data(), kGwMac, 6);
-    std::memcpy(syn.data() + 6, kGuestMac, 6);
-    put16(syn.data() + 12, 0x0800);
-    std::uint8_t* h = syn.data() + 14;
-    h[0] = 0x45;
-    put16(h + 2, 40);
-    h[8] = 64;
-    h[9] = 6;
-    put32(h + 12, kGuest);
-    put32(h + 16, 0x0808'0808); // 假的外网地址
-    std::uint8_t* t = h + 20;
-    put16(t, 40'000);
-    put16(t + 2, 80);
-    put32(t + 4, 0x1000'0000); // guest ISN
-    t[12] = 0x50;
-    t[13] = 0x02; // SYN
-    put16(t + 14, 0xFFFF);
-    f.feed(syn);
-
-    check(f.host.conns.size() == 1, "SYN 应建立宿主连接");
-    f.nat.pump(); // 仍在连接中：无帧
-    check(!f.has_frame(), "连接未成前不应回包");
-
-    f.host.conns[0]->connecting = false; // 宿主连接成功
-    f.nat.pump();
-    check(f.has_frame(), "连接建立应回 SYN-ACK");
-    const std::vector<std::uint8_t> sa = f.pull();
-    auto [pl, plen] = ip_payload(sa);
-    check_eq(sa.data()[14 + 9], 6u, "SYN-ACK 应是 TCP");
-    check((pl[13] & 0x12) == 0x12, "SYN|ACK");
-    check_eq(get32(pl + 8), 0x1000'0001u, "ack = guest_isn + 1");
-
-    // ---- guest 发数据：宿主应用应收到 ----
+    // ---- guest 发数据：宿主应用应收到，NAT 补纯 ACK ----
     const std::uint8_t req[] = "GET / HTTP/1.0\r\n\r\n";
-    std::vector<std::uint8_t> pkt(14 + 20 + 20 + sizeof req);
-    std::memcpy(pkt.data(), syn.data(), 34); // 以太网 + IP 头照抄
-    put16(pkt.data() + 14 + 2, static_cast<std::uint16_t>(40 + sizeof req)); // IP 总长
-    std::uint8_t* t3 = pkt.data() + 34;
-    put16(t3, 40'000);
-    put16(t3 + 2, 80);
-    put32(t3 + 4, 0x1000'0001); // ISN+1
-    put32(t3 + 8, 0xC0DE'0001); // 确认 SYN-ACK
-    t3[12] = 0x50;
-    t3[13] = 0x18; // PSH|ACK
-    put16(t3 + 14, 0xFFFF);
-    std::memcpy(t3 + 20, req, sizeof req);
-    f.feed(pkt);
-
+    f.feed(tcp_frame(0x0808'0808, 40'000, 80, isn + 1, base, 0x18, 0xFFFF,
+                     req, sizeof req));
     check(f.host.conns[0] != nullptr, "连接应仍在");
     check(f.host.conns[0]->to_app.size() == sizeof req, "宿主应用应收到完整请求");
     check(std::memcmp(f.host.conns[0]->to_app.data(), req, sizeof req) == 0,
           "请求内容应原样");
+    check(f.has_frame(), "guest 的请求应有 ACK");
+    {
+        const tcp_view v = parse_tcp(f.pull());
+        check(v.flags == 0x10, "纯 ACK 无载荷");
+        check_eq(v.ack, isn + 1 + sizeof req, "确认到请求末尾");
+    }
 
     // ---- 宿主应用应答：guest 应收到 ----
     const std::uint8_t resp[] = "HTTP/1.0 200 OK\r\n\r\nhi";
     f.host.conns[0]->from_app.emplace_back(resp, resp + sizeof resp - 1);
+    f.tick(1);
     f.nat.pump();
-    // 出口先有一条对 guest 请求的纯 ACK，再是封好的应答
-    check(f.has_frame(), "guest 的请求应有 ACK");
-    const std::vector<std::uint8_t> ackf = f.pull();
-    {
-        auto [pl, plen] = ip_payload(ackf);
-        check(pl[13] == 0x10, "纯 ACK 无载荷");
-    }
     check(f.has_frame(), "宿主应答应封帧发给 guest");
-    const std::vector<std::uint8_t> data = f.pull();
-    auto [pl2, plen2] = ip_payload(data);
-    check((pl2[13] & 0x18) == 0x18, "PSH|ACK");
-    const unsigned hlen = pl2[12] >> 2;
-    const unsigned dl = plen2 - hlen;
-    check(dl == sizeof resp - 1, "载荷长度");
-    check(std::memcmp(pl2 + hlen, resp, dl) == 0, "应答内容应原样");
-    check_eq(get32(pl2 + 4), 0xC0DE'0001u, "序号从 SYN 后起算");
+    const tcp_view dv = parse_tcp(f.pull());
+    check((dv.flags & 0x18) == 0x18, "PSH|ACK");
+    check(dv.plen == sizeof resp - 1, "载荷长度");
+    check(std::memcmp(dv.payload, resp, dv.plen) == 0, "应答内容应原样");
+    check_eq(dv.seq, base, "序号从 SYN 后起算");
 
-    // ---- 关闭：guest FIN → NAT 回 FIN|ACK 并关宿主 ----
-    std::vector<std::uint8_t> fin(14 + 40, 0);
-    std::memcpy(fin.data(), syn.data(), 34);
-    std::uint8_t* t5 = fin.data() + 34;
-    put16(t5, 40'000);
-    put16(t5 + 2, 80);
-    put32(t5 + 4, 0x1000'0001 + sizeof req);
-    put32(t5 + 8, 0xC0DE'0001 + dl);
-    t5[12] = 0x50;
-    t5[13] = 0x11; // FIN|ACK
-    f.feed(fin);
+    // ---- guest 半关闭：只回纯 ACK，流保持（guest 还要读）----
+    f.feed(tcp_frame(0x0808'0808, 40'000, 80, isn + 1 + sizeof req, base + dv.plen,
+                     0x11, 0xFFFF, nullptr, 0));
     check(f.has_frame(), "FIN 应有回应");
-    const std::vector<std::uint8_t> fr = f.pull();
-    auto [pl3, plen3] = ip_payload(fr);
-    check((pl3[13] & 0x11) == 0x11, "FIN|ACK");
+    {
+        const tcp_view v = parse_tcp(f.pull());
+        check(v.flags == 0x10, "半关闭只回纯 ACK");
+    }
+    check(f.nat.flows_live() == 1, "流应保持，等宿主关闭");
+
+    // ---- 宿主也关：补 FIN，guest 确认后清表 ----
+    f.host.conns[0]->closed = true;
+    f.tick(1);
+    f.nat.pump();
+    check(f.has_frame(), "宿主关闭应补 FIN");
+    const tcp_view fv = parse_tcp(f.pull());
+    check((fv.flags & 0x11) == 0x11, "FIN|ACK");
+    check_eq(fv.seq, base + dv.plen, "FIN 序号在全部数据之后");
+    f.feed(tcp_frame(0x0808'0808, 40'000, 80, isn + 2 + sizeof req, fv.seq + 1,
+                     0x10, 0xFFFF, nullptr, 0));
     check(f.nat.flows_live() == 0, "流应已清掉");
+}
+
+CVMT_CASE(nat_tcp_partial) {
+    fixture f;
+    constexpr std::uint32_t isn = 0x2000'0000;
+    const std::uint32_t base = handshake(f, 0x0808'0808, 40'000, 80, isn);
+    f.host.conns[0]->send_limit = 10; // 宿主套接字一次只收得下 10 字节
+
+    const std::uint8_t req[] = "0123456789abcdefghij";
+    f.feed(tcp_frame(0x0808'0808, 40'000, 80, isn + 1, base, 0x18, 0xFFFF, req, sizeof req));
+    check_eq(f.host.conns[0]->to_app.size(), std::size_t{10}, "只收下前 10 字节");
+    check(f.has_frame(), "部分接受也要 ACK");
+    {
+        const tcp_view v = parse_tcp(f.pull());
+        check_eq(v.ack, isn + 11, "只确认收下的部分");
+    }
+
+    // guest 重传原段：重叠部分被跳过，尾巴送达（先解除限速）
+    f.host.conns[0]->send_limit = -1;
+    f.feed(tcp_frame(0x0808'0808, 40'000, 80, isn + 1, base, 0x18, 0xFFFF, req, sizeof req));
+    check_eq(f.host.conns[0]->to_app.size(), sizeof req, "重传补齐剩余字节");
+    check(std::memcmp(f.host.conns[0]->to_app.data(), req, sizeof req) == 0, "内容原样");
+    {
+        const tcp_view v = parse_tcp(f.pull());
+        check_eq(v.ack, isn + 1 + sizeof req, "确认到全段末尾");
+    }
+}
+
+CVMT_CASE(nat_tcp_dup) {
+    fixture f;
+    constexpr std::uint32_t isn = 0x3000'0000;
+    const std::uint32_t base = handshake(f, 0x0808'0808, 40'000, 80, isn);
+
+    const std::uint8_t req[] = "hello";
+    for (int i = 0; i < 2; ++i) // 同一段喂两遍
+        f.feed(tcp_frame(0x0808'0808, 40'000, 80, isn + 1, base, 0x18, 0xFFFF,
+                         req, sizeof req));
+    check_eq(f.host.conns[0]->to_app.size(), sizeof req, "重复段只收一次");
+    check(f.has_frame(), "第一遍有 ACK");
+    f.pull();
+    check(f.has_frame(), "第二遍也补 ACK");
+    const tcp_view v = parse_tcp(f.pull());
+    check_eq(v.ack, isn + 1 + sizeof req, "确认值一致");
+}
+
+CVMT_CASE(nat_tcp_segments) {
+    fixture f;
+    constexpr std::uint32_t isn = 0x4000'0000;
+    const std::uint32_t base = handshake(f, 0x0808'0808, 40'000, 80, isn);
+
+    // 宿主一口气给 4096 字节：必须按 MSS 切段，一段都不能丢
+    std::vector<std::uint8_t> blob(4096);
+    for (std::size_t i = 0; i < blob.size(); ++i)
+        blob[i] = static_cast<std::uint8_t>(i * 7 + i / 251);
+    f.host.conns[0]->from_app.push_back(blob);
+    f.tick(1);
+    f.nat.pump();
+
+    std::vector<std::uint8_t> got;
+    std::uint32_t expect_seq = base;
+    while (f.has_frame()) {
+        const std::vector<std::uint8_t> fr = f.pull();
+        check(fr.size() <= nat_t::frame_cap, "帧长不得超限");
+        const tcp_view v = parse_tcp(fr);
+        check_eq(v.seq, expect_seq, "段序号连续");
+        check(v.plen <= nat_t::mss, "段长不得超 MSS");
+        got.insert(got.end(), v.payload, v.payload + v.plen);
+        expect_seq += v.plen;
+    }
+    check_eq(got.size(), blob.size(), "字节总数一致");
+    check(std::memcmp(got.data(), blob.data(), blob.size()) == 0, "内容逐字节一致");
+}
+
+CVMT_CASE(nat_tcp_retx) {
+    fixture f;
+    constexpr std::uint32_t isn = 0x5000'0000;
+    const std::uint32_t base = handshake(f, 0x0808'0808, 40'000, 80, isn);
+
+    std::vector<std::uint8_t> blob(3000, 0xAB);
+    f.host.conns[0]->from_app.push_back(blob);
+    f.tick(1);
+    f.nat.pump();
+    check(f.has_frame(), "数据应发出");
+    const tcp_view first = parse_tcp(f.pull());
+    while (f.has_frame()) // 其余段清掉，只留重传要看的
+        f.pull();
+
+    // guest 不确认，RTO 到点重传队首
+    f.tick(nat_t::rto);
+    f.nat.pump();
+    check(f.has_frame(), "RTO 应触发重传");
+    const tcp_view rt = parse_tcp(f.pull());
+    check_eq(rt.seq, first.seq, "重传从队首起");
+    check_eq(rt.seq, base, "队首即发送基址");
+
+    // guest 确认全部：重传停止
+    f.feed(tcp_frame(0x0808'0808, 40'000, 80, isn + 1, base + blob.size(),
+                     0x10, 0xFFFF, nullptr, 0));
+    f.tick(nat_t::rto);
+    f.nat.pump();
+    check(!f.has_frame(), "确认之后不应再重传");
+}
+
+CVMT_CASE(nat_tcp_window) {
+    fixture f;
+    constexpr std::uint32_t isn = 0x6000'0000;
+    const std::uint32_t base = handshake(f, 0x0808'0808, 40'000, 80, isn);
+
+    std::vector<std::uint8_t> blob(1000, 0xCD);
+
+    // 先把窗口压到 100，再让宿主出数据
+    f.feed(tcp_frame(0x0808'0808, 40'000, 80, isn + 1, base, 0x10, 100, nullptr, 0));
+    check(!f.has_frame(), "无数据无回应");
+    f.host.conns[0]->from_app.push_back(blob);
+    f.tick(1);
+    f.nat.pump();
+    check(f.has_frame(), "窗口内数据应发出");
+    {
+        const tcp_view v = parse_tcp(f.pull());
+        check_eq(v.plen, 100u, "只发窗口允许的量");
+        check_eq(v.seq, base, "从基址起");
+    }
+    f.tick(1);
+    f.nat.pump();
+    check(!f.has_frame(), "窗口用尽不应再发");
+
+    // 窗口为零：等着
+    f.feed(tcp_frame(0x0808'0808, 40'000, 80, isn + 1, base + 100, 0x10, 0, nullptr, 0));
+    f.tick(1);
+    f.nat.pump();
+    check(!f.has_frame(), "零窗口不应发");
+
+    // 窗口重开：剩余 900 一次走
+    f.feed(tcp_frame(0x0808'0808, 40'000, 80, isn + 1, base + 100, 0x10, 900, nullptr, 0));
+    check(f.has_frame(), "窗口重开应继续发");
+    const tcp_view v = parse_tcp(f.pull());
+    check_eq(v.plen, 900u, "剩余字节全部发出");
+    check_eq(v.seq, base + 100, "序号衔接");
+}
+
+CVMT_CASE(nat_udp_forward) {
+    fixture f;
+    // guest → 1.2.3.4:5353 的 UDP：应转给宿主套接字
+    const std::uint8_t msg[] = "query";
+    std::vector<std::uint8_t> frame(14);
+    std::memcpy(frame.data(), kGwMac, 6);
+    std::memcpy(frame.data() + 6, kGuestMac, 6);
+    put16(frame.data() + 12, 0x0800);
+    ip_udp(frame, kGuest, 0x0102'0304, 5000, 5353, msg, sizeof msg);
+    f.feed(frame);
+
+    check_eq(f.host.udp_sent.size(), std::size_t{1}, "应有一个宿主套接字转发");
+    check_eq(f.host.udp_sent[0].dst, 0x0102'0304u, "目的地原样");
+    check_eq(f.host.udp_sent[0].dport, 5353u, "端口原样");
+    check(std::memcmp(f.host.udp_sent[0].data.data(), msg, sizeof msg) == 0,
+          "载荷原样");
+    check(!f.has_frame(), "转发方向无回帧");
+
+    // 宿主收到应答：按流反查封帧发回 guest
+    f.host.udps[0]->replies.push_back({0x0102'0304, 5353,
+                                       std::vector<std::uint8_t>({'y', 'o'})});
+    f.tick(1);
+    f.nat.pump();
+    check(f.has_frame(), "应答应封帧发回");
+    const std::vector<std::uint8_t> r = f.pull();
+    const std::uint8_t* h = r.data() + 14;
+    check_eq(get32(h + 12), 0x0102'0304u, "源 IP 是真实对端");
+    check_eq(get32(h + 16), kGuest, "目的 IP 是 guest");
+    const std::uint8_t* u = h + 20;
+    check_eq(get16(u), 5353u, "源端口");
+    check_eq(get16(u + 2), 5000u, "目的端口回 guest");
+    check(std::memcmp(u + 8, "yo", 2) == 0, "载荷原样");
 }
 
 CVMT_CASE(nat_icmp_gateway) {
     fixture f;
-    // echo request 打网关：应回 echo reply
-    std::vector<std::uint8_t> frame(14 + 20 + 8, 0);
-    std::memcpy(frame.data(), kGwMac, 6);
-    std::memcpy(frame.data() + 6, kGuestMac, 6);
-    put16(frame.data() + 12, 0x0800);
-    std::uint8_t* h = frame.data() + 14;
-    h[0] = 0x45;
-    put16(h + 2, 28);
-    h[8] = 64;
-    h[9] = 1;
-    put32(h + 12, kGuest);
-    put32(h + 16, kGw);
-    std::uint8_t* i = h + 20;
-    i[0] = 8; // echo request
-    i[1] = 0;
-    put16(i + 4, 0x0700);
-    put16(i + 6, 1);
-    f.feed(frame);
-
+    f.feed(icmp_frame(kGw, 0x0700, 1, "", 0));
     check(f.has_frame(), "网关 echo 应有应答");
     const std::vector<std::uint8_t> r = f.pull();
     auto [pl, plen] = ip_payload(r);
     check_eq(r.data()[14 + 9], 1u, "ICMP");
     check_eq(pl[0], 0u, "type 0 = echo reply");
     check_eq(get16(pl + 6), 1u, "identifier 原样");
+    (void)plen;
+}
+
+CVMT_CASE(nat_icmp_forward) {
+    fixture f;
+    // 外网 echo：经平台通道代发，回应还原 guest 的 id/seq 照回
+    const char pay[] = "abcd";
+    f.feed(icmp_frame(0x0808'0808, 0x1234, 7, pay, 4));
+    check_eq(f.host.pings.size(), std::size_t{1}, "应有一次代发");
+    check_eq(f.host.pings[0].dst, 0x0808'0808u, "代发目的地");
+    check(std::memcmp(f.host.pings[0].data.data(), pay, 4) == 0, "载荷原样");
+    check(!f.has_frame(), "回应未到前无帧");
+
+    f.host.set_ping_reply(f.host.pings[0].seq, "EFGH", 4);
+    f.tick(1);
+    f.nat.pump();
+    check(f.has_frame(), "回应应转回 guest");
+    const std::vector<std::uint8_t> r = f.pull();
+    const std::uint8_t* h = r.data() + 14;
+    check_eq(get32(h + 12), 0x0808'0808u, "源 IP 是被 ping 的地址");
+    check_eq(h[20], 0u, "type 0");
+    check_eq(get16(h + 24), 0x1234u, "guest 的 identifier 原样");
+    check_eq(get16(h + 26), 7u, "guest 的序号原样");
+    check(std::memcmp(h + 28, "EFGH", 4) == 0, "回应载荷");
+}
+
+CVMT_CASE(nat_icmp_unreachable) {
+    fixture f{false}; // 平台没有 ICMP 通道
+    f.feed(icmp_frame(0x0808'0808, 1, 1, "", 0));
+    check(f.has_frame(), "通道不可用应回显式报错");
+    const std::vector<std::uint8_t> r = f.pull();
+    auto [pl, plen] = ip_payload(r);
+    check_eq(pl[0], 3u, "type 3 = destination unreachable");
+    check_eq(pl[1], 1u, "code 1 = host unreachable");
+    (void)plen;
 }
 
 int main(int argc, char** argv) {
