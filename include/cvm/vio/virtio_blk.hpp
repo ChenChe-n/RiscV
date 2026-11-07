@@ -14,8 +14,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
+
+#ifndef _WIN32
+#include <sys/types.h>
+#endif
 
 #include "cvm/trap.hpp"
 
@@ -117,15 +123,21 @@ namespace cvm {
                 f = std::fopen(path.c_str(), "w+b");
             if (f == nullptr)
                 return false;
+            // 盘长必须按 64 位取：Windows 的 long 只有 32 位，ftell 越过
+            // 2 GiB 会把大根盘报成 0 扇区，客户机便认为块设备未就绪
+            std::error_code ec;
+            const auto      n = std::filesystem::file_size(path, ec);
+            if (ec) {
+                std::fclose(f);
+                return false;
+            }
             if (file_ != nullptr)
                 std::fclose(file_);
             file_ = f;
-            std::fseek(f, 0, SEEK_END);
-            const long n = std::ftell(f);
-            const auto bytes = n > 0 ? static_cast<std::size_t>(n) : 0u;
+            const auto bytes = static_cast<std::size_t>(n);
             disk_.resize(bytes); // resize 即清零新位，短读的部分按零处理
             if (bytes != 0) {
-                std::fseek(f, 0, SEEK_SET);
+                seek_file(0);
                 std::fread(disk_.data(), 1, bytes, f);
             }
             return true;
@@ -297,12 +309,22 @@ namespace cvm {
             std::memcpy(p, &v, sizeof v);
         }
 
+        /// 文件偏移一律按 64 位定位：Windows 的 fseek 把偏移截成 32 位，
+        /// 超过 2 GiB 的写请求会落到盘头而不是目标扇区，直接毁掉文件系统
+        void seek_file(std::uint64_t off) noexcept {
+#ifdef _WIN32
+            ::_fseeki64(file_, static_cast<__int64>(off), SEEK_SET);
+#else
+            ::fseeko(file_, static_cast<off_t>(off), SEEK_SET);
+#endif
+        }
+
         /// 穿写背板区间到宿主文件；未关联文件时无事可做。
         /// 偏移超出文件现长时按需扩展——中间的空隙读作零
         void write_back(std::uint64_t off, std::uint64_t len) {
             if (file_ == nullptr || len == 0)
                 return;
-            std::fseek(file_, static_cast<long>(off), SEEK_SET);
+            seek_file(off);
             std::fwrite(disk_.data() + off, 1, static_cast<std::size_t>(len), file_);
         }
 
