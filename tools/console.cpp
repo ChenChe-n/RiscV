@@ -42,6 +42,13 @@
 #include "cvm/cvm.hpp"
 #include "cvm/debug/debug.hpp"
 #include "cvm/dt/dtb.hpp"
+#include "cvm/net/nat.hpp"
+
+/// 宿主 socket 绑定：Linux 在 tools/net/sock_posix.cpp，
+/// Windows 在 tools/net/sock_win.cpp，链接哪个由平台定
+namespace cvm {
+    net_host make_net_host();
+}
 
 namespace isa = cvm::isa;
 
@@ -221,7 +228,8 @@ int main(int argc, char** argv) {
                          isa::f, isa::d, isa::zihpm, isa::smstateen, isa::zifencei,
                          isa::sv39, isa::mode_s, isa::mode_u, isa::vio_uart,
                          isa::vio_plic, isa::vio_msip, isa::vio_mtime,
-                         isa::vio_mtimecmp, isa::vio_virtio_blk, isa::vio_virtio_rng>;
+                         isa::vio_mtimecmp, isa::vio_virtio_blk, isa::vio_virtio_rng,
+                         isa::vio_virtio_net>;
     static_assert(vm_t::windowed);
 
     if (!std::filesystem::exists(uboot)) {
@@ -264,6 +272,22 @@ int main(int argc, char** argv) {
 
     auto& uart = m.io().get<isa::vio_uart>();
     uart.attach_sink(nullptr, uart_to_stdout);
+
+    // 网络：设 CVM_NET=1 时挂用户态 NAT（10.0.2.0/24，guest 由 DHCP 拿
+    // 10.0.2.15）。不设则设备在链路 down 的状态下存在，客户机看不见网络
+    const bool net_on = [] {
+        const char* v = std::getenv("CVM_NET");
+        return v != nullptr && v[0] != '\0' && v[0] != '0';
+    }();
+    cvm::ip_nat    nat;
+    cvm::net_host  net_host{};
+    auto&          netdev = m.io().get<isa::vio_virtio_net>();
+    if (net_on) {
+        net_host = cvm::make_net_host();
+        nat.attach(nat.device_view(), net_host);
+        netdev.attach_backend(nat.device_view());
+        std::fprintf(stderr, "[net] 用户态 NAT 已挂：guest 10.0.2.15，网关 10.0.2.2\n");
+    }
 
     // 文件输出：追加模式打开，写一行会话标记分隔各次运行
     if (const char* fo = std::getenv("CVM_CONSOLE_FILEOUT");
@@ -323,6 +347,12 @@ int main(int argc, char** argv) {
         // 跑 100 万步（约几十毫秒），期间输出经回调直上屏幕
         auto rep = cvm::debug::run_until(m, 0xdead'beef'0000'0000ull, 1'000'000ull);
         total += rep.steps;
+        // 网络推进：TCP 流维护与帧交换。WFI 等待分支里也要来一轮，
+        // 否则客户机睡觉期间到的包要等它醒来才被看见
+        if (net_on) {
+            nat.pump();
+            netdev.pump();
+        }
         // WFI：客户机停在这条指令上等中断。这里不能无条件 wake() 硬叫醒它。
         // 规范允许 WFI 因任何原因结束，但宿主每轮都叫醒一次，等于让客户机的
         // 空闲循环以模拟器全速空转：宿主一个核被烧满，退休步数被空转灌水，
@@ -341,6 +371,10 @@ int main(int argc, char** argv) {
             } else {
                 // 定时器到点或键盘有键，先到先醒——键盘延迟不受这段睡眠影响
                 ppoll(&in, 1, &slice, nullptr);
+            }
+            if (net_on) {
+                nat.pump();
+                netdev.pump();
             }
             m.step(); // 等待态：只重采样中断源，有中断才让 WFI 退休
         }

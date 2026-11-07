@@ -422,12 +422,12 @@ namespace cvm {
                     return false;
                 std::uint32_t begin = 0;
                 if (skipped < skip) {
-                    const std::uint32_t need = skip - skipped;
+                    const std::uint64_t need = skip - skipped;
                     if (need >= d.len) {
                         skipped += d.len;
                         begin = d.len; // 整段跳过
                     } else {
-                        begin   = need;
+                        begin   = static_cast<std::uint32_t>(need);
                         skipped = skip;
                     }
                 }
@@ -458,12 +458,12 @@ namespace cvm {
                     return false;
                 std::uint32_t begin = 0;
                 if (skipped < skip) {
-                    const std::uint32_t need = skip - skipped;
+                    const std::uint64_t need = skip - skipped;
                     if (need >= d.len) {
                         skipped += d.len;
                         begin = d.len;
                     } else {
-                        begin   = need;
+                        begin   = static_cast<std::uint32_t>(need);
                         skipped = skip;
                     }
                 }

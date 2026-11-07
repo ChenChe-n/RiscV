@@ -23,6 +23,7 @@
 | traps.md | 失败与陷入的契约 |
 | machine.md | 虚拟机与设备总线 |
 | virtio.md | 设备窗口与 virtio 设备（块、熵源、网卡） |
+| net.md | 用户态 NAT：平台绑定、地址计划、能力边界 |
 | testing.md | 验证体系与验收标准 |
 | performance.md | 性能基线与取舍原则 |
 | roadmap.md | 路线图与下一阶段 |
