@@ -330,9 +330,10 @@ namespace cvm::detail::reg {
 
             if constexpr (HasS) {
                 switch (addr) {
-                // UXL 是 M 经 mstatus 写的只读影子，读视图要透出，写掩码不含它
+                // UXL 与 FS / VS / SD 都是 sstatus 这个切片里的只读汇总位，
+                // 读视图必须透出，写掩码不含它们
                 case csr_addr::sstatus:
-                    out = status_value() & (status_bits::s_wmask | s_uxl_shadow());
+                    out = status_value() & s_status_view();
                     return true;
                 case csr_addr::sie: out = mie_ & irq_bits::s_mask; return true;
                 case csr_addr::stvec: out = this->stvec; return true;
@@ -492,6 +493,17 @@ namespace cvm::detail::reg {
                 return status_bits::uxl;
             else
                 return 0;
+        }
+
+        /// sstatus 的读视图 = 可写位 + 几个只读汇总位。FS / VS / SD 必须在这里，
+        /// 它们是内核判断「浮点寄存器里有没有活值」的唯一依据：switch_to.h 的
+        /// fstate_save 只在 FS == DIRTY 时保存，fstate_restore 只在 FS != OFF
+        /// 时恢复。本机把 FS / VS 硬连成恒脏，切片里漏掉它们就等于对内核宣称
+        /// 「浮点没在用」——上下文切换不再保存与恢复，换出去的任务回来时
+        /// 浮点寄存器里是别的任务留下的值
+        constexpr std::uint64_t s_status_view() const noexcept {
+            return status_bits::s_wmask | status_bits::fs | status_bits::vs |
+                   (Xlen == 64 ? status_bits::sd64 : status_bits::sd32) | s_uxl_shadow();
         }
 
         /// mideleg 的有效值。规范允许把低级中断位硬连为一，但 qemu 与上游

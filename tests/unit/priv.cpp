@@ -270,6 +270,15 @@ CVMT_CASE(basics) {
         check(((fst >> 13) & 3) == 3, "有 F 时浮点状态恒报脏");
         check((fst >> 63) != 0, "FS 脏则 SD 应置起");
 
+        // sstatus 是 mstatus 的切片，FS / VS 与 SD 这几个只读汇总位也要透出来。
+        // 内核拿 FS 决定要不要保存与恢复浮点寄存器：漏掉它，上下文切换就会
+        // 当成「浮点没在用」而跳过，换回来的任务浮点寄存器里是别人的值
+        cvm::vm<isa::rv64i, isa::f, isa::zicsr, isa::mode_s, isa::mode_u> msf{mem_size};
+        const std::uint64_t sst = get_csr(msf, csr_sstatus);
+        check(((sst >> 13) & 3) == 3, "sstatus 也要看得见 FS 脏");
+        check((sst >> 63) != 0, "sstatus 的 SD 应随 FS 置起");
+        check(((sst >> 32) & 3) == 2, "sstatus 的 UXL 应为 2");
+
         cvm::vm<isa::rv32i, isa::f, isa::zicsr> m32f{mem_size};
         const std::uint64_t st32 = get_csr(m32f, csr_mstatus);
         check(((st32 >> 31) & 1) == 1, "RV32 的 SD 是 bit 31");
