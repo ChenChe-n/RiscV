@@ -239,6 +239,12 @@ namespace cvm::isa {
         /// 设备填宿主随机数。给内核一个可信熵源，收熵的慢路径不必走
         struct vio_virtio_rng : vio_device_tag {};
 
+        /// virtio 网卡：同一传输层的双队列设备（0 号接收、1 号发送），
+        /// 帧经两条 split ring 进出，宿主侧接一个网络后端（用户态 NAT 或
+        /// TAP）。它只在显式装配后端时才通网，也因此是唯一会让整台机器
+        /// 失去可复现性的设备——默认不进清单
+        struct vio_virtio_net : vio_device_tag {};
+
         /// 平台时基 mtime：8 字节只读 MMIO 寄存器，取宿主单调时钟按固定频率
         /// 折算的真实时间。启用后 CSR 的 time / timeh 与定时器判定都改读它，
         /// 未启用则仍读计数器组那份时基。它与 zicntr 互补：那个给 CSR 接口，

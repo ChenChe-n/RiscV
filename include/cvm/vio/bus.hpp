@@ -21,6 +21,7 @@
 #include "cvm/vio/uart.hpp"
 #include "cvm/vio/vio.hpp"
 #include "cvm/vio/virtio_blk.hpp"
+#include "cvm/vio/virtio_network/net.hpp"
 #include "cvm/vio/virtio_rng.hpp"
 
 namespace cvm::detail {
@@ -42,6 +43,10 @@ namespace cvm::detail {
     template <>
     struct device_of<isa::vio_virtio_rng> {
         using type = ::cvm::virtio_rng;
+    };
+    template <>
+    struct device_of<isa::vio_virtio_net> {
+        using type = ::cvm::virtio_net;
     };
     template <>
     struct device_of<isa::vio_mtime> {
