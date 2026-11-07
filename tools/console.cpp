@@ -24,11 +24,18 @@
 // 追加多少消费多少。写入方一次写完整一段（命令+回车），读到与清空
 // 之间的追加才不会丢。文件输入不解析 Ctrl-A，纯粹透传字节。
 
-#include <fcntl.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX // 不许 windows.h 的 min/max 宏顶掉标准库的同名函数
+#include <windows.h>
+#include <conio.h>
+#include <io.h>
+#else
 #include <poll.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#endif
 
 #include <chrono>
 #include <cstdio>
@@ -61,10 +68,24 @@ constexpr std::uint64_t kDynInfo   = 0x8006'0000ull;
 
 void put64(void* p, std::uint64_t v) { std::memcpy(p, &v, 8); }
 
-/// 终端原始模式守护：构造时进入，析构时恢复
+/// 终端原始模式守护：构造时进入，析构时恢复。Windows 用控制台模式位，
+/// POSIX 用 termios，两边都只做「按键即刻进客户机」这一件事
 struct raw_terminal {
     explicit raw_terminal(bool on) : on_(on) {
-        if (!on_ || tcgetattr(0, &saved_) != 0) {
+        if (!on_) {
+            return;
+        }
+#ifdef _WIN32
+        h_ = ::GetStdHandle(STD_INPUT_HANDLE);
+        if (h_ == INVALID_HANDLE_VALUE || !::GetConsoleMode(h_, &saved_)) {
+            on_ = false;
+            return;
+        }
+        DWORD raw = saved_;
+        raw &= ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
+        ::SetConsoleMode(h_, raw);
+#else
+        if (tcgetattr(0, &saved_) != 0) {
             on_ = false;
             return;
         }
@@ -75,13 +96,24 @@ struct raw_terminal {
         raw.c_cc[VMIN] = 0;
         raw.c_cc[VTIME] = 0;
         tcsetattr(0, TCSANOW, &raw);
+#endif
     }
     ~raw_terminal() {
-        if (on_)
-            tcsetattr(0, TCSANOW, &saved_);
+        if (!on_)
+            return;
+#ifdef _WIN32
+        ::SetConsoleMode(h_, saved_);
+#else
+        tcsetattr(0, TCSANOW, &saved_);
+#endif
     }
-    bool          on_;
+    bool on_;
+#ifdef _WIN32
+    HANDLE h_     = nullptr;
+    DWORD  saved_ = 0;
+#else
     struct termios saved_ = {};
+#endif
 };
 
 /// 串口输出滚动窗口。喂入剧本靠它判断「要等的东西到了没有」——
@@ -180,7 +212,9 @@ void drain_file_input(const char* path, cvm::uart& uart) {
         return;
     for (std::size_t i = 0; i < n; ++i)
         uart.put_input(static_cast<std::uint8_t>(buf[i]));
-    ::truncate(path, 0); ///< 消费完毕：从头清空，等待下一段追加
+    // 消费完毕：以写模式重开即截断，Windows 与 POSIX 都成立
+    if (std::FILE* t = std::fopen(path, "wb"); t != nullptr)
+        std::fclose(t);
 }
 
 /// WFI 等待时宿主该睡多久：睡到下一个时间比较值到点那一刻为止。
@@ -196,7 +230,7 @@ void drain_file_input(const char* path, cvm::uart& uart) {
 /// 上限 5ms 管的是设备事件（串口收字节）的最坏发现延迟；键盘输入走的是
 /// ppoll 的同一个等待，有键立刻醒，不受这个上限影响。
 template <class VM>
-timespec idle_slice(VM& m) {
+std::uint64_t idle_slice(VM& m) {
     constexpr long long k_fallback_ns = 1'000'000; // 1ms
     constexpr long long k_cap_ns      = 5'000'000; // 5ms
     long long           ns            = k_fallback_ns;
@@ -216,14 +250,27 @@ timespec idle_slice(VM& m) {
     }
     if (ns < 1000)
         ns = 1000;
-    return timespec{ns / 1'000'000'000, ns % 1'000'000'000};
+    return static_cast<std::uint64_t>(ns); ///< 纳秒；各平台自己换算成等待原语
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    const char* uboot = argc > 1 ? argv[1] : "/usr/lib/u-boot/qemu-riscv64_smode/u-boot.bin";
-    const char* disk  = argc > 2 ? argv[2] : ".disks/test-disk.raw";
+#ifdef _WIN32
+    // 发布包把固件与根盘放在 exe 同目录，start.bat 先切到该目录
+    const char* default_uboot = "u-boot.bin";
+    const char* default_disk  = "test-disk.raw";
+    const char* default_sbi   = "fw_dynamic.bin";
+#else
+    const char* default_uboot = "/usr/lib/u-boot/qemu-riscv64_smode/u-boot.bin";
+    const char* default_disk  = ".disks/test-disk.raw";
+    const char* default_sbi   = "/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin";
+#endif
+    const char* uboot = argc > 1 ? argv[1] : default_uboot;
+    const char* disk  = argc > 2 ? argv[2] : default_disk;
+    const char* opensbi = std::getenv("CVM_OPENSBI");
+    if (opensbi == nullptr || *opensbi == '\0')
+        opensbi = default_sbi;
 
     using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
                          isa::f, isa::d, isa::zihpm, isa::smstateen, isa::zifencei,
@@ -249,9 +296,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "警告：磁盘 %s 不存在，无盘引导\n", disk);
 
     // 固件链：OpenSBI → U-Boot → 盘上引导器
-    if (cvm::load::load_flat(m, "/usr/lib/riscv64-linux-gnu/opensbi/generic/fw_dynamic.bin",
-                             0x8000'0000ull)
-            .err.state != cvm::load::load_fault::kind::none) {
+    if (cvm::load::load_flat(m, opensbi, 0x8000'0000ull).err.state !=
+        cvm::load::load_fault::kind::none) {
         std::fprintf(stderr, "OpenSBI 装载失败\n");
         return 1;
     }
@@ -316,7 +362,11 @@ int main(int argc, char** argv) {
     if (file_in != nullptr && *file_in == '\0')
         file_in = nullptr;
 
+#ifdef _WIN32
+    raw_terminal raw{::_isatty(::_fileno(stdin)) != 0};
+#else
     raw_terminal raw{isatty(0) != 0};
+#endif
     if (raw.on_)
         std::printf("== cvm 串口控制台（Ctrl-A X 退出）==\r\n");
     std::fflush(stdout);
@@ -372,8 +422,16 @@ int main(int argc, char** argv) {
         // 发现」晚了不超过一个睡眠片
         if (m.waiting()) {
             ++idle_total;
-            const timespec slice = idle_slice(m);
-            pollfd         in{0, POLLIN, 0};
+            const std::uint64_t slice_ns = idle_slice(m);
+#ifdef _WIN32
+            // 键盘由主循环末尾的非阻塞扫掠收走；这里只按定时器片睡，
+            // 延迟至多一个片（≤5ms），不必把控制台句柄接进等待原语
+            const std::uint64_t slice_ms = (slice_ns + 999'999ull) / 1'000'000ull;
+            ::Sleep(static_cast<DWORD>(slice_ms > 0 ? slice_ms : 1));
+#else
+            const timespec slice{static_cast<time_t>(slice_ns / 1'000'000'000ull),
+                                 static_cast<long>(slice_ns % 1'000'000'000ull)};
+            pollfd in{0, POLLIN, 0};
             if (stdin_eof) {
                 // 读端已 EOF：再 poll 它会永远就绪，只能按时间睡
                 nanosleep(&slice, nullptr);
@@ -381,6 +439,7 @@ int main(int argc, char** argv) {
                 // 定时器到点或键盘有键，先到先醒——键盘延迟不受这段睡眠影响
                 ppoll(&in, 1, &slice, nullptr);
             }
+#endif
             if (net_on) {
                 nat.tick(std::chrono::duration_cast<std::chrono::milliseconds>(
                              std::chrono::steady_clock::now() - net_t0).count());
@@ -450,6 +509,25 @@ int main(int argc, char** argv) {
 
         // 非阻塞收键：有就全部喂给 UART，Ctrl-A X 退出
         if (!stdin_eof) {
+            auto feed_key = [&](char ch) {
+                if (ctrl_a) {
+                    ctrl_a = false;
+                    if (ch == 'x' || ch == 'X') {
+                        quit = true;
+                        return;
+                    }
+                    uart.put_input(static_cast<std::uint8_t>(0x01)); // 透传 Ctrl-A
+                }
+                if (ch == 0x01) { // Ctrl-A：进入转义
+                    ctrl_a = true;
+                    return;
+                }
+                uart.put_input(static_cast<std::uint8_t>(ch));
+            };
+#ifdef _WIN32
+            while (!quit && ::_kbhit() != 0)
+                feed_key(static_cast<char>(::_getch()));
+#else
             pollfd p{0, POLLIN, 0};
             while (poll(&p, 1, 0) > 0) {
                 char buf[64];
@@ -461,24 +539,15 @@ int main(int argc, char** argv) {
                     break;
                 }
                 for (ssize_t k = 0; k < n; ++k) {
-                    if (ctrl_a) {
-                        ctrl_a = false;
-                        if (buf[k] == 'x' || buf[k] == 'X') {
-                            quit = true;
-                            break;
-                        }
-                        uart.put_input(static_cast<std::uint8_t>(0x01)); // 透传 Ctrl-A
-                    }
-                    if (buf[k] == 0x01) { // Ctrl-A：进入转义
-                        ctrl_a = true;
-                        continue;
-                    }
-                    uart.put_input(static_cast<std::uint8_t>(buf[k]));
+                    feed_key(buf[k]);
+                    if (quit)
+                        break;
                 }
                 if (quit)
                     break;
                 p = {0, POLLIN, 0};
             }
+#endif
         }
         if (raw.on_)
             std::fflush(stdout);
