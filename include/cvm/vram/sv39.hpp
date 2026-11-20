@@ -112,7 +112,7 @@ namespace cvm::detail::vram {
                 if (auto err = check_permission(e->pte, page_fault::access::load, va))
                     return {T{}, std::move(err)};
                 const std::uint64_t off = va & (page_size - 1);
-                if (!this->allows(e->pa | off, pmp_access::read, false)) [[unlikely]]
+                if (!allows_traced(e->pa | off, pmp_access::read, false)) [[unlikely]]
                     return {T{}, make_trap(memory_fault{e->pa | off, sizeof(T),
                                                         memory_fault::access::load})};
                 if (e->page != nullptr) [[likely]] {
@@ -153,7 +153,7 @@ namespace cvm::detail::vram {
                     return err;
                 const std::uint64_t off = va & (page_size - 1);
                 const std::uint64_t pa  = e->pa | off;
-                if (!this->allows(pa, pmp_access::write, false)) [[unlikely]]
+                if (!allows_traced(pa, pmp_access::write, false)) [[unlikely]]
                     return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});
                 // 只读页的拦截记在缓存里，与慢路径同一处语义
                 if ((e->pte & kRoFlag) != 0) [[unlikely]]
@@ -206,7 +206,7 @@ namespace cvm::detail::vram {
                 if (auto err = check_permission(e->pte, page_fault::access::instruction, va))
                     return {T{}, std::move(err)};
                 const std::uint64_t off = va & (page_size - 1);
-                if (!this->allows(e->pa | off, pmp_access::execute, true)) [[unlikely]]
+                if (!allows_traced(e->pa | off, pmp_access::execute, true)) [[unlikely]]
                     return {T{}, make_trap(memory_fault{e->pa | off, sizeof(T),
                                                         memory_fault::access::instruction})};
                 if (e->page != nullptr) [[likely]] {
@@ -284,6 +284,20 @@ namespace cvm::detail::vram {
         }
 
     private:
+        bool allows_traced(std::uint64_t pa, pmp_access acc, bool as_code) const noexcept {
+            const bool ok = this->allows(pa, acc, as_code);
+            if constexpr (Debug::has_protection) {
+                ++debug_->protection.value.checks;
+                if (as_code)
+                    ++debug_->protection.value.code_checks;
+                else
+                    ++debug_->protection.value.data_checks;
+                if (!ok)
+                    ++debug_->protection.value.failures;
+            }
+            return ok;
+        }
+
         static constexpr std::uint64_t satp_ppn_mask = (1ull << 44) - 1;
 
         /// 这一级访存要不要翻译：模式开着，而且不在机器模式。

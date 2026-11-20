@@ -13,7 +13,7 @@ namespace {
     using stat  = cvm::vm<isa::rv32i, isa::dbg_steps>;
     using memory_stat = cvm::vm<isa::rv32i, isa::dbg_memory>;
     using paged = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::sv39,
-                          isa::dbg_translate>;
+                          isa::dbg_translate, isa::dbg_protection>;
 
     CVMT_CASE(debug_slots_are_compile_time_optional) {
         check(!plain::debug_t::has_steps, "未启用 dbg_steps 时不应有步进统计");
@@ -96,6 +96,8 @@ namespace {
         check(m.debug().translate.value.pte_reads >= 3, "Sv39 应记录三级 PTE 读取");
         check(m.debug().translate.value.tlb_misses > 0, "首次访问应记录 TLB 未命中");
         check(m.debug().translate.value.tlb_hits > 0, "重复访问应记录 TLB 命中");
+        check(m.debug().protection.value.checks > 0, "Sv39 慢路径应记录保护检查");
+        check(m.debug().protection.value.failures == 0, "恒等映射保护检查不应失败");
     }
 
 } // namespace

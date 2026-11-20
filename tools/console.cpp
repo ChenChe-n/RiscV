@@ -61,7 +61,7 @@ namespace cvm {
 namespace isa = cvm::isa;
 
 #ifdef CVM_CONSOLE_DEBUG_STATS
-#    define CVM_CONSOLE_DEBUG_EXT isa::dbg_steps, isa::dbg_translate, isa::dbg_memory,
+#    define CVM_CONSOLE_DEBUG_EXT isa::dbg_steps, isa::dbg_translate, isa::dbg_memory, isa::dbg_protection,
 #else
 #    define CVM_CONSOLE_DEBUG_EXT
 #endif
@@ -493,6 +493,14 @@ int main(int argc, char** argv) {
                                  static_cast<unsigned long long>(s.load_bytes),
                                  static_cast<unsigned long long>(s.stores),
                                  static_cast<unsigned long long>(s.store_bytes));
+                }
+                {
+                    const auto& s = m.debug().protection.value;
+                    std::fprintf(stderr, "[dbg_protection] checks=%llu code=%llu data=%llu failures=%llu\n",
+                                 static_cast<unsigned long long>(s.checks),
+                                 static_cast<unsigned long long>(s.code_checks),
+                                 static_cast<unsigned long long>(s.data_checks),
+                                 static_cast<unsigned long long>(s.failures));
                 }
 #endif
                 if (net_on) {

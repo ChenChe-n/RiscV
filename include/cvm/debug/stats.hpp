@@ -17,6 +17,7 @@ namespace cvm::detail::debug {
     struct no_debug_state {
         static constexpr bool has_translate = false;
         static constexpr bool has_memory = false;
+        static constexpr bool has_protection = false;
     };
 
     struct no_debug_pointer {};
@@ -38,6 +39,13 @@ namespace cvm::detail::debug {
         std::uint64_t store_bytes  = 0;
     };
 
+    struct protection_stats {
+        std::uint64_t checks      = 0;
+        std::uint64_t code_checks = 0;
+        std::uint64_t data_checks = 0;
+        std::uint64_t failures    = 0;
+    };
+
     template <class Tag, class Value, bool Enabled>
     struct slot_impl {};
 
@@ -55,11 +63,15 @@ namespace cvm::detail::debug {
         CVM_NO_UNIQUE_ADDRESS slot<::cvm::isa::dbg_translate, translate_stats, Ext...>
             translate;
         CVM_NO_UNIQUE_ADDRESS slot<::cvm::isa::dbg_memory, memory_stats, Ext...> memory;
+        CVM_NO_UNIQUE_ADDRESS slot<::cvm::isa::dbg_protection, protection_stats, Ext...>
+            protection;
 
         static constexpr bool has_steps = ::cvm::isa::has<::cvm::isa::dbg_steps, Ext...>;
         static constexpr bool has_translate =
             ::cvm::isa::has<::cvm::isa::dbg_translate, Ext...>;
         static constexpr bool has_memory = ::cvm::isa::has<::cvm::isa::dbg_memory, Ext...>;
+        static constexpr bool has_protection =
+            ::cvm::isa::has<::cvm::isa::dbg_protection, Ext...>;
     };
 
 } // namespace cvm::detail::debug
