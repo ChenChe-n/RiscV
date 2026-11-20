@@ -97,6 +97,11 @@ namespace cvm {
             if (f.err) [[unlikely]] {
                 if constexpr (debug_t::has_steps)
                     ++debug_.steps.value.traps;
+                if constexpr (debug_t::has_trap) {
+                    ++debug_.trap.value.fetch_faults;
+                    if constexpr (privileged)
+                        ++debug_.trap.value.delivered;
+                }
                 if constexpr (privileged)
                     return detail::deliver::deliver(r, mem_, std::move(f.err));
                 else
@@ -107,6 +112,11 @@ namespace cvm {
             if (err) {
                 if constexpr (debug_t::has_steps)
                     ++debug_.steps.value.traps;
+                if constexpr (debug_t::has_trap) {
+                    ++debug_.trap.value.execute_faults;
+                    if constexpr (privileged)
+                        ++debug_.trap.value.delivered;
+                }
                 if constexpr (privileged)
                     return detail::deliver::deliver(r, mem_, std::move(err));
                 else
@@ -134,7 +144,16 @@ namespace cvm {
             detail::reg::tick_instret(r);
             if constexpr (privileged) {
                 sample_irqs(r);
+                const auto irq_pc = r.pc;
+                if constexpr (debug_t::has_interrupt) {
+                    if (r.csr.pending() != 0)
+                        ++debug_.interrupt.value.pending;
+                }
                 detail::deliver::take_interrupt(r, mem_);
+                if constexpr (debug_t::has_interrupt) {
+                    if (r.pc != irq_pc)
+                        ++debug_.interrupt.value.delivered;
+                }
             }
             return nullptr;
         }
@@ -205,6 +224,8 @@ namespace cvm {
         /// 靠测抖动收熵的代码不受影响
         CVM_FORCE_INLINE void sample_irqs(regs_t& r) noexcept {
             if constexpr (privileged) {
+                if constexpr (debug_t::has_interrupt)
+                    ++debug_.interrupt.value.samples;
                 // 软件刚改过比较值就立刻重算，其余时候按步数摊薄
                 if (--timer_countdown_ == 0 || r.csr.timer_dirty()) {
                     timer_countdown_ = timer_period;
@@ -222,6 +243,10 @@ namespace cvm {
         CVM_FORCE_INLINE void sample_lines(regs_t& r) noexcept {
             if constexpr (windowed) {
                 const bool moved = io_.irq_lines_changed();
+                if constexpr (debug_t::has_interrupt) {
+                    if (moved)
+                        ++debug_.interrupt.value.line_changes;
+                }
                 if constexpr (detail::has_plic<vio_t>) {
                     if (moved)
                         io_.plic_set_lines(io_.irq_lines_low32());

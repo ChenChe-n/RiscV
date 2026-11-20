@@ -61,7 +61,7 @@ namespace cvm {
 namespace isa = cvm::isa;
 
 #ifdef CVM_CONSOLE_DEBUG_STATS
-#    define CVM_CONSOLE_DEBUG_EXT isa::dbg_steps, isa::dbg_translate, isa::dbg_memory, isa::dbg_protection,
+#    define CVM_CONSOLE_DEBUG_EXT isa::dbg_steps, isa::dbg_translate, isa::dbg_memory, isa::dbg_protection, isa::dbg_interrupt, isa::dbg_trap,
 #else
 #    define CVM_CONSOLE_DEBUG_EXT
 #endif
@@ -501,6 +501,21 @@ int main(int argc, char** argv) {
                                  static_cast<unsigned long long>(s.code_checks),
                                  static_cast<unsigned long long>(s.data_checks),
                                  static_cast<unsigned long long>(s.failures));
+                }
+                {
+                    const auto& s = m.debug().interrupt.value;
+                    std::fprintf(stderr, "[dbg_interrupt] samples=%llu line_changes=%llu pending=%llu delivered=%llu\n",
+                                 static_cast<unsigned long long>(s.samples),
+                                 static_cast<unsigned long long>(s.line_changes),
+                                 static_cast<unsigned long long>(s.pending),
+                                 static_cast<unsigned long long>(s.delivered));
+                }
+                {
+                    const auto& s = m.debug().trap.value;
+                    std::fprintf(stderr, "[dbg_trap] fetch=%llu execute=%llu delivered=%llu\n",
+                                 static_cast<unsigned long long>(s.fetch_faults),
+                                 static_cast<unsigned long long>(s.execute_faults),
+                                 static_cast<unsigned long long>(s.delivered));
                 }
 #endif
                 if (net_on) {
