@@ -60,6 +60,12 @@ namespace cvm {
 
 namespace isa = cvm::isa;
 
+#ifdef CVM_CONSOLE_DEBUG_STATS
+#    define CVM_CONSOLE_DEBUG_EXT isa::dbg_steps, isa::dbg_translate, isa::dbg_memory,
+#else
+#    define CVM_CONSOLE_DEBUG_EXT
+#endif
+
 namespace {
 
 constexpr std::uint64_t kDtbAddr   = 0x8010'0000ull;
@@ -276,7 +282,7 @@ int main(int argc, char** argv) {
                          isa::f, isa::d, isa::zihpm, isa::smstateen, isa::zifencei,
                          isa::sv39, isa::mode_s, isa::mode_u, isa::vio_uart,
                          isa::vio_plic, isa::vio_msip, isa::vio_mtime,
-                         isa::vio_mtimecmp, isa::vio_virtio_blk, isa::vio_virtio_rng,
+                         isa::vio_mtimecmp, CVM_CONSOLE_DEBUG_EXT isa::vio_virtio_blk, isa::vio_virtio_rng,
                          isa::vio_virtio_net>;
     static_assert(vm_t::windowed);
 
@@ -460,6 +466,35 @@ int main(int argc, char** argv) {
                              all, static_cast<double>(total) / 1e9,
                              static_cast<double>(total - stats_mark) / dt / 1e6,
                              static_cast<double>(total) / all / 1e6, idle_total);
+#ifdef CVM_CONSOLE_DEBUG_STATS
+                {
+                    const auto& s = m.debug().steps.value;
+                    std::fprintf(stderr, "[dbg_steps] attempted=%llu retired=%llu traps=%llu waits=%llu\n",
+                                 static_cast<unsigned long long>(s.attempted),
+                                 static_cast<unsigned long long>(s.retired),
+                                 static_cast<unsigned long long>(s.traps),
+                                 static_cast<unsigned long long>(s.waits));
+                }
+                {
+                    const auto& s = m.debug().translate.value;
+                    std::fprintf(stderr, "[dbg_translate] tlb_hit=%llu tlb_miss=%llu fast=%llu walks=%llu pte=%llu\n",
+                                 static_cast<unsigned long long>(s.tlb_hits),
+                                 static_cast<unsigned long long>(s.tlb_misses),
+                                 static_cast<unsigned long long>(s.fast_hits),
+                                 static_cast<unsigned long long>(s.page_walks),
+                                 static_cast<unsigned long long>(s.pte_reads));
+                }
+                {
+                    const auto& s = m.debug().memory.value;
+                    std::fprintf(stderr, "[dbg_memory] fetch=%llu/%llu load=%llu/%llu store=%llu/%llu bytes\n",
+                                 static_cast<unsigned long long>(s.fetches),
+                                 static_cast<unsigned long long>(s.fetch_bytes),
+                                 static_cast<unsigned long long>(s.loads),
+                                 static_cast<unsigned long long>(s.load_bytes),
+                                 static_cast<unsigned long long>(s.stores),
+                                 static_cast<unsigned long long>(s.store_bytes));
+                }
+#endif
                 if (net_on) {
                     std::fprintf(stderr,
                                  "[net] dev: guest发=%llu 丢=%llu 客户机收=%llu 丢=%llu "
