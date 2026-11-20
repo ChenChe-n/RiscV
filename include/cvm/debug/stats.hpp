@@ -7,8 +7,6 @@
 
 namespace cvm::detail::debug {
 
-    struct no_steps {};
-
     struct step_stats {
         std::uint64_t attempted = 0;
         std::uint64_t retired   = 0;
@@ -16,17 +14,40 @@ namespace cvm::detail::debug {
         std::uint64_t waits     = 0;
     };
 
-    template <class Tag, class Value, class... Ext>
-    struct slot {
-        CVM_NO_UNIQUE_ADDRESS std::conditional_t<::cvm::isa::has<Tag, Ext...>, Value, no_steps>
-            value{};
+    struct no_debug_state {
+        static constexpr bool has_translate = false;
     };
+
+    struct no_debug_pointer {};
+
+    struct translate_stats {
+        std::uint64_t tlb_hits   = 0;
+        std::uint64_t tlb_misses = 0;
+        std::uint64_t fast_hits  = 0;
+        std::uint64_t page_walks = 0;
+        std::uint64_t pte_reads  = 0;
+    };
+
+    template <class Tag, class Value, bool Enabled>
+    struct slot_impl {};
+
+    template <class Tag, class Value>
+    struct slot_impl<Tag, Value, true> {
+        Value value{};
+    };
+
+    template <class Tag, class Value, class... Ext>
+    struct slot : slot_impl<Tag, Value, ::cvm::isa::has<Tag, Ext...>> {};
 
     template <class... Ext>
     struct state {
-        slot<::cvm::isa::dbg_steps, step_stats, Ext...> steps;
+        CVM_NO_UNIQUE_ADDRESS slot<::cvm::isa::dbg_steps, step_stats, Ext...> steps;
+        CVM_NO_UNIQUE_ADDRESS slot<::cvm::isa::dbg_translate, translate_stats, Ext...>
+            translate;
 
         static constexpr bool has_steps = ::cvm::isa::has<::cvm::isa::dbg_steps, Ext...>;
+        static constexpr bool has_translate =
+            ::cvm::isa::has<::cvm::isa::dbg_translate, Ext...>;
     };
 
 } // namespace cvm::detail::debug

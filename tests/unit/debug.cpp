@@ -11,6 +11,8 @@ namespace {
 
     using plain = cvm::vm<isa::rv32i>;
     using stat  = cvm::vm<isa::rv32i, isa::dbg_steps>;
+    using paged = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::sv39,
+                          isa::dbg_translate>;
 
     CVMT_CASE(debug_slots_are_compile_time_optional) {
         check(!plain::debug_t::has_steps, "未启用 dbg_steps 时不应有步进统计");
@@ -38,6 +40,48 @@ namespace {
         check(m.debug().steps.value.attempted == 1, "陷阱也应统计尝试");
         check(m.debug().steps.value.retired == 0, "陷阱不应统计退休");
         check(m.debug().steps.value.traps == 1, "应统计一次陷阱");
+    }
+
+    CVMT_CASE(translate_statistics_follow_sv39_paths) {
+        constexpr std::uint64_t mem_size = 0x100000;
+        constexpr std::uint64_t root = 0xF0000;
+        constexpr std::uint64_t mid  = 0xE0000;
+        constexpr std::uint64_t leaf = 0xD0000;
+        constexpr std::uint64_t code = 0x1000;
+        constexpr std::uint64_t mret_site = 0xC0000;
+        constexpr std::uint64_t v = 1;
+        constexpr std::uint64_t rwxa = v | 2 | 4 | 8 | (1ull << 6) | (1ull << 7);
+        const auto pte = [](std::uint64_t pa, std::uint64_t flags) {
+            return ((pa >> 12) << 10) | flags;
+        };
+
+        paged m(mem_size);
+        check(m.debug().translate.value.page_walks == 0, "翻译统计初始应为零");
+        check(m.debug().translate.value.tlb_misses == 0, "TLB 统计初始应为零");
+
+        m.mem().pmp().set_addr(0, ((mem_size / 2) - 1) >> 2);
+        m.mem().pmp().set_cfg(0, 0x1F);
+        m.mem().store<std::uint64_t>(root, pte(mid, v));
+        m.mem().store<std::uint64_t>(mid, pte(leaf, v));
+        for (std::uint64_t i = 0; i < mem_size / 4096; ++i)
+            m.mem().store<std::uint64_t>(leaf + i * 8, pte(i * 4096, rwxa));
+
+        namespace ca = cvm::detail::reg::csr_addr;
+        m.mem().store<std::uint32_t>(code, 0x00700293u); // addi t0, zero, 7
+        m.mem().store<std::uint32_t>(mret_site, 0x30200073u); // mret
+        m.regs().csr.write(ca::mtvec, mret_site);
+        m.regs().csr.write(ca::mepc, code);
+        m.regs().csr.write(ca::mstatus, 1ull << 11); // MPP = S
+        m.regs().csr.write(ca::satp, (8ull << 60) | (root >> 12));
+        m.regs().pc = static_cast<decltype(m.regs().pc)>(mret_site);
+        m.step();
+        m.step();
+        m.step();
+
+        check(m.debug().translate.value.page_walks > 0, "Sv39 应记录页表遍历");
+        check(m.debug().translate.value.pte_reads >= 3, "Sv39 应记录三级 PTE 读取");
+        check(m.debug().translate.value.tlb_misses > 0, "首次访问应记录 TLB 未命中");
+        check(m.debug().translate.value.tlb_hits > 0, "重复访问应记录 TLB 命中");
     }
 
 } // namespace

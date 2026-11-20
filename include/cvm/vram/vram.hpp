@@ -13,6 +13,7 @@
 
 #include "cvm/port.hpp"
 #include "cvm/cpu/isa.hpp"
+#include "cvm/debug/stats.hpp"
 #include "cvm/vio/vio.hpp"
 #include "cvm/vram/bare.hpp"
 #include "cvm/vram/ctx.hpp"
@@ -54,12 +55,16 @@ namespace cvm {
         template <class... Ext>
         using window_of = typename windows_of<detail::device_list_of<Ext...>>::type;
 
+        template <class... Ext>
+        using debug_of = detail::debug::state<Ext...>;
+
         /// 地址翻译策略由扩展列表唯一确定
         template <class... Ext>
         using memory_model = std::conditional_t<
-            isa::has<isa::sv39, Ext...>, sv39<protect_of<Ext...>, window_of<Ext...>>,
+            isa::has<isa::sv39, Ext...>,
+            sv39<protect_of<Ext...>, window_of<Ext...>, debug_of<Ext...>>,
             std::conditional_t<isa::has<isa::sv32, Ext...>,
-                               sv32<protect_of<Ext...>, window_of<Ext...>>,
+                               sv32<protect_of<Ext...>, window_of<Ext...>, debug_of<Ext...>>,
                                base<protect_of<Ext...>, window_of<Ext...>>>>;
     } // namespace detail::vram
 
@@ -72,6 +77,8 @@ namespace cvm {
         static constexpr bool has_sv32 = cvm::isa::has<cvm::isa::sv32, Ext...>;
         static constexpr bool has_sv39 = cvm::isa::has<cvm::isa::sv39, Ext...>;
         static constexpr bool has_a    = cvm::isa::has<cvm::isa::a, Ext...>;
+        static constexpr bool has_debug_translate =
+            cvm::isa::has<cvm::isa::dbg_translate, Ext...>;
 
         static_assert(!(has_sv32 && has_sv39), "vram: sv32 与 sv39 不能共存");
         static_assert(!(has_sv32 && cvm::isa::has<cvm::isa::rv64i, Ext...>),
@@ -92,6 +99,12 @@ namespace cvm {
             requires window_t::present
         {
             machine.for_each([this](auto& d) { this->set_window(d); });
+        }
+
+        void set_debug(detail::debug::state<Ext...>* debug) noexcept
+            requires has_debug_translate
+        {
+            base_t::set_debug(debug);
         }
 
         /// 编译期布局表：宿主据此拼设备树的 MMIO 节点。

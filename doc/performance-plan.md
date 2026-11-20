@@ -26,7 +26,7 @@
 ## DBG 观测扩展
 
 - [x] D1 `dbg_steps`：单步生命周期统计；未启用时为空槽并通过默认 rv64gc A/B。
-- [ ] D2 `dbg_translate`：翻译缓存命中、未命中与页表遍历统计。
+- [x] D2 `dbg_translate`：翻译缓存命中、未命中与页表遍历统计。已接入 Sv32/Sv39 的 TLB、页表遍历、PTE 读取和 Sv39 页内快路径计数；默认配置使用条件空槽与 `if constexpr`，不增加 debug 指针或计数分支。WSL GCC 与 MinGW 的 `debug`/`gating` 通过；Windows Clang 需在独立 Windows 构建目录复核。该项是可选 instrumentation，不宣称加速。
 - [ ] D3 `dbg_memory`：取指、数据访存和设备窗口统计。
 - [ ] D4 `dbg_protection`：PMP 与权限复查统计。
 - [ ] D5 `dbg_interrupt`：中断采样、线变化、仲裁与交付统计。

@@ -16,10 +16,13 @@
 
 namespace cvm::detail::vram {
 
-    template <class Protect = no_protect, class Window = no_window>
+    template <class Protect = no_protect, class Window = no_window,
+              class Debug = ::cvm::detail::debug::no_debug_state>
     class sv32 : public storage<Protect, Window>, private translation_cache {
         using base_t  = storage<Protect, Window>;
         using cache_t = translation_cache;
+        using debug_ptr =
+            std::conditional_t<Debug::has_translate, Debug*, ::cvm::detail::debug::no_debug_pointer>;
 
     public:
         static constexpr bool          has_ctx     = true;
@@ -48,6 +51,10 @@ namespace cvm::detail::vram {
 
         /// 栅栏指令要能作废旧翻译；缓存的失效出口只有加版本号这一个
         using cache_t::bump_version;
+
+        void set_debug(Debug* debug) noexcept {
+            debug_ = debug;
+        }
 
         /// 同步翻译上下文。换根页表即换翻译，旧条目按版本作废；
         /// 特权级与允许位的变化不动版本——命中路径会按当下取值复查。
@@ -79,7 +86,7 @@ namespace cvm::detail::vram {
                 return this->template load_phys<T>(va);
             if (page_cross(va, sizeof(T))) [[unlikely]]
                 return split<T>(va, page_fault::access::load);
-            if (const entry* e = lookup(va)) [[likely]] {
+            if (const entry* e = lookup_traced(va)) [[likely]] {
                 if (auto err = check_permission(e->pte, page_fault::access::load, va))
                     return {T{}, std::move(err)};
                 const std::uint64_t off = va & (page_size - 1);
@@ -106,7 +113,7 @@ namespace cvm::detail::vram {
                 return this->template store_phys<T>(va, value);
             if (page_cross(va, sizeof(T))) [[unlikely]]
                 return split_store(va, value);
-            if (const entry* e = lookup(va)) [[likely]] {
+            if (const entry* e = lookup_traced(va)) [[likely]] {
                 if (auto err = check_permission(e->pte, page_fault::access::store, va))
                     return err;
                 const std::uint64_t off = va & (page_size - 1);
@@ -137,7 +144,7 @@ namespace cvm::detail::vram {
                 return this->template load_code<T>(va);
             if (page_cross(va, sizeof(T))) [[unlikely]]
                 return split_fetch<T>(va);
-            if (const entry* e = lookup(va)) [[likely]] {
+            if (const entry* e = lookup_traced(va)) [[likely]] {
                 if (auto err = check_permission(e->pte, page_fault::access::instruction, va))
                     return {T{}, std::move(err)};
                 const std::uint64_t off = va & (page_size - 1);
@@ -167,6 +174,10 @@ namespace cvm::detail::vram {
 
         /// 高于 32 位的部分按规范忽略
         phys_result translate(std::uint64_t va, page_fault::access acc) const {
+            if constexpr (Debug::has_translate) {
+                ++debug_->translate.value.page_walks;
+                debug_->translate.value.pte_reads += levels;
+            }
             std::uint64_t a = (ctx_.satp & satp_ppn_mask) << page_bits;
 
             for (unsigned i = levels; i-- > 0;) {
@@ -295,6 +306,18 @@ namespace cvm::detail::vram {
         mmu_ctx ctx_{};
         /// satp 的模式字段是否指向本档翻译；与特权级分开存，因为两侧可以不同级
         bool mode_ok_ = false;
+        CVM_NO_UNIQUE_ADDRESS debug_ptr debug_{};
+
+        const entry* lookup_traced(std::uint64_t va) const noexcept {
+            const entry* e = lookup(va);
+            if constexpr (Debug::has_translate) {
+                if (e != nullptr)
+                    ++debug_->translate.value.tlb_hits;
+                else
+                    ++debug_->translate.value.tlb_misses;
+            }
+            return e;
+        }
     };
 
 } // namespace cvm::detail::vram
