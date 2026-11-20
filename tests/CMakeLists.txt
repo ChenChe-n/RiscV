@@ -56,7 +56,7 @@ function(cvm_test name dir label)
 endfunction()
 
 # ---- 部件级：自包含，无需外部工具 ----
-foreach(t gating amo vram envtrap priv window mtime uart plic combo virtio_net nat)
+foreach(t gating amo vram envtrap priv window mtime uart plic combo virtio_net nat debug)
     cvm_test(${t} unit unit)
 endforeach()
 

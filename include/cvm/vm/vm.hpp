@@ -13,6 +13,7 @@
 #include <type_traits>
 
 #include "cvm/port.hpp"
+#include "cvm/debug/stats.hpp"
 #include "cvm/cpu/cpu.hpp"
 #include "cvm/cpu/exec/keys.hpp"
 #include "cvm/cpu/exec/exec.hpp"
@@ -30,6 +31,7 @@ namespace cvm {
         using regs_t = typename cpu_t::regs_t;
         using vram_t = typename cpu_t::vram_t;
         using vio_t  = typename cpu_t::vio_t;
+        using debug_t = detail::debug::state<Ext...>;
 
         /// 有没有特权级可分；没有时单步与陷入的一切都由宿主经手
         static constexpr bool privileged = detail::deliver::enabled<regs_t>;
@@ -67,6 +69,8 @@ namespace cvm {
         ///
         /// 周期计数在失败时照走，退休计数只在成功退休后走；等待期间两者都不走
         CVM_FORCE_INLINE trap_ptr step() {
+            if constexpr (debug_t::has_steps)
+                ++debug_.steps.value.attempted;
             // 指令层只认寄存器组，显式取基类引用挡住派生→基类的隐式推导
             regs_t& r = regs_;
 
@@ -77,8 +81,11 @@ namespace cvm {
                     // 周期在这里会把响应推后整整一个周期
                     timer_countdown_ = 1;
                     sample_irqs(r);
-                    if (!r.csr.irq_requested() && !woke)
+                    if (!r.csr.irq_requested() && !woke) {
+                        if constexpr (debug_t::has_steps)
+                            ++debug_.steps.value.waits;
                         return nullptr;
+                    }
                     finish_wait(r);
                     return nullptr;
                 }
@@ -88,6 +95,8 @@ namespace cvm {
 
             detail::exec::fetch_result f = detail::exec::fetch<cpu_t::compressed>(mem_, r.pc);
             if (f.err) [[unlikely]] {
+                if constexpr (debug_t::has_steps)
+                    ++debug_.steps.value.traps;
                 if constexpr (privileged)
                     return detail::deliver::deliver(r, mem_, std::move(f.err));
                 else
@@ -96,6 +105,8 @@ namespace cvm {
 
             trap_ptr err = detail::exec::execute(cpu_t::inst_map, r, mem_, io_, f.inst);
             if (err) {
+                if constexpr (debug_t::has_steps)
+                    ++debug_.steps.value.traps;
                 if constexpr (privileged)
                     return detail::deliver::deliver(r, mem_, std::move(err));
                 else
@@ -108,13 +119,18 @@ namespace cvm {
                     const bool woke = r.csr.consume_wake();
                     timer_countdown_ = 1;
                     sample_irqs(r);
-                    if (!r.csr.irq_requested() && !woke)
+                    if (!r.csr.irq_requested() && !woke) {
+                        if constexpr (debug_t::has_steps)
+                            ++debug_.steps.value.waits;
                         return nullptr;
+                    }
                     finish_wait(r);
                     return nullptr;
                 }
             }
 
+            if constexpr (debug_t::has_steps)
+                ++debug_.steps.value.retired;
             detail::reg::tick_instret(r);
             if constexpr (privileged) {
                 sample_irqs(r);
@@ -166,6 +182,13 @@ namespace cvm {
 
         vio_t& io() noexcept {
             return io_;
+        }
+
+        debug_t& debug() noexcept {
+            return debug_;
+        }
+        const debug_t& debug() const noexcept {
+            return debug_;
         }
 
         std::uint64_t pc() const noexcept {
@@ -263,6 +286,7 @@ namespace cvm {
         cpu_t  regs_{};
         vram_t mem_;
         vio_t  io_{};
+        CVM_NO_UNIQUE_ADDRESS debug_t debug_{};
 
         /// 定时器判定的步数倒计时；复位时置 1，让第一拍就采一次
         static constexpr unsigned timer_period = 128;
