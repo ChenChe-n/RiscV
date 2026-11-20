@@ -11,6 +11,7 @@ namespace {
 
     using plain = cvm::vm<isa::rv32i>;
     using stat  = cvm::vm<isa::rv32i, isa::dbg_steps>;
+    using memory_stat = cvm::vm<isa::rv32i, isa::dbg_memory>;
     using paged = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::sv39,
                           isa::dbg_translate>;
 
@@ -30,6 +31,19 @@ namespace {
         check(m.debug().steps.value.attempted == 1, "应统计一次尝试");
         check(m.debug().steps.value.retired == 1, "应统计一次退休");
         check(m.debug().steps.value.traps == 0, "正常指令不应统计陷阱");
+    }
+
+    CVMT_CASE(memory_statistics_count_public_accesses) {
+        memory_stat m(0x1000);
+        m.mem().store<std::uint32_t>(0, 0x00700293u);
+        (void)m.mem().load<std::uint32_t>(0);
+        (void)m.mem().fetch<std::uint32_t>(0);
+        check(m.debug().memory.value.stores == 1, "应统计一次数据写");
+        check(m.debug().memory.value.loads == 1, "应统计一次数据读");
+        check(m.debug().memory.value.fetches == 1, "应统计一次取指");
+        check(m.debug().memory.value.store_bytes == sizeof(std::uint32_t), "写字节数应正确");
+        check(m.debug().memory.value.load_bytes == sizeof(std::uint32_t), "读字节数应正确");
+        check(m.debug().memory.value.fetch_bytes == sizeof(std::uint32_t), "取指字节数应正确");
     }
 
     CVMT_CASE(traps_are_counted_separately) {

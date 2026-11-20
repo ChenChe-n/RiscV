@@ -65,7 +65,7 @@ namespace cvm {
             sv39<protect_of<Ext...>, window_of<Ext...>, debug_of<Ext...>>,
             std::conditional_t<isa::has<isa::sv32, Ext...>,
                                sv32<protect_of<Ext...>, window_of<Ext...>, debug_of<Ext...>>,
-                               base<protect_of<Ext...>, window_of<Ext...>>>>;
+                               base<protect_of<Ext...>, window_of<Ext...>, debug_of<Ext...>>>>;
     } // namespace detail::vram
 
     template <class... Ext>
@@ -79,6 +79,8 @@ namespace cvm {
         static constexpr bool has_a    = cvm::isa::has<cvm::isa::a, Ext...>;
         static constexpr bool has_debug_translate =
             cvm::isa::has<cvm::isa::dbg_translate, Ext...>;
+        static constexpr bool has_debug_memory =
+            cvm::isa::has<cvm::isa::dbg_memory, Ext...>;
 
         static_assert(!(has_sv32 && has_sv39), "vram: sv32 与 sv39 不能共存");
         static_assert(!(has_sv32 && cvm::isa::has<cvm::isa::rv64i, Ext...>),
@@ -102,9 +104,10 @@ namespace cvm {
         }
 
         void set_debug(detail::debug::state<Ext...>* debug) noexcept
-            requires has_debug_translate
+            requires (has_debug_translate || has_debug_memory)
         {
-            base_t::set_debug(debug);
+            if constexpr (has_debug_translate || has_debug_memory)
+                base_t::set_debug(debug);
         }
 
         /// 编译期布局表：宿主据此拼设备树的 MMIO 节点。

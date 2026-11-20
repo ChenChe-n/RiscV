@@ -89,6 +89,10 @@ namespace cvm::detail::vram {
         template <class T>
             requires std::is_trivially_copyable_v<T>
         load_result<T> load(std::uint64_t va) const {
+            if constexpr (Debug::has_memory) {
+                ++debug_->memory.value.loads;
+                debug_->memory.value.load_bytes += sizeof(T);
+            }
             if (!translates(ctx_.accessor()))
                 return this->template load_phys<T>(va);
             // 数据侧页快路径：与取指同一套戳，另加 SUM 与 MXR 两个方向位——
@@ -128,6 +132,10 @@ namespace cvm::detail::vram {
         template <class T>
             requires std::is_trivially_copyable_v<T>
         CVM_FORCE_INLINE trap_ptr store(std::uint64_t va, T value) {
+            if constexpr (Debug::has_memory) {
+                ++debug_->memory.value.stores;
+                debug_->memory.value.store_bytes += sizeof(T);
+            }
             if (!translates(ctx_.accessor()))
                 return this->template store_phys<T>(va, value);
             if (!page_cross(va, sizeof(T))) {
@@ -169,6 +177,10 @@ namespace cvm::detail::vram {
         template <class T>
             requires std::is_trivially_copyable_v<T>
         load_result<T> fetch(std::uint64_t va) const {
+            if constexpr (Debug::has_memory) {
+                ++debug_->memory.value.fetches;
+                debug_->memory.value.fetch_bytes += sizeof(T);
+            }
             if (!translates(ctx_.current()))
                 return this->template load_code<T>(va);
             // 页内快路径：连续取指落在同一页上是常态，上一次已经把翻译、

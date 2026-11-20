@@ -16,6 +16,7 @@ namespace cvm::detail::debug {
 
     struct no_debug_state {
         static constexpr bool has_translate = false;
+        static constexpr bool has_memory = false;
     };
 
     struct no_debug_pointer {};
@@ -26,6 +27,15 @@ namespace cvm::detail::debug {
         std::uint64_t fast_hits  = 0;
         std::uint64_t page_walks = 0;
         std::uint64_t pte_reads  = 0;
+    };
+
+    struct memory_stats {
+        std::uint64_t fetches      = 0;
+        std::uint64_t loads        = 0;
+        std::uint64_t stores       = 0;
+        std::uint64_t fetch_bytes  = 0;
+        std::uint64_t load_bytes   = 0;
+        std::uint64_t store_bytes  = 0;
     };
 
     template <class Tag, class Value, bool Enabled>
@@ -44,10 +54,12 @@ namespace cvm::detail::debug {
         CVM_NO_UNIQUE_ADDRESS slot<::cvm::isa::dbg_steps, step_stats, Ext...> steps;
         CVM_NO_UNIQUE_ADDRESS slot<::cvm::isa::dbg_translate, translate_stats, Ext...>
             translate;
+        CVM_NO_UNIQUE_ADDRESS slot<::cvm::isa::dbg_memory, memory_stats, Ext...> memory;
 
         static constexpr bool has_steps = ::cvm::isa::has<::cvm::isa::dbg_steps, Ext...>;
         static constexpr bool has_translate =
             ::cvm::isa::has<::cvm::isa::dbg_translate, Ext...>;
+        static constexpr bool has_memory = ::cvm::isa::has<::cvm::isa::dbg_memory, Ext...>;
     };
 
 } // namespace cvm::detail::debug

@@ -279,7 +279,7 @@ namespace cvm {
                     }
                 });
             }
-            if constexpr (debug_t::has_translate)
+            if constexpr (debug_t::has_translate || debug_t::has_memory)
                 mem_.set_debug(&debug_);
             if constexpr (privileged)
                 detail::deliver::sync(regs_, mem_);
