@@ -343,6 +343,13 @@ CVMT_CASE(sv39_fetch_cross_page) {
                   return err_of(mem.fetch<std::uint32_t>(va + 0xffe));
               }),
               "跨页取指对下一页判执行权限");
+
+        const std::uint16_t cnop = 0x0001;
+        mem.write(pa0 + 0xffe, &cnop, sizeof(cnop));
+        mem.bump_version();
+        const auto compressed = cvm::detail::exec::fetch<true>(mem, va + 0xffe);
+        check(!compressed.err && compressed.inst == cnop,
+              "页尾压缩指令不应因下一页不可执行而误报取指异常");
     }
 
     /// 超级页也要进缓存：2MB 基址与 va 的低位拼出的 4K 物理页号是确定的。

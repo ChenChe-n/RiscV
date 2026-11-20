@@ -245,6 +245,14 @@ CVMT_CASE(behavior_checks) {
         check(step_pc<rv32, isa::c>(cnop, 2) == base + 2, "启用 C：c.nop 应前进 2");
         check(steps_to_trap<cvm::misaligned_fetch, rv32, isa::c>(base + 1, addi, 4),
               "启用 C：pc 奇数应报 misaligned_fetch");
+        {
+            cvm::vm<rv32, isa::c> machine{mem_size};
+            machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base + 2);
+            machine.mem().template store<std::uint32_t>(base + 2, addi);
+            machine.step();
+            check(machine.regs().x.ld(1) == 1 && machine.pc() == base + 6,
+                  "启用 C：4n+2 处的 32 位指令应正确取指并前进 4");
+        }
 
         // 未启用 Zicsr：csrr* 不在表里
         check(steps_to_trap<cvm::illegal_instruction, rv32>(base, csrrw, 4),
