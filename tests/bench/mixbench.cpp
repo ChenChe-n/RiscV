@@ -22,11 +22,12 @@ namespace {
     constexpr std::uint64_t mem_size  = 1u << 20;
     constexpr std::uint64_t code_base = 0x1000;
     constexpr std::uint64_t data_base = 0x8000;
-    /// 每档步数与计时轮数。下限不是「算得准不准」，而是「够不够热」：
-    /// 第 1 次跑这段代码要付 icode 未进 L2、分支预测器未训练、宿主频率
-    /// 还没爬到稳态三笔账。2000 万步（一轮约 0.15 秒）实测能给出三成以上的
-    /// 假差异——不是代码变了，是计时窗口落在了冷态里
-    constexpr std::uint64_t steps  = 200'000'000;
+    /// 每档计时窗口保持在 100ms 到 1s；慢主机可通过编译宏缩小步数。
+#    ifdef CVM_MIXBENCH_STEPS
+    constexpr std::uint64_t steps = CVM_MIXBENCH_STEPS;
+#    else
+    constexpr std::uint64_t steps = 80'000'000;
+#    endif
     constexpr int           rounds = 3;
     /// 预热步数：不计时，只把上面那三笔账付掉
     constexpr std::uint64_t warmup = steps / 4;
