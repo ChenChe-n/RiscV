@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
+#include <vector>
 
 #include "cvm/cpu/isa.hpp"
 #include "cvm/port.hpp"
@@ -20,6 +22,7 @@ namespace cvm::detail::debug {
         static constexpr bool has_protection = false;
         static constexpr bool has_interrupt = false;
         static constexpr bool has_trap = false;
+        static constexpr bool has_decode = false;
     };
 
     struct no_debug_pointer {};
@@ -61,6 +64,14 @@ namespace cvm::detail::debug {
         std::uint64_t delivered     = 0;
     };
 
+    struct decode_stats {
+        static constexpr std::size_t key_count = 1u << 17;
+        std::vector<std::uint64_t> standard = std::vector<std::uint64_t>(key_count);
+        std::array<std::uint64_t, 32> compressed{};
+        std::uint64_t standard_total = 0;
+        std::uint64_t compressed_total = 0;
+    };
+
     template <class Tag, class Value, bool Enabled>
     struct slot_impl {};
 
@@ -83,6 +94,7 @@ namespace cvm::detail::debug {
         CVM_NO_UNIQUE_ADDRESS slot<::cvm::isa::dbg_interrupt, interrupt_stats, Ext...>
             interrupt;
         CVM_NO_UNIQUE_ADDRESS slot<::cvm::isa::dbg_trap, trap_stats, Ext...> trap;
+        CVM_NO_UNIQUE_ADDRESS slot<::cvm::isa::dbg_decode, decode_stats, Ext...> decode;
 
         static constexpr bool has_steps = ::cvm::isa::has<::cvm::isa::dbg_steps, Ext...>;
         static constexpr bool has_translate =
@@ -92,6 +104,7 @@ namespace cvm::detail::debug {
             ::cvm::isa::has<::cvm::isa::dbg_protection, Ext...>;
         static constexpr bool has_interrupt = ::cvm::isa::has<::cvm::isa::dbg_interrupt, Ext...>;
         static constexpr bool has_trap = ::cvm::isa::has<::cvm::isa::dbg_trap, Ext...>;
+        static constexpr bool has_decode = ::cvm::isa::has<::cvm::isa::dbg_decode, Ext...>;
     };
 
 } // namespace cvm::detail::debug

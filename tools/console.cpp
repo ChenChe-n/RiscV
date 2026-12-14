@@ -38,6 +38,7 @@
 #endif
 
 #include <chrono>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -61,7 +62,7 @@ namespace cvm {
 namespace isa = cvm::isa;
 
 #ifdef CVM_CONSOLE_DEBUG_STATS
-#    define CVM_CONSOLE_DEBUG_EXT isa::dbg_steps, isa::dbg_translate, isa::dbg_memory, isa::dbg_protection, isa::dbg_interrupt, isa::dbg_trap,
+#    define CVM_CONSOLE_DEBUG_EXT isa::dbg_steps, isa::dbg_translate, isa::dbg_memory, isa::dbg_protection, isa::dbg_interrupt, isa::dbg_trap, isa::dbg_decode,
 #else
 #    define CVM_CONSOLE_DEBUG_EXT
 #endif
@@ -258,6 +259,46 @@ std::uint64_t idle_slice(VM& m) {
         ns = 1000;
     return static_cast<std::uint64_t>(ns); ///< 纳秒；各平台自己换算成等待原语
 }
+
+#ifdef CVM_CONSOLE_DEBUG_STATS
+void print_decode_histogram(const cvm::detail::debug::decode_stats& stats) {
+    struct item {
+        std::uint64_t count = 0;
+        unsigned key = 0;
+    };
+    std::array<item, 16> top{};
+    for (unsigned key = 0; key < stats.standard.size(); ++key) {
+        const std::uint64_t count = stats.standard[key];
+        if (count <= top.back().count)
+            continue;
+        std::size_t at = top.size() - 1;
+        while (at > 0 && count > top[at - 1].count) {
+            top[at] = top[at - 1];
+            --at;
+        }
+        top[at] = {count, key};
+    }
+
+    std::fprintf(stderr, "[dbg_decode] standard=%llu compressed=%llu top:",
+                 static_cast<unsigned long long>(stats.standard_total),
+                 static_cast<unsigned long long>(stats.compressed_total));
+    for (const item& e : top) {
+        if (e.count == 0)
+            break;
+        const unsigned opcode = e.key >> 10;
+        const unsigned funct3 = (e.key >> 7) & 7u;
+        const unsigned funct7 = e.key & 127u;
+        std::fprintf(stderr, " %02x/%u/%02x=%llu", opcode, funct3, funct7,
+                     static_cast<unsigned long long>(e.count));
+    }
+    std::fprintf(stderr, " compressed-keys:");
+    for (unsigned key = 0; key < stats.compressed.size(); ++key)
+        if (stats.compressed[key] != 0)
+            std::fprintf(stderr, " %u/%u=%llu", key >> 3, key & 7u,
+                         static_cast<unsigned long long>(stats.compressed[key]));
+    std::fprintf(stderr, "\n");
+}
+#endif
 
 } // namespace
 
@@ -517,6 +558,7 @@ int main(int argc, char** argv) {
                                  static_cast<unsigned long long>(s.execute_faults),
                                  static_cast<unsigned long long>(s.delivered));
                 }
+                print_decode_histogram(m.debug().decode.value);
 #endif
                 if (net_on) {
                     std::fprintf(stderr,

@@ -12,12 +12,15 @@ namespace {
     using plain = cvm::vm<isa::rv32i>;
     using stat  = cvm::vm<isa::rv32i, isa::dbg_steps>;
     using memory_stat = cvm::vm<isa::rv32i, isa::dbg_memory>;
+    using decode_stat = cvm::vm<isa::rv32i, isa::c, isa::dbg_decode>;
     using paged = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::sv39,
                           isa::dbg_translate, isa::dbg_protection>;
 
     CVMT_CASE(debug_slots_are_compile_time_optional) {
         check(!plain::debug_t::has_steps, "未启用 dbg_steps 时不应有步进统计");
+        check(!plain::debug_t::has_decode, "未启用 dbg_decode 时不应有译码统计");
         check(stat::debug_t::has_steps, "启用 dbg_steps 后应有步进统计");
+        check(decode_stat::debug_t::has_decode, "启用 dbg_decode 后应有译码统计");
         check(sizeof(plain::debug_t) == 1, "未启用 debug 槽应为空类型");
         check(sizeof(stat::debug_t) >= sizeof(cvm::detail::debug::step_stats),
               "启用 dbg_steps 后应保留统计状态");
@@ -31,6 +34,20 @@ namespace {
         check(m.debug().steps.value.attempted == 1, "应统计一次尝试");
         check(m.debug().steps.value.retired == 1, "应统计一次退休");
         check(m.debug().steps.value.traps == 0, "正常指令不应统计陷阱");
+    }
+
+    CVMT_CASE(decode_histogram_counts_standard_and_compressed) {
+        decode_stat m(0x1000);
+        m.mem().store<std::uint16_t>(0, 0x0001u); // c.nop
+        m.mem().store<std::uint32_t>(2, 0x00700293u); // addi t0, zero, 7
+        check(!m.step() && !m.step(), "压缩与标准指令都应成功执行");
+
+        const auto& s = m.debug().decode.value;
+        const unsigned std_key = 0x13u << 10;
+        check(s.compressed_total == 1 && s.standard_total == 1,
+              "压缩与标准指令数量应分别统计");
+        check(s.compressed[(1u << 3)] == 1, "应统计 c.nop 的 quadrant/funct3");
+        check(s.standard[std_key] == 1, "应统计 addi 的 opcode/funct3/funct7");
     }
 
     CVMT_CASE(memory_statistics_count_public_accesses) {

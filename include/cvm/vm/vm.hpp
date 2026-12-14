@@ -108,6 +108,20 @@ namespace cvm {
                     return std::move(f.err);
             }
 
+            if constexpr (debug_t::has_decode) {
+                if (detail::exec::is_compressed(f.inst)) {
+                    const unsigned key = ((f.inst & 0x3u) << 3) | ((f.inst >> 13) & 0x7u);
+                    ++debug_.decode.value.compressed[key];
+                    ++debug_.decode.value.compressed_total;
+                } else {
+                    const unsigned key = ((f.inst & 0x7Fu) << 10) |
+                                         (((f.inst >> 12) & 0x7u) << 7) |
+                                         ((f.inst >> 25) & 0x7Fu);
+                    ++debug_.decode.value.standard[key];
+                    ++debug_.decode.value.standard_total;
+                }
+            }
+
             trap_ptr err = detail::exec::execute(cpu_t::inst_map, r, mem_, io_, f.inst);
             if (err) {
                 if constexpr (debug_t::has_steps)

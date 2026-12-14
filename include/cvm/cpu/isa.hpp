@@ -219,6 +219,8 @@ namespace cvm::isa {
         struct dbg_interrupt {};
         /// 陷阱分类与交付路径统计
         struct dbg_trap {};
+        /// 已执行指令的 opcode / funct3 / funct7 分布
+        struct dbg_decode {};
         /// virtio 请求、DMA 和队列处理统计
         struct dbg_virtio {};
         /// 宿主回调日志；启用后由宿主提供事件接收器

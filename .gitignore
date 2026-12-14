@@ -1,8 +1,5 @@
 build/
-build-gcc/
-build-clang/
-build-msvc/
-build-mingw/
+build*/
 .build/
 tests/.build/
 __pycache__/
