@@ -137,13 +137,13 @@ CVMT_CASE(vector_float_fused_multiply_add_family) {
             check(!fused_trap, "all fused multiply-add op/form/SEW encodings execute");
             const std::uint64_t expected[] = {
                 sew == 32 ? 0x41B00000u : 0x4036000000000000ull, // 3*5+7=22
-                sew == 32 ? 0xC1000000u : 0xC020000000000000ull, // -(3*5)+7=-8
-                sew == 32 ? 0x41000000u : 0x4020000000000000ull, // 3*5-7=8
                 sew == 32 ? 0xC1B00000u : 0xC036000000000000ull, // -(3*5)-7=-22
+                sew == 32 ? 0x41000000u : 0x4020000000000000ull, // 3*5-7=8
+                sew == 32 ? 0xC1000000u : 0xC020000000000000ull, // -(3*5)+7=-8
                 sew == 32 ? 0x41300000u : 0x4026000000000000ull, // 2*3+5=11
-                sew == 32 ? 0xBF800000u : 0xBFF0000000000000ull, // -(2*3)+5=-1
+                sew == 32 ? 0xC1300000u : 0xC026000000000000ull, // -(2*3)-5=-11
                 sew == 32 ? 0x3F800000u : 0x3FF0000000000000ull, // 2*3-5=1
-                sew == 32 ? 0xC1300000u : 0xC026000000000000ull  // -(2*3)-5=-11
+                sew == 32 ? 0xBF800000u : 0xBFF0000000000000ull  // -(2*3)+5=-1
             };
             check(get(m, vd, 0, sew) == expected[op], "fused operation uses architectural signs and operand order");
         }

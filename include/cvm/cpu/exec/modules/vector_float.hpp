@@ -81,8 +81,8 @@ namespace cvm::detail::exec {
                                     Op == fused_op::msub || Op == fused_op::nmsub;
                                 const bool negate_product = Op == fused_op::nmacc || Op == fused_op::nmsac ||
                                     Op == fused_op::nmadd || Op == fused_op::nmsub;
-                                const bool negate_addend = Op == fused_op::msac || Op == fused_op::nmsac ||
-                                    Op == fused_op::msub || Op == fused_op::nmsub;
+                                const bool negate_addend = Op == fused_op::nmacc || Op == fused_op::msac ||
+                                    Op == fused_op::nmadd || Op == fused_op::msub;
                                 const auto sign = type.sew == 32u ? std::uint64_t{0x80000000u}
                                                                   : std::uint64_t{0x8000000000000000ull};
                                 const auto a = (overwrite ? old_d : y) ^ (negate_product ? sign : 0u);
