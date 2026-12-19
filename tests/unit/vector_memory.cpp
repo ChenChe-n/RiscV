@@ -2327,3 +2327,73 @@ CVMT_CASE(supm_sv39_unit_stride_store_fault_mtval_vstart_mask_and_restart) {
                       std::uint8_t{0},
                       "masked-off unit-stride lane left its mapped byte unchanged on restart");
 }
+
+CVMT_CASE(supm_sv39_strided_load_fault_mtval_vstart_mask_and_restart) {
+    vm64_supm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false);
+    m.regs().upm.set_pmlen(7);
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+          "MPRV with MPP=U enables Supm for strided load accesses");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "Supm strided-load user page-table leaf is stored");
+        m.mem().bump_version();
+    };
+
+    // Lane 0 maps; lane 1 faults at VPN 9; masked lane 2 targets unmapped VPN 10.
+    map_user_page(7, sv39_data0);
+    m.regs().v.csr.vtype = 0; // e8,m1
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0xFE00'0000'0000'7FFFull);
+    m.regs().x.st(4, 0x1001);
+    set_vector_element(m.regs().v.reg, 0, 0, 8, 0x03); // lanes 0 and 1 active; lane 2 masked off
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0xCC);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0xDD);
+    set_vector_element(m.regs().v.reg, 8, 2, 8, 0xEE);
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xA1});
+    const auto inst = strided(8, false, 8, 3, 4, false);
+    check(!m.mem().template store_phys<std::uint32_t>(code, inst),
+          "strided load instruction is installed physically while MPRV is active");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "strided load page fault is delivered to M mode");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+                      "strided load fault redirects PC to mtvec");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+                      "strided load fault records the failing lane in vstart");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 13 && mtval == sv39_va1 && mepc == code,
+          "strided load page fault reports cause 13 and exact masked VA in mtval");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0xA1 &&
+              get_vector_element(m.regs().v.reg, 8, 1, 8) == 0xDD,
+          "strided load commits earlier lane and preserves the faulting lane");
+
+    map_user_page(9, sv39_data1);
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xB2});
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0xA2});
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "strided load restarts after mapping the missing page");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+                      "strided load restart clears vstart");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+                      "strided load restart retires the instruction");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0xA1 &&
+              get_vector_element(m.regs().v.reg, 8, 1, 8) == 0xA2 &&
+              get_vector_element(m.regs().v.reg, 8, 2, 8) == 0xEE,
+          "strided restart resumes at vstart and skips the unmapped masked lane");
+    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+                          sv39_l0 + 10 * sizeof(std::uint64_t)).value,
+                      std::uint64_t{0},
+                      "masked-off strided load lane remains unmapped without faulting");
+}
