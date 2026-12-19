@@ -26,6 +26,7 @@ namespace {
 
     using cpu32 = cvm::vcpu<isa::rv32i, isa::a>;
     using cpu64 = cvm::vcpu<isa::rv64i, isa::a>;
+    using cpu64_za64rs = cvm::vcpu<isa::rv64i, isa::a, isa::za64rs>;
     using mem32 = cpu32::vram_t;
     using mem64 = cpu64::vram_t;
 
@@ -311,6 +312,20 @@ namespace {
 
 } // namespace
 
+
+CVMT_CASE(amo_rejects_mmio_without_device_side_effects) {
+    using cpu = cvm::vcpu<isa::rv64i, isa::a, isa::zicsr, isa::vio_uart>;
+    cpu::vram_t mem{0x2000'0000};
+    cpu::regs_t regs{};
+    cpu::vio_t io{};
+    regs.x.st(5, cvm::uart::base_addr);
+    regs.x.st(6, 1);
+
+    const auto trap = exec1<cpu>(regs, mem, io, amo_encode(f5_amoadd, w, 7, 5, 6));
+    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+          "AMO to a device window faults before forwarding a read or write");
+}
+
 CVMT_CASE(rv32_amo) {
     const int before = fails;
     mem32          mem{mem_size};
@@ -328,12 +343,85 @@ CVMT_CASE(rv32_amo) {
     cvmtest::check(fails == before, "rv32 保留集与 AMO 组内应无失败项");
 }
 
+
+
+CVMT_CASE(ziccrse_constrained_lr_sc_progress) {
+    mem32 mem{mem_size};
+    cvm::vio io;
+    cpu32::regs_t regs{};
+    regs.x.st(5, static_cast<std::uint32_t>(base));
+    regs.x.st(6, 0x1357'9BDF);
+    mem.template store<std::uint32_t>(base, 0);
+
+    for (unsigned i = 0; i < 4096; ++i) {
+        regs.x.st(6, i);
+        const auto lr = exec1<cpu32>(regs, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
+        const auto sc = exec1<cpu32>(regs, mem, io, amo_encode(f5_sc, w, 8, 5, 6));
+        check(!lr && !sc && regs.x.ld(8) == 0,
+              "uncontended constrained LR/SC sequence eventually succeeds");
+    }
+    check(mem.template load<std::uint32_t>(base).value == 4095,
+          "repeated LR/SC loop makes forward progress on main memory");
+}
+
+CVMT_CASE(host_physical_store_invalidates_lr_sc_reservation) {
+    mem32 mem{mem_size};
+    cvm::vio io;
+    cpu32::regs_t regs{};
+    regs.x.st(5, static_cast<std::uint32_t>(base));
+    regs.x.st(6, 0x55AA);
+
+    exec1<cpu32>(regs, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
+    check(!mem.store_phys<std::uint32_t>(base, 0x12345678),
+          "host physical store succeeds");
+    check(!mem.resv().valid(), "host physical store invalidates an overlapping reservation");
+    exec1<cpu32>(regs, mem, io, amo_encode(f5_sc, w, 8, 5, 6));
+    check(regs.x.ld(8) == 1, "SC fails after host physical store");
+
+    exec1<cpu32>(regs, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
+    const auto failed = mem.store_phys<std::uint32_t>(mem_size + 4, 0xFFFFFFFFu);
+    check(failed && mem.resv().valid(), "failed physical store preserves reservation state");
+}
+
+CVMT_CASE(za64rs_reservation_bound_and_lr_sc_d) {
+    using reservation = cvm::detail::vram::reservation;
+    check(reservation::granule <= 64, "LR/SC reservation granule meets Za64rs");
+    check(reservation::granule <= 128, "LR/SC reservation granule meets Za128rs");
+    check((reservation::granule & (reservation::granule - 1)) == 0,
+          "LR/SC reservation granule is a power of two");
+    check(sizeof(cpu64::regs_t) == sizeof(cpu64_za64rs::regs_t),
+          "Za64rs adds no register state");
+    check(sizeof(cpu64::inst_map) == sizeof(cpu64_za64rs::inst_map),
+          "Za64rs adds no dispatch table storage");
+
+    cpu64_za64rs::vram_t mem{mem_size};
+    cvm::vio io;
+    cpu64_za64rs::regs_t regs{};
+    regs.x.st(5, static_cast<std::uint64_t>(base));
+    regs.x.st(6, 0x1122'3344'5566'7788ull);
+    mem.template store<std::uint64_t>(base, 0xAABB'CCDDEEFF0011ull);
+
+    exec1<cpu64_za64rs>(regs, mem, io, amo_encode(f5_lr, d, 7, 5, 0));
+    check(regs.x.ld(7) == 0xAABB'CCDDEEFF0011ull && mem.resv().valid(),
+          "lr.d loads and arms a naturally aligned reservation");
+    exec1<cpu64_za64rs>(regs, mem, io, amo_encode(f5_sc, d, 8, 5, 6));
+    check(regs.x.ld(8) == 0 && mem.template load<std::uint64_t>(base).value ==
+              0x1122'3344'5566'7788ull,
+          "sc.d succeeds within its reserved set");
+
+    regs.x.st(9, static_cast<std::uint64_t>(base + reservation::granule));
+    exec1<cpu64_za64rs>(regs, mem, io, amo_encode(f5_lr, d, 7, 5, 0));
+    exec1<cpu64_za64rs>(regs, mem, io, amo_encode(f5_sc, d, 8, 9, 6));
+    check(regs.x.ld(8) == 1, "sc.d to the next reservation set fails");
+}
+
 CVMT_CASE(rv64_amo) {
     const int before = fails;
     mem64          mem{mem_size};
     cvm::vio       io;
+    amo_ops<cpu64>(mem, io, w, 0xFFFF'FFFFull, 'W');
     amo_ops<cpu64>(mem, io, d, ~0ull, 'D');
-    cvmtest::check(fails == before, "rv64 双字 AMO 组内应无失败项");
+    cvmtest::check(fails == before, "rv64 字与双字 AMO 组内应无失败项");
 }
 
 int main(int argc, char** argv) {

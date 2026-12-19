@@ -8,6 +8,7 @@
 
 #include "cvm/port.hpp"
 #include "cvm/cpu/exec/keys.hpp"
+#include "cvm/cpu/reg/supm.hpp"
 #include "cvm/cpu/decode/decode.hpp"
 #include "cvm/bits/bits.hpp"
 #include "cvm/trap.hpp"
@@ -49,10 +50,37 @@ namespace cvm::detail::exec {
         return static_cast<std::int32_t>(static_cast<std::uint32_t>(s) << Shift);
     }
 
-    /// 访存有效地址：rs1 + 符号扩展的 12 位立即数
+    /// Supm 用户态数据指针遮蔽。翻译开启时按保留地址位符号扩展，裸地址则清零；
+    /// MPRV 下使用 data_level()，MXR 打开时关闭遮蔽。无 Supm 的寄存器型在编译期消除此路。
+    template <class Regs>
+    CVM_FORCE_INLINE constexpr std::uint64_t mask_user_data_pointer(const Regs& c, std::uint64_t address) noexcept {
+        if constexpr (::cvm::detail::reg::has_upm_state<Regs>::value) {
+            if (c.csr.data_level() == ::cvm::mode_u && !c.csr.mxr() && c.upm.pmlen() == 7) {
+                constexpr unsigned xlen = static_cast<unsigned>(xlen_of<Regs>);
+                constexpr std::uint64_t low_mask = (std::uint64_t{1} << (xlen - 7)) - 1;
+                constexpr std::uint64_t xlen_mask =
+                    xlen == 64 ? ~std::uint64_t{0} : ((std::uint64_t{1} << xlen) - 1);
+                bool translated = false;
+                if constexpr (requires(const Regs& r) { r.csr.satp_value(); }) {
+                    const std::uint64_t satp = c.csr.satp_value();
+                    if constexpr (xlen == 64)
+                        translated = (satp >> 60) != 0;
+                    else
+                        translated = (satp >> 31) != 0;
+                }
+                address &= low_mask;
+                if (translated && (address & (std::uint64_t{1} << (xlen - 8))) != 0)
+                    address |= ~low_mask & xlen_mask;
+            }
+        }
+        return address;
+    }
+
+    /// 访存有效地址：rs1 + 符号扩展的 12 位立即数，再按 Supm 处理用户数据指针。
     template <class Regs>
     constexpr std::uint64_t address_of(const Regs& c, std::uint8_t rs1, std::int32_t imm) noexcept {
-        return static_cast<std::uint64_t>(c.x.ld(rs1) + static_cast<xreg_t<Regs>>(imm));
+        const std::uint64_t raw = static_cast<std::uint64_t>(c.x.ld(rs1) + static_cast<xreg_t<Regs>>(imm));
+        return mask_user_data_pointer(c, raw);
     }
 
     // ---------------------------------------------------------------- 骨架

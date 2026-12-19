@@ -6,6 +6,7 @@
 /// 其余由静态断言挡下。选不到分页策略时是裸模式，它不持有翻译上下文；
 /// 未启用原子扩展时保留集是空成员。两者都由编译期分支与空基类优化抹掉。
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -138,6 +139,56 @@ namespace cvm {
             return this->limit();
         }
 
+        /// CMO management 地址翻译。Sv39 使用 store-side A/D 与特权级检查，
+        /// 但叶子页只要求 R 或 W；目标 PMP 同样允许 read 或 write。
+        phys_result cmo_phys_of(std::uint64_t va) const {
+            phys_result p;
+            if constexpr (has_sv39)
+                p = cmo_translate_sv39(va, false);
+            else
+                p = this->phys_of(va, page_fault::access::store);
+            if (p.err)
+                return p;
+            constexpr std::uint64_t block_size = 64;
+            const std::uint64_t block_pa = p.pa & ~(block_size - 1);
+            if (auto err = base_t::validate_cmo_range(block_pa, block_size, false, va, false))
+                return {0, std::move(err)};
+            return p;
+        }
+
+        /// AMO 预检：先按 store 语义完成地址翻译，再拒绝设备窗口，保证不会
+        /// 把一次非原子的设备读写伪装成 AMO。普通 RAM 随后走既有读写保护路径。
+        phys_result atomic_phys_of(std::uint64_t va, std::uint64_t len) const {
+            phys_result p = this->phys_of(va, page_fault::access::store);
+            if (p.err)
+                return p;
+            if (auto err = base_t::validate_atomic_range(p.pa, len, va))
+                return {0, std::move(err)};
+            return p;
+        }
+
+        /// CBO.ZERO：先翻译原始 VA，再按翻译后的 PA 向下对齐到 64B。
+        /// 全块预检成功后经统一物理写入口清零，保留集与翻译缓存同步失效。
+        trap_ptr cmo_zero(std::uint64_t va) {
+            phys_result p;
+            if constexpr (has_sv39)
+                p = cmo_translate_sv39(va, true);
+            else
+                p = this->phys_of(va, page_fault::access::store);
+            if (!p.err) {
+                if (auto err = base_t::validate_cmo_range(p.pa, 1, true, va, false))
+                    return err;
+            }
+            if (p.err)
+                return std::move(p.err);
+            constexpr std::uint64_t block_size = 64;
+            const std::uint64_t block_pa = p.pa & ~(block_size - 1);
+            if (auto err = base_t::validate_cmo_range(block_pa, block_size, true, va))
+                return err;
+            constexpr std::array<std::byte, block_size> zeros{};
+            return write(block_pa, zeros.data(), zeros.size());
+        }
+
         /// 客户机写：先按物理地址通知保留集，再交给翻译层
         template <class T>
             requires std::is_trivially_copyable_v<T>
@@ -147,6 +198,19 @@ namespace cvm {
                     note_store(va, sizeof(T));
             }
             return base_t::store(va, value);
+        }
+
+        /// 宿主对物理视图的单值写：成功后使相交的 LR/SC 保留失效。
+        /// 不作翻译缓存失效；修改页表后仍须显式发 fence。
+        template <class T>
+            requires std::is_trivially_copyable_v<T>
+        trap_ptr store_phys(std::uint64_t pa, T value) {
+            trap_ptr err = base_t::template store_phys<T>(pa, value);
+            if (!err) {
+                if constexpr (has_a)
+                    resv_.note_store(pa, sizeof(T));
+            }
+            return err;
         }
 
         /// 宿主 / 设备写：外部改了内存，保留必须失效。物理视图，不翻译也不跨页。
@@ -177,6 +241,59 @@ namespace cvm {
         }
 
     private:
+        static constexpr std::uint64_t cbo_page_mask = (1ull << 44) - 1;
+
+        trap_ptr cmo_page_fault(std::uint64_t va) const {
+            return make_trap(page_fault{va, page_fault::access::store});
+        }
+
+        trap_ptr cmo_access_fault(std::uint64_t va) const {
+            return make_trap(memory_fault{va, 1, memory_fault::access::store});
+        }
+
+        phys_result cmo_translate_sv39(std::uint64_t va, bool require_write) const {
+            const auto& ctx = base_t::ctx();
+            const auto who = ctx.accessor();
+            if (((ctx.satp >> 60) & 0xF) != base_t::paging_mode || who == mode_m)
+                return ok_phys(va);
+            if (static_cast<std::int64_t>(va << 25) >> 25 != static_cast<std::int64_t>(va))
+                return {0, cmo_page_fault(va)};
+
+            std::uint64_t a = (ctx.satp & cbo_page_mask) << base_t::page_bits;
+            for (unsigned i = base_t::levels; i-- > 0;) {
+                const std::uint64_t vpn = (va >> (base_t::page_bits + 9 * i)) & 0x1FF;
+                auto raw = this->template load_phys<std::uint64_t>(a + vpn * base_t::pte_size);
+                if (raw.err) [[unlikely]]
+                    return {0, cmo_access_fault(va)};
+                const std::uint64_t pte = raw.value;
+                if ((pte & base_t::pte_v) == 0 ||
+                    (pte & (base_t::pte_r | base_t::pte_w)) == base_t::pte_w ||
+                    (pte & base_t::pte_high) != 0)
+                    return {0, cmo_page_fault(va)};
+
+                if ((pte & (base_t::pte_r | base_t::pte_w | base_t::pte_x)) != 0) {
+                    if ((pte & (base_t::pte_r | base_t::pte_w)) == 0 ||
+                        (require_write && (pte & base_t::pte_w) == 0))
+                        return {0, cmo_page_fault(va)};
+                    const std::uint64_t required_ad = base_t::pte_a |
+                        (require_write ? base_t::pte_d : 0);
+                    if ((pte & required_ad) != required_ad)
+                        return {0, cmo_page_fault(va)};
+                    if (i != 0 && (pte & (((1ull << (9 * i)) - 1) << 10)) != 0)
+                        return {0, cmo_page_fault(va)};
+                    const bool user_page = (pte & base_t::pte_u) != 0;
+                    if ((who == mode_u && !user_page) ||
+                        (who == mode_s && user_page && !ctx.sum))
+                        return {0, cmo_page_fault(va)};
+                    const std::uint64_t low = (1ull << (base_t::page_bits + 9 * i)) - 1;
+                    const std::uint64_t pa = ((pte >> 10) << base_t::page_bits) | (va & low);
+                    return ok_phys(pa);
+                }
+                a = (pte >> 10) << base_t::page_bits;
+            }
+            return {0, cmo_page_fault(va)};
+        }
+
         /// 写路径的保留集监视：先把虚拟地址翻成物理地址再比块，别名映射因此也能失效。
         /// 翻译失败时写本身也不会发生，保留原样不动。
         /// 单独 noinline——启用分页时会把整段翻译带进来，内联进 store 会毁掉

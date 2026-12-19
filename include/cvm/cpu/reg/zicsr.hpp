@@ -37,7 +37,8 @@ namespace cvm::detail::reg {
         /// 有没有特权级可分：监督或用户模式任一启用即可。
         /// 陷入层与翻译上下文同步都靠它决定要不要生成代码
         static constexpr bool has_privilege = isa::has<isa::mode_s, Ext...> || isa::has<isa::mode_u, Ext...>;
-        csr_file<::cvm::detail::xlen_v<Ext...>, isa::has<isa::mode_s, Ext...>, misa_value<Ext...>> csr;
+        csr_file<::cvm::detail::xlen_v<Ext...>, isa::has<isa::mode_s, Ext...>, misa_value<Ext...>,
+                 isa::has<isa::zicbom, Ext...>, isa::has<isa::zicboz, Ext...>> csr;
     };
 
 } // namespace cvm::detail::reg

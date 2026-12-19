@@ -17,7 +17,7 @@
 - [ ] **排列余项**：核对并实现 V 1.0 要求的其余排列形式。
 - [ ] **访存验收**：覆盖所有访存形式的跨页访问、fault VA/`mtval`、masked lane 不访存及修复映射后的精确重启。
 - [ ] **EEW/重叠审计**：逐指令核对 masked `v0` 冲突、源/目的组重叠与 agnostic 规则；修正不符合规范的实现和用例。
-- [ ] **浮点余项**：补齐 V 要求的向量浮点运算、比较、转换、归约、浮点状态交互和访存异常语义。
+- [ ] **浮点余项**：补齐其余向量浮点运算、转换、归约、浮点状态交互和访存异常语义。`vmfeq/vmfne/vmflt/vmfle` 的 `.vv/.vf` 已实现。
 - [ ] **Zvkt**：实现并验证向量数据无关延迟的平台承诺；当前只有标签，没有执行路径或宿主机器码证据。
 
 ### 最终验收
@@ -27,10 +27,12 @@
 
 ## 已完成范围摘要
 
+- **RVV 浮点比较**：实现 `vmfeq/vmfne/vmflt/vmfle.vv/.vf`，通过 SoftFloat 累积 NV；覆盖 qNaN/sNaN、signed zero、标量 NaN-boxing、mask/vstart/vma、v0 目的快照、tail-agnostic、非法重叠与 V/F 静态门控。MinGW G++：`cmake --build build-softfloat-cmake --target vector_float -j 8` 与 `ctest --test-dir build-softfloat-cmake -R "^vector_float$" --output-on-failure`（1/1 通过，2026-12-19）。
+
 - **软件浮点与标量扩展**：Berkeley SoftFloat 3e 经 CMake 静态集成；F/D 算术使用位模式 API。已实现并测试 RVA23U64 所需的 Zba/Zbb/Zbs/Zicond/Zcb/Zcmop/Zimop/Zihintpause/Zihintntl/Zfa/Zfhmin/Zawrs/Zicbop/CMO 等当前登记功能，以及相关编译期静态门控。
 - **平台与内存**：已覆盖 Ziccif、Ziccamoa、Ziccrse、Za64rs、Zicclsm 标量、Zicbom/Zicboz/Zic64b 当前功能、Supm 基础与多种标量/向量地址路径；Supm 部分向量 fault 场景仍待验收。
 - **向量基础与整数**：已实现 V 状态/CSR、配置、基础算术、逻辑、比较、位操作、乘除、widening/narrowing、饱和算术、reductions、mask 操作、move/merge、部分排列和 unit/strided/segment 访存。Zvbb 已单独门控。剩余范围见待办。
-- **向量浮点**：SEW=32/64 的 add/sub/reverse-subtract/multiply/divide/reverse-divide/sqrt，以及 Zvfhmin half↔single 转换已接入 SoftFloat；浮点比较和其他余项见待办。
+- **向量浮点**：SoftFloat 支持 SEW=32/64 的 add/sub/reverse-subtract/multiply/divide/reverse-divide/sqrt、`vmfeq/vmfne/vmflt/vmfle.vv/.vf`，以及 Zvfhmin half↔single 转换；其他余项见待办。
 - **最近回归基线（2026-12-19）**：MinGW G++ 全量构建 104/104、unit CTest 41/41 通过；另有 `vector_float` 与 `vector_integer` focused 回归通过。具体较早的逐项记录已压缩，保留在 Git 历史和测试源码中。
 
 详细平台审计见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)、[zkt-audit.md](zkt-audit.md)。

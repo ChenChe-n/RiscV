@@ -311,8 +311,7 @@ namespace cvm::detail::vram {
         /// 用数据路径等于让「可读」冒充「可执行」
         template <class T>
         load_result<T> split_fetch(std::uint64_t va) const {
-            T     v{};
-            auto* b = reinterpret_cast<std::byte*>(&v);
+            storage_detail::guest_byte_array<T> bytes{};
             for (std::size_t i = 0; i < sizeof(T); ++i) {
                 phys_result p = translate(va + i, page_fault::access::instruction);
                 if (p.err) [[unlikely]]
@@ -320,16 +319,15 @@ namespace cvm::detail::vram {
                 load_result<std::byte> r = this->template load_code<std::byte>(p.pa);
                 if (r.err) [[unlikely]]
                     return {T{}, std::move(r.err)};
-                b[i] = r.value;
+                bytes.set(i, r.value);
             }
-            return {v, {}};
+            return {bytes.value(), {}};
         }
 
         /// 跨页访问：两页各自翻译，逐字节搬。非原子是规范允许的
         template <class T>
         load_result<T> split(std::uint64_t va, page_fault::access acc) const {
-            T     v{};
-            auto* b = reinterpret_cast<std::byte*>(&v);
+            storage_detail::guest_byte_array<T> bytes{};
             for (std::size_t i = 0; i < sizeof(T); ++i) {
                 phys_result p = translate(va + i, acc);
                 if (p.err) [[unlikely]]
@@ -337,19 +335,19 @@ namespace cvm::detail::vram {
                 load_result<std::byte> r = this->template load_phys<std::byte>(p.pa);
                 if (r.err) [[unlikely]]
                     return {T{}, std::move(r.err)};
-                b[i] = r.value;
+                bytes.set(i, r.value);
             }
-            return {v, {}};
+            return {bytes.value(), {}};
         }
 
         template <class T>
         trap_ptr split_store(std::uint64_t va, T value) {
-            const auto* b = reinterpret_cast<const std::byte*>(&value);
+            const auto bytes = storage_detail::guest_byte_array<T>::from_value(value);
             for (std::size_t i = 0; i < sizeof(T); ++i) {
                 phys_result p = translate(va + i, page_fault::access::store);
                 if (p.err) [[unlikely]]
                     return std::move(p.err);
-                if (auto e = this->template store_phys<std::byte>(p.pa, b[i])) [[unlikely]]
+                if (auto e = this->template store_phys<std::byte>(p.pa, bytes.get(i))) [[unlikely]]
                     return e;
             }
             return nullptr;

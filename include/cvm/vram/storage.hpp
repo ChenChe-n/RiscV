@@ -11,6 +11,8 @@
 /// 保护策略是编译期参数：启用监督 / 用户模式才有条目，其余配置下是空类型，
 /// 判定与状态一起消失，访存路径回到纯搬运。
 
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -24,6 +26,59 @@
 #include "cvm/vram/window.hpp"
 
 namespace cvm::detail::vram {
+
+    namespace storage_detail {
+        CVM_FORCE_INLINE void reverse_bytes(std::byte* bytes, std::size_t size) noexcept {
+            for (std::size_t i = 0; i < size / 2; ++i) {
+                const std::byte tmp = bytes[i];
+                bytes[i] = bytes[size - 1 - i];
+                bytes[size - 1 - i] = tmp;
+            }
+        }
+
+        /// Typed RAM values are guest little-endian. On little-endian hosts these
+        /// compile to the existing memcpy path; tests can force the big-endian branch.
+        template <class T, bool HostBigEndian = (std::endian::native != std::endian::little)>
+            requires std::is_trivially_copyable_v<T>
+        CVM_FORCE_INLINE T load_guest(const std::byte* src) noexcept {
+            T value;
+            std::memcpy(&value, src, sizeof(T));
+            if constexpr (HostBigEndian && (std::is_arithmetic_v<T> || std::is_enum_v<T>))
+                reverse_bytes(reinterpret_cast<std::byte*>(&value), sizeof(T));
+            return value;
+        }
+
+        template <class T, bool HostBigEndian = (std::endian::native != std::endian::little)>
+            requires std::is_trivially_copyable_v<T>
+        CVM_FORCE_INLINE void store_guest(std::byte* dst, T value) noexcept {
+            if constexpr (HostBigEndian && (std::is_arithmetic_v<T> || std::is_enum_v<T>))
+                reverse_bytes(reinterpret_cast<std::byte*>(&value), sizeof(T));
+            std::memcpy(dst, &value, sizeof(T));
+        }
+
+        // Staging area for page-split typed accesses. Bytes stay in guest address
+        // order; only conversion to or from T depends on host byte order.
+        template <class T, bool HostBigEndian = (std::endian::native != std::endian::little)>
+            requires std::is_trivially_copyable_v<T>
+        struct guest_byte_array {
+            std::array<std::byte, sizeof(T)> bytes{};
+
+            CVM_FORCE_INLINE void set(std::size_t index, std::byte value) noexcept {
+                bytes[index] = value;
+            }
+            CVM_FORCE_INLINE std::byte get(std::size_t index) const noexcept {
+                return bytes[index];
+            }
+            CVM_FORCE_INLINE T value() const noexcept {
+                return load_guest<T, HostBigEndian>(bytes.data());
+            }
+            static CVM_FORCE_INLINE guest_byte_array from_value(T value) noexcept {
+                guest_byte_array out{};
+                store_guest<T, HostBigEndian>(out.bytes.data(), value);
+                return out;
+            }
+        };
+    } // namespace storage_detail
 
     /// 一页的登记项。指针不一定页对齐（块映射要减去页内偏移），
     /// 所以只读标志不能塞进指针低位
@@ -124,6 +179,63 @@ namespace cvm::detail::vram {
             return ((pa & (len - 1)) == 0) & (pa <= limit_) & (len <= limit_ - pa);
         }
 
+        /// 原子操作只对普通主存有定义；设备窗口必须在读写前整体拒绝。
+        trap_ptr validate_atomic_range(std::uint64_t pa, std::uint64_t len,
+                                       std::uint64_t fault_addr) const {
+            if (!in_range(pa, len)) [[unlikely]]
+                return make_trap(memory_fault{fault_addr, len, memory_fault::access::store});
+            if constexpr (windowed) {
+                for (std::uint64_t i = 0; i < len; ++i) {
+                    const std::uint64_t cur = pa + i;
+                    for (const auto& region : Window::layout)
+                        if (cur >= region.base && cur - region.base < region.size) [[unlikely]]
+                            return make_trap(memory_fault{fault_addr, len, memory_fault::access::store});
+                }
+            }
+            return nullptr;
+        }
+
+        /// CMO 对物理范围的预检。必须在写入前覆盖整段，避免只读页、PMP
+        /// 边界或设备窗口导致 CBO.ZERO 部分修改。management 允许 PMP 读或写。
+        trap_ptr validate_cmo_range(std::uint64_t pa, std::uint64_t len,
+                                    bool require_write, std::uint64_t fault_addr,
+                                    bool check_readonly = true) const {
+            const auto store_fault = [=] {
+                return make_trap(memory_fault{fault_addr, len, memory_fault::access::store});
+            };
+            if (!in_range(pa, len)) [[unlikely]]
+                return store_fault();
+
+            if constexpr (windowed) {
+                // 用静态窗口布局检查，与设备是否已 attach 无关；避免 CMO
+                // 在设备窗口未装配时把 MMIO 地址误当作普通 RAM。
+                for (std::uint64_t i = 0; i < len; ++i) {
+                    const std::uint64_t cur = pa + i;
+                    for (const auto& region : Window::layout)
+                        if (cur >= region.base && cur - region.base < region.size) [[unlikely]]
+                            return store_fault();
+                }
+            }
+
+            for (std::uint64_t i = 0; i < len; ++i) {
+                const std::uint64_t cur = pa + i;
+                if constexpr (guarded) {
+                    const bool allowed = require_write
+                        ? prot_.allows(cur, pmp_access::write, false)
+                        : (prot_.allows(cur, pmp_access::read, false) ||
+                           prot_.allows(cur, pmp_access::write, false));
+                    if (!allowed) [[unlikely]]
+                        return store_fault();
+                }
+                if (check_readonly) {
+                    const page_ref* r = find_raw(cur);
+                    if (r != nullptr && r->readonly) [[unlikely]]
+                        return store_fault();
+                }
+            }
+            return nullptr;
+        }
+
         /// 读：按数据访存的有效特权级过保护，失败原因是读类访存失败
         template <class T>
             requires std::is_trivially_copyable_v<T>
@@ -156,7 +268,7 @@ namespace cvm::detail::vram {
             const page_ref& r = page_for_write(pa);
             if (r.readonly) [[unlikely]]
                 return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});
-            std::memcpy(r.ptr + (pa & (page_size - 1)), &value, sizeof(T));
+            storage_detail::store_guest(r.ptr + (pa & (page_size - 1)), value);
             return nullptr;
         }
 
@@ -182,6 +294,15 @@ namespace cvm::detail::vram {
     protected:
         /// 页登记项；未映射返回 nullptr
         const page_ref* find(std::uint64_t pa) const noexcept {
+            // Sv32/Sv39 cache this pointer and memcpy typed values through it.
+            // On big-endian hosts, hide direct RAM pages so those accesses fall
+            // back through load_phys/store_phys and apply guest little-endian rules.
+            if constexpr (std::endian::native != std::endian::little)
+                return nullptr;
+            return find_raw(pa);
+        }
+
+        const page_ref* find_raw(std::uint64_t pa) const noexcept {
             const auto i1 = pa >> span_bits;
             if (i1 >= index_.size() || !index_[i1])
                 return nullptr;
@@ -228,11 +349,10 @@ namespace cvm::detail::vram {
             }
             if (!access_ok(pa, sizeof(T))) [[unlikely]]
                 return load_slow<T>(pa, acc);
-            const page_ref* r = find(pa);
+            const page_ref* r = find_raw(pa);
             if (r == nullptr) [[unlikely]]
                 return {T{}, {}};
-            T v;
-            std::memcpy(&v, r->ptr + (pa & (page_size - 1)), sizeof(T));
+            T v = storage_detail::load_guest<T>(r->ptr + (pa & (page_size - 1)));
             return {v, {}};
         }
 
@@ -246,8 +366,9 @@ namespace cvm::detail::vram {
             }
             if (!in_range(pa, sizeof(T))) [[unlikely]]
                 return {T{}, make_trap(memory_fault{pa, sizeof(T), acc})};
-            T v;
-            copy_out(pa, &v, sizeof(T));
+            std::byte bytes[sizeof(T)];
+            copy_out(pa, bytes, sizeof(T));
+            T v = storage_detail::load_guest<T>(bytes);
             return {v, {}};
         }
 
@@ -261,7 +382,9 @@ namespace cvm::detail::vram {
             }
             if (!in_range(pa, sizeof(T))) [[unlikely]]
                 return make_trap(memory_fault{pa, sizeof(T), memory_fault::access::store});
-            return copy_in(pa, &value, sizeof(T));
+            std::byte bytes[sizeof(T)];
+            storage_detail::store_guest(bytes, value);
+            return copy_in(pa, bytes, sizeof(T));
         }
 
         /// 逐页拷贝：跨页时每页分别取，未映射的页按零处理
@@ -367,7 +490,7 @@ namespace cvm::detail::vram {
             const std::uint64_t off  = pa & (page_size - 1);
             const std::uint64_t room = page_size - off;
             const std::uint64_t n    = room < len ? room : len;
-            const page_ref*     r    = find(pa);
+            const page_ref*     r    = find_raw(pa);
             if (r == nullptr)
                 std::memset(out, 0, static_cast<std::size_t>(n));
             else

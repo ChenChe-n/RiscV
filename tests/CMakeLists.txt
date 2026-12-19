@@ -8,26 +8,10 @@
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
-# 优化级别钉在 -O2：浮点层在运行期改宿主 FP 环境，gcc 14.2 在 -O3 下会
-# 对舍入敏感的运算产生错误结果（官方差分 rv32ud/fadd 实证，见 doc/conventions.md）。
-# 修掉之前 -O3 的验收门不开
-if(MSVC)
-    set(CMAKE_CXX_FLAGS_RELEASE "/O2 /DNDEBUG")
-else()
-    set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
-endif()
+# Release keeps the project's measured optimization level. F/D operations use
+# Berkeley SoftFloat and do not depend on host rounding modes or fenv compiler flags.
+# /utf-8 is required because source comments contain Chinese text.
 
-# 测试公共编译旗标：全部常规告警并视警告为错误（严格转换档在 CI 的
-# clang 任务里单独开，见 doc/testing.md 的分层）。
-#
-# 浮点那两条是库的硬性编译要求：浮点层在运行期改宿主舍入模式（fesetround /
-# MXCSR），编译器默认按「恒为就近舍入」做常量折叠与重排，-O3 下会产生
-# 错误的舍入结果。-frounding-math 声明舍入模式可能变化，-ffp-contract=off
-# 禁止乘加融合改写舍入次数。消费方编译本库头文件时必须带上，见 doc/conventions.md
-#
-# MSVC 侧对应的是 /fp:precise：它同样禁止跨浮点运算重排与乘加融合，
-# 但不像 /fp:strict 那样把每条浮点指令钉成屏障——后者会让测试慢到不可用。
-# /utf-8 是必需的：源文件全中文注释，不上这个旗标时 MSVC 按本地代码页解析。
 add_library(cvm_flags INTERFACE)
 if(MSVC)
     # /wd4458、/wd4459 是「局部名遮蔽成员 / 遮蔽全局」，对应 gcc 的 -Wshadow——
@@ -40,8 +24,7 @@ if(MSVC)
         /wd4458 /wd4459 /wd4702)
     target_compile_definitions(cvm_flags INTERFACE _CRT_SECURE_NO_WARNINGS)
 else()
-    target_compile_options(cvm_flags INTERFACE -Wall -Wextra -Werror
-        -frounding-math -ffp-contract=off)
+    target_compile_options(cvm_flags INTERFACE -Wall -Wextra -Werror)
 endif()
 
 function(cvm_test name dir label)
@@ -56,7 +39,7 @@ function(cvm_test name dir label)
 endfunction()
 
 # ---- 部件级：自包含，无需外部工具 ----
-foreach(t gating amo vram envtrap priv window mtime uart plic combo virtio_net nat debug)
+foreach(t gating dtb_isa software_float m zba zbb zbs zicond zcb zcmop zimop zihintpause zihintntl zfa zfhmin zawrs zicclsm zicbop cmo ziccif vector_state vector_config vector_integer vector_float zvbb vector_memory supm_config supm rva23_profile amo vram envtrap priv window mtime uart plic combo virtio_net nat debug)
     cvm_test(${t} unit unit)
 endforeach()
 

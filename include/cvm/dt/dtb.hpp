@@ -7,6 +7,7 @@
 /// 固化：DRAM 基址 0x8000_0000、riscv,svade（A/D 位软件管）、
 /// stdout-path 指向串口。
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
@@ -67,6 +68,18 @@ namespace cvm::dt {
 
             void prop_str(const std::string &name, const std::string &value) {
                 prop(name, value.data(), value.size() + 1);
+            }
+
+            /// Device-tree string list: each item has its own NUL terminator.
+            void prop_strlist(const std::string &name,
+                              const std::vector<std::string> &values) {
+                std::vector<std::byte> raw;
+                for (const auto &value : values) {
+                    for (char c : value)
+                        raw.push_back(static_cast<std::byte>(static_cast<unsigned char>(c)));
+                    raw.push_back(std::byte{});
+                }
+                prop(name, raw.data(), raw.size());
             }
 
             /// 零长属性：ranges 空表、interrupt-controller 这类纯存在性标记
@@ -142,49 +155,85 @@ namespace cvm::dt {
             std::string str_;
         };
 
-        /// riscv,isa 串：基础位宽 + 字母 + 本库真正实现的扩展名。
-        /// 只声明做了的——内核靠它选路径，多写一个就是撒谎
+        /// Extensions with complete implementation and unit coverage. Keep this
+        /// list explicit: having an isa tag alone does not mean it is reportable.
         template <class... Ext>
-        std::string isa_string() {
-            std::string s;
-            if constexpr (isa::has<isa::rv32i, Ext...>)
-                s = "rv32i";
-            if constexpr (isa::has<isa::rv64i, Ext...>)
-                s = "rv64i";
-            if constexpr (isa::has<isa::m, Ext...>)
-                s += 'm';
-            if constexpr (isa::has<isa::a, Ext...>)
-                s += 'a';
-            if constexpr (isa::has<isa::f, Ext...>)
-                s += 'f';
-            if constexpr (isa::has<isa::d, Ext...>)
-                s += 'd';
-            if constexpr (isa::has<isa::c, Ext...>)
-                s += 'c';
-            if constexpr (isa::has<isa::v, Ext...>)
-                s += 'v';
-            if constexpr (isa::has<isa::mode_s, Ext...>)
-                s += 's';
-            if constexpr (isa::has<isa::mode_u, Ext...>)
-                s += 'u';
+        std::vector<std::string> isa_extensions() {
+            std::vector<std::string> out;
             auto add = [&](bool on, const char *name) {
-                if (on) {
-                    s += '_';
-                    s += name;
-                }
+                if (on)
+                    out.emplace_back(name);
             };
+            // The modern binding examples include the base "i" extension too.
+            add(isa::has<isa::rv32i, Ext...> || isa::has<isa::rv64i, Ext...>, "i");
+            add(isa::has<isa::m, Ext...>, "m");
+            add(isa::has<isa::a, Ext...>, "a");
+            add(isa::has<isa::f, Ext...>, "f");
+            add(isa::has<isa::d, Ext...>, "d");
+            add(isa::has<isa::c, Ext...>, "c");
+            // The binding defines "b" as the combination of all three scalar
+            // bitmanip subsets; each individual extension is still listed too.
+            add(isa::has<isa::zba, Ext...> && isa::has<isa::zbb, Ext...> &&
+                    isa::has<isa::zbs, Ext...>, "b");
             add(isa::has<isa::zicsr, Ext...>, "zicsr");
             add(isa::has<isa::zifencei, Ext...>, "zifencei");
             add(isa::has<isa::zicntr, Ext...>, "zicntr");
             add(isa::has<isa::zihpm, Ext...>, "zihpm");
-            add(isa::has<isa::smstateen, Ext...>, "smstateen");
-            add(isa::has<isa::sstc, Ext...>, "sstc");
-            // A/D 位：本库在页表遍历时检查，缺了就让客户机自己置位再重试
-            // （见 vram/sv39 的 check_permission）。规范把「不做硬件更新」
-            // 这件事本身定义成 svade 扩展，必须写进 ISA 串里内核才认：
-            // 只写个 riscv,svade 属性，内核不会去读，于是它按「硬件会更新
-            // A/D」处理，收到这个 fault 判成 spurious，直接给进程 SIGSEGV
-            add(isa::has<isa::sv39, Ext...> || isa::has<isa::sv32, Ext...>, "svade");
+            add(isa::has<isa::zba, Ext...>, "zba");
+            add(isa::has<isa::zbb, Ext...>, "zbb");
+            add(isa::has<isa::zbs, Ext...>, "zbs");
+            add(isa::has<isa::zicond, Ext...>, "zicond");
+            add(isa::has<isa::zcb, Ext...>, "zcb");
+            add(isa::has<isa::zcmop, Ext...>, "zcmop");
+            add(isa::has<isa::zimop, Ext...>, "zimop");
+            add(isa::has<isa::zihintpause, Ext...>, "zihintpause");
+            add(isa::has<isa::zihintntl, Ext...>, "zihintntl");
+            add(isa::has<isa::zfa, Ext...>, "zfa");
+            add(isa::has<isa::zfhmin, Ext...>, "zfhmin");
+            add(isa::has<isa::zawrs, Ext...>, "zawrs");
+            add(isa::has<isa::zicbom, Ext...>, "zicbom");
+            add(isa::has<isa::zicbop, Ext...>, "zicbop");
+            add(isa::has<isa::zicboz, Ext...>, "zicboz");
+            add(isa::has<isa::zic64b, Ext...>, "zic64b");
+            add(isa::has<isa::ziccif, Ext...>, "ziccif");
+            add(isa::has<isa::ziccrse, Ext...>, "ziccrse");
+            add(isa::has<isa::ziccamoa, Ext...>, "ziccamoa");
+            add(isa::has<isa::za64rs, Ext...>, "za64rs");
+            // This implementation's 8-byte reservation granule also satisfies
+            // the RVA23U64 Za128rs upper-bound requirement. There is no binding
+            // extension name for Za128rs, so report only the registered Za64rs.
+            if constexpr (isa::has<isa::sv39, Ext...> || isa::has<isa::sv32, Ext...>)
+                out.emplace_back("svade");
+            const auto first_multi = std::stable_partition(
+                out.begin(), out.end(), [](const std::string& ext) { return ext.size() == 1; });
+            std::sort(first_multi, out.end());
+            return out;
+        }
+
+        template <class... Ext>
+        std::string isa_base() {
+            if constexpr (isa::has<isa::rv32i, Ext...>)
+                return "rv32i";
+            if constexpr (isa::has<isa::rv64i, Ext...>)
+                return "rv64i";
+            return {};
+        }
+
+        /// Legacy ISA string: canonical base/letter prefix followed by sorted
+        /// multi-letter names separated with underscores.
+        template <class... Ext>
+        std::string isa_string() {
+            std::string s = isa_base<Ext...>();
+            for (const auto &ext : isa_extensions<Ext...>()) {
+                if (ext == "i")
+                    continue; // already present in rv32i/rv64i
+                if (ext.size() == 1)
+                    s += ext;
+                else {
+                    s += '_';
+                    s += ext;
+                }
+            }
             return s;
         }
 
@@ -223,6 +272,14 @@ namespace cvm::dt {
         b.prop_str("status", "okay");
         b.prop_str("compatible", "riscv");
         b.prop_str("riscv,isa", detail::isa_string<Ext...>());
+        b.prop_str("riscv,isa-base", detail::isa_base<Ext...>());
+        b.prop_strlist("riscv,isa-extensions", detail::isa_extensions<Ext...>());
+        if constexpr (isa::has<isa::zicbom, Ext...>)
+            b.prop_u32("riscv,cbom-block-size", 64);
+        if constexpr (isa::has<isa::zicbop, Ext...>)
+            b.prop_u32("riscv,cbop-block-size", 64);
+        if constexpr (isa::has<isa::zicboz, Ext...>)
+            b.prop_u32("riscv,cboz-block-size", 64);
         if constexpr (isa::has<isa::sv39, Ext...>)
             b.prop_str("mmu-type", "riscv,sv39");
         if constexpr (isa::has<isa::sv32, Ext...>)

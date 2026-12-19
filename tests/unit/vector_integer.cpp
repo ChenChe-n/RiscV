@@ -2,6 +2,7 @@
 // Compile: g++ -std=c++23 -Wall -Wextra -Werror -I include tests/unit/vector_integer.cpp -o vector_integer.exe
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <variant>
@@ -79,6 +80,13 @@ namespace {
                ((funct3 & 7u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
                ((vd & 31u) << 7) | 0x57u;
     }
+    constexpr std::uint32_t widening_addsub_inst(unsigned funct6, unsigned funct3, unsigned vd,
+                                                 unsigned operand, unsigned vs2, bool vm = true) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) | ((operand & 31u) << 15) |
+               ((funct3 & 7u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+               ((vd & 31u) << 7) | 0x57u;
+    }
+
     constexpr std::uint32_t minmax_inst(unsigned funct6, unsigned funct3, unsigned vd,
                                         unsigned operand, unsigned vs2, bool vm = true) {
         return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) | ((operand & 31u) << 15) |
@@ -207,20 +215,24 @@ CVMT_CASE(vstart_mask_and_agnostic_policies) {
         check(get(m.regs().v.reg, 5, i, sew) == 0xA5,
               "masked-off and tail elements remain unchanged when agnostic bits are clear");
 
-    // v0 may be a source while also supplying the execution mask.
+    // A masked data source cannot also be v0: the mask reads it at EEW=1,
+    // while vadd.vv reads vs1 at EEW=SEW.
     m.regs().v.csr.vl = 4;
     m.regs().v.reg[0] = {0x0403'0205u, 0};
     for (unsigned i = 0; i < 4; ++i) {
         put(m.regs().v.reg, 6, i, sew, 10);
         put(m.regs().v.reg, 5, i, sew, 0xEE);
     }
-    check(!execute(m, vadd(5, 0, 6, false)), "v0 is usable as a source and mask");
-    check(get(m.regs().v.reg, 5, 0, sew) == 15 &&
-              get(m.regs().v.reg, 5, 2, sew) == 13,
-          "active source elements are read from v0 while it supplies the mask");
-    check(get(m.regs().v.reg, 5, 1, sew) == 0xEE &&
-              get(m.regs().v.reg, 5, 3, sew) == 0xEE,
-          "inactive elements sourced from v0 remain undisturbed");
+    const auto masked_v0_source = execute(m, vadd(5, 0, 6, false));
+    check(masked_v0_source &&
+              std::holds_alternative<cvm::illegal_instruction>(*masked_v0_source),
+          "masked vadd.vv rejects v0 as a data source with conflicting EEW");
+    check(get(m.regs().v.reg, 5, 0, sew) == 0xEE,
+          "illegal masked v0-source instruction leaves its destination unchanged");
+    check(!execute(m, vadd(5, 0, 6)), "unmasked vadd.vv may use v0 as a data source");
+    for (unsigned i = 0; i < 4; ++i)
+        check(get(m.regs().v.reg, 5, i, sew) == get(m.regs().v.reg, 0, i, sew) + 10,
+              "unmasked vadd.vv reads v0 source elements at SEW");
 
     // vstart >= vl suppresses all body and tail writes, even with vta=1.
     configure_full(m, 1u << 6); // e8,m1, vta=1
@@ -300,13 +312,13 @@ CVMT_CASE(vsub_wraparound_mask_and_group_legality) {
     }
 
     check(!execute(m, vsub(5, 6, 7, false)), "masked e8,m1 vsub.vv executes");
-    check(get(m.regs().v.reg, 5, 0, 8) == 0xFF,
-          "vsub.vv wraps unsigned element subtraction modulo 2^SEW");
+    check(get(m.regs().v.reg, 5, 0, 8) == 1,
+          "asymmetric vsub.vv operands produce vs2-vs1, not vs1-vs2");
     check(get(m.regs().v.reg, 5, 1, 8) == 0xA5 &&
               get(m.regs().v.reg, 5, 3, 8) == 0xA5,
           "masked-off vsub.vv elements remain undisturbed when vma=0");
-    check(get(m.regs().v.reg, 5, 2, 8) == 0xFF,
-          "vsub.vv subtracts active masked elements");
+    check(get(m.regs().v.reg, 5, 2, 8) == 1,
+          "vsub.vv preserves the architectural vs2-vs1 operand direction");
 
     configure_full(m, 1u); // e8,m2: vd must be aligned to two registers
     const auto trap = execute(m, vsub(3, 4, 8));
@@ -451,7 +463,7 @@ CVMT_CASE(integer_ops_sew_lmul_overlap_mask_and_vstart_matrix) {
           "e16,mf2 vsub.vv permits vd==vs1 with mask and vstart");
     check(get(m.regs().v.reg, 4, 0, 16) == 100 &&
               get(m.regs().v.reg, 4, 1, 16) == 101 &&
-              get(m.regs().v.reg, 4, 2, 16) == 90 &&
+              get(m.regs().v.reg, 4, 2, 16) == 65446 &&
               get(m.regs().v.reg, 4, 3, 16) == 103,
           "vsub.vv preserves prestart and masked lanes while updating active lanes");
 
@@ -633,7 +645,7 @@ CVMT_CASE(vector_signed_unsigned_minmax_all_forms_widths_and_policies) {
 
     vm_plain plain{0x4000};
     for (const unsigned funct6 : funct6s) {
-        for (const unsigned funct3 : {0u, 4u}) {
+        for (const unsigned funct3 : {2u, 6u}) {
             const auto disabled = execute(plain, minmax_inst(funct6, funct3, 1, 2, 3));
             check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
                   "all vector min/max forms remain illegal when isa::v is disabled");
@@ -809,6 +821,1080 @@ CVMT_CASE(vector_integer_merge_all_forms_selector_overlap_and_policies) {
         const auto disabled = execute(plain, merge_inst(funct3, 1, 2, 3));
         check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
               "vmerge remains illegal when isa::v is disabled");
+    }
+}
+
+CVMT_CASE(vector_integer_widening_addsub_raw_encodings_and_legality) {
+    struct operation { unsigned funct6; bool is_signed; bool subtract; };
+    constexpr std::array<operation, 4> operations{{
+        {0x30, false, false}, // vwaddu
+        {0x31, true, false},  // vwadd
+        {0x32, false, true},  // vwsubu
+        {0x33, true, true}    // vwsub
+    }};
+    constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
+    vm64 m{0x4000};
+
+    for (unsigned sew_code = 0; sew_code <= 2; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned wide_sew = sew * 2;
+        const std::uint64_t source_mask = mask_for(sew);
+        const std::uint64_t wide_mask = mask_for(wide_sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1);
+        const std::array<std::uint64_t, 4> lhs{{sign - 1, sign, source_mask, 3}};
+        const std::array<std::uint64_t, 4> rhs{{2, source_mask, sign + 1, 1}};
+        configure_full(m, sew_code << 3); // source LMUL=1, destination EMUL=2.
+        const unsigned vl = static_cast<unsigned>(std::min<std::uint64_t>(
+            m.regs().v.csr.vl, lhs.size()));
+        m.regs().v.csr.vl = vl;
+
+        for (const auto op : operations) {
+            for (unsigned form = 0; form < 2; ++form) {
+                for (unsigned i = 0; i < vl; ++i) {
+                    put(m.regs().v.reg, vs2, i, sew, lhs[i]);
+                    put(m.regs().v.reg, vs1, i, sew, rhs[i]);
+                }
+                constexpr std::uint64_t scalar = 3;
+                m.regs().x.st(1, scalar);
+                // Widening integer forms use OPMVV=2 for .vv and OPMVX=6 for .vx.
+                const unsigned funct3 = form == 0 ? 2u : 6u;
+                const unsigned operand = form == 0 ? vs1 : 1u;
+                check(!execute(m, widening_addsub_inst(op.funct6, funct3, vd, operand, vs2)),
+                      std::format("widening funct6={} form={} SEW={}", op.funct6,
+                                  form == 0 ? "vv" : "vx", sew));
+
+                for (unsigned i = 0; i < vl; ++i) {
+                    const std::uint64_t a_bits = lhs[i] & source_mask;
+                    const std::uint64_t b_bits = (form == 0 ? rhs[i] : scalar) & source_mask;
+                    const auto sign_extend = [sign, source_mask](std::uint64_t value) {
+                        value &= source_mask;
+                        return (value & sign) != 0 ? (value | ~source_mask) : value;
+                    };
+                    const std::uint64_t a = op.is_signed ? sign_extend(a_bits) : a_bits;
+                    const std::uint64_t b = op.is_signed ? sign_extend(b_bits) : b_bits;
+                    const std::uint64_t expected =
+                        (op.subtract ? a - b : a + b) & wide_mask;
+                    cvmtest::check_eq(get(m.regs().v.reg, vd, i, wide_sew), expected,
+                                      std::format("widened result funct6={} form={} SEW={} lane={}",
+                                                  op.funct6, form == 0 ? "vv" : "vx", sew, i));
+                }
+            }
+        }
+    }
+
+    configure_full(m, (1u << 6) | (1u << 7)); // e8,m1, vma=vta=1.
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0101, 0};
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, vd, i, 16, 0x1234);
+        put(m.regs().v.reg, vs2, i, 8, 2);
+        put(m.regs().v.reg, vs1, i, 8, 3);
+    }
+    check(!execute(m, widening_addsub_inst(0x30, 2, vd, vs1, vs2, false)),
+          "masked widening add executes from vstart");
+    check(get(m.regs().v.reg, vd, 0, 16) == 0x1234,
+          "widening add preserves elements before vstart");
+    check(get(m.regs().v.reg, vd, 1, 16) == 0xFFFF &&
+              get(m.regs().v.reg, vd, 3, 16) == 0xFFFF,
+          "widening add applies vma to masked-off elements");
+    check(get(m.regs().v.reg, vd, 2, 16) == 5,
+          "widening add updates active elements after vstart");
+    for (unsigned i = 4; i < 16; ++i)
+        check(get(m.regs().v.reg, vd, i, 16) == 0xFFFF,
+              "widening add applies vta using destination EEW");
+    check(m.regs().v.csr.vstart == 0, "widening add clears vstart on completion");
+
+    configure_full(m, 0); // e8,m1 source group, e16,m2 destination group.
+    m.regs().v.csr.vl = 16;
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, vd + 1, i, 8, i + 1);
+        put(m.regs().v.reg, vs1, i, 8, 0x20 + i);
+    }
+    check(!execute(m, widening_addsub_inst(0x30, 2, vd, vs1, vd + 1)),
+          "widening add permits source overlap with destination high half");
+    for (unsigned i = 0; i < 16; ++i)
+        cvmtest::check_eq(get(m.regs().v.reg, vd, i, 16), (i + 1) + (0x20 + i),
+                          "high-half overlap reads original source elements");
+
+    // A legal overlap forces both agnostic policies even when vma/vta are zero.
+    m.regs().v.csr.vl = 4;
+    m.regs().v.reg[0] = {0b0101, 0};
+    for (unsigned i = 0; i < 16; ++i)
+        put(m.regs().v.reg, vd, i, 16, 0x1234);
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, vd + 1, i, 8, i + 1);
+        put(m.regs().v.reg, vs1, i, 8, 2);
+    }
+    check(!execute(m, widening_addsub_inst(0x30, 2, vd, vs1, vd + 1, false)),
+          "overlapping masked widening add executes with undisturbed vtype policies");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 16), std::uint64_t{3},
+                      "overlapping widening add writes active lane");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 1, 16), std::uint64_t{0xFFFF},
+                      "overlap forces masked destination lanes agnostic");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 2, 16), std::uint64_t{5},
+                      "overlapping widening add preserves source snapshot");
+    for (unsigned i = 4; i < 16; ++i)
+        check(get(m.regs().v.reg, vd, i, 16) == 0xFFFF,
+              "overlap forces tail destination lanes agnostic");
+
+    const auto low_overlap = execute(m, widening_addsub_inst(0x30, 2, vd, vs1, vd));
+    check(low_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_overlap),
+          "widening add rejects overlap with the low destination half");
+    const auto misaligned_vd = execute(m, widening_addsub_inst(0x30, 2, vd + 1, vs1, vs2));
+    check(misaligned_vd && std::holds_alternative<cvm::illegal_instruction>(*misaligned_vd),
+          "widening add rejects a misaligned doubled destination group");
+
+    configure_full(m, (2u << 3) | 3u); // e32,m8 would widen to illegal EMUL=16.
+    const auto oversized_emul = execute(m, widening_addsub_inst(0x30, 2, 0, 1, 8));
+    check(oversized_emul && std::holds_alternative<cvm::illegal_instruction>(*oversized_emul),
+          "widening add rejects destination EMUL greater than eight");
+
+    configure_full(m, 0);
+    for (const unsigned reserved_funct3 : {0u, 4u}) {
+        const auto bad_form = execute(
+            m, widening_addsub_inst(0x30, reserved_funct3, vd, vs1, vs2));
+        check(bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form),
+              "widening add rejects non-OPMVV/OPMVX funct3");
+    }
+    vm_plain plain{0x4000};
+    for (const auto op : operations) {
+        for (const unsigned funct3 : {2u, 6u}) {
+            const auto disabled = execute(
+                plain, widening_addsub_inst(op.funct6, funct3, vd, vs1, vs2));
+            check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+                  "widening add/sub remains illegal when isa::v is disabled");
+        }
+    }
+}
+
+CVMT_CASE(vector_integer_widening_addsub_wide_source_forms) {
+    struct operation {
+        unsigned funct6;
+        bool is_signed;
+        bool subtract;
+    };
+    constexpr std::array<operation, 4> operations{{
+        {0x34, false, false}, {0x35, true, false},
+        {0x36, false, true}, {0x37, true, true}
+    }};
+    constexpr unsigned vd = 8, narrow = 12, wide = 16;
+    vm64 m{0x4000};
+
+    for (unsigned sew_code = 0; sew_code <= 2; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned wide_sew = sew * 2u;
+        const std::uint64_t narrow_mask = mask_for(sew);
+        const std::uint64_t wide_mask = mask_for(wide_sew);
+        const std::uint64_t narrow_sign = std::uint64_t{1} << (sew - 1u);
+        const std::uint64_t wide_sign = std::uint64_t{1} << (wide_sew - 1u);
+        const std::array<std::uint64_t, 4> left{{wide_sign - 1u, wide_sign, wide_mask, 3u}};
+        const std::array<std::uint64_t, 4> right{{1u, narrow_sign, narrow_mask, 2u}};
+        configure_full(m, sew_code << 3); // narrow LMUL=1, wide/dest EMUL=2.
+        m.regs().v.csr.vl = left.size();
+
+        for (const auto op : operations) {
+            for (unsigned scalar_form = 0; scalar_form < 2; ++scalar_form) {
+                for (unsigned i = 0; i < left.size(); ++i) {
+                    put(m.regs().v.reg, wide, i, wide_sew, left[i]);
+                    put(m.regs().v.reg, narrow, i, sew, right[i]);
+                }
+                const std::uint64_t scalar = narrow_sign;
+                m.regs().x.st(1, scalar);
+                const unsigned funct3 = scalar_form == 0 ? 2u : 6u; // .wv/.wx
+                const unsigned operand = scalar_form == 0 ? narrow : 1u;
+                const auto inst = widening_addsub_inst(op.funct6, funct3, vd, operand, wide);
+                check(!execute(m, inst),
+                      std::format("wide-source widening funct6={} form={} SEW={}", op.funct6,
+                                  scalar_form == 0 ? "wv" : "wx", sew));
+
+                for (unsigned i = 0; i < left.size(); ++i) {
+                    const std::uint64_t narrow_value =
+                        (scalar_form == 0 ? right[i] : scalar) & narrow_mask;
+                    const std::uint64_t extended = op.is_signed &&
+                            (narrow_value & narrow_sign) != 0
+                        ? (narrow_value | ~narrow_mask) : narrow_value;
+                    const std::uint64_t expected =
+                        (op.subtract ? left[i] - extended : left[i] + extended) & wide_mask;
+                    cvmtest::check_eq(get(m.regs().v.reg, vd, i, wide_sew), expected,
+                                      std::format("wide-source result funct6={} form={} SEW={} lane={}",
+                                                  op.funct6, scalar_form == 0 ? "wv" : "wx", sew, i));
+                }
+            }
+        }
+    }
+
+    configure_full(m, 0); // e8,m1 narrow source; e16,m2 wide source and destination.
+    m.regs().v.csr.vl = 4;
+    m.regs().v.reg[0] = {0b0101, 0};
+    for (unsigned i = 0; i < 16; ++i)
+        put(m.regs().v.reg, vd, i, 16, 0x1234);
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, wide, i, 16, 0x100 + i);
+        put(m.regs().v.reg, vd + 1, i, 8, i + 1);
+    }
+    check(!execute(m, widening_addsub_inst(0x34, 2, vd, vd + 1, wide, false)),
+          "wide-source add accepts legal high-end narrow-source overlap");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 16), std::uint64_t{0x101},
+                      "wide-source overlap reads original narrow lane");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 1, 16), std::uint64_t{0xFFFF},
+                      "wide-source overlap forces masked lanes agnostic");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 2, 16), std::uint64_t{0x105},
+                      "wide-source overlap computes active lane");
+    for (unsigned i = 4; i < 16; ++i)
+        check(get(m.regs().v.reg, vd, i, 16) == 0xFFFF,
+              "wide-source overlap forces tail lanes agnostic");
+
+    const auto illegal_low_overlap =
+        execute(m, widening_addsub_inst(0x34, 2, vd, vd, wide));
+    check(illegal_low_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*illegal_low_overlap),
+          "wide-source add rejects low-end narrow-source overlap");
+
+    // Same-width destination/source overlap is valid for .wx.
+    m.regs().v.csr.vtype = 0;
+    m.regs().v.csr.vl = 1;
+    put(m.regs().v.reg, vd, 0, 16, 100);
+    m.regs().x.st(1, 2);
+    check(!execute(m, widening_addsub_inst(0x34, 6, vd, 1, vd)),
+          "wide-source scalar add permits same-width vd/vs2 overlap");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 16), std::uint64_t{102},
+                      "wide-source scalar overlap result");
+
+    for (const unsigned invalid_funct3 : {0u, 4u}) {
+        const auto bad_form = execute(
+            m, widening_addsub_inst(0x34, invalid_funct3, vd, narrow, wide));
+        check(bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form),
+              "wide-source widening rejects non-OPMVV/OPMVX funct3");
+    }
+    vm_plain plain{0x4000};
+    for (const auto op : operations) {
+        for (const unsigned funct3 : {2u, 6u}) {
+            const auto disabled = execute(
+                plain, widening_addsub_inst(op.funct6, funct3, vd, narrow, wide));
+            check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+                  "wide-source widening add/sub is illegal when isa::v is disabled");
+        }
+    }
+}
+
+CVMT_CASE(vector_integer_widening_multiply_forms_and_overlap) {
+    struct operation {
+        unsigned funct6;
+        bool signed_a;
+        bool signed_b;
+    };
+    constexpr std::array<operation, 3> operations{{
+        {0x38, false, false}, // vwmulu
+        {0x3A, true, false},  // vwmulsu: signed vs2, unsigned vs1/scalar
+        {0x3B, true, true}    // vwmul
+    }};
+    constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
+    vm64 m{0x4000};
+
+    const auto sign_extend = [](std::uint64_t value, unsigned sew) {
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        value &= mask;
+        return (value & sign) != 0 ? value | ~mask : value;
+    };
+    for (unsigned sew_code = 0; sew_code <= 2; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned wide_sew = sew * 2u;
+        const std::uint64_t narrow_mask = mask_for(sew);
+        const std::uint64_t wide_mask = mask_for(wide_sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        const std::array<std::uint64_t, 4> lhs{{sign - 1u, sign, narrow_mask, 3u}};
+        const std::array<std::uint64_t, 4> rhs{{2u, narrow_mask, sign, 4u}};
+        configure_full(m, sew_code << 3);
+        m.regs().v.csr.vl = lhs.size();
+
+        for (const auto op : operations) {
+            for (unsigned scalar_form = 0; scalar_form < 2; ++scalar_form) {
+                for (unsigned i = 0; i < lhs.size(); ++i) {
+                    put(m.regs().v.reg, vs2, i, sew, lhs[i]);
+                    put(m.regs().v.reg, vs1, i, sew, rhs[i]);
+                }
+                const std::uint64_t scalar = narrow_mask;
+                m.regs().x.st(1, scalar);
+                const unsigned funct3 = scalar_form == 0 ? 2u : 6u;
+                const unsigned operand = scalar_form == 0 ? vs1 : 1u;
+                check(!execute(m, widening_addsub_inst(op.funct6, funct3, vd, operand, vs2)),
+                      std::format("widening multiply funct6={} form={} SEW={}", op.funct6,
+                                  scalar_form == 0 ? "vv" : "vx", sew));
+                for (unsigned i = 0; i < lhs.size(); ++i) {
+                    const std::uint64_t a_bits = lhs[i] & narrow_mask;
+                    const std::uint64_t b_bits =
+                        (scalar_form == 0 ? rhs[i] : scalar) & narrow_mask;
+                    const std::uint64_t a = op.signed_a ? sign_extend(a_bits, sew) : a_bits;
+                    const std::uint64_t b = op.signed_b ? sign_extend(b_bits, sew) : b_bits;
+                    const std::uint64_t expected = (a * b) & wide_mask;
+                    cvmtest::check_eq(
+                        get(m.regs().v.reg, vd, i, wide_sew), expected,
+                        std::format("widening multiply result funct6={} form={} SEW={} lane={}",
+                                    op.funct6, scalar_form == 0 ? "vv" : "vx", sew, i));
+                }
+            }
+        }
+    }
+
+    // Signed×unsigned uses signed vs2 and unsigned vs1, and remains distinct
+    // from its operand-reversed interpretation at the sign boundary.
+    configure_full(m, 0); // e8,m1 -> e16,m2
+    m.regs().v.csr.vl = 1;
+    put(m.regs().v.reg, vs2, 0, 8, 0x80);
+    put(m.regs().v.reg, vs1, 0, 8, 0xFF);
+    check(!execute(m, widening_addsub_inst(0x3A, 2, vd, vs1, vs2)),
+          "vwmulsu.vv executes signed-vs2 by unsigned-vs1");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 16), std::uint64_t{0x8080},
+                      "vwmulsu preserves mixed signedness and operand direction");
+
+    // A legal high-end narrow-source overlap forces mask/tail agnostic even
+    // though vma/vta are clear; vstart still preserves prestart lanes.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b1101, 0};
+    for (unsigned i = 0; i < 16; ++i)
+        put(m.regs().v.reg, vd, i, 16, 0x1234);
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, vs2, i, 8, i + 2);
+        put(m.regs().v.reg, vd + 1, i, 8, i + 3);
+    }
+    check(!execute(m, widening_addsub_inst(0x38, 2, vd, vd + 1, vs2, false)),
+          "vwmulu accepts legal high-end source overlap from vstart");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 16), std::uint64_t{0x1234},
+                      "widening multiply preserves elements before vstart");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 1, 16), std::uint64_t{0xFFFF},
+                      "widening multiply overlap forces masked lanes agnostic");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 2, 16), std::uint64_t{20},
+                      "widening multiply overlap uses original source snapshot");
+    for (unsigned i = 4; i < 16; ++i)
+        check(get(m.regs().v.reg, vd, i, 16) == 0xFFFF,
+              "widening multiply overlap forces tail lanes agnostic");
+    check(m.regs().v.csr.vstart == 0, "widening multiply clears vstart after completion");
+
+    // Exercise the second source overlap check independently: vs2 may occupy
+    // the high end of the wider destination group as well.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 4;
+    for (unsigned i = 0; i < 16; ++i)
+        put(m.regs().v.reg, vd, i, 16, 0x1234);
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, vd + 1, i, 8, i + 1);
+        put(m.regs().v.reg, vs1, i, 8, 2);
+    }
+    check(!execute(m, widening_addsub_inst(0x38, 2, vd, vs1, vd + 1)),
+          "widening multiply permits legal high-end vd/vs2 overlap");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 3, 16), std::uint64_t{8},
+                      "vd/vs2 overlap reads the original narrow source lane");
+
+    const auto illegal_overlap = execute(
+        m, widening_addsub_inst(0x38, 2, vd, vs1, vd));
+    check(illegal_overlap && std::holds_alternative<cvm::illegal_instruction>(*illegal_overlap),
+          "widening multiply rejects low-end destination/source overlap");
+    configure_full(m, 7u); // e8,mf2 -> e16,m1; fractional overlap is reserved.
+    const auto fractional_overlap = execute(
+        m, widening_addsub_inst(0x38, 2, vd, vs1, vd));
+    check(fractional_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*fractional_overlap),
+          "widening multiply rejects fractional-LMUL source/destination overlap");
+    configure_full(m, 0);
+    const auto masked_vd_zero = execute(
+        m, widening_addsub_inst(0x38, 2, 0, vs1, vs2, false));
+    check(masked_vd_zero &&
+              std::holds_alternative<cvm::illegal_instruction>(*masked_vd_zero),
+          "masked widening multiply rejects destination v0");
+    configure_full(m, (2u << 3) | 3u); // e32,m8 would widen to EMUL=16.
+    const auto oversized = execute(m, widening_addsub_inst(0x38, 2, 0, vs1, vs2));
+    check(oversized && std::holds_alternative<cvm::illegal_instruction>(*oversized),
+          "widening multiply rejects destination EMUL greater than eight");
+    for (const unsigned invalid_funct3 : {0u, 4u}) {
+        const auto bad_form = execute(
+            m, widening_addsub_inst(0x38, invalid_funct3, vd, vs1, vs2));
+        check(bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form),
+              "widening multiply rejects invalid OPMVV/OPMVX forms");
+    }
+    vm_plain plain{0x4000};
+    for (const auto op : operations) {
+        for (const unsigned funct3 : {2u, 6u}) {
+            const auto disabled = execute(
+                plain, widening_addsub_inst(op.funct6, funct3, vd, vs1, vs2));
+            check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+                  "widening multiply remains illegal when isa::v is disabled");
+        }
+    }
+}
+
+CVMT_CASE(vector_integer_widening_multiply_accumulate) {
+    struct operation {
+        unsigned funct6;
+        bool signed_vs2;
+        bool signed_rhs;
+        bool has_vv;
+    };
+    constexpr std::array<operation, 4> operations{{
+        {0x3C, false, false, true}, // vwmaccu
+        {0x3D, true, true, true},   // vwmacc
+        {0x3F, false, true, true},  // vwmaccsu
+        {0x3E, true, false, false}  // vwmaccus.vx only
+    }};
+    constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
+    vm64 m{0x4000};
+    const auto sign_extend = [](std::uint64_t value, unsigned sew) {
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        value &= mask;
+        return (value & sign) != 0 ? value | ~mask : value;
+    };
+
+    for (unsigned sew_code = 0; sew_code <= 2; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned wide_sew = sew * 2u;
+        const std::uint64_t narrow_mask = mask_for(sew);
+        const std::uint64_t wide_mask = mask_for(wide_sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        const std::array<std::uint64_t, 4> lhs{{sign - 1u, sign, narrow_mask, 3u}};
+        const std::array<std::uint64_t, 4> rhs{{2u, narrow_mask, sign, 4u}};
+        configure_full(m, sew_code << 3);
+        m.regs().v.csr.vl = lhs.size();
+
+        for (const auto op : operations) {
+            const unsigned form_count = op.has_vv ? 2u : 1u;
+            for (unsigned form_index = 0; form_index < form_count; ++form_index) {
+                const unsigned scalar_form = op.has_vv ? form_index : 1u;
+                for (unsigned i = 0; i < lhs.size(); ++i) {
+                    put(m.regs().v.reg, vs2, i, sew, lhs[i]);
+                    put(m.regs().v.reg, vs1, i, sew, rhs[i]);
+                    put(m.regs().v.reg, vd, i, wide_sew, wide_mask - 3u * i);
+                }
+                const std::uint64_t scalar = narrow_mask;
+                m.regs().x.st(1, scalar);
+                const unsigned funct3 = scalar_form == 0 ? 2u : 6u;
+                const unsigned operand = scalar_form == 0 ? vs1 : 1u;
+                check(!execute(m, widening_addsub_inst(op.funct6, funct3, vd, operand, vs2)),
+                      std::format("widening MAC funct6={} form={} SEW={}", op.funct6,
+                                  scalar_form == 0 ? "vv" : "vx", sew));
+
+                for (unsigned i = 0; i < lhs.size(); ++i) {
+                    const std::uint64_t a_bits = lhs[i] & narrow_mask;
+                    const std::uint64_t b_bits =
+                        (scalar_form == 0 ? rhs[i] : scalar) & narrow_mask;
+                    const std::uint64_t a = op.signed_vs2 ? sign_extend(a_bits, sew) : a_bits;
+                    const std::uint64_t b = op.signed_rhs ? sign_extend(b_bits, sew) : b_bits;
+                    const std::uint64_t accumulator = wide_mask - 3u * i;
+                    const std::uint64_t expected = (accumulator + a * b) & wide_mask;
+                    cvmtest::check_eq(
+                        get(m.regs().v.reg, vd, i, wide_sew), expected,
+                        std::format("widening MAC result funct6={} form={} SEW={} lane={}",
+                                    op.funct6, scalar_form == 0 ? "vv" : "vx", sew, i));
+                }
+            }
+        }
+    }
+
+    // vwmaccsu.vv signs vs1; vwmaccus.vx signs vs2. The opposite operand
+    // remains unsigned in each case, and the old wide destination is included.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 1;
+    put(m.regs().v.reg, vs2, 0, 8, 0xFF);
+    put(m.regs().v.reg, vs1, 0, 8, 0x80);
+    put(m.regs().v.reg, vd, 0, 16, 100);
+    check(!execute(m, widening_addsub_inst(0x3F, 2, vd, vs1, vs2)),
+          "vwmaccsu.vv executes unsigned-vs2 by signed-vs1");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 16), std::uint64_t{0x80E4},
+                      "vwmaccsu adds full mixed-sign product to old accumulator");
+    put(m.regs().v.reg, vs2, 0, 8, 0x80);
+    put(m.regs().v.reg, vd, 0, 16, 100);
+    m.regs().x.st(1, 0xFF);
+    check(!execute(m, widening_addsub_inst(0x3E, 6, vd, 1, vs2)),
+          "vwmaccus.vx executes signed-vs2 by unsigned scalar");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 16), std::uint64_t{0x80E4},
+                      "vwmaccus adds full mixed-sign product to old accumulator");
+    const auto reserved_vv = execute(m, widening_addsub_inst(0x3E, 2, vd, vs1, vs2));
+    check(reserved_vv && std::holds_alternative<cvm::illegal_instruction>(*reserved_vv),
+          "vwmaccus.vv is reserved");
+
+    // A legal high-end overlap must snapshot both the wide accumulator and
+    // narrow source before writing the widening result.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b1101, 0};
+    for (unsigned i = 0; i < 16; ++i)
+        put(m.regs().v.reg, vd, i, 16, 0x1234);
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, vs2, i, 8, i + 2);
+        put(m.regs().v.reg, vd + 1, i, 8, i + 3);
+    }
+    check(!execute(m, widening_addsub_inst(0x3C, 2, vd, vd + 1, vs2, false)),
+          "widening MAC permits legal high-end vs1 overlap");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 16), std::uint64_t{0x1234},
+                      "widening MAC preserves prestart accumulator");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 1, 16), std::uint64_t{0xFFFF},
+                      "widening MAC overlap forces masked lanes agnostic");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 2, 16), std::uint64_t{0x1248},
+                      "widening MAC overlap uses old accumulator and source snapshot");
+    for (unsigned i = 4; i < 16; ++i)
+        check(get(m.regs().v.reg, vd, i, 16) == 0xFFFF,
+              "widening MAC overlap forces tail lanes agnostic");
+
+    const auto low_overlap = execute(m, widening_addsub_inst(0x3C, 2, vd, vs1, vd));
+    check(low_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_overlap),
+          "widening MAC rejects low-end destination/source overlap");
+    configure_full(m, 7u); // e8,mf2 -> e16,m1; fractional overlap is reserved.
+    const auto fractional_overlap = execute(
+        m, widening_addsub_inst(0x3C, 2, vd, vs1, vd));
+    check(fractional_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*fractional_overlap),
+          "widening MAC rejects fractional-LMUL overlap");
+
+    vm_plain plain{0x4000};
+    for (const auto op : operations) {
+        for (const unsigned funct3 : {2u, 6u}) {
+            const auto disabled = execute(
+                plain, widening_addsub_inst(op.funct6, funct3, vd, vs1, vs2));
+            check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+                  "widening MAC remains illegal when isa::v is disabled");
+        }
+    }
+}
+
+CVMT_CASE(vector_integer_narrowing_clip_rounding_and_saturation) {
+    struct operation { unsigned funct6; bool is_unsigned; };
+    constexpr std::array<operation, 2> operations{{{0x2E, true}, {0x2F, false}}};
+    constexpr unsigned vd = 8, shift_vector = 12, wide_source = 16;
+    vm64 m{0x4000};
+
+    const auto reference = [](std::uint64_t raw, unsigned sew, unsigned shift,
+                              unsigned vxrm, bool is_unsigned) {
+        const unsigned wide_sew = sew * 2u;
+        const std::uint64_t wide_mask = mask_for(wide_sew);
+        const std::uint64_t dest_mask = mask_for(sew);
+        raw &= wide_mask;
+        bool increment = false;
+        if (shift != 0) {
+            const bool guard = ((raw >> (shift - 1u)) & 1u) != 0;
+            const std::uint64_t discarded_mask = (std::uint64_t{1} << shift) - 1u;
+            const bool discarded = (raw & discarded_mask) != 0;
+            const bool lower = shift > 1u &&
+                (raw & ((std::uint64_t{1} << (shift - 1u)) - 1u)) != 0;
+            std::uint64_t quotient_bits = raw >> shift;
+            if (!is_unsigned && ((raw >> (wide_sew - 1u)) & 1u) != 0)
+                quotient_bits |= wide_mask ^ (wide_mask >> shift);
+            const bool lsb = (quotient_bits & 1u) != 0;
+            switch (vxrm) {
+                case 0: increment = guard; break;
+                case 1: increment = guard && (lower || lsb); break;
+                case 2: increment = false; break;
+                default: increment = !lsb && discarded; break;
+            }
+        }
+        bool saturated = false;
+        std::uint64_t result = 0;
+        if (is_unsigned) {
+            const std::uint64_t rounded = (raw >> shift) + (increment ? 1u : 0u);
+            saturated = rounded > dest_mask;
+            result = saturated ? dest_mask : rounded;
+        } else {
+            const std::uint64_t sign = std::uint64_t{1} << (wide_sew - 1u);
+            std::uint64_t extended_raw = raw;
+            if ((raw & sign) != 0)
+                extended_raw |= ~wide_mask;
+            const std::int64_t signed_raw = std::bit_cast<std::int64_t>(extended_raw);
+            std::int64_t rounded = shift == 0 ? signed_raw : (signed_raw >> shift);
+            rounded += increment ? 1 : 0;
+            const std::int64_t min_value = -(std::int64_t{1} << (sew - 1u));
+            const std::int64_t max_value = (std::int64_t{1} << (sew - 1u)) - 1;
+            saturated = rounded < min_value || rounded > max_value;
+            if (rounded < min_value) rounded = min_value;
+            if (rounded > max_value) rounded = max_value;
+            result = static_cast<std::uint64_t>(rounded) & dest_mask;
+        }
+        return std::pair{result, saturated};
+    };
+
+    for (unsigned sew_code = 0; sew_code <= 2; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned wide_sew = sew * 2u;
+        const std::uint64_t wide_mask = mask_for(wide_sew);
+        const std::uint64_t wide_sign = std::uint64_t{1} << (wide_sew - 1u);
+        const std::array<std::uint64_t, 4> values{{wide_sign - 1u, wide_sign, wide_mask, 5u}};
+        configure_full(m, sew_code << 3);
+        m.regs().v.csr.vl = values.size();
+
+        for (const auto op : operations) {
+            for (unsigned form = 0; form < 3; ++form) {
+                const unsigned funct3 = form == 0 ? 2u : form == 1 ? 6u : 3u;
+                const unsigned shift_operand = form == 0 ? shift_vector : form == 1 ? 1u : 1u;
+                const std::uint64_t scalar_shift = wide_sew + 1u;
+                m.regs().x.st(1, scalar_shift);
+                for (unsigned vxrm = 0; vxrm < 4; ++vxrm) {
+                    m.regs().v.csr.vxrm = static_cast<std::uint8_t>(vxrm);
+                    m.regs().v.csr.vxsat = 0;
+                    for (unsigned i = 0; i < values.size(); ++i) {
+                        put(m.regs().v.reg, wide_source, i, wide_sew, values[i]);
+                        put(m.regs().v.reg, shift_vector, i, sew,
+                            i == 0 ? 0u : static_cast<std::uint64_t>(wide_sew + 1u));
+                    }
+                    const unsigned immediate_shift = 1u;
+                    const unsigned operand = form == 2 ? immediate_shift : shift_operand;
+                    check(!execute(m, widening_addsub_inst(
+                                        op.funct6, funct3, vd, operand, wide_source)),
+                          std::format("vnclip funct6={} form={} vxrm={} SEW={}", op.funct6,
+                                      form == 0 ? "wv" : form == 1 ? "wx" : "wi", vxrm, sew));
+                    bool expected_vxsat = false;
+                    for (unsigned i = 0; i < values.size(); ++i) {
+                        const unsigned shift = form == 0
+                            ? static_cast<unsigned>((i == 0 ? 0u : wide_sew + 1u) & (wide_sew - 1u))
+                            : static_cast<unsigned>((form == 1 ? scalar_shift : immediate_shift) &
+                                                    (wide_sew - 1u));
+                        const auto [expected, saturated] =
+                            reference(values[i], sew, shift, vxrm, op.is_unsigned);
+                        expected_vxsat = expected_vxsat || saturated;
+                        cvmtest::check_eq(get(m.regs().v.reg, vd, i, sew), expected,
+                                          std::format("vnclip result funct6={} form={} vxrm={} SEW={} lane={}",
+                                                      op.funct6, form, vxrm, sew, i));
+                    }
+                    cvmtest::check_eq(m.regs().v.csr.vxsat,
+                                      static_cast<std::uint8_t>(expected_vxsat),
+                                      "vnclip accumulates saturation from active lanes");
+                }
+            }
+        }
+    }
+
+    // Exact halfway cases distinguish all four vxrm modes, including negative values.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 1;
+    put(m.regs().v.reg, wide_source, 0, 16, 5);
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        m.regs().v.csr.vxrm = static_cast<std::uint8_t>(mode);
+        check(!execute(m, widening_addsub_inst(0x2E, 3, vd, 1, wide_source)),
+              "vnclipu.wi executes a positive halfway rounding case");
+        const std::array<std::uint64_t, 4> expected{{3, 2, 2, 3}};
+        cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), expected[mode],
+                          "vnclipu halfway result follows vxrm");
+    }
+    put(m.regs().v.reg, wide_source, 0, 16, 0xFFFB); // -5
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        m.regs().v.csr.vxrm = static_cast<std::uint8_t>(mode);
+        check(!execute(m, widening_addsub_inst(0x2F, 3, vd, 1, wide_source)),
+              "vnclip.wi executes a negative halfway rounding case");
+        const std::array<std::uint64_t, 4> expected{{0xFE, 0xFE, 0xFD, 0xFD}};
+        cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), expected[mode],
+                          "vnclip negative halfway result follows vxrm");
+    }
+
+    // vstart and mask suppress both destination writes and vxsat updates.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b1010, 0};
+    m.regs().v.csr.vxsat = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, vd, i, 8, 0x55);
+        put(m.regs().v.reg, wide_source, i, 16, i == 2 ? 0xFFFF : i + 0x10);
+    }
+    check(!execute(m, widening_addsub_inst(0x2E, 3, vd, 0, wide_source, false)),
+          "masked vnclipu.wi resumes from vstart");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), std::uint64_t{0x55},
+                      "vnclip preserves prestart destination lane");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 2, 8), std::uint64_t{0x55},
+                      "masked overflowing vnclip lane remains undisturbed");
+    check(m.regs().v.csr.vxsat == 0,
+          "masked overflowing lane does not set vxsat");
+    m.regs().v.csr.vxsat = 1;
+    m.regs().v.csr.vstart = 1;
+    check(!execute(m, widening_addsub_inst(0x2E, 3, vd, 0, wide_source, false)),
+          "non-saturating masked vnclipu.wi executes with vxsat already set");
+    check(m.regs().v.csr.vxsat == 1,
+          "vnclip preserves a previously set vxsat flag");
+    check(m.regs().v.csr.vstart == 0, "vnclip clears vstart after completion");
+
+    // Narrowing overlap is legal only when source and destination start alike.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.reg[0] = {0b0011, 0};
+    for (unsigned i = 0; i < 16; ++i)
+        put(m.regs().v.reg, vd, i, 8, 0x44);
+    for (unsigned i = 0; i < 16; ++i)
+        put(m.regs().v.reg, vd, i, 16, i + 0x100);
+    check(!execute(m, widening_addsub_inst(0x2E, 3, vd, 0, vd, false)),
+          "vnclipu.wi permits same-base source/destination overlap");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), std::uint64_t{0xFF},
+                      "vnclip overlap reads original wide source");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 2, 8), std::uint64_t{0xFF},
+                      "vnclip overlap forces masked lanes agnostic");
+    for (unsigned i = 4; i < 16; ++i)
+        check(get(m.regs().v.reg, vd, i, 8) == 0xFF,
+              "vnclip overlap forces tail lanes agnostic");
+    const auto partial_overlap = execute(
+        m, widening_addsub_inst(0x2E, 3, vd + 1, 0, vd));
+    check(partial_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*partial_overlap),
+          "vnclip rejects partial wide-source overlap");
+    const auto invalid_vv_zero = execute(
+        m, widening_addsub_inst(0x2E, 2, vd, 0, vd, false));
+    check(invalid_vv_zero &&
+              std::holds_alternative<cvm::illegal_instruction>(*invalid_vv_zero),
+          "vnclip rejects v0 shift source when masked");
+    const auto invalid_wide_v0 = execute(
+        m, widening_addsub_inst(0x2E, 3, vd, 0, 0, false));
+    check(invalid_wide_v0 &&
+              std::holds_alternative<cvm::illegal_instruction>(*invalid_wide_v0),
+          "vnclip rejects v0 wide source when masked");
+    const auto conflicting_sources = execute(
+        m, widening_addsub_inst(0x2E, 2, vd, vd, vd));
+    check(conflicting_sources &&
+              std::holds_alternative<cvm::illegal_instruction>(*conflicting_sources),
+          "vnclip.wv rejects overlapping sources read at different EEWs");
+
+    vm_plain plain{0x4000};
+    for (const auto op : operations) {
+        for (const unsigned funct3 : {2u, 3u, 6u}) {
+            const auto disabled = execute(
+                plain, widening_addsub_inst(op.funct6, funct3, vd, 1, wide_source));
+            check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+                  "vnclip remains illegal when isa::v is disabled");
+        }
+    }
+}
+
+CVMT_CASE(vector_integer_narrowing_shift_forms_and_overlap) {
+    struct operation { unsigned funct6; bool arithmetic; };
+    constexpr std::array<operation, 2> operations{{{0x2C, false}, {0x2D, true}}};
+    constexpr unsigned vd = 8, shift_vector = 12, wide_source = 16;
+    vm64 m{0x4000};
+    for (unsigned sew_code = 0; sew_code <= 2; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned wide_sew = sew * 2u;
+        const std::uint64_t wide_sign = std::uint64_t{1} << (wide_sew - 1u);
+        const std::uint64_t wide_mask = mask_for(wide_sew);
+        const std::array<std::uint64_t, 4> values{{wide_sign - 1u, wide_sign,
+                                                   wide_mask, 0x12345u & wide_mask}};
+        configure_full(m, sew_code << 3);
+        m.regs().v.csr.vl = values.size();
+        for (const auto op : operations) {
+            for (unsigned form = 0; form < 3; ++form) {
+                for (unsigned i = 0; i < values.size(); ++i) {
+                    put(m.regs().v.reg, wide_source, i, wide_sew, values[i]);
+                    put(m.regs().v.reg, shift_vector, i, sew, i == 0 ? 0 : wide_sew + 1u);
+                }
+                m.regs().x.st(1, wide_sew + 1u);
+                const unsigned funct3 = form == 0 ? 2u : form == 1 ? 6u : 3u;
+                const unsigned operand = form == 2 ? 1u : form == 0 ? shift_vector : 1u;
+                check(!execute(m, widening_addsub_inst(op.funct6, funct3, vd, operand, wide_source)),
+                      std::format("narrowing shift funct6={} form={} SEW={}", op.funct6,
+                                  form == 0 ? "wv" : form == 1 ? "wx" : "wi", sew));
+                for (unsigned i = 0; i < values.size(); ++i) {
+                    const unsigned shift = form == 0
+                        ? static_cast<unsigned>((i == 0 ? 0u : wide_sew + 1u) & (wide_sew - 1u))
+                        : static_cast<unsigned>((form == 1 ? wide_sew + 1u : 1u) &
+                                                (wide_sew - 1u));
+                    std::uint64_t expected = values[i] >> shift;
+                    if (op.arithmetic && ((values[i] >> (wide_sew - 1u)) & 1u) != 0)
+                        expected |= wide_mask ^ (wide_mask >> shift);
+                    cvmtest::check_eq(get(m.regs().v.reg, vd, i, sew), expected & mask_for(sew),
+                                      std::format("narrowing shift result funct6={} form={} SEW={} lane={}",
+                                                  op.funct6, form, sew, i));
+                }
+            }
+        }
+    }
+
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0011, 0};
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, vd, i, 8, 0x55);
+        put(m.regs().v.reg, wide_source, i, 16, i == 1 ? 0xFFFF : 0x1234);
+    }
+    check(!execute(m, widening_addsub_inst(0x2D, 3, vd, 0x1F, wide_source, false)),
+          "masked vnsra.wi executes from vstart");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), std::uint64_t{0x55},
+                      "narrowing shift preserves prestart lane");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 1, 8), std::uint64_t{0xFF},
+                      "narrowing shift applies arithmetic sign fill");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 2, 8), std::uint64_t{0x55},
+                      "narrowing shift preserves masked lane under vma=0");
+    check(m.regs().v.csr.vstart == 0, "narrowing shift clears vstart on completion");
+
+    // vd and vs2 may overlap only at the same base; that overlap forces tail
+    // and masked lanes agnostic even with undisturbed policy bits.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.reg[0] = {0b0011, 0};
+    for (unsigned i = 0; i < 16; ++i)
+        put(m.regs().v.reg, vd, i, 16, 0x0180);
+    check(!execute(m, widening_addsub_inst(0x2C, 3, vd, 0, vd, false)),
+          "vnsrl.wi permits same-base narrowing overlap");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), std::uint64_t{0x80},
+                      "narrowing shift overlap snapshots wide source");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 2, 8), std::uint64_t{0xFF},
+                      "narrowing shift overlap forces masked lane agnostic");
+    for (unsigned i = 4; i < 16; ++i)
+        check(get(m.regs().v.reg, vd, i, 8) == 0xFF,
+              "narrowing shift overlap forces tail agnostic");
+    const auto partial_overlap = execute(m, widening_addsub_inst(0x2C, 3, vd + 1, 0, vd));
+    check(partial_overlap && std::holds_alternative<cvm::illegal_instruction>(*partial_overlap),
+          "narrowing shift rejects partial overlap");
+    const auto conflicting_sources = execute(m, widening_addsub_inst(0x2C, 2, vd, vd, vd));
+    check(conflicting_sources &&
+              std::holds_alternative<cvm::illegal_instruction>(*conflicting_sources),
+          "narrowing shift rejects mixed-EEW source overlap");
+
+    vm_plain plain{0x4000};
+    for (const auto op : operations) {
+        for (const unsigned funct3 : {2u, 3u, 6u}) {
+            const auto disabled = execute(
+                plain, widening_addsub_inst(op.funct6, funct3, vd, 1, wide_source));
+            check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+                  "narrowing shifts remain illegal when isa::v is disabled");
+        }
+    }
+}
+
+CVMT_CASE(vector_integer_saturating_add_sub_and_vxsat) {
+    struct operation { unsigned funct6; bool signed_op; bool subtract; bool has_vi; };
+    constexpr std::array<operation, 4> operations{{
+        {0x20, false, false, true}, {0x21, true, false, true},
+        {0x22, false, true, false}, {0x23, true, true, false}
+    }};
+    constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
+    vm64 m{0x4000};
+
+    for (const unsigned sew_code : {0u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        const std::array<std::uint64_t, 4> lhs{{mask, 0, sign - 1u, sign}};
+        const std::array<std::uint64_t, 4> rhs{{1, 1, 1, 1}};
+        configure_full(m, (sew_code << 3) | (1u << 6) | (1u << 7)); // vma=vta=1
+        m.regs().v.csr.vl = lhs.size();
+        for (unsigned i = 0; i < lhs.size(); ++i) {
+            put(m.regs().v.reg, vs2, i, sew, lhs[i]);
+            put(m.regs().v.reg, vs1, i, sew, rhs[i]);
+        }
+
+        for (const auto op : operations) {
+            const unsigned forms = op.has_vi ? 3u : 2u;
+            for (unsigned form = 0; form < forms; ++form) {
+                const unsigned funct3 = form == 0 ? 2u : form == 1 ? 6u : 3u;
+                const unsigned operand = form == 0 ? vs1 : form == 1 ? 1u : 1u;
+                m.regs().x.st(1, 1);
+                m.regs().v.csr.vxsat = 0;
+                check(!execute(m, widening_addsub_inst(op.funct6, funct3, vd, operand, vs2)),
+                      std::format("saturating funct6={} form={} SEW={}", op.funct6, form, sew));
+                const unsigned lanes = static_cast<unsigned>(lhs.size());
+                bool saturated = false;
+                for (unsigned i = 0; i < lanes; ++i) {
+                    const std::uint64_t a = lhs[i] & mask;
+                    const std::uint64_t b = form == 2 ? 1u : rhs[i];
+                    std::uint64_t expected = 0;
+                    bool lane_saturated = false;
+                    if (!op.signed_op) {
+                        if (!op.subtract) {
+                            const std::uint64_t sum = a + b;
+                            lane_saturated = sew == 64 ? sum < a : sum > mask;
+                            expected = lane_saturated ? mask : sum & mask;
+                        } else {
+                            lane_saturated = a < b;
+                            expected = lane_saturated ? 0 : a - b;
+                        }
+                    } else {
+                        const std::uint64_t raw = op.subtract ? (a - b) & mask : (a + b) & mask;
+                        lane_saturated = op.subtract
+                            ? (((a ^ b) & (a ^ raw) & sign) != 0)
+                            : (((~(a ^ b)) & (a ^ raw) & sign) != 0);
+                        expected = lane_saturated
+                            ? ((a & sign) != 0 ? sign : sign - 1u) : raw;
+                    }
+                    saturated = saturated || lane_saturated;
+                    cvmtest::check_eq(get(m.regs().v.reg, vd, i, sew), expected,
+                                      std::format("saturating result funct6={} form={} lane={}",
+                                                  op.funct6, form, i));
+                }
+                cvmtest::check_eq(m.regs().v.csr.vxsat,
+                                  static_cast<std::uint8_t>(saturated),
+                                  std::format("saturating vxsat funct6={} form={} SEW={}",
+                                              op.funct6, form, sew));
+            }
+        }
+    }
+
+    // Sticky vxsat and masked/prestart lanes.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b1011, 0};
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, vs2, i, 8, i == 0 || i == 2 ? 0xFF : 1);
+        put(m.regs().v.reg, vs1, i, 8, 1);
+        put(m.regs().v.reg, vd, i, 8, 0x55);
+    }
+    m.regs().v.csr.vxsat = 0;
+    check(!execute(m, widening_addsub_inst(0x20, 2, vd, vs1, vs2, false)),
+          "masked vsaddu resumes at vstart");
+    check(m.regs().v.csr.vxsat == 0,
+          "prestart and masked overflowing lanes do not set vxsat");
+    check(get(m.regs().v.reg, vd, 0, 8) == 0x55,
+          "saturating arithmetic preserves prestart lanes");
+    m.regs().v.csr.vxsat = 1;
+    check(!execute(m, widening_addsub_inst(0x20, 2, vd, vs1, vs2)),
+          "non-saturating vsaddu executes with vxsat set");
+    check(m.regs().v.csr.vxsat == 1, "vxsat remains sticky until software clears it");
+
+    const auto unsupported_sub_imm = execute(
+        m, widening_addsub_inst(0x22, 3, vd, 1, vs2));
+    check(unsupported_sub_imm &&
+              std::holds_alternative<cvm::illegal_instruction>(*unsupported_sub_imm),
+          "saturating subtract rejects immediate form");
+    const auto masked_vd_zero = execute(
+        m, widening_addsub_inst(0x20, 2, 0, vs1, vs2, false));
+    check(masked_vd_zero &&
+              std::holds_alternative<cvm::illegal_instruction>(*masked_vd_zero),
+          "masked saturating arithmetic rejects vd=v0");
+    const auto masked_data_v0 = execute(
+        m, widening_addsub_inst(0x20, 2, vd, 0, vs2, false));
+    check(masked_data_v0 &&
+              std::holds_alternative<cvm::illegal_instruction>(*masked_data_v0),
+          "masked saturating arithmetic rejects v0 as data source");
+    vm_plain plain{0x4000};
+    for (const auto op : operations) {
+        for (const unsigned funct3 : op.has_vi ? std::array<unsigned, 3>{2, 3, 6}
+                                               : std::array<unsigned, 3>{2, 6, 7}) {
+            if (!op.has_vi && funct3 == 7) continue;
+            const auto disabled = execute(
+                plain, widening_addsub_inst(op.funct6, funct3, vd, vs1, vs2));
+            check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+                  "saturating arithmetic remains illegal when isa::v is disabled");
+        }
+    }
+}
+
+CVMT_CASE(vector_integer_reductions_seed_mask_and_overlap) {
+    struct operation { unsigned funct6; unsigned kind; };
+    constexpr std::array<operation, 8> operations{{
+        {0x00, 0}, {0x01, 1}, {0x02, 2}, {0x03, 3},
+        {0x04, 4}, {0x05, 5}, {0x06, 6}, {0x07, 7}
+    }};
+    constexpr unsigned vd = 8, seed_reg = 12, source_reg = 16;
+    vm64 m{0x4000};
+    for (const unsigned sew_code : {0u, 2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        configure_full(m, (sew_code << 3) | (1u << 6)); // vta=1
+        m.regs().v.csr.vl = 4;
+        m.regs().v.csr.vstart = 0;
+        m.regs().v.reg[0] = {0b1101, 0};
+        const std::array<std::uint64_t, 4> values{{mask, sign, 0x35, 0x80}};
+        for (unsigned i = 0; i < 4; ++i) {
+            put(m.regs().v.reg, source_reg, i, sew, values[i]);
+            put(m.regs().v.reg, seed_reg, i, sew, i == 0 ? 0x12 : 0x77);
+            put(m.regs().v.reg, vd, i, sew, 0x66);
+        }
+        for (const auto op : operations) {
+            const std::uint64_t seed = 0x12 & mask;
+            std::uint64_t expected = seed;
+            for (unsigned i = 0; i < 4; ++i) {
+                if (((0b1101u >> i) & 1u) == 0) continue;
+                const std::uint64_t value = values[i] & mask;
+                switch (op.kind) {
+                    case 0: expected = (expected + value) & mask; break;
+                    case 1: expected &= value; break;
+                    case 2: expected |= value; break;
+                    case 3: expected ^= value; break;
+                    case 4: expected = std::min(expected, value); break;
+                    case 5:
+                        if (((value ^ sign) < (expected ^ sign))) expected = value;
+                        break;
+                    case 6: expected = std::max(expected, value); break;
+                    default:
+                        if (((value ^ sign) > (expected ^ sign))) expected = value;
+                        break;
+                }
+            }
+            check(!execute(m, widening_addsub_inst(op.funct6, 2, vd, seed_reg, source_reg, false)),
+                  std::format("integer reduction funct6={} SEW={}", op.funct6, sew));
+            cvmtest::check_eq(get(m.regs().v.reg, vd, 0, sew), expected,
+                              std::format("integer reduction result funct6={} SEW={}", op.funct6, sew));
+            const unsigned tail_end = 128u / sew; // LMUL=m1 in this test.
+            for (unsigned i = 1; i < tail_end; ++i)
+                cvmtest::check_eq(get(m.regs().v.reg, vd, i, sew), mask,
+                                  "integer reduction applies vta to destination tail");
+            check(m.regs().v.csr.vstart == 0, "integer reduction leaves vstart clear");
+        }
+    }
+
+    // A masked-off vector contributes nothing, so the seed is the result.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.reg[0] = {0, 0};
+    put(m.regs().v.reg, seed_reg, 0, 8, 0xA5);
+    for (unsigned i = 0; i < 4; ++i) put(m.regs().v.reg, source_reg, i, 8, 0xFF);
+    check(!execute(m, widening_addsub_inst(0, 2, vd, seed_reg, source_reg, false)),
+          "fully masked reduction executes");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), std::uint64_t{0xA5},
+                      "fully masked reduction returns seed");
+
+    // The reduction destination may alias either source or v0. Snapshotting
+    // ensures source data and mask bits are consumed before the scalar result.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.reg[0] = {0b11, 0};
+    put(m.regs().v.reg, vd, 0, 8, 10); // seed and destination alias
+    put(m.regs().v.reg, source_reg, 0, 8, 1);
+    put(m.regs().v.reg, source_reg, 1, 8, 2);
+    check(!execute(m, widening_addsub_inst(0, 2, vd, vd, source_reg)),
+          "reduction permits destination and seed overlap");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), std::uint64_t{13},
+                      "reduction seed is read before aliased destination write");
+
+    put(m.regs().v.reg, seed_reg, 0, 8, 4);
+    put(m.regs().v.reg, vd, 0, 8, 9);
+    put(m.regs().v.reg, vd, 1, 8, 3);
+    check(!execute(m, widening_addsub_inst(0, 2, vd, seed_reg, vd)),
+          "reduction permits destination and source overlap");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), std::uint64_t{16},
+                      "reduction source is read before aliased destination write");
+
+    m.regs().v.csr.vtype = 1u << 6;
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 0;
+    m.regs().v.reg[0] = {0b11, 0};
+    put(m.regs().v.reg, seed_reg, 0, 8, 5);
+    put(m.regs().v.reg, source_reg, 0, 8, 1);
+    put(m.regs().v.reg, source_reg, 1, 8, 2);
+    check(!execute(m, widening_addsub_inst(0, 2, 0, seed_reg, source_reg, false)),
+          "masked reduction permits scalar destination v0");
+    cvmtest::check_eq(get(m.regs().v.reg, 0, 0, 8), std::uint64_t{8},
+                      "reduction snapshots v0 mask before writing its scalar result");
+
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 0;
+    put(m.regs().v.reg, vd, 0, 8, 0x5A);
+    check(!execute(m, widening_addsub_inst(0, 2, vd, seed_reg, source_reg)),
+          "zero-length reduction completes");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), std::uint64_t{0x5A},
+                      "zero-length reduction leaves destination unchanged");
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 1;
+    const auto bad_vstart = execute(m, widening_addsub_inst(0, 2, vd, seed_reg, source_reg));
+    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart),
+          "integer reduction rejects nonzero vstart");
+    const auto bad_funct3 = execute(m, widening_addsub_inst(0x02, 1, vd, seed_reg, source_reg));
+    check(bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+          "integer reduction rejects non-OPMVV funct3");
+
+    vm_plain plain{0x4000};
+    for (const auto op : operations) {
+        const auto disabled = execute(
+            plain, widening_addsub_inst(op.funct6, 2, vd, seed_reg, source_reg));
+        check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+              "integer reduction remains illegal when isa::v is disabled");
     }
 }
 

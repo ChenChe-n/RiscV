@@ -42,10 +42,11 @@ namespace cvm::detail::exec {
         constexpr xreg_t<Regs> mul_hi_ss(xreg_t<Regs> a, xreg_t<Regs> b) noexcept {
             using U = xreg_t<Regs>;
             U hi = mul_hi_uu<Regs>(a, b);
-            if (static_cast<sreg_t<Regs>>(a) < 0)
-                hi = static_cast<U>(hi - b);
-            if (static_cast<sreg_t<Regs>>(b) < 0)
-                hi = static_cast<U>(hi - a);
+            constexpr unsigned sign_bit = static_cast<unsigned>(xlen_of<Regs> - 1);
+            const U mask_a = static_cast<U>(U{0} - (a >> sign_bit));
+            const U mask_b = static_cast<U>(U{0} - (b >> sign_bit));
+            hi = static_cast<U>(hi - (b & mask_a));
+            hi = static_cast<U>(hi - (a & mask_b));
             return hi;
         }
 
@@ -54,9 +55,9 @@ namespace cvm::detail::exec {
         constexpr xreg_t<Regs> mul_hi_su(xreg_t<Regs> a, xreg_t<Regs> b) noexcept {
             using U = xreg_t<Regs>;
             U hi = mul_hi_uu<Regs>(a, b);
-            if (static_cast<sreg_t<Regs>>(a) < 0)
-                hi = static_cast<U>(hi - b);
-            return hi;
+            constexpr unsigned sign_bit = static_cast<unsigned>(xlen_of<Regs> - 1);
+            const U mask_a = static_cast<U>(U{0} - (a >> sign_bit));
+            return static_cast<U>(hi - (b & mask_a));
         }
 
         /// 除零返回全 1；MIN / -1 是 C++ 的 UB，规范规定返回被除数

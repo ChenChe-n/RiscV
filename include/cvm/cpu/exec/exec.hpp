@@ -42,17 +42,17 @@ namespace cvm::detail::exec {
                     return {word.value & 0xFFFFu, {}};
                 return {word.value, {}};
             }
-            // 与 4 的对齐差 2：先读半字判长度，非压缩再整字读
-            //（整字可能跨 4 字节边界，规整走通用路径）
-            load_result<std::uint16_t> half = mem.template fetch<std::uint16_t>(pc);
-            if (half.err) [[unlikely]]
-                return {0, std::move(half.err)};
-            if (is_compressed(half.value))
-                return {std::uint32_t{half.value}, {}};
-            load_result<std::uint32_t> word = mem.template fetch<std::uint32_t>(pc);
-            if (word.err) [[unlikely]]
-                return {0, std::move(word.err)};
-            return {word.value, {}};
+            // 与 4 的对齐差 2：取半字判长度。32 位指令再读第二个半字，
+            // 避免发起非自然对齐的 32 位访问；页尾跨页时第二次读取独立报错。
+            load_result<std::uint16_t> low = mem.template fetch<std::uint16_t>(pc);
+            if (low.err) [[unlikely]]
+                return {0, std::move(low.err)};
+            if (is_compressed(low.value))
+                return {std::uint32_t{low.value}, {}};
+            load_result<std::uint16_t> high = mem.template fetch<std::uint16_t>(pc + 2);
+            if (high.err) [[unlikely]]
+                return {0, std::move(high.err)};
+            return {std::uint32_t{low.value} | (std::uint32_t{high.value} << 16), {}};
         } else {
             if ((pc & 3u) != 0) [[unlikely]]
                 return {0, make_trap(misaligned_fetch{})};
@@ -63,19 +63,186 @@ namespace cvm::detail::exec {
         }
     }
 
+    namespace cmo {
+        constexpr bool is_encoding(std::uint32_t raw) noexcept;
+        template <bool HasZicbom, bool HasZicboz>
+        constexpr bool enabled(std::uint32_t raw) noexcept;
+        struct dispatcher {
+            template <bool HasZicbom, bool HasZicboz, class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t);
+        };
+    } // namespace cmo
+
+    namespace zicbop {
+        constexpr bool is_encoding(std::uint32_t inst) noexcept;
+        struct dispatcher {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t);
+        };
+    } // namespace zicbop
+
+    namespace zfa {
+        template <int Bits>
+        struct fli_dispatcher {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t);
+        };
+        template <int Bits>
+        struct round_dispatcher {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t);
+        };
+        struct convert_mod_dispatcher {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t);
+        };
+    } // namespace zfa
+
+
+
+    namespace zfhmin {
+        template <bool HasD>
+        struct conversion_dispatcher {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t);
+        };
+    } // namespace zfhmin
+
+    namespace zawrs {
+        constexpr bool is_encoding(std::uint32_t inst) noexcept;
+        struct dispatcher {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t);
+        };
+    } // namespace zawrs
+
+    namespace zihintntl {
+        constexpr bool is_encoding(std::uint32_t inst) noexcept;
+        constexpr bool is_compressed_encoding(std::uint32_t inst) noexcept;
+        struct dispatcher {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t);
+        };
+    } // namespace zihintntl
+
+    namespace zihintpause {
+        struct dispatcher {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t);
+        };
+    } // namespace zihintpause
+
+    namespace zimop {
+        constexpr bool is_encoding(std::uint32_t inst) noexcept;
+        struct dispatcher {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t);
+        };
+    } // namespace zimop
+
+    namespace zcmop {
+        constexpr bool is_encoding(std::uint32_t inst) noexcept;
+        struct dispatcher {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t);
+        };
+    } // namespace zcmop
+
+    namespace zcb {
+        template <std::uint32_t Xlen, bool HasZbb, bool HasZba, bool HasM>
+        constexpr bool is_encoding(std::uint32_t inst) noexcept;
+        template <std::uint32_t Xlen, bool HasZbb, bool HasZba, bool HasM>
+        struct dispatcher {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs&, Mem&, Io&, std::uint32_t);
+        };
+    } // namespace zcb
+
     /// 两条并列的解码路径：压缩指令固定两级，标准指令两到三级。
     /// 判据只有指令低两位：不是全 1 就是 16 位编码，启用压缩才查压缩表；
     /// 未启用时压缩表不存在，标准路径也拒绝 16 位编码，于是落到非法指令。
     /// 返回空表示该编码未注册
-    template <class Regs, class Mem, class Io, std::size_t NFunct7Rows, bool HasC>
-    constexpr handler_fn<Regs, Mem, Io> lookup(const table<Regs, Mem, Io, NFunct7Rows, HasC>& tab,
+    template <class Regs, class Mem, class Io, std::size_t NFunct7Rows, bool HasC,
+              bool HasZcb, bool HasZcmop, bool HasZimop, bool HasZihintpause, bool HasZihintntl, bool HasZbb, bool HasZba, bool HasM, bool HasZfa, bool HasZfaD, bool HasZawrs, bool HasD, bool HasZfhmin, bool HasZicbop, bool HasZicbom, bool HasZicboz>
+    constexpr handler_fn<Regs, Mem, Io> lookup(
+        const table<Regs, Mem, Io, NFunct7Rows, HasC, HasZcb, HasZcmop, HasZimop, HasZihintpause, HasZihintntl, HasZbb, HasZba, HasM, HasZfa, HasZfaD, HasZawrs, HasD, HasZfhmin, HasZicbop, HasZicbom, HasZicboz>& tab,
                                                std::uint32_t inst) noexcept {
         if constexpr (HasC) {
-            if (is_compressed(inst))
+            if (is_compressed(inst)) {
+                if constexpr (HasZihintntl) {
+                    if (zihintntl::is_compressed_encoding(inst))
+                        return &zihintntl::dispatcher::template exec<Regs, Mem, Io>;
+                }
+                if constexpr (HasZcmop) {
+                    if (zcmop::is_encoding(inst))
+                        return &zcmop::dispatcher::template exec<Regs, Mem, Io>;
+                }
+                if constexpr (HasZcb) {
+                    if (zcb::is_encoding<sizeof(xreg_t<Regs>) * 8, HasZbb, HasZba, HasM>(inst))
+                        return &zcb::dispatcher<sizeof(xreg_t<Regs>) * 8, HasZbb, HasZba, HasM>::template exec<Regs, Mem, Io>;
+                }
                 return tab.by_quadrant[quadrant_of(inst)][compressed_funct3_of(inst)].fn;
+            }
         }
         if (is_compressed(inst))
             return nullptr;
+        if constexpr (HasZicbom || HasZicboz) {
+            if (cmo::enabled<HasZicbom, HasZicboz>(inst))
+                return &cmo::dispatcher::template exec<HasZicbom, HasZicboz, Regs, Mem, Io>;
+        }
+        if constexpr (HasZicbop) {
+            if (zicbop::is_encoding(inst))
+                return &zicbop::dispatcher::template exec<Regs, Mem, Io>;
+        }        if constexpr (HasZfhmin) {
+            if ((inst & 0x7Fu) == 0x53u) {
+                const std::uint32_t rs2 = (inst >> 20) & 0x1Fu;
+                const std::uint32_t funct7 = funct7_of(inst);
+                if ((funct7 == 0x20u && rs2 == 2u) ||
+                    (funct7 == 0x21u && rs2 == 2u && HasD) ||
+                    (funct7 == 0x22u && (rs2 == 0u || (rs2 == 1u && HasD))))
+                    return &zfhmin::conversion_dispatcher<HasD>::template exec<Regs, Mem, Io>;
+            }
+        }
+        if constexpr (HasZawrs) {
+            if (zawrs::is_encoding(inst))
+                return &zawrs::dispatcher::template exec<Regs, Mem, Io>;
+        }
+        if constexpr (HasZfa) {
+            const std::uint32_t rs2 = (inst >> 20) & 0x1Fu;
+            if ((inst & 0x7Fu) == 0x53u) {
+                // FLI.S aliases FMV.W.X's decode key in the primary table.
+                if (funct7_of(inst) == 0x78u && funct3_of(inst) == 0u && rs2 == 1u)
+                    return &zfa::fli_dispatcher<32>::template exec<Regs, Mem, Io>;
+                // FROUND.S/NX shares the FCVT.S.D key when D is present.
+                if (funct7_of(inst) == 0x20u && (rs2 == 4u || rs2 == 5u))
+                    return &zfa::round_dispatcher<32>::template exec<Regs, Mem, Io>;
+            }
+        }
+        if constexpr (HasZfaD) {
+            const std::uint32_t rs2 = (inst >> 20) & 0x1Fu;
+            if ((inst & 0x7Fu) == 0x53u) {
+                // FLI.D aliases FMV.D.X; FCVTMOD aliases FCVT.W.D;
+                // D rounding shares FCVT.D.S's decode key.
+                if (funct7_of(inst) == 0x79u && funct3_of(inst) == 0u && rs2 == 1u)
+                    return &zfa::fli_dispatcher<64>::template exec<Regs, Mem, Io>;
+                if (funct7_of(inst) == 0x21u && (rs2 == 4u || rs2 == 5u))
+                    return &zfa::round_dispatcher<64>::template exec<Regs, Mem, Io>;
+                if (funct7_of(inst) == 0x61u && funct3_of(inst) == 1u && rs2 == 8u)
+                    return &zfa::convert_mod_dispatcher::template exec<Regs, Mem, Io>;
+            }
+        }
+        if constexpr (HasZihintpause) {
+            if (inst == 0x0100000Fu)
+                return &zihintpause::dispatcher::template exec<Regs, Mem, Io>;
+        }
+        if constexpr (HasZihintntl) {
+            if (zihintntl::is_encoding(inst))
+                return &zihintntl::dispatcher::template exec<Regs, Mem, Io>;
+        }
+        if constexpr (HasZimop) {
+            if (zimop::is_encoding(inst))
+                return &zimop::dispatcher::template exec<Regs, Mem, Io>;
+        }
         const cell<Regs, Mem, Io>& slot = tab.by_opcode[opcode_of(inst)][funct3_of(inst)];
         if (slot.is_end())
             return slot.fn;
@@ -85,8 +252,9 @@ namespace cvm::detail::exec {
     /// 查表并执行；未注册即报非法指令。
     /// 寄存器组由表类型推导，传机器对象会推导冲突——指令层只接触寄存器组。
     /// 返回空指针表示本条指令已退休
-    template <class Regs, class Mem, class Io, std::size_t NFunct7Rows, bool HasC>
-    trap_ptr execute(const table<Regs, Mem, Io, NFunct7Rows, HasC>& tab,
+    template <class Regs, class Mem, class Io, std::size_t NFunct7Rows, bool HasC,
+              bool HasZcb, bool HasZcmop, bool HasZimop, bool HasZihintpause, bool HasZihintntl, bool HasZbb, bool HasZba, bool HasM, bool HasZfa, bool HasZfaD, bool HasZawrs, bool HasD, bool HasZfhmin, bool HasZicbop, bool HasZicbom, bool HasZicboz>
+    trap_ptr execute(const table<Regs, Mem, Io, NFunct7Rows, HasC, HasZcb, HasZcmop, HasZimop, HasZihintpause, HasZihintntl, HasZbb, HasZba, HasM, HasZfa, HasZfaD, HasZawrs, HasD, HasZfhmin, HasZicbop, HasZicbom, HasZicboz>& tab,
                      Regs&                                         regs,
                      Mem&                                          mem,
                      Io&                                           io,
@@ -103,7 +271,7 @@ namespace cvm::detail::exec {
 
     template <class Regs, class Mem, class Io, class... Es>
     struct decoder<Regs, Mem, Io, bundle<Es...>> {
-        static constexpr auto tab = make_table<Regs, Mem, Io, Es...>();
+        static constexpr auto tab = make_table<Regs, Mem, Io, false, false, false, false, false, false, false, false, false, false, false, false, false, false, Es...>();
 
         static trap_ptr exec(Regs& regs, Mem& mem, Io& io, std::uint32_t inst) {
             return execute(tab, regs, mem, io, inst);
@@ -204,20 +372,68 @@ namespace cvm::detail::exec {
             return bundle<>{};
     }
 
+    template <bool Enabled>
+    struct zfa_d_set_holder;
+
+    template <bool Enabled>
+    struct zvbb_set_holder {
+        static constexpr auto value = bundle<>{};
+    };
+
+    template <bool Enabled>
+    struct vector_float_set_holder {
+        static constexpr auto value = bundle<>{};
+    };
+
+    template <bool Enabled>
+    struct zvfhmin_vector_set_holder {
+        static constexpr auto value = bundle<>{};
+    };
+
+    template <class... Isa>
+    constexpr auto zvbb_of() {
+        return zvbb_set_holder<set_has_isa<::cvm::isa::v, Isa...> &&
+                               set_has_isa<::cvm::isa::zvbb, Isa...>>::value;
+    }
+
     /// 把若干扩展的指令集合合成一个 bundle
     template <std::uint32_t Xlen, class... Isa>
     constexpr auto merged_set() {
-        auto base = set_concat(set_concat_all(bundle<>{}, inst_set_for<Isa, Xlen>::value...),
-                               privilege_of<Xlen, Isa...>());
-        if constexpr (set_has_isa<::cvm::isa::c, Isa...>)
-            return set_concat(base, compressed_fp_of<Xlen, Isa...>());
-        else
-            return base;
+        auto base = set_concat(
+            set_concat(set_concat_all(bundle<>{}, inst_set_for<Isa, Xlen>::value...),
+                       zvbb_of<Isa...>()),
+            privilege_of<Xlen, Isa...>());
+        auto with_vector_float = set_concat(
+            base, vector_float_set_holder<set_has_isa<::cvm::isa::v, Isa...> &&
+                                          set_has_isa<::cvm::isa::f, Isa...>>::value);
+        auto with_zvfhmin = set_concat(
+            with_vector_float, zvfhmin_vector_set_holder<set_has_isa<::cvm::isa::v, Isa...> &&
+                                                 set_has_isa<::cvm::isa::f, Isa...> &&
+                                                 set_has_isa<::cvm::isa::zvfhmin, Isa...>>::value);
+        if constexpr (set_has_isa<::cvm::isa::zfa, Isa...> &&
+                      set_has_isa<::cvm::isa::d, Isa...>) {
+            auto with_zfa_d = set_concat(
+                with_zvfhmin, zfa_d_set_holder<set_has_isa<::cvm::isa::zfa, Isa...> &&
+                                   set_has_isa<::cvm::isa::d, Isa...>>::value);
+            if constexpr (set_has_isa<::cvm::isa::c, Isa...>)
+                return set_concat(with_zfa_d, compressed_fp_of<Xlen, Isa...>());
+            else
+                return with_zfa_d;
+        } else {
+            if constexpr (set_has_isa<::cvm::isa::c, Isa...>)
+                return set_concat(with_zvfhmin, compressed_fp_of<Xlen, Isa...>());
+            else
+                return with_zvfhmin;
+        }
     }
 
-    template <class Regs, class Mem, class Io, class... Es>
+
+
+    template <class Regs, class Mem, class Io, bool HasZcb = false, bool HasZcmop = false,
+              bool HasZimop = false, bool HasZihintpause = false, bool HasZihintntl = false, bool HasZbb = false, bool HasZba = false,
+              bool HasM = false, bool HasZfa = false, bool HasZfaD = false, bool HasZawrs = false, bool HasD = false, bool HasZfhmin = false, bool HasZicbop = false, bool HasZicbom = false, bool HasZicboz = false, class... Es>
     constexpr auto map_of(bundle<Es...>) {
-        return make_table<Regs, Mem, Io, Es...>();
+        return make_table<Regs, Mem, Io, HasZcb, HasZcmop, HasZimop, HasZihintpause, HasZihintntl, HasZbb, HasZba, HasM, HasZfa, HasZfaD, HasZawrs, HasD, HasZfhmin, HasZicbop, HasZicbom, HasZicboz, Es...>();
     }
 
     /// 拼接两个指令集合；同一扩展的基础表与 C 扩展表按需合成时用
@@ -239,14 +455,52 @@ namespace cvm::detail::exec {
 #include "cvm/cpu/exec/modules/rv64i.hpp"
 #include "cvm/cpu/exec/modules/zifencei.hpp"
 #include "cvm/cpu/exec/modules/zicsr.hpp"
+#include "cvm/cpu/exec/modules/zba.hpp"
+#include "cvm/cpu/exec/modules/zbb.hpp"
+#include "cvm/cpu/exec/modules/zbs.hpp"
+#include "cvm/cpu/exec/modules/zicond.hpp"
+#include "cvm/cpu/exec/modules/zcb.hpp"
+#include "cvm/cpu/exec/modules/zcmop.hpp"
+#include "cvm/cpu/exec/modules/zimop.hpp"
+#include "cvm/cpu/exec/modules/zihintpause.hpp"
+#include "cvm/cpu/exec/modules/zihintntl.hpp"
+#include "cvm/cpu/exec/modules/zfa.hpp"
+#include "cvm/cpu/exec/modules/zfhmin.hpp"
+#include "cvm/cpu/exec/modules/zicbop.hpp"
+#include "cvm/cpu/exec/modules/cmo.hpp"
+#include "cvm/cpu/exec/modules/zawrs.hpp"
+#include "cvm/cpu/exec/modules/vector.hpp"
+#include "cvm/cpu/exec/modules/vector_float.hpp"
+#include "cvm/cpu/exec/modules/zvbb.hpp"
 
 namespace cvm::detail::exec {
+    template <>
+    struct zfa_d_set_holder<true> {
+        static constexpr auto value = zfa_d_set;
+    };
 
     /// 由扩展列表生成分派表；寄存器组只需带通用寄存器与指令指针，与机器类型无关。
     /// 位宽决定压缩指令取哪一版：32 位的跳转与 64 位的字宽加立即数编码重叠
     template <class Regs, class Mem, class Io, std::uint32_t Xlen, class... Isa>
     constexpr auto make_inst_map() {
-        return map_of<Regs, Mem, Io>(merged_set<Xlen, Isa...>());
+        return map_of<Regs, Mem, Io,
+                      set_has_isa<::cvm::isa::zcb, Isa...>,
+                      set_has_isa<::cvm::isa::zcmop, Isa...>,
+                      set_has_isa<::cvm::isa::zimop, Isa...>,
+                      set_has_isa<::cvm::isa::zihintpause, Isa...>,
+                      set_has_isa<::cvm::isa::zihintntl, Isa...>,
+                      set_has_isa<::cvm::isa::zbb, Isa...>,
+                      set_has_isa<::cvm::isa::zba, Isa...>,
+                      set_has_isa<::cvm::isa::m, Isa...>,
+                      set_has_isa<::cvm::isa::zfa, Isa...>,
+                      set_has_isa<::cvm::isa::zfa, Isa...> && set_has_isa<::cvm::isa::d, Isa...>,
+                      set_has_isa<::cvm::isa::zawrs, Isa...>,
+                      set_has_isa<::cvm::isa::d, Isa...>,
+                      set_has_isa<::cvm::isa::zfhmin, Isa...>,
+                      set_has_isa<::cvm::isa::zicbop, Isa...>,
+                      set_has_isa<::cvm::isa::zicbom, Isa...>,
+                      set_has_isa<::cvm::isa::zicboz, Isa...>>(
+            merged_set<Xlen, Isa...>());
     }
 
     /// 由已合并的指令集合生成分派表；手动合并基础表与 C 表时用

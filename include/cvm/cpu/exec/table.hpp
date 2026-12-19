@@ -77,10 +77,27 @@ namespace cvm::detail::exec {
     };
 
     /// 分派表：32 位两维 + 压缩一维（按需存在）+ 按需分配的 funct7 子表池
-    template <class Regs, class Mem, class Io, std::size_t NFunct7Rows, bool HasC>
+    template <class Regs, class Mem, class Io, std::size_t NFunct7Rows, bool HasC,
+              bool HasZcb = false, bool HasZcmop = false, bool HasZimop = false, bool HasZihintpause = false, bool HasZihintntl = false, bool HasZbb = false, bool HasZba = false, bool HasM = false, bool HasZfa = false, bool HasZfaD = false, bool HasZawrs = false, bool HasD = false, bool HasZfhmin = false, bool HasZicbop = false, bool HasZicbom = false, bool HasZicboz = false>
     struct table : quadrant_table<Regs, Mem, Io, HasC> {
         /// 取指按这个走，与表的构建保持一致
         static constexpr bool has_compressed = HasC;
+        static constexpr bool has_zcb = HasZcb;
+        static constexpr bool has_zcmop = HasZcmop;
+        static constexpr bool has_zimop = HasZimop;
+        static constexpr bool has_zihintpause = HasZihintpause;
+        static constexpr bool has_zihintntl = HasZihintntl;
+        static constexpr bool has_zbb = HasZbb;
+        static constexpr bool has_zba = HasZba;
+        static constexpr bool has_m = HasM;
+        static constexpr bool has_zfa = HasZfa;
+        static constexpr bool has_zfa_d = HasZfaD;
+        static constexpr bool has_zawrs = HasZawrs;
+        static constexpr bool has_d = HasD;
+        static constexpr bool has_zfhmin = HasZfhmin;
+        static constexpr bool has_zicbop = HasZicbop;
+        static constexpr bool has_zicbom = HasZicbom;
+        static constexpr bool has_zicboz = HasZicboz;
 
         // 32 位 opcode 低两位恒为 0b11，只按 inst[6:2] 索引
         std::array<std::array<cell<Regs, Mem, Io>, 8>, 32> by_opcode{}; // inst[6:2] × inst[14:12]
@@ -161,11 +178,11 @@ namespace cvm::detail::exec {
     }
 
     /// 一趟建表。优先级按 pass 分层：funct3 具体在前，同层内 funct7 具体在前
-    template <class Regs, class Mem, class Io, std::size_t NFunct7Rows, bool HasC, std::size_t N,
-              std::size_t H>
-    constexpr table<Regs, Mem, Io, NFunct7Rows, HasC> build(std::array<rule, N> rules,
+    template <class Regs, class Mem, class Io, std::size_t NFunct7Rows, bool HasC,
+              bool HasZcb, bool HasZcmop, bool HasZimop, bool HasZihintpause, bool HasZihintntl, bool HasZbb, bool HasZba, bool HasM, bool HasZfa, bool HasZfaD, bool HasZawrs, bool HasD, bool HasZfhmin, bool HasZicbop, bool HasZicbom, bool HasZicboz, std::size_t N, std::size_t H>
+    constexpr table<Regs, Mem, Io, NFunct7Rows, HasC, HasZcb, HasZcmop, HasZimop, HasZihintpause, HasZihintntl, HasZbb, HasZba, HasM, HasZfa, HasZfaD, HasZawrs, HasD, HasZfhmin, HasZicbop, HasZicbom, HasZicboz> build(std::array<rule, N> rules,
                                                            std::array<handler_fn<Regs, Mem, Io>, H> fns) {
-        table<Regs, Mem, Io, NFunct7Rows, HasC> tab{};
+        table<Regs, Mem, Io, NFunct7Rows, HasC, HasZcb, HasZcmop, HasZimop, HasZihintpause, HasZihintntl, HasZbb, HasZba, HasM, HasZfa, HasZfaD, HasZawrs, HasD, HasZfhmin, HasZicbop, HasZicbom, HasZicboz> tab{};
         std::uint8_t                   next_row = 0;
 
         // 显式填充而非依赖默认成员初始化：大对象上的 NSDMI 在常量求值中不可靠
@@ -274,7 +291,9 @@ namespace cvm::detail::exec {
 
     /// 把注册结果组装成三级分派表
     /// 未注册任何压缩指令时不建 by_quadrant，取指也不会走 16 位路径
-    template <class Regs, class Mem, class Io, class... Es>
+    template <class Regs, class Mem, class Io, bool HasZcb = false, bool HasZcmop = false,
+              bool HasZimop = false, bool HasZihintpause = false, bool HasZihintntl = false, bool HasZbb = false, bool HasZba = false, bool HasM = false, bool HasZfa = false, bool HasZfaD = false, bool HasZawrs = false, bool HasD = false, bool HasZfhmin = false, bool HasZicbop = false, bool HasZicbom = false, bool HasZicboz = false,
+              class... Es>
     constexpr auto make_table() {
         static_assert(!has_duplicate(collect_keys<Es...>()),
                       "make_table: 同一编码被注册了两次");
@@ -285,7 +304,7 @@ namespace cvm::detail::exec {
         std::size_t                                 k = 0;
         ((fns[k++] = &thunk<Regs, Mem, Io, typename Es::func>), ...);
 
-        return build<Regs, Mem, Io, funct7_row_cap<Es...>, has_c>(
+        return build<Regs, Mem, Io, funct7_row_cap<Es...>, has_c, HasZcb, HasZcmop, HasZimop, HasZihintpause, HasZihintntl, HasZbb, HasZba, HasM, HasZfa, HasZfaD, HasZawrs, HasD, HasZfhmin, HasZicbop, HasZicbom, HasZicboz>(
             make_rules<Es...>(std::index_sequence_for<Es...>{}),
             fns);
     }

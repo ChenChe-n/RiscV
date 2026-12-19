@@ -115,9 +115,9 @@ WSL GCC 共用同一套旗标；Windows 侧同样没有交叉工具链，primebe
     cmake -S . -B build-mingw -G Ninja \
         -DCMAKE_CXX_COMPILER=<MinGW g++ 路径> -DCMAKE_BUILD_TYPE=Release
 
-UCRT 的 feclearexcept/fetestexcept 比 glibc 慢一个量级，fpbench 里那段纯 libc
-对照测量会因此拖长，解释器路径不受影响（浮点层在 x86 上直读 MXCSR）。这一档
-基准耗时明显高于 WSL GCC 时，先分清慢的是对照组还是模拟器，再判退化。
+fpbench 中保留了纯 libc 的 fenv 对照测量；该段比较宿主环境接口成本，不属于当前
+SoftFloat 执行路径。Windows 与 WSL 的 fenv 对照耗时可能不同，解释器 F/D 路径本身
+不读取 MXCSR 或宿主异常标志。
 
 性能基准用同一批三档构建跑，但只在一个编译器跑完再跑下一个：并发跑会互抢核心，
 数字能差一倍（实测并发时特权档从 160 掉到 60 Mop/s）。WSL 侧再加绑核，

@@ -1,0 +1,931 @@
+// Focused Zvfhmin vector half/single conversion tests.
+
+#include <cstdint>
+#include <cstdio>
+#include <variant>
+
+#include "cvm/cvm.hpp"
+#include "../framework/framework.hpp"
+
+namespace {
+    namespace isa = cvm::isa;
+    using cvmtest::check;
+    using vm = cvm::vm<isa::rv64i, isa::f, isa::v, isa::zvfhmin>;
+    using vm_without_zvfhmin = cvm::vm<isa::rv64i, isa::f, isa::v>;
+    using vm_without_v = cvm::vm<isa::rv64i, isa::f, isa::zvfhmin>;
+    using vm_without_f = cvm::vm<isa::rv64i, isa::v, isa::zvfhmin>;
+    using vm_vf = cvm::vm<isa::rv64i, isa::v, isa::f>;
+    using vm_v_only = cvm::vm<isa::rv64i, isa::v>;
+    constexpr std::uint64_t code = 0x1000;
+    constexpr unsigned vd = 8;
+    constexpr unsigned vs2 = 16;
+
+    constexpr std::uint32_t convert_inst(unsigned subop, unsigned d = vd,
+                                         unsigned s = vs2, bool vm_unmasked = true) {
+        return (0x12u << 26) | (static_cast<std::uint32_t>(vm_unmasked) << 25) |
+               ((s & 31u) << 20) | ((subop & 31u) << 15) | (1u << 12) |
+               ((d & 31u) << 7) | 0x57u;
+    }
+
+    template <class VM>
+    auto execute(VM& m, std::uint32_t inst) {
+        using cpu_t = typename VM::cpu_t;
+        return cvm::detail::exec::execute(cpu_t::inst_map, m.regs(), m.mem(), m.io(), inst);
+    }
+
+    void configure(vm& m, unsigned lmul = 0, unsigned vta = 0, unsigned vma = 0) {
+        m.regs().v.csr.vtype = (1u << 3) | lmul | (vta << 6) | (vma << 7); // SEW=16
+        m.regs().v.csr.vl = 8;
+        m.regs().v.csr.vstart = 0;
+        m.regs().f.fcsr = 0;
+        m.regs().pc = code;
+    }
+
+    template <class VM>
+    void put(VM& m, unsigned reg, unsigned lane, unsigned eew, std::uint64_t value) {
+        cvm::detail::exec::vector::set_element(m.regs().v, reg, lane, eew, value);
+    }
+    template <class VM>
+    std::uint64_t get(const VM& m, unsigned reg, unsigned lane, unsigned eew) {
+        return cvm::detail::exec::vector::element(m.regs().v, reg, lane, eew);
+    }
+
+    constexpr std::uint32_t vfadd_inst(unsigned funct3, unsigned vd,
+                                       unsigned operand, unsigned vs2, bool vm = true) {
+        return ((vs2 & 31u) << 20) | ((operand & 31u) << 15) |
+               ((funct3 & 7u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+               ((vd & 31u) << 7) | 0x57u;
+    }
+
+    constexpr std::uint32_t vfsub_inst(unsigned funct6, unsigned funct3, unsigned vd,
+                                       unsigned operand, unsigned vs2, bool vm = true) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+               ((operand & 31u) << 15) | ((funct3 & 7u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
+    }
+
+    constexpr std::uint32_t vfmul_inst(unsigned funct3, unsigned vd,
+                                       unsigned operand, unsigned vs2, bool vm = true,
+                                       unsigned funct6 = 0x24u) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+               ((operand & 31u) << 15) | ((funct3 & 7u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
+    }
+
+    constexpr std::uint32_t vfdiv_inst(unsigned funct3, unsigned vd,
+                                       unsigned operand, unsigned vs2, bool vm = true,
+                                       unsigned funct6 = 0x20u) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+               ((operand & 31u) << 15) | ((funct3 & 7u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
+    }
+
+    constexpr std::uint32_t vfsqrt_inst(unsigned vd, unsigned vs2, bool vm = true,
+                                        unsigned vs1 = 0, unsigned funct6 = 0x13u,
+                                        unsigned funct3 = 1u) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+               ((vs1 & 31u) << 15) | ((funct3 & 7u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
+    }
+
+    void configure_add(vm_vf& m, unsigned sew_code, unsigned lmul = 0,
+                       unsigned vta = 0, unsigned vma = 0) {
+        m.regs().v.csr.vtype = (sew_code << 3) | lmul | (vta << 6) | (vma << 7);
+        m.regs().v.csr.vl = 4;
+        m.regs().v.csr.vstart = 0;
+        m.regs().f.fcsr = 0;
+        m.regs().pc = code;
+    }
+} // namespace
+
+CVMT_CASE(vfsqrt_softfloat_semantics_masking_and_gating) {
+    check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
+          "vfsqrt dispatch requires V and F");
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 4, vs2 = 12;
+    for (const unsigned sew_code : {2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t four = sew == 32u ? 0x40800000u : 0x4010000000000000ull;
+        const std::uint64_t two = sew == 32u ? 0x40000000u : 0x4000000000000000ull;
+        const std::uint64_t sqrt2_rdn = sew == 32u ? 0x3FB504F3u : 0x3FF6A09E667F3BCCull;
+        const std::uint64_t sqrt2_rup = sew == 32u ? 0x3FB504F4u : 0x3FF6A09E667F3BCDull;
+
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = 0;
+        put(m, vs2, 0, sew, four);
+        check(!execute(m, vfsqrt_inst(vd, vs2)), "vfsqrt.v accepts SEW=32/64");
+        check(get(m, vd, 0, sew) == two, "vfsqrt computes exact square roots");
+
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = (2u << 5) | 0x08u; // RDN plus preexisting DZ.
+        put(m, vs2, 0, sew, sew == 32u ? 0x40000000u : 0x4000000000000000ull);
+        check(!execute(m, vfsqrt_inst(vd, vs2)), "vfsqrt honors frm=RDN");
+        check(get(m, vd, 0, sew) == sqrt2_rdn &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x09u,
+              "RDN sqrt(2) rounds down, accrues NX, and preserves prior flags");
+
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = 3u << 5; // RUP.
+        put(m, vs2, 0, sew, sew == 32u ? 0x40000000u : 0x4000000000000000ull);
+        check(!execute(m, vfsqrt_inst(vd, vs2)), "vfsqrt honors frm=RUP");
+        check(get(m, vd, 0, sew) == sqrt2_rup && (m.regs().f.fcsr & 1u) != 0,
+              "RUP sqrt(2) rounds up and accrues NX");
+    }
+
+    configure_add(m, 2u, 1u, 1u, 1u); // e32,m2, agnostic policies.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0010, 0};
+    for (unsigned lane = 0; lane < 8; ++lane) put(m, vd, lane, 32, 0x40800000u);
+    put(m, vd, 0, 32, 0xBF800000u); // prestart negative value
+    put(m, vd, 2, 32, 0xBF800000u); // masked negative value
+    check(!execute(m, vfsqrt_inst(vd, vd, false)),
+          "vfsqrt supports source/destination overlap with mask and vstart");
+    check(get(m, vd, 0, 32) == 0xBF800000u && get(m, vd, 1, 32) == 0x40000000u &&
+              get(m, vd, 2, 32) == 0xFFFFFFFFu && get(m, vd, 3, 32) == 0xFFFFFFFFu &&
+              m.regs().v.csr.vstart == 0 && (m.regs().f.fcsr & 0x10u) == 0,
+          "vfsqrt preserves prestart, masks inactive exceptions, and applies vma/vta");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 5u << 5;
+    const auto bad_frm = execute(m, vfsqrt_inst(vd, vs2));
+    configure_add(m, 1u);
+    const auto bad_sew = execute(m, vfsqrt_inst(vd, vs2));
+    configure_add(m, 2u);
+    const auto bad_vs1 = execute(m, vfsqrt_inst(vd, vs2, true, 1));
+    const auto bad_funct6 = execute(m, vfsqrt_inst(vd, vs2, true, 0, 0x12));
+    const auto bad_funct3 = execute(m, vfsqrt_inst(vd, vs2, true, 0, 0x13, 5));
+    const auto masked_v0 = execute(m, vfsqrt_inst(0, vs2, false));
+    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm) &&
+              bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
+              bad_vs1 && std::holds_alternative<cvm::illegal_instruction>(*bad_vs1) &&
+              bad_funct6 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct6) &&
+              bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3) &&
+              masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0),
+          "vfsqrt rejects reserved frm, SEW, operand and encoding fields");
+
+    vm_v_only no_f{0x4000};
+    vm_without_v no_vector{0x4000};
+    const auto no_f_trap = execute(no_f, vfsqrt_inst(vd, vs2));
+    const auto no_v_trap = execute(no_vector, vfsqrt_inst(vd, vs2));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "vfsqrt is illegal when F or V is disabled");
+}
+
+CVMT_CASE(vfdiv_vv_vf_vfrdiv_softfloat_semantics_and_gating) {
+    check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
+          "vfdiv dispatch requires V and F");
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 4, vs1 = 8, vs2 = 12, fs1 = 3;
+    for (const unsigned sew_code : {2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t two = sew == 32u ? 0x40000000u : 0x4000000000000000ull;
+        const std::uint64_t six = sew == 32u ? 0x40C00000u : 0x4018000000000000ull;
+        const std::uint64_t three = sew == 32u ? 0x40400000u : 0x4008000000000000ull;
+        for (const unsigned form : {0u, 1u}) {
+            configure_add(m, sew_code);
+            m.regs().v.csr.vl = 1;
+            put(m, vs2, 0, sew, six);
+            put(m, vs1, 0, sew, two);
+            m.regs().f.f[fs1] = sew == 32u ? (0xFFFFFFFF00000000ull | two) : two;
+            const unsigned funct3 = form == 0 ? 1u : 5u;
+            const unsigned operand = form == 0 ? vs1 : fs1;
+            check(!execute(m, vfdiv_inst(funct3, vd, operand, vs2)),
+                  "vfdiv.vv/vf accepts SEW=32/64");
+            check(get(m, vd, 0, sew) == three, "vfdiv divides vector source by operand");
+
+            if (form == 1) {
+                put(m, vs2, 0, sew, two);
+                m.regs().f.f[fs1] = sew == 32u ? (0xFFFFFFFF00000000ull | six) : six;
+                check(!execute(m, vfdiv_inst(5, vd, fs1, vs2, true, 0x21u)),
+                      "vfrdiv.vf accepts SEW=32/64");
+                check(get(m, vd, 0, sew) == three,
+                      "vfrdiv divides scalar source by vector source");
+            }
+        }
+
+        // Inexact 1/3 distinguishes directed rounding and keeps prior flags.
+        const std::uint64_t one = sew == 32u ? 0x3F800000u : 0x3FF0000000000000ull;
+        const std::uint64_t three_bits = sew == 32u ? 0x40400000u : 0x4008000000000000ull;
+        const std::uint64_t down = sew == 32u ? 0x3EAAAAAAu : 0x3FD5555555555555ull;
+        const std::uint64_t up = sew == 32u ? 0x3EAAAAABu : 0x3FD5555555555556ull;
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = (2u << 5) | 0x08u;
+        put(m, vs2, 0, sew, one);
+        put(m, vs1, 0, sew, three_bits);
+        check(!execute(m, vfdiv_inst(1, vd, vs1, vs2)), "vfdiv uses frm=RDN");
+        check(get(m, vd, 0, sew) == down && (m.regs().f.fcsr & 0x1Fu) == 0x09u,
+              "vfdiv RDN rounds 1/3 down, accrues NX, and preserves flags");
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = 3u << 5;
+        put(m, vs2, 0, sew, one);
+        put(m, vs1, 0, sew, three_bits);
+        check(!execute(m, vfdiv_inst(1, vd, vs1, vs2)), "vfdiv uses frm=RUP");
+        check(get(m, vd, 0, sew) == up && (m.regs().f.fcsr & 1u) != 0,
+              "vfdiv RUP rounds 1/3 up and accrues NX");
+
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = 2;
+        put(m, vs2, 0, sew, one);
+        put(m, vs1, 0, sew, 0);
+        put(m, vs2, 1, sew, 0);
+        put(m, vs1, 1, sew, 0);
+        check(!execute(m, vfdiv_inst(1, vd, vs1, vs2)),
+              "vfdiv executes division-by-zero and invalid cases");
+        check(get(m, vd, 0, sew) == (sew == 32u ? 0x7F800000u : 0x7FF0000000000000ull) &&
+                  (get(m, vd, 1, sew) & (sew == 32u ? 0x7FC00000u : 0x7FF8000000000000ull)) != 0 &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x18u,
+              "vfdiv raises DZ and NV for divide-by-zero and 0/0");
+    }
+
+    // Masking, vstart, agnostic lanes, and legal vd=vs2 overlap.
+    configure_add(m, 2u, 1u, 1u, 1u); // e32,m2; vta=vma=1.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0010, 0};
+    for (unsigned lane = 0; lane < 8; ++lane) {
+        put(m, vd, lane, 32, 0x40C00000u);
+        put(m, vs1, lane, 32, 0x40000000u);
+    }
+    put(m, vd, 0, 32, 0x7F800001u); // Prestart sNaN.
+    put(m, vd, 2, 32, 0x3F800000u); // Masked 1/0 would raise DZ.
+    put(m, vs1, 2, 32, 0);
+    check(!execute(m, vfdiv_inst(1, vd, vs1, vd, false)),
+          "vfdiv honors vstart/mask and permits vd=vs2 overlap");
+    check(get(m, vd, 0, 32) == 0x7F800001u && get(m, vd, 1, 32) == 0x40400000u &&
+              get(m, vd, 2, 32) == 0xFFFFFFFFu && get(m, vd, 3, 32) == 0xFFFFFFFFu &&
+              m.regs().v.csr.vstart == 0,
+          "vfdiv preserves prestart and applies vma/vta");
+    check((m.regs().f.fcsr & 0x1Fu) == 0,
+          "prestart and masked operations accrue no flags");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 5u << 5;
+    const auto bad_frm = execute(m, vfdiv_inst(1, vd, vs1, vs2));
+    configure_add(m, 1u);
+    const auto bad_sew = execute(m, vfdiv_inst(1, vd, vs1, vs2));
+    configure_add(m, 2u);
+    const auto bad_funct6 = execute(m, vfdiv_inst(1, vd, vs1, vs2, true, 0x22u));
+    const auto bad_funct3 = execute(m, vfdiv_inst(7, vd, vs1, vs2));
+    const auto bad_rdiv_form = execute(m, vfdiv_inst(1, vd, vs1, vs2, true, 0x21u));
+    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
+          "vfdiv rejects reserved frm");
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+          "vfdiv rejects unsupported SEW");
+    check(bad_funct6 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct6),
+          "vfdiv rejects reserved funct6");
+    check(bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+          "vfdiv rejects reserved funct3");
+    check(bad_rdiv_form && std::holds_alternative<cvm::illegal_instruction>(*bad_rdiv_form),
+          "vfrdiv.vv is illegal");
+    vm_v_only no_f{0x4000};
+    vm_without_v no_vector{0x4000};
+    const auto no_f_trap = execute(no_f, vfdiv_inst(1, vd, vs1, vs2));
+    const auto no_v_trap = execute(no_vector, vfdiv_inst(1, vd, vs1, vs2));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "vfdiv is illegal when F or V is disabled");
+}
+
+CVMT_CASE(vfmul_vv_vf_softfloat_semantics_and_gating) {
+    check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
+          "vfmul dispatch requires V and F");
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 4, vs1 = 8, vs2 = 12, fs1 = 3;
+    for (const unsigned sew_code : {2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t two = sew == 32u ? 0x40000000u : 0x4000000000000000ull;
+        const std::uint64_t three = sew == 32u ? 0x40400000u : 0x4008000000000000ull;
+        const std::uint64_t six = sew == 32u ? 0x40C00000u : 0x4018000000000000ull;
+        for (const unsigned form : {0u, 1u}) {
+            configure_add(m, sew_code);
+            m.regs().v.csr.vl = 1;
+            put(m, vs2, 0, sew, two);
+            put(m, vs1, 0, sew, three);
+            m.regs().f.f[fs1] = sew == 32u ? (0xFFFFFFFF00000000ull | three) : three;
+            const unsigned funct3 = form == 0 ? 1u : 5u;
+            const unsigned operand = form == 0 ? vs1 : fs1;
+            check(!execute(m, vfmul_inst(funct3, vd, operand, vs2)),
+                  "vfmul.vv/vf accepts SEW=32/64");
+            check(get(m, vd, 0, sew) == six, "vfmul produces the expected product");
+        }
+
+        // x*x is 1 + 2 ulps plus a positive remainder.
+        const std::uint64_t one = sew == 32u ? 0x3F800000u : 0x3FF0000000000000ull;
+        const std::uint64_t x = one + 1u;
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = (2u << 5) | 0x08u; // RDN plus preexisting DZ.
+        put(m, vs2, 0, sew, x);
+        put(m, vs1, 0, sew, x);
+        check(!execute(m, vfmul_inst(1, vd, vs1, vs2)), "vfmul.vv honors RDN");
+        check(get(m, vd, 0, sew) == one + 2u &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x09u,
+              "RDN rounds down, accrues NX, and preserves prior fflags");
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = 3u << 5; // RUP.
+        put(m, vs2, 0, sew, x);
+        m.regs().f.f[fs1] = sew == 32u ? (0xFFFFFFFF00000000ull | x) : x;
+        check(!execute(m, vfmul_inst(5, vd, fs1, vs2)), "vfmul.vf honors RUP");
+        check(get(m, vd, 0, sew) == one + 3u && (m.regs().f.fcsr & 1u) != 0,
+              "RUP rounds up and accrues NX");
+    }
+
+    // Masking, vstart, tail agnostic, and same-width source overlap.
+    configure_add(m, 2u, 1u, 1u, 1u); // e32,m2, vta=vma=1.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0010, 0};
+    for (unsigned lane = 0; lane < 8; ++lane) {
+        put(m, vd, lane, 32, 0x40000000u);
+        put(m, vs1, lane, 32, 0x40400000u);
+    }
+    put(m, vd, 0, 32, 0x7F800001u); // Prestart sNaN.
+    put(m, vs1, 0, 32, 0x3F800000u);
+    put(m, vd, 2, 32, 0x7F800000u); // Masked inf * zero would raise NV.
+    put(m, vs1, 2, 32, 0);
+    check(!execute(m, vfmul_inst(1, vd, vs1, vd, false)),
+          "vfmul.vv honors vstart/mask and permits vd=vs2 overlap");
+    check(get(m, vd, 0, 32) == 0x7F800001u && get(m, vd, 1, 32) == 0x40C00000u &&
+              get(m, vd, 2, 32) == 0xFFFFFFFFu && get(m, vd, 3, 32) == 0xFFFFFFFFu &&
+              m.regs().v.csr.vstart == 0,
+          "vfmul preserves prestart and applies vma/vta");
+    check((m.regs().f.fcsr & 0x1Fu) == 0,
+          "prestart and masked invalid operations accrue no flags");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 5u << 5;
+    const auto bad_frm = execute(m, vfmul_inst(1, vd, vs1, vs2));
+    configure_add(m, 1u); // SEW=16 is unsupported by base V FP arithmetic.
+    const auto bad_sew = execute(m, vfmul_inst(1, vd, vs1, vs2));
+    configure_add(m, 2u);
+    const auto bad_funct6 = execute(m, vfmul_inst(1, vd, vs1, vs2, true, 0x25u));
+    const auto bad_funct3 = execute(m, vfmul_inst(0, vd, vs1, vs2));
+    const auto masked_v0 = execute(m, vfmul_inst(1, 0, vs1, vs2, false));
+    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm) &&
+              bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
+              bad_funct6 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct6) &&
+              bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3) &&
+              masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0),
+          "vfmul rejects reserved frm/SEW/encoding and masked vd=v0");
+    configure_add(m, 2u, 1u); // m2 groups require even register indices.
+    const auto bad_group = execute(m, vfmul_inst(1, 9, 16, 12));
+    check(bad_group && std::holds_alternative<cvm::illegal_instruction>(*bad_group),
+          "vfmul rejects misaligned register groups");
+
+    vm_v_only no_f{0x4000};
+    vm_without_v no_vector{0x4000};
+    const auto no_f_trap = execute(no_f, vfmul_inst(1, vd, vs1, vs2));
+    const auto no_v_trap = execute(no_vector, vfmul_inst(1, vd, vs1, vs2));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "vfmul is illegal when F or V is disabled");
+}
+
+CVMT_CASE(vfadd_vv_vf_single_double_and_compile_time_gating) {
+    static_assert(sizeof(vm_v_only::regs_t) < sizeof(vm_vf::regs_t));
+    check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
+          "vfadd dispatch is added only when both V and F are enabled");
+    check(sizeof(vm_without_zvfhmin::cpu_t::inst_map) < sizeof(vm::cpu_t::inst_map),
+          "vfadd remains present without Zvfhmin while half conversions are absent");
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 4, vs1 = 8, vs2 = 12;
+    for (const unsigned sew_code : {2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t one = sew == 32 ? 0x3F800000u : 0x3FF0000000000000ull;
+        const std::uint64_t half_ulp = sew == 32 ? 0x33000000u : 0x3CA0000000000000ull;
+        const std::uint64_t next = sew == 32 ? 0x3F800001u : 0x3FF0000000000001ull;
+
+        for (const unsigned form : {0u, 1u}) {
+            configure_add(m, sew_code);
+            m.regs().v.csr.vl = 2;
+            m.regs().f.fcsr = 0x08u; // Preserve an existing DZ accrued flag.
+            m.regs().f.f[1] = sew == 32u ? (0xFFFFFFFF00000000ull | half_ulp) : half_ulp;
+            for (unsigned lane = 0; lane < 2; ++lane) {
+                put(m, vs2, lane, sew, one);
+                put(m, vs1, lane, sew, half_ulp);
+            }
+            const unsigned funct3 = form == 0 ? 1u : 5u;
+            const unsigned operand = form == 0 ? vs1 : 1u;
+            check(!execute(m, vfadd_inst(funct3, vd, operand, vs2)),
+                  "vfadd.vv/vf accepts SEW=32/64 encodings");
+            check(get(m, vd, 0, sew) == one && get(m, vd, 1, sew) == one,
+                  "vfadd RNE rounds a halfway sum to the even value");
+            check((m.regs().f.fcsr & 0x1Fu) == 0x09u,
+                  "vfadd accrues NX while preserving prior fflags");
+
+            configure_add(m, sew_code);
+            m.regs().v.csr.vl = 1;
+            m.regs().f.fcsr = 3u << 5; // RUP
+            m.regs().f.f[1] = sew == 32u ? (0xFFFFFFFF00000000ull | half_ulp) : half_ulp;
+            put(m, vs2, 0, sew, one);
+            put(m, vs1, 0, sew, half_ulp);
+            check(!execute(m, vfadd_inst(funct3, vd, operand, vs2)),
+                  "vfadd uses frm=RUP for both vector and scalar forms");
+            check(get(m, vd, 0, sew) == next && (m.regs().f.fcsr & 1u) != 0,
+                  "RUP selects the next representable value and raises NX");
+        }
+    }
+
+    // Masking, vstart, vma/vta and source overlap use an original register snapshot.
+    configure_add(m, 2u, 1u, 1u, 1u); // e32,m2, agnostic policies
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0010, 0}; // lane 1 active, lane 2 masked
+    for (unsigned lane = 0; lane < 8; ++lane) {
+        put(m, vd, lane, 32, 0x40000000u); // 2.0, also vs1
+        put(m, vs2, lane, 32, 0x3F800000u); // 1.0
+    }
+    check(!execute(m, vfadd_inst(1, vd, vd, vs2, false)),
+          "masked vfadd.vv starts at vstart and permits a legal source overlap");
+    check(get(m, vd, 0, 32) == 0x40000000u &&
+              get(m, vd, 1, 32) == 0x40400000u &&
+              get(m, vd, 2, 32) == 0xFFFFFFFFu,
+          "vfadd preserves prestart, computes active lane, and applies vma");
+    check(get(m, vd, 3, 32) == 0xFFFFFFFFu && m.regs().v.csr.vstart == 0,
+          "vfadd applies vta and clears vstart");
+
+    // vma/vta=0 leave masked and tail elements undisturbed; vd==vs2 is legal.
+    configure_add(m, 2u, 0u, 0u, 0u);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 0;
+    m.regs().v.reg[0] = {0b0001, 0};
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m, vd, lane, 32, 0x40000000u);
+        put(m, vs1, lane, 32, 0x40000000u);
+    }
+    check(!execute(m, vfadd_inst(1, vd, vs1, vd, false)),
+          "vfadd permits exact vd/vs2 overlap with predication");
+    check(get(m, vd, 0, 32) == 0x40800000u &&
+              get(m, vd, 1, 32) == 0x40000000u &&
+              get(m, vd, 2, 32) == 0x40000000u,
+          "vfadd preserves masked and tail elements under undisturbed policies");
+
+    // Signaling NaN raises NV only when its lane is active; quiet NaN remains NaN.
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 2;
+    m.regs().f.fcsr = 0x02u; // Existing UF flag.
+    put(m, vs2, 0, 32, 0x7F800001u); // sNaN
+    put(m, vs1, 0, 32, 0x3F800000u);
+    put(m, vs2, 1, 32, 0x7FC12345u); // qNaN
+    put(m, vs1, 1, 32, 0x3F800000u);
+    check(!execute(m, vfadd_inst(1, vd, vs1, vs2)), "vfadd handles NaN operands");
+    check((get(m, vd, 0, 32) & 0x7F800000u) == 0x7F800000u &&
+              (get(m, vd, 0, 32) & 0x007FFFFFu) != 0 &&
+              (get(m, vd, 1, 32) & 0x7F800000u) == 0x7F800000u &&
+              (get(m, vd, 1, 32) & 0x007FFFFFu) != 0,
+          "vfadd returns NaN results for signaling and quiet NaN inputs");
+    check((m.regs().f.fcsr & 0x1Fu) == 0x12u,
+          "vfadd raises NV for sNaN and preserves prior UF");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.reg[0] = {0b10, 0}; // sNaN lane is masked off
+    put(m, vs2, 0, 32, 0x7F800001u);
+    put(m, vs1, 0, 32, 0x3F800000u);
+    put(m, vs2, 1, 32, 0x3F800000u);
+    put(m, vs1, 1, 32, 0x3F800000u);
+    check(!execute(m, vfadd_inst(1, vd, vs1, vs2, false)),
+          "masked vfadd skips a signaling-NaN lane");
+    check((m.regs().f.fcsr & 0x10u) == 0,
+          "masked-off sNaN does not accrue NV");
+
+    configure_add(m, 2u);
+    m.regs().f.fcsr = 5u << 5; // Reserved dynamic frm.
+    const auto bad_frm = execute(m, vfadd_inst(1, vd, vs1, vs2));
+    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
+          "vfadd rejects reserved frm values");
+
+    configure_add(m, 1u); // SEW=16 is unsupported by base V FP arithmetic.
+    const auto bad_sew = execute(m, vfadd_inst(1, vd, vs1, vs2));
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+          "vfadd rejects SEW=16 without Zvfh arithmetic support");
+    const auto bad_form = execute(m, (1u << 26) | vfadd_inst(1, vd, vs1, vs2));
+    check(bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form),
+          "vfadd rejects non-OPFVV/OPFVF funct3 encodings");
+
+    vm_v_only no_f{0x4000};
+    const auto no_f_trap = execute(no_f, vfadd_inst(1, vd, vs1, vs2));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap),
+          "vfadd is illegal when F is disabled");
+    vm_without_v no_vector{0x4000};
+    const auto no_v_trap = execute(no_vector, vfadd_inst(1, vd, vs1, vs2));
+    check(no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "vfadd is illegal when V is disabled");
+}
+
+
+CVMT_CASE(vfsub_vv_vf_and_vfrsub_softfloat_semantics) {
+    static_assert(sizeof(vm_v_only::regs_t) < sizeof(vm_vf::regs_t));
+    check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
+          "vector floating subtraction dispatch requires both V and F");
+    check(sizeof(vm_without_zvfhmin::cpu_t::inst_map) < sizeof(vm::cpu_t::inst_map),
+          "single and double subtraction does not require Zvfhmin");
+
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 4, vs1 = 8, vs2 = 12, fs1 = 3;
+    for (const unsigned sew_code : {2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t three = sew == 32u ? 0x40400000u : 0x4008000000000000ull;
+        const std::uint64_t one = sew == 32u ? 0x3F800000u : 0x3FF0000000000000ull;
+        const std::uint64_t two = sew == 32u ? 0x40000000u : 0x4000000000000000ull;
+        for (unsigned form = 0; form < 3; ++form) {
+            configure_add(m, sew_code);
+            m.regs().v.csr.vl = 1;
+            put(m, vs2, 0, sew, three);
+            put(m, vs1, 0, sew, one);
+            m.regs().f.f[fs1] = sew == 32u ? (0xFFFFFFFF00000000ull | one) : one;
+            const unsigned funct6 = form == 2 ? 3u : 2u;
+            const unsigned funct3 = form == 0 ? 1u : 5u;
+            const unsigned operand = form == 0 ? vs1 : fs1;
+            check(!execute(m, vfsub_inst(funct6, funct3, vd, operand, vs2)),
+                  "vfsub.vv, vfsub.vf and vfrsub.vf accept SEW=32/64");
+            const std::uint64_t negative_two = sew == 32u ? 0xC0000000u : 0xC000000000000000ull;
+            check(get(m, vd, 0, sew) == (form == 2 ? negative_two : two),
+                  "vector subtraction uses vs2-vs1/scalar and reverse form uses scalar-vs2");
+        }
+    }
+
+    // Rounding mode and accrued flags are supplied by SoftFloat.
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = (2u << 5) | 0x08u; // RDN plus existing DZ.
+    put(m, vs2, 0, 32, 0x3F800000u); // 1.0
+    put(m, vs1, 0, 32, 0x33000000u); // 2^-25: halfway below 1.0
+    check(!execute(m, vfsub_inst(2, 1, vd, vs1, vs2)),
+          "vfsub honors dynamic frm");
+    check(get(m, vd, 0, 32) == 0x3F7FFFFFu && (m.regs().f.fcsr & 0x1Fu) == 0x09u,
+          "RDN rounds the halfway subtraction down and accrues NX without losing prior flags");
+
+    // Snapshot both vector sources before writing vd, and preserve inactive lanes.
+    configure_add(m, 2u, 1u, 1u, 1u); // e32,m2, agnostic policies
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0010, 0};
+    for (unsigned lane = 0; lane < 8; ++lane) {
+        put(m, vd, lane, 32, 0x40400000u); // also vs1 and vd
+        put(m, vs2, lane, 32, 0x40800000u);
+    }
+    check(!execute(m, vfsub_inst(2, 1, vd, vd, vs2, false)),
+          "vfsub.vv permits legal overlap and honors mask/vstart");
+    check(get(m, vd, 0, 32) == 0x40400000u && get(m, vd, 1, 32) == 0x3F800000u &&
+              get(m, vd, 2, 32) == 0xFFFFFFFFu && get(m, vd, 3, 32) == 0xFFFFFFFFu &&
+              m.regs().v.csr.vstart == 0,
+          "vfsub preserves prestart, computes from the source snapshot, and applies vma/vta");
+
+    configure_add(m, 2u, 0u, 0u, 0u);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 0;
+    m.regs().v.reg[0] = {0b01, 0};
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m, vd, lane, 32, 0x40800000u);
+        put(m, vs2, lane, 32, 0x40400000u);
+    }
+    m.regs().f.f[fs1] = 0xFFFFFFFF40400000ull;
+    check(!execute(m, vfsub_inst(3, 5, vd, fs1, vs2, false)),
+          "vfrsub.vf handles masked lanes and undisturbed policies");
+    check(get(m, vd, 0, 32) == 0x00000000u && get(m, vd, 1, 32) == 0x40800000u &&
+              get(m, vd, 2, 32) == 0x40800000u,
+          "vfrsub computes scalar-vs2 and preserves masked and tail elements");
+
+    // Signaling NaN flags are raised only for active lanes; quiet NaNs propagate.
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 2;
+    m.regs().f.fcsr = 0x02u; // Existing UF flag.
+    put(m, vs2, 0, 32, 0x7F800001u); // sNaN
+    put(m, vs1, 0, 32, 0x3F800000u);
+    put(m, vs2, 1, 32, 0x7FC12345u); // qNaN
+    put(m, vs1, 1, 32, 0x3F800000u);
+    check(!execute(m, vfsub_inst(2, 1, vd, vs1, vs2)), "vfsub propagates NaN inputs");
+    check((get(m, vd, 0, 32) & 0x7F800000u) == 0x7F800000u &&
+              (get(m, vd, 0, 32) & 0x007FFFFFu) != 0 &&
+              (get(m, vd, 1, 32) & 0x7F800000u) == 0x7F800000u &&
+              (get(m, vd, 1, 32) & 0x007FFFFFu) != 0 &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x12u,
+          "vfsub propagates NaNs, raises NV for sNaN, and preserves prior fflags");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 5u << 5; // Reserved dynamic frm.
+    const auto bad_frm = execute(m, vfsub_inst(2, 1, vd, vs1, vs2));
+    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
+          "vector subtraction rejects reserved frm values");
+
+    configure_add(m, 1u); // SEW=16 is unsupported by base V FP arithmetic.
+    const auto bad_sew = execute(m, vfsub_inst(2, 1, vd, vs1, vs2));
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+          "vector subtraction rejects SEW=16 without Zvfh arithmetic");
+    configure_add(m, 2u);
+    const auto masked_v0 = execute(m, vfsub_inst(2, 1, 0, vs1, vs2, false));
+    check(masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0),
+          "vfsub rejects the reserved masked destination v0 encoding");
+    const auto reserved_rounding = execute(m, vfsub_inst(2, 1, vd, vs1, vs2) | (1u << 26));
+    check(reserved_rounding && std::holds_alternative<cvm::illegal_instruction>(*reserved_rounding),
+          "reserved vector floating encoding does not alias vfsub");
+
+    vm_v_only no_f{0x4000};
+    const auto no_f_trap = execute(no_f, vfsub_inst(2, 1, vd, vs1, vs2));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap),
+          "vector subtraction is illegal when F is disabled");
+    vm_without_v no_vector{0x4000};
+    const auto no_v_trap = execute(no_vector, vfsub_inst(2, 1, vd, vs1, vs2));
+    check(no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "vector subtraction is illegal when V is disabled");
+}
+
+CVMT_CASE(zvfhmin_vector_conversion_dispatch_and_compile_time_gating) {
+    static_assert(sizeof(vm_without_zvfhmin::regs_t) == sizeof(vm::regs_t));
+    check(sizeof(vm_without_zvfhmin::cpu_t::inst_map) < sizeof(vm::cpu_t::inst_map),
+          "Zvfhmin handlers are added only when V, F, and Zvfhmin are enabled");
+    check(sizeof(vm_without_v::cpu_t::inst_map) < sizeof(vm::cpu_t::inst_map),
+          "Zvfhmin handlers are absent when V is disabled");
+    check(sizeof(vm_without_f::cpu_t::inst_map) < sizeof(vm::cpu_t::inst_map),
+          "Zvfhmin handlers are absent when F is disabled");
+
+    vm m{0x4000};
+    m.regs().v.csr.vtype = 1u << 3;
+    m.regs().v.csr.vl = 1;
+    m.regs().v.reg[vs2] = {};
+    put(m, vs2, 0, 16, 0x3C00);
+    check(!execute(m, convert_inst(0x0C)), "vfwcvt.f.f.v dispatches and widens binary16");
+    check(get(m, vd, 0, 32) == 0x3F800000u, "widen conversion returns binary32 1.0");
+
+    vm_without_zvfhmin no_half{0x4000};
+    const auto disabled = execute(no_half, convert_inst(0x0C));
+    check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+          "vector half conversion is illegal without Zvfhmin");
+    vm_without_v no_vector{0x4000};
+    const auto no_v = execute(no_vector, convert_inst(0x0C));
+    check(no_v && std::holds_alternative<cvm::illegal_instruction>(*no_v),
+          "vector half conversion is illegal without V");
+}
+
+CVMT_CASE(zvfhmin_vfwcvt_nan_subnormal_and_active_lane_flags) {
+    vm m{0x4000};
+    configure(m);
+    m.regs().v.csr.vl = 4;
+    put(m, vs2, 0, 16, 0x0001); // minimum positive half subnormal
+    put(m, vs2, 1, 16, 0x7E55); // quiet NaN
+    put(m, vs2, 2, 16, 0x7C01); // signaling NaN
+    put(m, vs2, 3, 16, 0xFC00); // negative infinity
+    check(!execute(m, convert_inst(0x0C)), "vfwcvt.f.f.v converts special half values");
+    check(get(m, vd, 0, 32) == 0x33800000u,
+          "minimum half subnormal widens exactly to binary32");
+    check((get(m, vd, 1, 32) & 0x7F800000u) == 0x7F800000u &&
+              (get(m, vd, 1, 32) & 0x007FFFFFu) != 0,
+          "quiet NaN remains NaN when widened");
+    check((m.regs().f.fcsr & 0x10u) != 0,
+          "active signaling NaN raises NV during widening conversion");
+
+    configure(m);
+    m.regs().v.csr.vl = 2;
+    // v0 supplies both mask bits and the source data. Lane 0's half LSB sets
+    // its mask bit; lane 1 is a masked-off signaling NaN.
+    m.regs().v.reg[0] = {0x7C013C01u, 0};
+    put(m, vs2, 1, 16, 0x7C01);
+    check(!execute(m, convert_inst(0x0C, vd, 0, false)),
+          "masked widening conversion accepts v0 as the data source");
+    check((m.regs().f.fcsr & 0x10u) == 0,
+          "masked signaling NaN does not contribute NV");
+    check(get(m, vd, 0, 32) == 0x3F802000u,
+          "active v0 source lane is converted while the signaling NaN lane is masked");
+}
+
+CVMT_CASE(zvfhmin_vfncvt_rounding_and_flag_accumulation) {
+    vm m{0x4000};
+    configure(m);
+    m.regs().v.csr.vl = 2;
+    put(m, vs2, 0, 32, 0x3F801000u); // midpoint between 1.0h and next half
+    put(m, vs2, 1, 32, 0x33800000u); // exact minimum half subnormal
+    m.regs().f.fcsr = 0x02u; // retain an existing UF flag
+    check(!execute(m, convert_inst(0x14)), "vfncvt.f.f.w narrows binary32 values");
+    check(get(m, vd, 0, 16) == 0x3C00u && get(m, vd, 1, 16) == 0x0001u,
+          "RNE chooses even midpoint and preserves exact subnormal");
+    check((m.regs().f.fcsr & 0x1Fu) == 0x03u,
+          "NX accumulates while existing UF is preserved");
+
+    configure(m);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 3u << 5; // RUP
+    put(m, vs2, 0, 32, 0x3F801000u);
+    check(!execute(m, convert_inst(0x14)), "vfncvt uses the frm rounding mode");
+    check(get(m, vd, 0, 16) == 0x3C01u && (m.regs().f.fcsr & 1u) != 0,
+          "RUP rounds midpoint upward and raises NX");
+
+    configure(m);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 5u << 5;
+    const auto bad_frm = execute(m, convert_inst(0x14));
+    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
+          "reserved frm is rejected");
+}
+
+CVMT_CASE(zvfhmin_vector_mask_vstart_tail_and_encoding_validation) {
+    vm m{0x4000};
+    configure(m, 0, 1, 1); // vta=vma=1
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0101, 0};
+    for (unsigned i = 0; i < 8; ++i) {
+        put(m, vs2, i, 32, 0x3F800000u + (i << 12));
+        put(m, vd, i, 16, 0xA000u + i);
+    }
+    check(!execute(m, convert_inst(0x14, vd, vs2, false)),
+          "masked narrowing conversion starts at vstart");
+    check(get(m, vd, 0, 16) == 0xA000u,
+          "lane below vstart is preserved");
+    check(get(m, vd, 1, 16) == 0xFFFFu,
+          "masked active-range lane follows vma");
+    check(get(m, vd, 2, 16) == 0x3C01u,
+          "active lane at vstart is converted");
+    check(get(m, vd, 3, 16) == 0xFFFFu,
+          "masked final body lane follows vma");
+    check(get(m, vd, 4, 16) == 0xFFFFu && m.regs().v.csr.vstart == 0,
+          "tail follows vta and successful conversion clears vstart");
+
+    configure(m);
+    m.regs().v.csr.vl = 1;
+    const auto bad_subop = execute(m, convert_inst(0x0D));
+    check(bad_subop && std::holds_alternative<cvm::illegal_instruction>(*bad_subop),
+          "unsupported conversion sub-op is illegal");
+    m.regs().v.csr.vtype = 2u << 3; // SEW=32, not Zvfhmin SEW=16
+    const auto bad_sew = execute(m, convert_inst(0x0C));
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+          "Zvfhmin conversion rejects SEW other than 16");
+
+    configure(m, 0);
+    const auto masked_v0 = execute(m, convert_inst(0x0C, 0, vs2, false));
+    check(masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0),
+          "masked conversion rejects destination v0");
+    const auto bad_overlap = execute(m, convert_inst(0x0C, 8, 8));
+    check(bad_overlap && std::holds_alternative<cvm::illegal_instruction>(*bad_overlap),
+          "widen conversion rejects overlap outside the destination group's high part");
+
+    configure(m);
+    m.regs().v.csr.vl = 2;
+    put(m, 9, 0, 16, 0x3C00);
+    put(m, 9, 1, 16, 0x3C01);
+    check(!execute(m, convert_inst(0x0C, 8, 9)),
+          "widen conversion accepts source overlap in the high destination registers");
+    check(get(m, 8, 0, 32) == 0x3F800000u &&
+              get(m, 8, 1, 32) == 0x3F802000u,
+          "legal widening overlap preserves both source elements");
+
+    configure(m);
+    m.regs().v.csr.vl = 2;
+    put(m, 8, 0, 32, 0x3F801000u);
+    put(m, 8, 1, 32, 0x3F802000u);
+    check(!execute(m, convert_inst(0x14, 8, 8)),
+          "narrow conversion permits destination/source groups with the same base");
+    check(get(m, 8, 0, 16) == 0x3C00u && get(m, 8, 1, 16) == 0x3C01u,
+          "narrowing overlap reads the original wide source lanes");
+
+    configure(m);
+    m.regs().v.csr.vl = 1;
+    put(m, 8, 0, 32, 0x3F800000u);
+    const auto bad_narrow_overlap = execute(m, convert_inst(0x14, 9, 8));
+    check(bad_narrow_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*bad_narrow_overlap),
+          "narrow conversion rejects overlap when destination and source bases differ");
+
+    configure(m, 3); // SEW=16, LMUL=8 would make the 32-bit source EMUL=16.
+    m.regs().v.csr.vl = 1;
+    const auto bad_emul = execute(m, convert_inst(0x0C));
+    check(bad_emul && std::holds_alternative<cvm::illegal_instruction>(*bad_emul),
+          "widen conversion rejects source/destination EMUL greater than eight");
+}
+
+constexpr std::uint32_t vfcmp_inst(unsigned funct6, unsigned vd, unsigned vs1,
+                                  unsigned vs2, bool vm = true, unsigned funct3 = 1u) {
+    return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+           ((vs1 & 31u) << 15) | ((funct3 & 7u) << 12) |
+           (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
+}
+
+CVMT_CASE(vector_float_compare_vv_vf_semantics_and_masking) {
+    check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
+          "vector floating comparisons require V and F");
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 4, vs1 = 8, vs2 = 12;
+    for (const unsigned sew_code : {2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t one = sew == 32u ? 0x3F800000u : 0x3FF0000000000000ull;
+        const std::uint64_t two = sew == 32u ? 0x40000000u : 0x4000000000000000ull;
+        const std::uint64_t negzero = sew == 32u ? 0x80000000u : 0x8000000000000000ull;
+        const std::uint64_t poszero = 0;
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = 3;
+        put(m, vs2, 0, sew, one); put(m, vs1, 0, sew, one);
+        put(m, vs2, 1, sew, negzero); put(m, vs1, 1, sew, poszero);
+        put(m, vs2, 2, sew, one); put(m, vs1, 2, sew, two);
+        check(!execute(m, vfcmp_inst(0x18, vd, vs1, vs2)), "vmfeq.vv executes at SEW=32/64");
+        check((m.regs().v.reg[vd][0] & 7u) == 3u, "vmfeq treats signed zeros equal");
+        check(!execute(m, vfcmp_inst(0x1C, vd, vs1, vs2)), "vmfne.vv executes");
+        check((m.regs().v.reg[vd][0] & 7u) == 4u, "vmfne complements equality for ordered numbers");
+        check(!execute(m, vfcmp_inst(0x1B, vd, vs1, vs2)), "vmflt.vv executes");
+        check((m.regs().v.reg[vd][0] & 7u) == 4u, "vmflt compares vs2 < vs1");
+        check(!execute(m, vfcmp_inst(0x19, vd, vs1, vs2)), "vmfle.vv executes");
+        check((m.regs().v.reg[vd][0] & 7u) == 7u, "vmfle compares vs2 <= vs1");
+
+        m.regs().f.f[3] = sew == 32u
+            ? (0xFFFFFFFF00000000ull | one) : one;
+        check(!execute(m, vfcmp_inst(0x18, vd, 3, vs2, true, 5u)),
+              "vmfeq.vf reads a correctly boxed scalar at SEW=32/64");
+        check((m.regs().v.reg[vd][0] & 7u) == 5u,
+              "vmfeq.vf compares each vs2 element against the scalar");
+        check(!execute(m, vfcmp_inst(0x1C, vd, 3, vs2, true, 5u)) &&
+                  (m.regs().v.reg[vd][0] & 7u) == 2u,
+              "vmfne.vf compares against the scalar");
+        check(!execute(m, vfcmp_inst(0x1B, vd, 3, vs2, true, 5u)) &&
+                  (m.regs().v.reg[vd][0] & 7u) == 2u,
+              "vmflt.vf compares vs2 < scalar");
+        check(!execute(m, vfcmp_inst(0x19, vd, 3, vs2, true, 5u)) &&
+                  (m.regs().v.reg[vd][0] & 7u) == 7u,
+              "vmfle.vf compares vs2 <= scalar");
+        if (sew == 32u) {
+            m.regs().f.f[3] = one; // Invalid NaN-boxing reads as canonical qNaN.
+            m.regs().f.fcsr = 0;
+            check(!execute(m, vfcmp_inst(0x1C, vd, 3, vs2, true, 5u)) &&
+                      (m.regs().v.reg[vd][0] & 7u) == 7u &&
+                      (m.regs().f.fcsr & 0x10u) == 0,
+                  "vmfne.vf applies NaN-boxing and quiet-NaN semantics");
+        }
+
+        // qNaN: equality/inequality are quiet, ordered comparisons raise NV.
+        const std::uint64_t qnan = sew == 32u ? 0x7FC12345u : 0x7FF8123456789ABCull;
+        const std::uint64_t snan = sew == 32u ? 0x7F800001u : 0x7FF0000000000001ull;
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = 2;
+        m.regs().f.fcsr = 0;
+        put(m, vs2, 0, sew, qnan); put(m, vs1, 0, sew, one);
+        put(m, vs2, 1, sew, snan); put(m, vs1, 1, sew, one);
+        check(!execute(m, vfcmp_inst(0x18, vd, vs1, vs2)), "vmfeq handles qNaN and sNaN");
+        check((m.regs().v.reg[vd][0] & 3u) == 0 && (m.regs().f.fcsr & 0x10u),
+              "vmfeq raises NV for sNaN but not qNaN");
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        put(m, vs2, 0, sew, qnan); put(m, vs1, 0, sew, one);
+        check(!execute(m, vfcmp_inst(0x1C, vd, vs1, vs2)), "vmfne handles quiet NaN");
+        check((m.regs().v.reg[vd][0] & 1u) && (m.regs().f.fcsr & 0x10u) == 0,
+              "vmfne returns true for qNaN without NV");
+        for (unsigned funct6 : {0x1Bu, 0x19u}) {
+            configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+            put(m, vs2, 0, sew, qnan); put(m, vs1, 0, sew, one);
+            check(!execute(m, vfcmp_inst(funct6, vd, vs1, vs2)), "ordered comparison accepts NaN");
+            check((m.regs().v.reg[vd][0] & 1u) == 0 && (m.regs().f.fcsr & 0x10u),
+                  "ordered comparison returns false and raises NV for qNaN");
+        }
+    }
+
+    configure_add(m, 2u, 0, 1u, 1u);
+    m.regs().v.csr.vl = 3; m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0101, 0}; // lane 1 masked, lane 2 active, lane 3 masked
+    m.regs().v.reg[vd] = {0b0001, 0};
+    put(m, vs2, 0, 32, 0x7F800001u); // prestart sNaN
+    put(m, vs1, 0, 32, 0x3F800000u);
+    put(m, vs2, 1, 32, 0x7F800001u); put(m, vs1, 1, 32, 0x3F800000u);
+    put(m, vs2, 2, 32, 0x40000000u); put(m, vs1, 2, 32, 0x3F800000u);
+    put(m, vs2, 3, 32, 0x7F800001u); put(m, vs1, 3, 32, 0x3F800000u);
+    check(!execute(m, vfcmp_inst(0x18, vd, vs1, vs2, false)),
+          "masked vmfeq honors vstart and vma/vta");
+    check((m.regs().v.reg[vd][0] & 0x0Fu) == 0x0Bu &&
+              (m.regs().f.fcsr & 0x10u) == 0 && m.regs().v.csr.vstart == 0,
+          "comparison preserves prestart, agnostic lanes/tail, and suppresses masked sNaN flags");
+
+    configure_add(m, 2u, 0u, 1u, 0u);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.reg[0] = {0b01u, 0};
+    put(m, vs2, 0, 32, 0x3F800000u); put(m, vs1, 0, 32, 0x3F800000u);
+    put(m, vs2, 1, 32, 0x7F800001u); put(m, vs1, 1, 32, 0x3F800000u);
+    check(!execute(m, vfcmp_inst(0x18, 0, vs1, vs2, false)) &&
+              (m.regs().v.reg[0][0] & 0x0Fu) == 0x0Du &&
+              (m.regs().f.fcsr & 0x10u) == 0,
+          "vd=v0 uses the original mask, skips masked sNaN, and writes mask tail ones");
+
+    configure_add(m, 2u, 1u); m.regs().v.csr.vl = 1;
+    const auto bad_subop = execute(m, vfcmp_inst(0x1A, vd, vs1, vs2));
+    const auto bad_sew = [&] { configure_add(m, 1u); return execute(m, vfcmp_inst(0x18, vd, vs1, vs2)); }();
+    configure_add(m, 2u, 1u);
+    const auto bad_overlap = execute(m, vfcmp_inst(0x18, 9, 8, 12));
+    check(bad_subop && std::holds_alternative<cvm::illegal_instruction>(*bad_subop), "reject bad comparison funct6");
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew), "reject comparison SEW=16");
+    check(bad_overlap && std::holds_alternative<cvm::illegal_instruction>(*bad_overlap), "reject mask destination inside wide source group");
+    vm_v_only no_f{0x4000}; vm_without_v no_vector{0x4000};
+    const auto no_f_trap = execute(no_f, vfcmp_inst(0x18, vd, vs1, vs2));
+    const auto no_v_trap = execute(no_vector, vfcmp_inst(0x18, vd, vs1, vs2));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "floating comparisons are gated by F and V");
+}
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
+}

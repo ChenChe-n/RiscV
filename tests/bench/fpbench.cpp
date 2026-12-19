@@ -167,7 +167,7 @@ namespace {
             v.push_back(fmadd_s(5, 6, 7, 4));
         return loop_of(v);
     }
-    /// 非默认舍入：rup 每次都要 fesetround 两次
+    /// Non-default guest rounding exercises the SoftFloat RUP path.
     std::vector<std::uint32_t> prog_fadd_s_rup() {
         std::vector<std::uint32_t> v;
         for (int i = 0; i < 8; ++i)
@@ -222,8 +222,8 @@ namespace {
     /// 计时：先不计时跑四分之一的工作量，把「icode 未进 L2、分支预测器未训练、
     /// 宿主频率还没爬到稳态」这三笔账付掉，再取 rounds 轮最好。
     ///
-    /// 浮点这条路径尤其吃这一条：fenv 的读写要进宿主管线，第一轮的代价
-    /// 与稳态差得最多。回调接一个步数参数，预热与正式计时跑同一段代码
+    /// The fenv comparison below is a host-only baseline; guest F/D operations use
+    /// SoftFloat. The callback runs identical work during warm-up and measurement.
     template <class F>
     Timing measure(std::uint64_t ops, int rounds, F f) {
         f(ops / 4);
@@ -362,7 +362,7 @@ int main() {
     report("fdiv.d", bench_handler<vm64_t, ci::d::fdiv_d>(vm64, fdiv_d(5, 6, 7), reset_f64<vm64_t>, steps, rounds));
     report("fld", bench_handler<vm64_t, ci::d::fld>(vm64, fld(5, 7, 0), reset_f64<vm64_t>, steps, rounds));
 
-    // fenv 本身的开销：单精度乘一次 vs 乘一次 + 清/读异常标志
+    // Host-only fenv baseline; this is not part of the guest SoftFloat path.
     std::printf("\n-- fenv 固定开销（命中宿主管线，不含解释器）--\n");
     {
         float       a = 1.0f, b = 2.0f, c = 0.0f;
@@ -406,7 +406,7 @@ int main() {
         std::printf("\nfenv 清/读各一次 = %.2f ns，两次 fesetround 再加 %.2f ns\n",
                     (fenced.seconds - bare.seconds) * ns, (rounded.seconds - fenced.seconds) * ns);
         std::printf("宿主单精度乘本身是 %.2f ns 量级（循环会被部分折叠，只作下限），"
-                    "fenv 才是量级差所在\n",
+                    "该段只用于测宿主 fenv 对照开销\n",
                     base);
     }
 

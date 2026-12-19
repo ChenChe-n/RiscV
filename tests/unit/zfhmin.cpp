@@ -1,0 +1,111 @@
+// Zfhmin: half-width moves, memory access, conversions, and compile-time gating.
+
+#include <cstdint>
+#include <cstdio>
+
+#include "../framework/framework.hpp"
+#include "cvm/cvm.hpp"
+
+namespace {
+    namespace isa = cvm::isa;
+    using cvmtest::check;
+
+    constexpr std::uint32_t r(std::uint8_t rd, std::uint8_t rm, std::uint8_t rs1,
+                              std::uint8_t rs2, std::uint8_t funct7) {
+        return cvm::detail::decode::R::encode(0x53, rd, rm, rs1, rs2, funct7);
+    }
+    constexpr std::uint32_t load_h(std::uint8_t rd, std::uint8_t rs1, std::int16_t imm = 0) {
+        return cvm::detail::decode::I::encode(0x07, rd, 1, rs1, imm);
+    }
+    constexpr std::uint32_t store_h(std::uint8_t rs2, std::uint8_t rs1, std::int16_t imm = 0) {
+        return cvm::detail::decode::S::encode(0x27, 1, rs1, rs2, imm);
+    }
+
+    template <class... Ext>
+    cvm::trap_ptr run(cvm::vm<Ext...>& m, std::uint32_t inst) {
+        using cpu_t = typename cvm::vm<Ext...>::cpu_t;
+        return cvm::detail::exec::execute(cpu_t::inst_map, m.regs(), m.mem(), m.io(), inst);
+    }
+} // namespace
+
+CVMT_CASE(zfhmin_gating_and_table_state) {
+    using f_only = cvm::vcpu<isa::rv64i, isa::f>;
+    using h_enabled = cvm::vcpu<isa::rv64i, isa::f, isa::zfhmin>;
+    static_assert(sizeof(typename f_only::regs_t) == sizeof(typename h_enabled::regs_t));
+    check(sizeof(f_only::inst_map) < sizeof(h_enabled::inst_map),
+          "Zfhmin adds handlers without adding register state");
+
+    cvm::vm<isa::rv64i, isa::f> without{0x4000};
+    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> with{0x4000};
+    const auto flh = load_h(10, 1);
+    check(static_cast<bool>(run(without, flh)), "FLH is illegal without Zfhmin");
+    with.regs().x.st(1, 0x200);
+    with.mem().store<std::uint16_t>(0x200, 0x3C00u);
+    check(!run(with, flh), "FLH executes when Zfhmin is enabled");
+    check(with.regs().f.ld(10) == 0xFFFFFFFFFFFF3C00ull, "FLH NaN-boxes the half value");
+
+    with.regs().pc = 0;
+    with.regs().f.st(10, 0xFFFFFFFFFFFFBC00ull);
+    check(!run(with, store_h(10, 1)), "FSH executes when Zfhmin is enabled");
+    const auto stored = with.mem().template load<std::uint16_t>(0x200);
+    check(!stored.err && stored.value == 0xBC00u, "FSH stores exactly the low 16 bits");
+}
+
+CVMT_CASE(zfhmin_moves_and_s_conversions) {
+    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
+    m.regs().f.st(10, 0xFFFFFFFFFFFFBC00ull); // -1.0h
+    check(!run(m, r(11, 0, 10, 0, 0x72)), "FMV.X.H executes");
+    check(m.regs().x.ld(11) == 0xFFFFFFFFFFFFBC00ull, "FMV.X.H sign-extends the raw 16-bit value");
+
+    m.regs().x.st(12, 0x123456789ABC3E00ull);
+    m.regs().pc = 0;
+    check(!run(m, r(13, 0, 12, 0, 0x7A)), "FMV.H.X executes");
+    check(m.regs().f.ld(13) == 0xFFFFFFFFFFFF3E00ull,
+          "FMV.H.X copies the low 16 bits and NaN-boxes them");
+
+    m.regs().f.st(10, 0xFFFFFFFFFFFF3E00ull); // 1.5h
+    m.regs().pc = 0;
+    check(!run(m, r(14, 0, 10, 2, 0x20)), "FCVT.S.H executes");
+    check(m.regs().f.ld(14) == 0xFFFFFFFF3FC00000ull, "FCVT.S.H converts 1.5 exactly");
+
+    m.regs().f.st(10, 0xFFFFFFFF3FC00000ull); // 1.5s
+    m.regs().pc = 0;
+    check(!run(m, r(15, 0, 10, 0, 0x22)), "FCVT.H.S executes");
+    check(m.regs().f.ld(15) == 0xFFFFFFFFFFFF3E00ull, "FCVT.H.S converts 1.5 exactly");
+
+    m.regs().f.st(10, 0xFFFFFFFF3F801000ull); // exact halfway between 1.0h and next h
+    m.regs().f.fcsr = 0;
+    m.regs().pc = 0;
+    check(!run(m, r(15, 0, 10, 0, 0x22)), "FCVT.H.S rounds a halfway value");
+    check(m.regs().f.ld(15) == 0xFFFFFFFFFFFF3C00ull && (m.regs().f.fcsr & 1u),
+          "FCVT.H.S applies RNE and raises NX");
+    m.regs().pc = 0;
+    check(static_cast<bool>(run(m, r(15, 5, 10, 0, 0x22))),
+          "FCVT.H.S rejects a reserved rounding mode");
+}
+
+CVMT_CASE(zfhmin_d_conversions_and_boxing) {
+    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfhmin> m{0x4000};
+    m.regs().f.st(10, 0xFFFFFFFFFFFF3E00ull); // 1.5h
+    check(!run(m, r(11, 0, 10, 2, 0x21)), "FCVT.D.H executes when D is enabled");
+    check(m.regs().f.ld(11) == 0x3FF8000000000000ull, "FCVT.D.H converts 1.5 exactly");
+    m.regs().pc = 0;
+    check(!run(m, r(12, 0, 11, 1, 0x22)), "FCVT.H.D executes when D is enabled");
+    check(m.regs().f.ld(12) == 0xFFFFFFFFFFFF3E00ull, "FCVT.H.D converts 1.5 exactly");
+
+    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> without_d{0x4000};
+    check(static_cast<bool>(run(without_d, r(12, 0, 10, 2, 0x21))),
+          "FCVT.D.H is illegal without D");
+    check(static_cast<bool>(run(without_d, r(12, 0, 10, 1, 0x22))),
+          "FCVT.H.D is illegal without D");
+
+    m.regs().pc = 0;
+    m.regs().f.st(10, 0x0000000000003C00ull); // invalid half NaN-box
+    check(!run(m, r(11, 0, 10, 2, 0x21)), "invalidly boxed H converts as canonical NaN");
+    check(m.regs().f.ld(11) == 0x7FF8000000000000ull,
+          "invalid half boxing reads as canonical NaN");
+}
+
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
+}

@@ -97,9 +97,13 @@ namespace cvm::detail::exec {
         template <class Regs, class Mem, class Io, class U>
         trap_ptr amo(Regs& c, Mem& mem, Io& io, std::uint32_t raw, std::uint32_t funct5) {
             const enc::R::decoded d    = enc::R::decode(raw);
-            const std::uint64_t   addr = static_cast<std::uint64_t>(c.x.ld(d.rs1));
+            const std::uint64_t   addr = address_of(c, d.rs1, 0);
             if (auto e = require_aligned<U>(addr, true)) [[unlikely]]
                 return e;
+
+            phys_result target = mem.atomic_phys_of(addr, sizeof(U));
+            if (target.err) [[unlikely]]
+                return std::move(target.err);
 
             load_result<U> r = mem.template load<U>(addr);
             if (r.err) [[unlikely]]
@@ -137,7 +141,7 @@ namespace cvm::detail::exec {
         template <class Regs, class Mem, class Io, class U>
         trap_ptr load_reserved(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
             const enc::R::decoded d    = enc::R::decode(raw);
-            const std::uint64_t   addr = static_cast<std::uint64_t>(c.x.ld(d.rs1));
+            const std::uint64_t   addr = address_of(c, d.rs1, 0);
             if (auto e = require_aligned<U>(addr, false)) [[unlikely]]
                 return e;
 
@@ -161,7 +165,7 @@ namespace cvm::detail::exec {
         template <class Regs, class Mem, class Io, class U>
         trap_ptr store_conditional(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
             const enc::R::decoded d    = enc::R::decode(raw);
-            const std::uint64_t   addr = static_cast<std::uint64_t>(c.x.ld(d.rs1));
+            const std::uint64_t   addr = address_of(c, d.rs1, 0);
             if (auto e = require_aligned<U>(addr, true)) [[unlikely]]
                 return e;
 

@@ -1,0 +1,233 @@
+// Zvbb vector bitmanip: encoding gates, element semantics, and vector policies.
+#include <cstdint>
+#include <cstdio>
+#include <format>
+#include "cvm/cvm.hpp"
+#include "../framework/framework.hpp"
+
+namespace {
+    namespace isa = cvm::isa;
+    using cvmtest::check;
+    constexpr std::uint64_t pc0 = 0x1000;
+
+    constexpr std::uint32_t opv(unsigned vd, unsigned vs1, unsigned vs2,
+                                unsigned funct3, unsigned funct6, bool vm = true) {
+        return (funct6 << 26) | (static_cast<unsigned>(vm) << 25) |
+               (vs2 << 20) | (vs1 << 15) | (funct3 << 12) | (vd << 7) | 0x57u;
+    }
+
+    template <class... Ext>
+    auto start(std::uint32_t inst, unsigned sew_code, unsigned lmul_code,
+               std::uint64_t vl, std::uint64_t vtype_extra = 0) {
+        cvm::vm<Ext...> m{0x4000};
+        m.regs().pc = static_cast<decltype(m.regs().pc)>(pc0);
+        if constexpr (cvm::detail::reg::has_vreg<typename cvm::vm<Ext...>::regs_t>::value) {
+            m.regs().v.csr.vtype = lmul_code | (sew_code << 3) | vtype_extra;
+            m.regs().v.csr.vl = vl;
+        }
+        m.mem().template store<std::uint32_t>(pc0, inst);
+        return m;
+    }
+
+    template <class M>
+    bool step_ok(M& m) { return !m.step(); }
+}
+
+CVMT_CASE(zvbb_static_gating) {
+    using plain = cvm::vcpu<isa::rv64i>;
+    using v_only = cvm::vcpu<isa::rv64i, isa::v>;
+    using enabled = cvm::vcpu<isa::rv64i, isa::v, isa::zvbb>;
+    const auto vandn = opv(2, 3, 4, 0, 0x01);
+    check(sizeof(typename v_only::regs_t) == sizeof(typename enabled::regs_t),
+          "Zvbb 不增加独立寄存器状态");
+    check(sizeof(enabled::inst_map) > sizeof(v_only::inst_map),
+          "Zvbb 仅在 V+Zvbb 同时开启时增加静态分派表");
+    check(sizeof(v_only::regs_t) == sizeof(enabled::regs_t),
+          "Zvbb 不增加寄存器状态");
+    check(sizeof(v_only::inst_map) > sizeof(plain::inst_map),
+          "V-only 增加 V 分派表项");
+    check(sizeof(enabled::inst_map) > sizeof(v_only::inst_map),
+          "只有 V+Zvbb 增加 Zvbb 分派表项");
+    check(cvm::detail::exec::lookup(v_only::inst_map, vandn) == nullptr,
+          "V-only 不注册 Zvbb");
+    check(cvm::detail::exec::lookup(enabled::inst_map, vandn) != nullptr,
+          "V+Zvbb 注册 vandn");
+}
+
+CVMT_CASE(zvbb_logic_rotate_and_unary) {
+    auto m = start<isa::rv64i, isa::v, isa::zvbb>(opv(4, 3, 2, 0, 0x01), 0, 0, 4);
+    auto& v = m.regs().v;
+    for (unsigned i = 0; i < 4; ++i) {
+        cvm::detail::exec::vector::set_element(v, 2, i, 8, 0xF0u | i);
+        cvm::detail::exec::vector::set_element(v, 3, i, 8, 0x0Fu | (i << 4));
+    }
+    check(step_ok(m), "vandn.vv executes");
+    check(cvm::detail::exec::vector::element(v, 4, 0, 8) == 0xF0,
+          "vandn.vv computes vs2 & ~vs1");
+
+    auto r = start<isa::rv64i, isa::v, isa::zvbb>(opv(5, 1, 6, 4, 0x14), 0, 0, 1);
+    r.regs().x.st(1, 4);
+    cvm::detail::exec::vector::set_element(r.regs().v, 6, 0, 8, 0x81);
+    check(step_ok(r), "vror.vx executes");
+    check(cvm::detail::exec::vector::element(r.regs().v, 5, 0, 8) == 0x18,
+          "vror uses SEW-masked amount and rotates across the element");
+
+    auto unary = start<isa::rv64i, isa::v, isa::zvbb>(opv(7, 10, 6, 2, 0x12), 3, 0, 1);
+    cvm::detail::exec::vector::set_element(unary.regs().v, 6, 0, 64, 1ull << 63);
+    check(step_ok(unary), "vbrev.v executes at e64");
+    check(cvm::detail::exec::vector::element(unary.regs().v, 7, 0, 64) == 1,
+          "vbrev.v preserves all 64 result bits");
+
+    auto invalid = start<isa::rv64i, isa::v, isa::zvbb>(opv(5, 11, 6, 2, 0x12), 0, 0, 0);
+    const auto trap = invalid.step();
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "reserved unary selector traps even when VL=0");
+}
+
+CVMT_CASE(zvbb_all_instruction_forms) {
+    auto scalar_case = [](std::uint32_t inst, std::uint64_t src, std::uint64_t scalar,
+                          std::uint64_t expected, unsigned sew_code = 0) {
+        auto m = start<isa::rv64i, isa::v, isa::zvbb>(inst, sew_code, 0, 1);
+        m.regs().x.st(9, scalar);
+        cvm::detail::exec::vector::set_element(m.regs().v, 6, 0, 8u << sew_code, src);
+        check(step_ok(m), "Zvbb scalar/immediate form executes");
+        const auto got = cvm::detail::exec::vector::element(m.regs().v, 5, 0, 8u << sew_code);
+        check(got == expected, std::format("Zvbb scalar/immediate form result: inst={:#010x}, got={:#x}, expected={:#x}", inst, got, expected));
+    };
+    scalar_case(opv(5, 9, 6, 4, 0x01), 0xF3, 0x0F, 0xF0); // vandn.vx
+    scalar_case(opv(5, 9, 6, 4, 0x15), 0x81, 9, 0x03); // vrol.vx, amount wraps modulo SEW
+
+    const auto unary = [&](unsigned selector, std::uint64_t source, std::uint64_t expected,
+                           unsigned sew_code) {
+        auto m = start<isa::rv64i, isa::v, isa::zvbb>(
+            opv(5, selector, 6, 2, 0x12), sew_code, 0, 1);
+        cvm::detail::exec::vector::set_element(m.regs().v, 6, 0, 8u << sew_code, source);
+        check(step_ok(m), "Zvbb unary instruction executes");
+        check(cvm::detail::exec::vector::element(m.regs().v, 5, 0, 8u << sew_code) == expected,
+              "Zvbb unary instruction result");
+    };
+    unary(10, 0x01, 0x80, 0);  // vbrev.v
+    unary(8, 0x01, 0x80, 1);   // vbrev8.v on e16
+    unary(9, 0x1234, 0x3412, 1); // vrev8.v
+    unary(12, 0x01, 7, 0);     // vclz.v
+    unary(14, 0xF3, 6, 0);     // vcpop.v
+    unary(13, 0x10, 4, 0);     // vctz.v
+
+    auto vv = start<isa::rv64i, isa::v, isa::zvbb>(opv(5, 7, 6, 0, 0x14), 0, 0, 1);
+    cvm::detail::exec::vector::set_element(vv.regs().v, 6, 0, 8, 0x81);
+    cvm::detail::exec::vector::set_element(vv.regs().v, 7, 0, 8, 1);
+    check(step_ok(vv) && cvm::detail::exec::vector::element(vv.regs().v, 5, 0, 8) == 0xC0,
+          "vror.vv executes with per-element shift amounts");
+
+    scalar_case(opv(5, 4, 6, 3, 0x14), 0x81, 4, 0x18); // vror.vi
+    scalar_case(opv(5, 9, 6, 4, 0x14), 0x81, 4, 0x18); // vror.vx
+
+    auto left = start<isa::rv64i, isa::v, isa::zvbb>(opv(5, 7, 6, 0, 0x15), 0, 0, 1);
+    cvm::detail::exec::vector::set_element(left.regs().v, 6, 0, 8, 0x81);
+    cvm::detail::exec::vector::set_element(left.regs().v, 7, 0, 8, 1);
+    check(step_ok(left) && cvm::detail::exec::vector::element(left.regs().v, 5, 0, 8) == 0x03,
+          "vrol.vv executes with per-element shift amounts");
+
+    auto wx = start<isa::rv64i, isa::v, isa::zvbb>(opv(8, 9, 4, 4, 0x35), 1, 0, 1);
+    cvm::detail::exec::vector::set_element(wx.regs().v, 4, 0, 16, 0x1234);
+    wx.regs().x.st(9, 4);
+    check(step_ok(wx), "vwsll.vx executes");
+    check(cvm::detail::exec::vector::element(wx.regs().v, 8, 0, 32) == 0x12340,
+          "vwsll.vx shifts into 2*SEW destination");
+    auto wi = start<isa::rv64i, isa::v, isa::zvbb>(opv(8, 4, 4, 3, 0x35), 1, 0, 1);
+    cvm::detail::exec::vector::set_element(wi.regs().v, 4, 0, 16, 0x1234);
+    check(step_ok(wi) && cvm::detail::exec::vector::element(wi.regs().v, 8, 0, 32) == 0x12340,
+          "vwsll.vi uses an unsigned immediate shift amount");
+}
+
+CVMT_CASE(zvbb_mask_vstart_tail_and_widen) {
+    auto m = start<isa::rv64i, isa::v, isa::zvbb>(opv(4, 3, 2, 0, 0x15, false), 0, 0, 4, (1ull << 6) | (1ull << 7));
+    auto& v = m.regs().v;
+    v.csr.vstart = 1;
+    v.reg[0][0] = 0b1010;
+    for (unsigned i = 0; i < 4; ++i) {
+        cvm::detail::exec::vector::set_element(v, 2, i, 8, 0x81);
+        cvm::detail::exec::vector::set_element(v, 3, i, 8, 1);
+        cvm::detail::exec::vector::set_element(v, 4, i, 8, 0x55);
+    }
+    check(step_ok(m), "masked vrol.vv executes from vstart");
+    check(cvm::detail::exec::vector::element(v, 4, 0, 8) == 0x55,
+          "vstart preserves prestart element");
+    check(cvm::detail::exec::vector::element(v, 4, 1, 8) == 0x03,
+          "active masked element rotates");
+    check(cvm::detail::exec::vector::element(v, 4, 2, 8) == 0xFF,
+          "vma makes masked-off element agnostic");
+    check(cvm::detail::exec::vector::element(v, 4, 4, 8) == 0xFF,
+          "vta makes tail elements agnostic");
+    check(v.csr.vstart == 0, "completed Zvbb operation clears vstart");
+
+    auto w = start<isa::rv64i, isa::v, isa::zvbb>(opv(8, 3, 4, 0, 0x35), 1, 0, 2);
+    cvm::detail::exec::vector::set_element(w.regs().v, 4, 0, 16, 0x8001);
+    cvm::detail::exec::vector::set_element(w.regs().v, 4, 1, 16, 0x1234);
+    cvm::detail::exec::vector::set_element(w.regs().v, 3, 0, 16, 1);
+    cvm::detail::exec::vector::set_element(w.regs().v, 3, 1, 16, 15);
+    check(step_ok(w), "vwsll.vv widens e16 inputs to e32 outputs");
+    check(cvm::detail::exec::vector::element(w.regs().v, 8, 0, 32) == 0x10002,
+          "vwsll shifts in 2*SEW result width");
+}
+
+CVMT_CASE(zvbb_widening_overlap_and_fractional_tail) {
+    // Widening overlap is legal only when the narrow source occupies the
+    // highest-numbered part of the wide destination group.
+    auto legal = start<isa::rv64i, isa::v, isa::zvbb>(opv(8, 3, 9, 0, 0x35), 1, 0, 2);
+    cvm::detail::exec::vector::set_element(legal.regs().v, 9, 0, 16, 0x8001);
+    cvm::detail::exec::vector::set_element(legal.regs().v, 3, 0, 16, 1);
+    check(step_ok(legal), "vwsll permits overlap with the high half of vd group");
+    check(cvm::detail::exec::vector::element(legal.regs().v, 8, 0, 32) == 0x10002,
+          "vwsll reads overlapped source before writing destination");
+
+    auto low_overlap = start<isa::rv64i, isa::v, isa::zvbb>(opv(8, 3, 8, 0, 0x35), 1, 0, 1);
+    auto bad = low_overlap.step();
+    check(bad && std::holds_alternative<cvm::illegal_instruction>(*bad),
+          "vwsll rejects overlap with the low part of vd group");
+
+    auto partial_overlap = start<isa::rv64i, isa::v, isa::zvbb>(opv(8, 8, 4, 0, 0x35), 1, 0, 1);
+    bad = partial_overlap.step();
+    check(bad && std::holds_alternative<cvm::illegal_instruction>(*bad),
+          "vwsll rejects overlap between vd and shift amount source");
+
+    auto e64 = start<isa::rv64i, isa::v, isa::zvbb>(opv(8, 3, 4, 0, 0x35), 3, 0, 1);
+    bad = e64.step();
+    check(bad && std::holds_alternative<cvm::illegal_instruction>(*bad),
+          "vwsll rejects SEW=64");
+    auto lmul8 = start<isa::rv64i, isa::v, isa::zvbb>(opv(0, 1, 8, 0, 0x35), 2, 3, 1);
+    bad = lmul8.step();
+    check(bad && std::holds_alternative<cvm::illegal_instruction>(*bad),
+          "vwsll rejects a widened EMUL greater than eight");
+
+    auto mf4 = start<isa::rv64i, isa::v, isa::zvbb>(
+        opv(8, 3, 4, 3, 0x35), 0, 6, 2, 1ull << 6);
+    cvm::detail::exec::vector::set_element(mf4.regs().v, 4, 0, 8, 0x11);
+    cvm::detail::exec::vector::set_element(mf4.regs().v, 4, 1, 8, 0x22);
+    cvm::detail::exec::vector::set_element(mf4.regs().v, 8, 2, 16, 0x1234);
+    cvm::detail::exec::vector::set_element(mf4.regs().v, 8, 4, 16, 0x5678);
+    check(step_ok(mf4), "vwsll executes with mf4 source EMUL");
+    check(cvm::detail::exec::vector::element(mf4.regs().v, 8, 2, 16) == 0xFFFF &&
+              cvm::detail::exec::vector::element(mf4.regs().v, 8, 4, 16) == 0x5678,
+          "mf4 widening tail stops at destination VLMAX");
+
+    auto mf8 = start<isa::rv64i, isa::v, isa::zvbb>(
+        opv(8, 3, 4, 3, 0x35), 0, 5, 1, 1ull << 6);
+    cvm::detail::exec::vector::set_element(mf8.regs().v, 4, 0, 8, 0x11);
+    cvm::detail::exec::vector::set_element(mf8.regs().v, 8, 1, 16, 0x4321);
+    cvm::detail::exec::vector::set_element(mf8.regs().v, 8, 2, 16, 0x8765);
+    check(step_ok(mf8), "vwsll executes with mf8 source EMUL");
+    check(cvm::detail::exec::vector::element(mf8.regs().v, 8, 1, 16) == 0xFFFF &&
+              cvm::detail::exec::vector::element(mf8.regs().v, 8, 2, 16) == 0x8765,
+          "mf8 widening tail stops at destination VLMAX");
+}
+
+CVMT_CASE(zvbb_off_states_trap) {
+    const auto inst = opv(2, 3, 4, 0, 0x01);
+    auto v_only = start<isa::rv64i, isa::v>(inst, 0, 0, 1);
+    auto t1 = v_only.step();
+    check(t1 && std::holds_alternative<cvm::illegal_instruction>(*t1),
+          "V-only treats Zvbb encoding as illegal");
+}
+
+int main(int argc, char** argv) { return cvmtest::main_all(argc, argv); }

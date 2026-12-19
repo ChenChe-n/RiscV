@@ -53,6 +53,8 @@ namespace {
         constexpr std::uint64_t nzero = 0x8000'0000;
         constexpr std::uint64_t nan   = 0x7FC0'0000;
         constexpr std::uint64_t inf   = 0x7F80'0000;
+        constexpr std::uint64_t snan  = 0x7F80'0001;
+        constexpr std::uint64_t qnan_payload = 0x7FC1'2345;
 
         return {
             {"fadd.s f13, f10, f11", one, two},
@@ -62,6 +64,11 @@ namespace {
             {"fsub.s f13, f10, f11", inf, inf}, // 无效运算
             {"fmul.s f13, f10, f11", two, two},
             {"fmul.s f13, f10, f11", zero, inf},
+            {"fmul.s f13, f10, f11", 0x0000'0001, 0x3F00'0000}, // inexact underflow to zero
+            {"fmul.s f13, f10, f11", 0x0000'0001, 0x3F80'0000}, // exact subnormal
+            {"fmul.s f13, f10, f11", 0x7F7F'FFFF, two}, // overflow
+            {"fadd.s f13, f10, f11", snan, one},
+            {"fadd.s f13, f10, f11", qnan_payload, one},
             {"fdiv.s f13, f10, f11", one, zero},        // 除零
             {"fdiv.s f13, f10, f11", one, 0x4040'0000}, // 1/3
             {"fdiv.s f13, f10, f11", zero, zero},
@@ -75,13 +82,20 @@ namespace {
             {"fmin.s f13, f10, f11", zero, nzero}, // -0 与 +0 的定序
             {"fmax.s f13, f10, f11", zero, nzero},
             {"fmin.s f13, f10, f11", nan, one}, // NaN 时取另一侧
+            {"fmin.s f13, f10, f11", snan, one}, // sNaN raises NV
+            {"fmax.s f13, f10, f11", nan, qnan_payload}, // two NaNs become canonical
             {"feq.s a0, f10, f11", one, one, false, false, true},
+            {"feq.s a0, f10, f11", snan, one, false, false, true},
+            {"feq.s a0, f10, f11", qnan_payload, one, false, false, true},
+            {"flt.s a0, f10, f11", qnan_payload, one, false, false, true},
             {"flt.s a0, f10, f11", neg, one, false, false, true},
             {"fle.s a0, f10, f11", nan, one, false, false, true},
             {"fclass.s a0, f10", nan, 0, false, false, true, false, 1},
             {"fclass.s a0, f10", nzero, 0, false, false, true, false, 1},
             {"fcvt.w.s a0, f10", 0x4020'0000, 0, false, false, true, false, 1},
             {"fcvt.w.s a0, f10", nan, 0, false, false, true, false, 1},
+            {"fcvt.w.s a0, f10", snan, 0, false, false, true, false, 1},
+            {"fcvt.wu.s a0, f10", inf, 0, false, false, true, false, 1},
             {"fcvt.wu.s a0, f10", neg, 0, false, false, true, false, 1},
             {"fmv.x.w a0, f10", one, 0, false, false, true, false, 1},
             {"fcvt.s.w f13, x5", 3, 0, false, false, false, true, 0},
@@ -137,17 +151,22 @@ namespace {
         constexpr std::uint64_t neg  = 0xBFF0'0000'0000'0000;
         constexpr std::uint64_t zero = 0;
         constexpr std::uint64_t nan  = 0x7FF8'0000'0000'0000;
+        constexpr std::uint64_t snan = 0x7FF0'0000'0000'0001;
 
         return {
             {"fadd.d f13, f10, f11", one, two, true, true},
             {"fsub.d f13, f10, f11", one, two, true, true},
             {"fmul.d f13, f10, f11", two, two, true, true},
             {"fdiv.d f13, f10, f11", one, two, true, true},
+            {"fmul.d f13, f10, f11", 0x0000'0000'0000'0001, 0x3FE0'0000'0000'0000, true, true},
+            {"fmul.d f13, f10, f11", 0x7FEF'FFFF'FFFF'FFFF, 0x4000'0000'0000'0000, true, true},
+            {"fadd.d f13, f10, f11", snan, one, true, true},
             {"fsqrt.d f13, f10", two, 0, true, true, false, false, 1},
             {"fsgnj.d f13, f10, f11", one, neg, true, true},
             {"fsgnjn.d f13, f10, f11", one, neg, true, true},
             {"fsgnjx.d f13, f10, f11", one, neg, true, true},
             {"fmin.d f13, f10, f11", one, two, true, true},
+            {"fmin.d f13, f10, f11", snan, one, true, true},
             {"fmax.d f13, f10, f11", one, two, true, true},
             {"fadd.d f13, f10, f11", zero, neg, true, true}, // -0 + -0
             {"feq.d a0, f10, f11", one, one, true, false, true},
@@ -155,6 +174,7 @@ namespace {
             {"fle.d a0, f10, f11", nan, one, true, false, true},
             {"fclass.d a0, f10", nan, 0, true, false, true, false, 1},
             {"fcvt.s.d f13, f10", one, 0, true, false, false, false, 1},
+            {"fcvt.s.d f13, f10", snan, 0, true, false, false, false, 1},
             {"fcvt.d.s f13, f10", 0x3F80'0000, 0, false, true, false, false, 1},
             {"fcvt.w.d a0, f10", 0x4008'0000'0000'0000, 0, true, false, true, false, 1},
             {"fcvt.d.w f13, x5", 7, 0, false, true, false, true, 0},
@@ -204,20 +224,17 @@ namespace {
         s += "    la   s0, RES\n";
         s += "    la   s1, DATA\n";
 
-        for (std::size_t k = 0; k < cases.size(); ++k) {
-            const FCase&      c   = cases[k];
-            const std::size_t dof = k * kDatSlot;
-            const std::size_t rof = k * kResSlot;
+        for (const FCase& c : cases) {
             const char* fl = c.in_d ? "fld" : "flw";
 
             if (c.int_in) {
-                s += std::format("    {}   x5, {}(s1)\n", lx, dof);
+                s += std::format("    {}   x5, 0(s1)\n", lx);
             } else {
-                s += std::format("    {0}  f10, {1}(s1)\n", fl, dof);
+                s += std::format("    {0}  f10, 0(s1)\n", fl);
                 if (c.nf >= 2)
-                    s += std::format("    {0}  f11, {1}(s1)\n", fl, dof + olen);
+                    s += std::format("    {0}  f11, {1}(s1)\n", fl, olen);
                 if (c.nf >= 3)
-                    s += std::format("    {0}  f12, {1}(s1)\n", fl, dof + 2 * olen);
+                    s += std::format("    {0}  f12, {1}(s1)\n", fl, 2 * olen);
             }
 
             if (c.frm != 0)
@@ -229,13 +246,15 @@ namespace {
                 s += "    csrwi frm, 0\n";
 
             if (c.to_int())
-                s += std::format("    {}   a0, {}(s0)\n", st, rof);
+                s += std::format("    {}   a0, 0(s0)\n", st);
             else
-                s += std::format("    {0}  f13, {1}(s0)\n", c.out_d ? "fsd" : "fsw", rof);
+                s += std::format("    {0}  f13, 0(s0)\n", c.out_d ? "fsd" : "fsw");
 
             s += "    csrr t1, fflags\n";
-            s += std::format("    sw   t1, {}(s0)\n", rof + 8);
+            s += "    sw   t1, 8(s0)\n";
             s += "    csrwi fflags, 0\n";
+            s += std::format("    addi s0, s0, {}\n", kResSlot);
+            s += std::format("    addi s1, s1, {}\n", kDatSlot);
         }
 
         // 本地模拟器停在这里；qemu 继续走系统调用把结果区吐到 stdout

@@ -376,10 +376,10 @@ if (auto e = store_mem(mem, io,
         register_function<rv64i::xori, inst_info{0x13, 0x4, any}>(),
         register_function<rv64i::ori, inst_info{0x13, 0x6, any}>(),
         register_function<rv64i::andi, inst_info{0x13, 0x7, any}>(),
-        // 移位量 6 位：slli / srli 的 funct6 全 0，只有 srai 的 funct6 是 010000，
-        // 故 srai 按 inst[25] 拆成两条，其余落 slli / srli 兜底
-        register_function<rv64i::slli, inst_info{0x13, 0x1, any}>(),
-        register_function<rv64i::srli, inst_info{0x13, 0x5, any}>(),
+        // RV64 移位量 6 位：SLLI/SRLI 的 funct6 固定为零，掩码忽略 shamt[5]；
+        // SRAI 的 funct6 为 010000，按 inst[25] 拆开以保留 6 位移位量
+        register_function<rv64i::slli, inst_info{0x13, 0x1, 0x00, 0x7E}>(),
+        register_function<rv64i::srli, inst_info{0x13, 0x5, 0x00, 0x7E}>(),
         register_function<rv64i::srai, inst_info{0x13, 0x5, 0x20}, inst_info{0x13, 0x5, 0x21}>(),
 
         register_function<rv64i::add, inst_info{0x33, 0x0, 0x00}>(),

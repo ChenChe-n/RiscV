@@ -6,25 +6,15 @@
 /// 编码按高位功能码分组，一组一个处理器，组内再按舍入模式与子操作分——
 /// 舍入模式落在功能码字段里，逐条注册会让表里出现成倍的重复项。
 
-#include <bit>
-#include <cfenv>
-#include <cmath>
 #include <cstdint>
-#include <limits>
 #include <type_traits>
 
 #include "cvm/port.hpp"
 
-// x86 上直接读写 MXCSR：标准库的清标志接口要走 x87 的保存与恢复，
-// 单次开销比整条解释器单步还大。能不能用由平台层判定，这里只取结果——
-// 三家编译器揭示 x86-64 的方式不一样，判据不能散在模块里
-#if defined(CVM_FP_MXCSR)
-#    include <xmmintrin.h>
-#endif
-
 #include "cvm/cpu/exec/exec.hpp"
 #include "cvm/cpu/exec/modules/c.hpp"
 #include "cvm/cpu/exec/modules/skeleton.hpp"
+#include "cvm/cpu/exec/modules/softfloat.hpp"
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/reg/fp.hpp"
 #include "cvm/cpu/reg/groups.hpp"
@@ -49,6 +39,7 @@ namespace cvm::detail::exec {
                 nv = 1u << 4, ///< 无效运算
             };
 
+            inline constexpr std::uint16_t nan16 = 0x7E00u;
             inline constexpr std::uint32_t nan32 = 0x7FC00000u;
             inline constexpr std::uint64_t nan64 = 0x7FF8000000000000ull;
             inline constexpr std::uint64_t box   = 0xFFFFFFFF00000000ull;
@@ -69,8 +60,34 @@ namespace cvm::detail::exec {
             struct value;
 
             template <>
+            struct value<16> {
+                using type = std::uint16_t;
+                static constexpr std::uint16_t sign_mask = 0x8000u;
+                static constexpr std::uint16_t mag_mask = 0x7FFFu;
+                static constexpr std::uint16_t exp_mask = 0x7C00u;
+                static constexpr std::uint16_t mant_mask = 0x03FFu;
+                static constexpr std::uint16_t quiet_bit = 0x0200u;
+                static constexpr std::uint16_t canonical = nan16;
+
+                static type load(const regs_type& r, std::uint8_t id) noexcept {
+                    const std::uint64_t raw = r.ld(id);
+                    if ((raw >> 16) != 0xFFFFFFFFFFFFull)
+                        return canonical;
+                    return static_cast<type>(raw);
+                }
+                static void store(regs_type& r, std::uint8_t id, type v) noexcept {
+                    r.st(id, 0xFFFFFFFFFFFF0000ull | v);
+                }
+                static std::uint16_t bits_of(const regs_type& r, std::uint8_t id) noexcept {
+                    return static_cast<std::uint16_t>(r.ld(id));
+                }
+                static void store_bits(regs_type& r, std::uint8_t id, std::uint16_t b) noexcept {
+                    store(r, id, b);
+                }
+            };
+            template <>
             struct value<32> {
-                using type                                = float;
+                using type                                = std::uint32_t;
                 static constexpr std::uint32_t sign_mask  = 0x80000000u;
                 static constexpr std::uint32_t mag_mask   = 0x7FFFFFFFu;
                 static constexpr std::uint32_t exp_mask   = 0x7F800000u;
@@ -82,11 +99,11 @@ namespace cvm::detail::exec {
                     const std::uint64_t raw = r.ld(id);
                     // 高位不是全 1 说明没按单精度存过，按规范读作规范 NaN
                     if (static_cast<std::uint32_t>(raw >> 32) != 0xFFFFFFFFu)
-                        return std::bit_cast<type>(canonical);
-                    return std::bit_cast<type>(static_cast<std::uint32_t>(raw));
+                        return canonical;
+                    return static_cast<std::uint32_t>(raw);
                 }
                 static void store(regs_type& r, std::uint8_t id, type v) noexcept {
-                    r.st(id, box | std::bit_cast<std::uint32_t>(v));
+                    r.st(id, box | v);
                 }
                 static std::uint32_t bits_of(const regs_type& r, std::uint8_t id) noexcept {
                     return static_cast<std::uint32_t>(r.ld(id));
@@ -98,7 +115,7 @@ namespace cvm::detail::exec {
 
             template <>
             struct value<64> {
-                using type                                = double;
+                using type                                = std::uint64_t;
                 static constexpr std::uint64_t sign_mask  = 0x8000000000000000ull;
                 static constexpr std::uint64_t mag_mask   = 0x7FFFFFFFFFFFFFFFull;
                 static constexpr std::uint64_t exp_mask   = 0x7FF0000000000000ull;
@@ -107,10 +124,10 @@ namespace cvm::detail::exec {
                 static constexpr std::uint64_t canonical  = nan64;
 
                 static type load(const regs_type& r, std::uint8_t id) noexcept {
-                    return std::bit_cast<type>(r.ld(id));
+                    return r.ld(id);
                 }
                 static void store(regs_type& r, std::uint8_t id, type v) noexcept {
-                    r.st(id, std::bit_cast<std::uint64_t>(v));
+                    r.st(id, v);
                 }
                 static std::uint64_t bits_of(const regs_type& r, std::uint8_t id) noexcept {
                     return r.ld(id);
@@ -123,400 +140,130 @@ namespace cvm::detail::exec {
             template <int Bits>
             using float_t = typename value<Bits>::type;
 
-            /// 信号 NaN：阶码全 1、尾数非零、quiet 位为 0
             template <int Bits>
-            bool is_snan(float_t<Bits> v) noexcept {
-                using V              = value<Bits>;
-                const auto b         = std::bit_cast<decltype(V::canonical)>(v);
-                return (b & V::exp_mask) == V::exp_mask && (b & V::mant_mask) != 0 &&
-                       (b & V::quiet_bit) == 0;
+            bool is_nan(float_t<Bits> v) noexcept {
+                using V = value<Bits>;
+                return (v & V::exp_mask) == V::exp_mask && (v & V::mant_mask) != 0;
             }
 
             template <int Bits>
-            float_t<Bits> canonical_nan() noexcept {
-                return std::bit_cast<float_t<Bits>>(value<Bits>::canonical);
+            bool is_snan(float_t<Bits> v) noexcept {
+                using V = value<Bits>;
+                return is_nan<Bits>(v) && (v & V::quiet_bit) == 0;
             }
 
-            /// 把结果里的 NaN 收敛到规范 NaN。
-            /// 无 NaN 输入时（0/0、inf−inf、负数开方）规范只认规范 NaN，而宿主管线
-            /// 给的是带符号位的 QNaN（0xFFC0_0000），必须换掉；有信号 NaN 输入时
-            /// 同样换成规范 NaN，安静 NaN 输入则放行宿主的载荷传播。
-            template <int Bits, class... In>
-            void fix_nan(float_t<Bits>& out, In... in) noexcept {
-                if (!std::isnan(out))
-                    return;
-                const bool snan = ((std::isnan(in) && is_snan<Bits>(in)) || ...);
-                const bool qnan = ((std::isnan(in) && !is_snan<Bits>(in)) || ...);
-                if (!qnan || snan)
-                    out = canonical_nan<Bits>();
-            }
-
-            /// RMM 的平局修正：p 是 RNE 结果，e 是精确残差（精确值 − p）。
-            /// 只有 |e| 恰为半个 ulp 时 RNE 与 RMM 才不同：中点两侧的候选值里
-            /// 取绝对值大的那个，而 RNE 取的是尾数为偶的那个——两者可能同一个。
-            /// 子正规区间的半个 ulp 不可表示（残差本身下溢成 0），那一段仍按 RNE。
-            template <int Bits>
-            float_t<Bits> rmm_tie(float_t<Bits> p, float_t<Bits> e) noexcept {
-                if (e == 0 || !std::isfinite(p))
-                    return p;
-                const auto inf = std::numeric_limits<float_t<Bits>>::infinity();
-                const float_t<Bits> other = std::nextafter(p, e > 0 ? inf : -inf);
-                // 中点判据看残差那一侧的 ulp：|e| == ulp / 2
-                if (e * 2 != other - p)
-                    return p;
-                return std::fabs(other) > std::fabs(p) ? other : p;
-            }
-
-            // ------------------------------------------------------ 舍入
-
-            /// 指令的 rm 字段落在 funct3；7 表示改用 fcsr.frm
             inline std::uint32_t round_mode(std::uint32_t raw, const regs_type& r) noexcept {
                 const std::uint32_t rm = funct3_of(raw);
                 return rm == 7u ? ((r.fcsr >> 5) & 7u) : rm;
             }
 
-            /// 舍入到最近、平局远离零。宿主没有这个模式，先按 RNE 求值再单独修平局
             inline constexpr std::uint32_t rm_rmm = 4;
 
-            inline int host_round(std::uint32_t rm) noexcept {
-                switch (rm) {
-                case 1: return FE_TOWARDZERO;
-                case 2: return FE_DOWNWARD;
-                case 3: return FE_UPWARD;
-                default: return FE_TONEAREST; // RNE / RMM（平局另修）/ 保留值
-                }
-            }
-
-            /// 整数到目标格式，只舍入一次。不能拿 long double 当中间量：它的
-            /// 有效位宽度随平台而定，Windows 上就等同双精度的 53 位，64 位整数
-            /// 落进去先丢一次低位，再转目标格式就是两次舍入，RMM 的平局也判不
-            /// 出来。这里全程在整数域算，只有最后按 2 的幂缩放交给宿主——那一步
-            /// 是精确的，不引入第二次舍入。
             template <int Bits, class I>
-            std::uint32_t from_integer(I v, std::uint32_t rm, float_t<Bits>& out) noexcept {
-                using F            = float_t<Bits>;
-                constexpr int need = std::numeric_limits<F>::digits;
-
-                bool          neg = false;
-                std::uint64_t mag = 0;
-                if constexpr (std::is_signed_v<I>) {
-                    neg = v < I{0};
-                    mag = neg ? ~static_cast<std::uint64_t>(v) + 1u : static_cast<std::uint64_t>(v);
-                } else {
-                    mag = static_cast<std::uint64_t>(v);
-                }
-                if (mag == 0) {
-                    out = F{0};
-                    return 0;
-                }
-
-                const unsigned width = std::bit_width(mag);
-                if (width <= static_cast<unsigned>(need)) {
-                    out = static_cast<F>(v); // 有效位装得下，这一步宿主也是精确的
-                    return 0;
-                }
-
-                // 目标格式只留 need 位，其余按舍入模式决定进位与否
-                const unsigned      shift = width - static_cast<unsigned>(need);
-                const std::uint64_t q     = mag >> shift;
-                const std::uint64_t rem   = mag & ((std::uint64_t{1} << shift) - 1u);
-                const std::uint64_t half  = std::uint64_t{1} << (shift - 1);
-
-                bool up = false;
-                switch (rm) {
-                case 1: break;                       // RTZ：截断
-                case 2: up = neg && rem != 0; break; // RDN：向负无穷
-                case 3: up = !neg && rem != 0; break;// RUP：向正无穷
-                case rm_rmm: up = rem >= half; break; // RMM：平局远离零
-                default: up = rem > half || (rem == half && (q & 1u) != 0); break;
-                }
-
-                std::uint64_t m = q;
-                unsigned      s = shift;
-                if (up) {
-                    ++m;
-                    if ((m >> need) != 0) { // 进位撞出 need 位：退一格重算指数
-                        m >>= 1;
-                        ++s;
-                    }
-                }
-
-                out = std::ldexp(static_cast<F>(m), static_cast<int>(s));
-                if (neg)
-                    out = -out;
-                return rem != 0 ? static_cast<std::uint32_t>(nx) : 0u;
+            std::uint32_t from_integer(I v, std::uint32_t rm, float_t<Bits>& out) {
+                return softfp::with_round(rm, [&] {
+                    out = softfp::api<Bits>::template from_int<I>(v);
+                });
             }
 
-#if defined(CVM_FP_MXCSR)
-            /// MXCSR：bit0 IE、bit1 DE、bit2 ZE、bit3 OE、bit4 UE、bit5 PE，bit13-14 是舍入方式
-            inline constexpr unsigned mxcsr_flags = 0x3Fu;
-            inline constexpr unsigned mxcsr_round = 0x6000u;
-
-            /// rm → MXCSR 的 RC 字段。RMM 与保留值都按 RNE 求值（平局另修）
-            inline unsigned mxcsr_rc(std::uint32_t rm) noexcept {
-                switch (rm) {
-                case 1: return 3u;    // RTZ
-                case 2: return 1u;    // RDN
-                case 3: return 2u;    // RUP
-                default: return 0u;   // RNE / RMM
-                }
-            }
-
-            /// MXCSR 标志 → fflags。DE（非正规操作数）在 RISC-V 里没有对应位，丢掉
-            inline std::uint32_t flags_of(unsigned mx) noexcept {
-                return ((mx & 0x01u) ? nv : 0u) | ((mx & 0x04u) ? dz : 0u) |
-                       ((mx & 0x08u) ? of : 0u) | ((mx & 0x10u) ? uf : 0u) |
-                       ((mx & 0x20u) ? nx : 0u);
-            }
-#endif
-
-            /// 舍入模式是宿主线程级状态：收尾交给 RAII，处理器中途返回时也要还原。
-            /// saved 必须取真实值——rm=RNE 时若宿主还停在 RUP，不显式设回 RNE 就会串味。
-            struct round_guard {
-                int want;
-                int saved;
-                explicit round_guard(int w) : want(w), saved(std::fegetround()) {
-                    if (want != saved)
-                        std::fesetround(want);
-                }
-                ~round_guard() {
-                    if (want != saved)
-                        std::fesetround(saved);
-                }
-                round_guard(const round_guard&) = delete;
-            };
-
-#if defined(CVM_FP_MXCSR)
-            struct mxcsr_guard {
-                unsigned saved;
-                unsigned want;
-                explicit mxcsr_guard(std::uint32_t rm)
-                    : saved(_mm_getcsr()),
-                      want((saved & ~(mxcsr_flags | mxcsr_round)) | (mxcsr_rc(rm) << 13)) {
-                    if (want != saved)
-                        _mm_setcsr(want);
-                }
-                ~mxcsr_guard() {
-                    if (want != saved)
-                        _mm_setcsr(saved);
-                }
-                mxcsr_guard(const mxcsr_guard&) = delete;
-            };
-#endif
-
-            /// 走 fenv 的版本：非 x86 平台的主路径，以及 x87 参与运算的场合都用它
-            template <class Fn>
-            std::uint32_t with_round_fenv(std::uint32_t rm, Fn fn) {
-                const round_guard guard(host_round(rm));
-                std::feclearexcept(FE_ALL_EXCEPT);
-                fn();
-                const int e = std::fetestexcept(FE_ALL_EXCEPT);
-
-                std::uint32_t out = 0;
-                if (e & FE_INEXACT) out |= nx;
-                if (e & FE_UNDERFLOW) out |= uf;
-                if (e & FE_OVERFLOW) out |= of;
-                if (e & FE_DIVBYZERO) out |= dz;
-                if (e & FE_INVALID) out |= nv;
+            template <class I, int Bits>
+            I cast_to(float_t<Bits> v, std::uint32_t rm, std::uint32_t& fl) {
+                I out{};
+                fl |= softfp::with_round(rm, [&] {
+                    out = softfp::api<Bits>::template to_int<I>(v, rm);
+                });
                 return out;
             }
 
-            /// 在指定舍入模式下求值，返回本次产生的 fflags。
-            /// x86 走 MXCSR 直取：标志位已干净且舍入方式不变时连写都不用，只两次读；
-            /// 需要改动时只动 6 个标志位与 RC，掩码位、DAZ/FTZ 一律保持宿主原样。
-            /// 浮点环境是宿主线程级状态，所以每条指令都完整保存与恢复；
-            /// 这样同一线程里跑多台机器、或多线程各跑一台都安全。
-            template <class Fn>
-            std::uint32_t with_round(std::uint32_t rm, Fn fn) {
-#if defined(CVM_FP_MXCSR)
-                const mxcsr_guard guard(rm);
-                fn();
-                return flags_of(_mm_getcsr());
-#else
-                return with_round_fenv(rm, fn);
-#endif
-            }
-
-            /// RMM 是 ties-away-from-zero，宿主没有对应模式，靠 std::round 单独实现
-            template <class T>
-            T round_to_int(T v, std::uint32_t rm) noexcept {
-                switch (rm) {
-                case 1: return std::trunc(v);
-                case 2: return std::floor(v);
-                case 3: return std::ceil(v);
-                case 4: return std::round(v);
-                default: break;
-                }
-                // RNE：floor 后看半个单位的取舍，平局取偶
-                const T lo   = std::floor(v);
-                const T diff = v - lo;
-                if (diff > T(0.5))
-                    return lo + T(1);
-                if (diff < T(0.5))
-                    return lo;
-                if (diff == T(0.5))
-                    return std::fmod(lo, T(2)) == T(0) ? lo : lo + T(1);
-                return lo; // NaN / inf
-            }
-
-            /// 浮点转整数：饱和 + 置标志，边界取 2^digits（double 里精确）
-            template <class I, class T>
-            I cast_to(T v, std::uint32_t rm, std::uint32_t& fl) noexcept {
-                using limits   = std::numeric_limits<I>;
-                const T bound  = std::ldexp(T(1), limits::digits);
-
-                if (std::isnan(v)) {
-                    // 规范：NaN 一律饱和到最大值，不看符号；只有 -inf 才给最小值
-                    fl |= nv;
-                    return limits::max();
-                }
-                const T r = round_to_int(v, rm);
-                if (r >= bound) {
-                    fl |= nv;
-                    return limits::max();
-                }
-                if constexpr (std::is_signed_v<I>) {
-                    if (r < -bound) {
-                        fl |= nv;
-                        return limits::min();
-                    }
-                } else {
-                    // -0.5 舍入到 -0.0 时不算溢出，故判 r < 0 而不是 r < -0
-                    if (r < T(0)) {
-                        fl |= nv;
-                        return limits::min();
-                    }
-                }
-                if (v != r)
-                    fl |= nx;
-                return static_cast<I>(r);
-            }
-
-            // ------------------------------------------------------ 处理器
+            // ------------------------------------------------------ processors
 
             /// 二元算术；funct3 是 rm
             enum class arith { add, sub, mul, div };
-
-            /// 精确残差（精确值 − p），供 RMM 判断平局。
-            /// 乘法除法的残差可由一次 fma 精确给出，加减用 2Sum（只含可精确完成的加减）。
-            template <arith A, class T>
-            T residual_of(T a, T b, T p) noexcept {
-                if constexpr (A == arith::mul) {
-                    return std::fma(a, b, -p);
-                } else if constexpr (A == arith::div) {
-                    return std::fma(-p, b, a);
-                } else {
-                    const T bp = A == arith::add ? b : -b;
-                    const T bb = p - a;
-                    return (a - (p - bb)) + (bp - bb);
-                }
-            }
 
             template <int Bits, arith A>
             struct binop {
                 template <class Regs, class Mem, class Io>
                 static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                    using V                 = value<Bits>;
+                    using V = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
-                    regs_type&            r = regs_of(c);
-                    const float_t<Bits>   a = V::load(r, d.rs1);
-                    const float_t<Bits>   b = V::load(r, d.rs2);
-                    const std::uint32_t   rm = round_mode(raw, r);
-
-                    float_t<Bits>     out{};
-                    const std::uint32_t fl = with_round(rm, [&] {
+                    regs_type& r = regs_of(c);
+                    const float_t<Bits> a = V::load(r, d.rs1);
+                    const float_t<Bits> b = V::load(r, d.rs2);
+                    const std::uint32_t rm = round_mode(raw, r);
+                    float_t<Bits> out{};
+                    const std::uint32_t fl = softfp::with_round(rm, [&] {
                         if constexpr (A == arith::add)
-                            out = a + b;
+                            out = softfp::api<Bits>::add(a, b);
                         else if constexpr (A == arith::sub)
-                            out = a - b;
+                            out = softfp::api<Bits>::sub(a, b);
                         else if constexpr (A == arith::mul)
-                            out = a * b;
+                            out = softfp::api<Bits>::mul(a, b);
                         else
-                            out = a / b;
+                            out = softfp::api<Bits>::div(a, b);
                     });
-                    if (rm == rm_rmm)
-                        out = rmm_tie<Bits>(out, residual_of<A>(a, b, out));
                     r.fcsr |= fl;
-                    fix_nan<Bits>(out, a, b);
                     V::store(r, d.rd, out);
                     c.pc += 4;
-                                    return nullptr;
+                    return nullptr;
                 }
             };
 
-            /// FSQRT：rs2 必须为 0
             template <int Bits>
             struct sqrt_op {
                 template <class Regs, class Mem, class Io>
                 static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                    using V                 = value<Bits>;
+                    using V = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     if (d.rs2 != 0)
                         return make_trap(illegal_instruction{raw});
 
-                    regs_type&          r  = regs_of(c);
-                    const float_t<Bits> a  = V::load(r, d.rs1);
+                    regs_type& r = regs_of(c);
+                    const float_t<Bits> a = V::load(r, d.rs1);
                     const std::uint32_t rm = round_mode(raw, r);
-                    float_t<Bits>       out{};
-                    const std::uint32_t fl = with_round(rm, [&] { out = std::sqrt(a); });
-                    if (rm == rm_rmm)
-                        out = rmm_tie<Bits>(out, std::fma(-out, out, a));
+                    float_t<Bits> out{};
+                    const std::uint32_t fl = softfp::with_round(rm, [&] {
+                        out = softfp::api<Bits>::sqrt(a);
+                    });
                     r.fcsr |= fl;
-                    fix_nan<Bits>(out, a);
                     V::store(r, d.rd, out);
                     c.pc += 4;
-                                    return nullptr;
+                    return nullptr;
                 }
             };
 
-            /// 融合乘加的精确残差：先把积拆成 (ph + pl)，再对 ph + cc 做 2Sum，
-            /// 于是 a*b + cc 的精确值 = s + (e2 + pl)，残差即 (s − p) + (e2 + pl)
-            template <class T>
-            T residual_of_fma(T a, T b, T cc, T p) noexcept {
-                const T ph = a * b;
-                const T pl = std::fma(a, b, -ph);
-                const T s  = ph + cc;
-                const T bb = s - ph;
-                const T e2 = (ph - (s - bb)) + (cc - bb);
-                return (s - p) + (e2 + pl);
-            }
-
-            /// 融合乘加，一次舍入；Kind 取 0/1/2/3 对应 FMADD/FMSUB/FNMSUB/FNMADD
             inline constexpr cvm::detail::bits::bit_span rs3_span = {27, 32};
 
             template <int Bits, int Kind>
             struct fused {
                 template <class Regs, class Mem, class Io>
                 static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                    using V                    = value<Bits>;
-                    const auto rd              = static_cast<std::uint8_t>(field_of<enc::bits::rd>(raw));
-                    const auto rs1             = static_cast<std::uint8_t>(field_of<enc::bits::rs1>(raw));
-                    const auto rs2             = static_cast<std::uint8_t>(field_of<enc::bits::rs2>(raw));
-                    const auto rs3             = static_cast<std::uint8_t>(field_of<rs3_span>(raw));
-                    regs_type& r               = regs_of(c);
-                    float_t<Bits> a            = V::load(r, rs1);
-                    const float_t<Bits> b      = V::load(r, rs2);
-                    float_t<Bits>       cc     = V::load(r, rs3);
-
+                    using V = value<Bits>;
+                    using U = std::remove_cv_t<decltype(V::canonical)>;
+                    const auto rd = static_cast<std::uint8_t>(field_of<enc::bits::rd>(raw));
+                    const auto rs1 = static_cast<std::uint8_t>(field_of<enc::bits::rs1>(raw));
+                    const auto rs2 = static_cast<std::uint8_t>(field_of<enc::bits::rs2>(raw));
+                    const auto rs3 = static_cast<std::uint8_t>(field_of<rs3_span>(raw));
+                    regs_type& r = regs_of(c);
+                    U a = V::load(r, rs1);
+                    const U b = V::load(r, rs2);
+                    U cc = V::load(r, rs3);
                     if constexpr (Kind == 1 || Kind == 3)
-                        cc = -cc;
+                        cc ^= V::sign_mask;
                     if constexpr (Kind == 2 || Kind == 3)
-                        a = -a;
-
-                    float_t<Bits>       out{};
+                        a ^= V::sign_mask;
+                    U out{};
                     const std::uint32_t rm = round_mode(raw, r);
-                    const std::uint32_t fl = with_round(rm, [&] { out = std::fma(a, b, cc); });
-                    if (rm == rm_rmm)
-                        out = rmm_tie<Bits>(out, residual_of_fma(a, b, cc, out));
+                    const std::uint32_t fl = softfp::with_round(rm, [&] {
+                        out = softfp::api<Bits>::mul_add(a, b, cc);
+                    });
                     r.fcsr |= fl;
-                    fix_nan<Bits>(out, a, b, cc);
                     V::store(r, rd, out);
                     c.pc += 4;
-                                    return nullptr;
+                    return nullptr;
                 }
             };
 
-            /// FSGNJ / FSGNJN / FSGNJX：按位搬符号，不做 NaN-box 检查
+            /// FSGNJ / FSGNJN / FSGNJX: raw sign-bit operations.
             template <int Bits>
             struct sign_op {
                 template <class Regs, class Mem, class Io>
@@ -531,8 +278,8 @@ namespace cvm::detail::exec {
                     using U      = decltype(V::bits_of(r, d.rs1));
                     // 两个操作数都要走 load 吃单精度的 NaN-box 检查：
                     // 高位非全 1 时读作规范 NaN，连符号位也取规范 NaN 的
-                    const U     a = std::bit_cast<U>(V::load(r, d.rs1));
-                    const U     b = std::bit_cast<U>(V::load(r, d.rs2));
+                    const U     a = V::load(r, d.rs1);
+                    const U     b = V::load(r, d.rs2);
                     auto        s = static_cast<U>(0);
                     if (m == 0)
                         s = static_cast<U>(b & V::sign_mask);
@@ -551,74 +298,72 @@ namespace cvm::detail::exec {
             struct min_max {
                 template <class Regs, class Mem, class Io>
                 static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                    using V                 = value<Bits>;
+                    using V = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
-                    const std::uint32_t   m = funct3_of(raw);
+                    const std::uint32_t m = funct3_of(raw);
                     if (m > 1)
                         return make_trap(illegal_instruction{raw});
-
-                    regs_type&          r   = regs_of(c);
-                    const float_t<Bits> a   = V::load(r, d.rs1);
-                    const float_t<Bits> b   = V::load(r, d.rs2);
-                    const bool          max = m == 1;
-
+                    regs_type& r = regs_of(c);
+                    const auto a = V::load(r, d.rs1);
+                    const auto b = V::load(r, d.rs2);
+                    const bool max = m == 1;
                     std::uint32_t fl = 0;
+                    const bool a_nan = is_nan<Bits>(a);
+                    const bool b_nan = is_nan<Bits>(b);
                     if (is_snan<Bits>(a) || is_snan<Bits>(b))
                         fl |= nv;
-
-                    float_t<Bits> out;
-                    if (std::isnan(a) && std::isnan(b))
-                        out = canonical_nan<Bits>();
-                    else if (std::isnan(a))
+                    std::remove_cv_t<decltype(a)> out{};
+                    if (a_nan && b_nan)
+                        out = V::canonical;
+                    else if (a_nan)
                         out = b;
-                    else if (std::isnan(b))
+                    else if (b_nan)
                         out = a;
-                    else if (a == b)
-                        // 值相等只剩符号可能不同：max 取 +0，min 取 -0
-                        out = (max != std::signbit(a)) ? a : b;
-                    else
-                        out = (max ? a > b : a < b) ? a : b;
-
+                    else if (a == b || ((a & V::mag_mask) == 0 && (b & V::mag_mask) == 0))
+                        out = (max != ((a & V::sign_mask) != 0)) ? a : b;
+                    else {
+                        const bool a_less = softfp::api<Bits>::lt(a, b);
+                        out = (max != a_less) ? a : b;
+                    }
                     r.fcsr |= fl;
                     V::store(r, d.rd, out);
                     c.pc += 4;
-                                    return nullptr;
+                    return nullptr;
                 }
             };
 
-            /// FEQ / FLT / FLE：结果写整数寄存器，NaN 一律为 0
             template <int Bits>
             struct compare {
                 template <class Regs, class Mem, class Io>
                 static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                    using V                 = value<Bits>;
+                    using V = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
-                    const std::uint32_t   m = funct3_of(raw);
+                    const std::uint32_t m = funct3_of(raw);
                     if (m > 2)
                         return make_trap(illegal_instruction{raw});
-
-                    regs_type&          r = regs_of(c);
-                    const float_t<Bits> a = V::load(r, d.rs1);
-                    const float_t<Bits> b = V::load(r, d.rs2);
-
-                    bool          res = false;
-                    std::uint32_t fl  = 0;
-                    if (std::isnan(a) || std::isnan(b)) {
-                        // FEQ 是安静比较，只有信号 NaN 才置 nv；FLT / FLE 是信号比较
+                    regs_type& r = regs_of(c);
+                    const auto a = V::load(r, d.rs1);
+                    const auto b = V::load(r, d.rs2);
+                    bool res = false;
+                    std::uint32_t fl = 0;
+                    if (is_nan<Bits>(a) || is_nan<Bits>(b)) {
                         if (m != 2 || is_snan<Bits>(a) || is_snan<Bits>(b))
                             fl |= nv;
+                    } else if (m == 2) {
+                        res = softfp::api<Bits>::eq(a, b);
+                    } else if (m == 1) {
+                        res = softfp::api<Bits>::lt(a, b);
                     } else {
-                        res = m == 2 ? a == b : m == 1 ? a < b : a <= b;
+                        res = softfp::api<Bits>::le(a, b);
                     }
-
                     r.fcsr |= fl;
                     c.x.st(d.rd, static_cast<xreg_t<Regs>>(res ? 1 : 0));
                     c.pc += 4;
-                                    return nullptr;
+                    return nullptr;
                 }
             };
 
-            /// FCLASS：十个类别各占一位
+            /// FCLASS: ten classes, one bit per class.
             template <int Bits>
             struct classify {
                 template <class Regs, class Mem, class Io>
@@ -670,22 +415,22 @@ namespace cvm::detail::exec {
                     xreg_t<Regs>        out{};
 
                     switch (d.rs2) {
-                    case 0: out = static_cast<xreg_t<Regs>>(cast_to<std::int32_t>(v, rm, fl)); break;
+                    case 0: out = static_cast<xreg_t<Regs>>(cast_to<std::int32_t, Bits>(v, rm, fl)); break;
                     case 1: {
                         // WU 的 32 位结果在 RV64 里同样要符号扩展到 XLEN
-                        const std::uint32_t u = cast_to<std::uint32_t>(v, rm, fl);
+                        const std::uint32_t u = cast_to<std::uint32_t, Bits>(v, rm, fl);
                         out                   = sext_to<Regs>(u);
                         break;
                     }
                     case 2:
                         if constexpr (xlen_of<Regs> > 32)
-                            out = static_cast<xreg_t<Regs>>(cast_to<std::int64_t>(v, rm, fl));
+                            out = static_cast<xreg_t<Regs>>(cast_to<std::int64_t, Bits>(v, rm, fl));
                         else
                             return make_trap(illegal_instruction{raw});
                         break;
                     case 3:
                         if constexpr (xlen_of<Regs> > 32)
-                            out = static_cast<xreg_t<Regs>>(cast_to<std::uint64_t>(v, rm, fl));
+                            out = static_cast<xreg_t<Regs>>(cast_to<std::uint64_t, Bits>(v, rm, fl));
                         else
                             return make_trap(illegal_instruction{raw});
                         break;
@@ -743,39 +488,27 @@ namespace cvm::detail::exec {
             struct convert {
                 template <class Regs, class Mem, class Io>
                 static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                    using VFrom             = value<From>;
-                    using VTo               = value<To>;
+                    using VFrom = value<From>;
+                    using VTo = value<To>;
                     const enc::R::decoded d = enc::R::decode(raw);
-                    if (d.rs2 != (From == 32 ? 0u : 1u))
+                    constexpr std::uint32_t source_format = From == 16 ? 2u : (From == 32 ? 0u : 1u);
+                    if (d.rs2 != source_format)
                         return make_trap(illegal_instruction{raw});
-
-                    regs_type&            r = regs_of(c);
-                    const float_t<From>   a = VFrom::load(r, d.rs1);
-                    float_t<To>           out{};
-                    const std::uint32_t   rm = round_mode(raw, r);
-                    const std::uint32_t   fl = with_round(rm, [&] {
-                        out = static_cast<float_t<To>>(a);
+                    regs_type& r = regs_of(c);
+                    const float_t<From> a = VFrom::load(r, d.rs1);
+                    float_t<To> out{};
+                    const std::uint32_t rm = round_mode(raw, r);
+                    const std::uint32_t fl = softfp::with_round(rm, [&] {
+                        out = softfp::convert<From, To>(a);
                     });
-                    if (rm == rm_rmm)
-                        out = rmm_tie<To>(out,
-                                          static_cast<float_t<To>>(static_cast<long double>(a) -
-                                                                   static_cast<long double>(out)));
                     r.fcsr |= fl;
-                    if (std::isnan(a)) {
-                        // 跨格式转换不传播 NaN 载荷，一律给目标格式的规范 NaN
-                        if (is_snan<From>(a))
-                            r.fcsr |= nv;
-                        VTo::store(r, d.rd, canonical_nan<To>());
-                    } else {
-                        fix_nan<To>(out, static_cast<float_t<To>>(a));
-                        VTo::store(r, d.rd, out);
-                    }
+                    VTo::store(r, d.rd, out);
                     c.pc += 4;
-                                    return nullptr;
+                    return nullptr;
                 }
             };
 
-            /// FMV：两个方向共用，ToInt 决定走哪边
+            /// FMV transfers raw bits between integer and floating-point registers.
             template <int Bits, bool ToInt>
             struct move {
                 template <class Regs, class Mem, class Io>
@@ -783,6 +516,8 @@ namespace cvm::detail::exec {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
+                    if (d.rs2 != 0)
+                        return make_trap(illegal_instruction{raw});
 
                     if constexpr (ToInt) {
                         if constexpr (Bits == 32) {
@@ -815,7 +550,7 @@ namespace cvm::detail::exec {
             struct compressed_memory {
                 template <class Regs, class Mem, class Io>
                 static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
-                    using U = std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>;
+                    using U = std::conditional_t<Bits == 16, std::uint16_t, std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>>;
                     regs_type& r = regs_of(c);
 
                     std::uint8_t base = 2;
@@ -867,7 +602,7 @@ namespace cvm::detail::exec {
             struct memory {
                 template <class Regs, class Mem, class Io>
                 static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
-                    using U = std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>;
+                    using U = std::conditional_t<Bits == 16, std::uint16_t, std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>>;
                     regs_type& r = regs_of(c);
 
                     if constexpr (Store) {
@@ -880,7 +615,9 @@ namespace cvm::detail::exec {
                         load_result<U>  m = mem.template load<U>(address_of(c, d.rs1, d.imm));
                         if (m.err) [[unlikely]]
                             return std::move(m.err);
-                        if constexpr (Bits == 32)
+                        if constexpr (Bits == 16)
+                            value<16>::store(r, d.rd, m.value);
+                        else if constexpr (Bits == 32)
                             r.st(d.rd, box | m.value); // FLW 也要 box
                         else
                             r.st(d.rd, m.value);
@@ -938,8 +675,11 @@ namespace cvm::detail::exec {
         register_function<f::fdiv_s, inst_info{0x53, any, 0x0C}>(),
         register_function<f::fsqrt_s, inst_info{0x53, any, 0x2C}>(),
         register_function<f::fsgnj_s, inst_info{0x53, any, 0x10}>(),
-        register_function<f::fmin_s, inst_info{0x53, any, 0x14}>(),
-        register_function<f::fcmp_s, inst_info{0x53, any, 0x50}>(),
+        register_function<f::fmin_s, inst_info{0x53, 0x0, 0x14}>(),
+        register_function<f::fmin_s, inst_info{0x53, 0x1, 0x14}>(),
+        register_function<f::fcmp_s, inst_info{0x53, 0x0, 0x50}>(),
+        register_function<f::fcmp_s, inst_info{0x53, 0x1, 0x50}>(),
+        register_function<f::fcmp_s, inst_info{0x53, 0x2, 0x50}>(),
         register_function<f::fclass_s, inst_info{0x53, 0x1, 0x70}>(),
         register_function<f::fmv_x_w, inst_info{0x53, 0x0, 0x70}>(),
         register_function<f::fmv_w_x, inst_info{0x53, 0x0, 0x78}>(),

@@ -36,6 +36,7 @@ namespace {
     using cpu32fdc = cvm::vcpu<rv32, isa::f, isa::d, isa::c>;
     using cpu64fdc = cvm::vcpu<rv64, isa::f, isa::d, isa::c>;
     using cpu32ctr = cvm::vcpu<rv32, isa::zicsr, isa::zicntr>;
+    using cpu32ctrhpm = cvm::vcpu<rv32, isa::zicsr, isa::zicntr, isa::zihpm>;
     using cpu32a   = cvm::vcpu<rv32, isa::a>;
     using cpu64    = cvm::vcpu<rv64>;
     using cpu64a   = cvm::vcpu<rv64, isa::a>;
@@ -54,6 +55,13 @@ namespace {
     using regs32ctr = cpu32ctr::regs_t;
     using regs32a   = cpu32a::regs_t;
 
+    static_assert(sizeof(cvm::detail::reg::counters<false>) ==
+                      sizeof(cvm::detail::reg::counters<true>),
+                  "Zihpm's hardwired-zero implementation must not add counter state");
+    static_assert(sizeof(cpu32ctr::regs_t) == sizeof(cpu32ctrhpm::regs_t),
+                  "enabling Zihpm must not add runtime register storage");
+    static_assert(sizeof(cpu32ctr::inst_map) == sizeof(cpu32ctrhpm::inst_map),
+                  "Zihpm must not add dispatch entries or table storage");
 
 
     /// 检测寄存器组里是否存在某成员
@@ -97,6 +105,7 @@ namespace {
     }
 
     constexpr std::uint32_t fence_i = 0x0000'100Fu;
+    constexpr std::uint32_t fence_tso = 0x8330'000Fu;
     constexpr std::uint64_t mem_size = 1u << 16;
     constexpr std::uint64_t base     = 0x1000;
 
@@ -288,6 +297,10 @@ CVMT_CASE(behavior_checks) {
         // 浮点的 fcsr 属于 F，与 Zicsr 无关：启用 F 就该有
         check(!has_freg<regs32z>::value, "只启用 Zicsr 不应带来浮点寄存器");
         check(has_freg<cvm::vcpu<rv32, isa::f>::regs_t>::value, "启用 F 应带浮点寄存器组");
+
+        // FENCE.TSO is a mandatory FENCE encoding and uses the same, stronger host fence.
+        check(has_handler(cpu32::inst_map, fence_tso), "base I implementation registers FENCE.TSO");
+        check(step_pc<rv32>(fence_tso, 4) == base + 4, "FENCE.TSO completes and advances pc");
 
         // ------------------------------------------------ Zifencei
         check(steps_to_trap<cvm::illegal_instruction, rv32>(base, fence_i, 4),

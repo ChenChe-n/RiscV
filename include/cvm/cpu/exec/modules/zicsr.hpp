@@ -40,7 +40,9 @@ namespace cvm::detail::exec {
             template <class Mem>
             inline constexpr bool has_pmp = ::cvm::detail::vram::has_pmp<Mem>;
 
-            /// 计数器号：0 周期、1 时间、2 退休数；不是计数器返回 -1
+            /// 计数器号：0 周期、1 时间、2 退休数；不是计数器返回 -1。
+            /// HPM 范围只有 HasHpm=true 的实例才会进入编译结果。
+            template <bool HasHpm>
             constexpr int counter_index(std::uint16_t addr) noexcept {
                 switch (addr) {
                 case ::cvm::detail::reg::csr_addr::cycle:
@@ -49,16 +51,17 @@ namespace cvm::detail::exec {
                 case ::cvm::detail::reg::csr_addr::timeh: return 1;
                 case ::cvm::detail::reg::csr_addr::instret:
                 case ::cvm::detail::reg::csr_addr::instreth: return 2;
-                default:
-                    // HPM 计数器：3..31 号，特权门控走同一套 counter_ok
-                    if (addr >= ::cvm::detail::reg::csr_addr::mhpmcounter3 &&
-                        addr < ::cvm::detail::reg::csr_addr::mhpmcounter3 + 29)
-                        return static_cast<int>(addr -
-                                                ::cvm::detail::reg::csr_addr::mhpmcounter3) + 3;
-                    if (addr >= 0xC03 && addr < 0xC03 + 29)
-                        return static_cast<int>(addr - 0xC03) + 3;
-                    return -1;
+                default: break;
                 }
+                if constexpr (HasHpm) {
+                    // HPM 计数器的 M-mode CSR 与 U-mode 只读视图均走 counteren 门控
+                    if ((addr >= 0xB03 && addr <= 0xB1F) ||
+                        (addr >= 0xC03 && addr <= 0xC1F) ||
+                        (addr >= 0xB83 && addr <= 0xB9F) ||
+                        (addr >= 0xC83 && addr <= 0xC9F))
+                        return static_cast<int>(addr & 0x1F);
+                }
+                return -1;
             }
 
             /// pmpcfg 的编号：64 位上偶数号各管 8 条，32 位上每个管 4 条
@@ -133,11 +136,11 @@ namespace cvm::detail::exec {
                 if constexpr (::cvm::detail::reg::has_counters<Regs>::value) {
                     if (::cvm::detail::reg::counter_csr_read(c.ctr, addr, out))
                         return true;
-                    if (::cvm::detail::reg::hpm_csr_read(c.ctr, addr, out,
-                                                         xlen_of<Regs> == 32))
-                        return true;
-                    const int idx = counter_index(addr);
-                    if (idx >= 0 && c.csr.counter_ok(static_cast<unsigned>(idx))) {
+                    const int idx = counter_index<
+                        ::cvm::detail::reg::has_hpm_counters<Regs>::value>(addr);
+                    if (idx >= 0) {
+                        if (!c.csr.counter_ok(static_cast<unsigned>(idx)))
+                            return false;
                         // 挂了 mtime 设备就把 time 接到平台时基上，其余计数器照旧
                         if constexpr (::cvm::detail::has_mtime<Io>) {
                             if (idx == 1 &&
@@ -149,9 +152,24 @@ namespace cvm::detail::exec {
                                                              xlen_of<Regs> == 32))
                             return true;
                     }
+                    if constexpr (::cvm::detail::reg::has_hpm_counters<Regs>::value) {
+                        if (::cvm::detail::reg::hpm_csr_read(c.ctr, addr, out,
+                                                             xlen_of<Regs> == 32))
+                            return true;
+                    }
+                    if (::cvm::detail::reg::pmu_dbg_csr_read(addr, out))
+                        return true;
                 }
                 if constexpr (::cvm::detail::reg::has_freg<Regs>::value)
-                    return ::cvm::detail::reg::fp_csr_read(c.f, addr, out);
+                    if (::cvm::detail::reg::fp_csr_read(c.f, addr, out))
+                        return true;
+                if constexpr (::cvm::detail::reg::has_vreg<Regs>::value) {
+                    if (::cvm::detail::reg::vector_csr_read(c.v.csr, addr, out)) {
+                        if constexpr (xlen_of<Regs> == 32)
+                            out &= 0xFFFF'FFFFull;
+                        return true;
+                    }
+                }
                 return false;
             }
 
@@ -170,11 +188,23 @@ namespace cvm::detail::exec {
                 if constexpr (::cvm::detail::reg::has_counters<Regs>::value) {
                     if (::cvm::detail::reg::counter_csr_write(c.ctr, addr, v))
                         return true;
-                    if (::cvm::detail::reg::hpm_csr_write(c.ctr, addr, v))
+                    if constexpr (::cvm::detail::reg::has_hpm_counters<Regs>::value) {
+                        if (::cvm::detail::reg::hpm_csr_write(c.ctr, addr, v,
+                                                              xlen_of<Regs> == 32))
+                            return true;
+                    }
+                    if (::cvm::detail::reg::pmu_dbg_csr_write(addr))
                         return true;
                 }
                 if constexpr (::cvm::detail::reg::has_freg<Regs>::value)
-                    return ::cvm::detail::reg::fp_csr_write(c.f, addr, v);
+                    if (::cvm::detail::reg::fp_csr_write(c.f, addr, v))
+                        return true;
+                if constexpr (::cvm::detail::reg::has_vreg<Regs>::value) {
+                    if constexpr (xlen_of<Regs> == 32)
+                        if (addr == ::cvm::detail::reg::csr_vstart)
+                            v &= 0xFFFF'FFFFull;
+                    return ::cvm::detail::reg::vector_csr_write(c.v.csr, addr, v);
+                }
                 return false;
             }
 

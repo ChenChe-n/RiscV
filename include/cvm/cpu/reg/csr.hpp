@@ -12,7 +12,7 @@
 /// 一律读作零。这三个字段各自跟着扩展清单出现——没启用就没有，不是硬连成脏。
 ///
 /// 状态使能与安全配置寄存器按「没有可选状态」实现：地址存在、读写合法、
-/// 每一位恒零。menvcfg 只有 STCE 接线，它决定 stimecmp 对监督级是否存在。
+/// 每一位恒零。menvcfg 保留 STCE；CMO 控制位仅在对应扩展存在时接线。
 /// 32 位机器上这几个 64 位量拆成高低两个视图，合成同一个内部值。
 /// 等待中断的停机状态也放在这里——它是处理器状态，不是某个 CSR 的字段。
 
@@ -22,6 +22,7 @@
 
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/reg/bank.hpp"
+#include "cvm/cpu/reg/vector.hpp"
 
 namespace cvm::detail::reg {
 
@@ -146,9 +147,13 @@ namespace cvm::detail::reg {
 
     /// 特权状态的整套寄存器。三个模板参数都由扩展列表算出：
     /// XLEN 决定 UXL 与对齐约束，HasS 决定监督级那一半在不在，Misa 是算好的只读值
-    template <std::uint32_t Xlen, bool HasS, std::uint64_t Misa>
+    template <std::uint32_t Xlen, bool HasS, std::uint64_t Misa, bool HasZicbom = false, bool HasZicboz = false>
     struct csr_file : std::conditional_t<HasS, s_csr, empty<isa::mode_s>> {
         static constexpr bool has_s = HasS;
+        static constexpr bool has_zicbom = HasZicbom;
+        static constexpr bool has_zicboz = HasZicboz;
+
+        enum class cbo_inval_action : std::uint8_t { illegal, flush, invalidate };
         /// 中断原因的最高位
         static constexpr std::uint32_t interrupt_flag = 1u << 31;
         /// IALIGN=16 时 mepc 的 bit1 可写，bit0 恒零
@@ -211,6 +216,58 @@ namespace cvm::detail::reg {
         /// 访问权还要再过一道 mcounteren.TM，判定在 stimecmp_visible 里
         bool stce() const noexcept {
             return (menvcfg_ & envcfg_stce) != 0;
+        }
+
+        /// CBO privilege controls. M always has access when the corresponding extension
+        /// exists. S is controlled by menvcfg; U must pass both menvcfg and senvcfg.
+        bool cbo_can_clean_flush() const noexcept {
+            if constexpr (!HasZicbom)
+                return false;
+            const mode p = level();
+            if (p == mode_m)
+                return true;
+            if ((menvcfg_ & envcfg_cbcfe) == 0)
+                return false;
+            if (p == mode_s)
+                return true;
+            if (p == mode_u) {
+                if constexpr (HasS)
+                    return (normalize_envcfg(this->senvcfg, false) & envcfg_cbcfe) != 0;
+            }
+            return false;
+        }
+
+        bool cbo_can_zero() const noexcept {
+            if constexpr (!HasZicboz)
+                return false;
+            const mode p = level();
+            if (p == mode_m)
+                return true;
+            if ((menvcfg_ & envcfg_cbze) == 0)
+                return false;
+            if (p == mode_s)
+                return true;
+            if (p == mode_u) {
+                if constexpr (HasS)
+                    return (normalize_envcfg(this->senvcfg, false) & envcfg_cbze) != 0;
+            }
+            return false;
+        }
+
+        cbo_inval_action cbo_inval_permission() const noexcept {
+            if constexpr (!HasZicbom)
+                return cbo_inval_action::illegal;
+            const mode p = level();
+            if (p == mode_m)
+                return cbo_inval_action::invalidate;
+            const std::uint64_t m = (menvcfg_ & envcfg_cbie) >> 4;
+            if (p == mode_s)
+                return cbie_action(m);
+            if (p == mode_u) {
+                if constexpr (HasS)
+                    return combine_cbie(m, (normalize_envcfg(this->senvcfg, false) & envcfg_cbie) >> 4);
+            }
+            return cbo_inval_action::illegal;
         }
 
         /// 有没有「已挂起且在 mie 里使能」的中断。WFI 用它判断能否结束等待：
@@ -294,7 +351,6 @@ namespace cvm::detail::reg {
         bool read(std::uint16_t addr, std::uint64_t& out) const noexcept {
             if (!accessible(addr))
                 return false;
-
             switch (addr) {
             case csr_addr::mstatus: out = status_value(); return true;
             case csr_addr::misa: out = Misa; return true;
@@ -338,7 +394,7 @@ namespace cvm::detail::reg {
                 case csr_addr::sie: out = mie_ & irq_bits::s_mask; return true;
                 case csr_addr::stvec: out = this->stvec; return true;
                 case csr_addr::scounteren: out = this->scounteren; return true;
-                case csr_addr::senvcfg: out = this->senvcfg; return true;
+                case csr_addr::senvcfg: out = this->senvcfg & senvcfg_wmask; return true;
                 case csr_addr::sscratch: out = this->sscratch; return true;
                 case csr_addr::sepc: out = this->sepc; return true;
                 case csr_addr::scause: out = this->scause; return true;
@@ -394,8 +450,8 @@ namespace cvm::detail::reg {
                     if (addr == csr_addr::menvcfgh)
                         return false;
                 }
-                // 只有 STCE 在本机有行为；其余字段没有对应实现，写入收敛为零
-                menvcfg_ = half_merge(menvcfg_, v, addr == csr_addr::menvcfgh) & envcfg_stce;
+                // 只保留平台已实现的 STCE 与按扩展能力启用的 CMO 控制位
+                menvcfg_ = normalize_envcfg(half_merge(menvcfg_, v, addr == csr_addr::menvcfgh), true);
                 timer_dirty_ = true;
                 return true;
             }
@@ -431,7 +487,7 @@ namespace cvm::detail::reg {
                 }
                 case csr_addr::stvec: this->stvec = tvec_of(v); return true;
                 case csr_addr::scounteren: this->scounteren = v; return true;
-                case csr_addr::senvcfg: this->senvcfg = v; return true;
+                case csr_addr::senvcfg: this->senvcfg = normalize_envcfg(v, false); return true;
                 case csr_addr::sscratch: this->sscratch = v; return true;
                 case csr_addr::sepc: this->sepc = v & epc_mask; return true;
                 case csr_addr::scause: this->scause = v; return true;
@@ -644,8 +700,38 @@ namespace cvm::detail::reg {
 
         /// menvcfg 里唯一真正接线的位。RV32 上它排在 menvcfgh 的 bit 31，
         /// 存进同一个 64 位字段后仍是 bit 63，两级不必写两套判定
-        static constexpr std::uint64_t envcfg_stce = 1ull << 63;
+        static constexpr std::uint64_t envcfg_stce  = 1ull << 63;
+        static constexpr std::uint64_t envcfg_cbie  = 3ull << 4;
+        static constexpr std::uint64_t envcfg_cbcfe = 1ull << 6;
+        static constexpr std::uint64_t envcfg_cbze  = 1ull << 7;
+        static constexpr std::uint64_t envcfg_cmo_mask =
+            (HasZicbom ? (envcfg_cbie | envcfg_cbcfe) : 0) | (HasZicboz ? envcfg_cbze : 0);
+        static constexpr std::uint64_t menvcfg_wmask = envcfg_stce | envcfg_cmo_mask;
+        static constexpr std::uint64_t senvcfg_wmask = envcfg_cmo_mask;
         static constexpr std::uint64_t low_half    = 0xFFFF'FFFFull;
+
+        static constexpr std::uint64_t normalize_envcfg(std::uint64_t value, bool machine) noexcept {
+            value &= machine ? menvcfg_wmask : senvcfg_wmask;
+            // CBIE=10 is reserved. WARL coerces it to the legal disabled encoding 00.
+            if constexpr (HasZicbom)
+                if ((value & envcfg_cbie) == (2ull << 4))
+                    value &= ~envcfg_cbie;
+            return value;
+        }
+
+        static constexpr cbo_inval_action cbie_action(std::uint64_t value) noexcept {
+            return value == 3 ? cbo_inval_action::invalidate
+                              : value == 1 ? cbo_inval_action::flush : cbo_inval_action::illegal;
+        }
+
+        static constexpr cbo_inval_action combine_cbie(std::uint64_t machine,
+                                                        std::uint64_t supervisor) noexcept {
+            if (machine == 0 || supervisor == 0 || machine == 2 || supervisor == 2)
+                return cbo_inval_action::illegal;
+            if (machine == 1 || supervisor == 1)
+                return cbo_inval_action::flush;
+            return cbo_inval_action::invalidate;
+        }
 
         /// RV32 的几个 64 位寄存器拆成高低两个 32 位视图；RV64 直接给整值
         static constexpr std::uint64_t half_view(std::uint64_t v, [[maybe_unused]] bool high) noexcept {

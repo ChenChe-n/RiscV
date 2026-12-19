@@ -78,6 +78,59 @@ CVMT_CASE(sparse) {
         check(mem.tables() == 2, "跨 span 才建第二张二级表");
     }
 
+CVMT_CASE(guest_little_endian) {
+        mem_plain mem{limit};
+        constexpr std::uint32_t value = 0x1122'3344;
+        const std::uint8_t le32[] = {0x44, 0x33, 0x22, 0x11};
+
+        check(!mem.store<std::uint32_t>(0x100, value), "fast typed store succeeds");
+        std::uint8_t raw[sizeof(value)]{};
+        mem.read(0x100, raw, sizeof(raw));
+        check(std::memcmp(raw, le32, sizeof(raw)) == 0, "fast typed store writes guest little-endian bytes");
+        check(mem.load<std::uint32_t>(0x100).value == value, "fast typed load decodes guest little-endian");
+        check(mem.fetch<std::uint32_t>(0x100).value == value, "fast fetch decodes guest little-endian");
+
+        // Misaligned access crosses a page and therefore uses the slow byte-copy path.
+        check(!mem.store<std::uint32_t>(0x0FFE, value), "cross-page typed store succeeds");
+        std::memset(raw, 0, sizeof(raw));
+        mem.read(0x0FFE, raw, sizeof(raw));
+        check(std::memcmp(raw, le32, sizeof(raw)) == 0, "slow typed store writes guest little-endian bytes");
+        check(mem.load<std::uint32_t>(0x0FFE).value == value, "slow typed load decodes guest little-endian");
+
+        // Raw host-buffer writes preserve their byte sequence; fetch interprets it as LE.
+        mem.write(0x1FFE, le32, sizeof(le32));
+        check(mem.fetch<std::uint32_t>(0x1FFE).value == value, "cross-page fetch decodes little-endian bytes");
+
+        std::uint8_t simulated_big_endian_store[4]{};
+        cvm::detail::vram::storage_detail::store_guest<std::uint32_t, true>(
+            reinterpret_cast<std::byte*>(simulated_big_endian_store), value);
+        const std::uint8_t simulated_be[] = {0x11, 0x22, 0x33, 0x44};
+        check(std::memcmp(simulated_big_endian_store, simulated_be, sizeof(simulated_be)) == 0,
+              "forced big-endian scalar store executes conversion branch");
+        const std::uint32_t simulated_big_endian_load =
+            cvm::detail::vram::storage_detail::load_guest<std::uint32_t, true>(
+                reinterpret_cast<const std::byte*>(le32));
+        check(simulated_big_endian_load == 0x4433'2211,
+              "forced big-endian scalar load executes conversion branch");
+        using forced_be_bytes = cvm::detail::vram::storage_detail::guest_byte_array<std::uint32_t, true>;
+        const auto split_store_be = forced_be_bytes::from_value(value);
+        const auto split_load_be = [&] {
+            forced_be_bytes bytes{};
+            for (std::size_t i = 0; i < sizeof(value); ++i)
+                bytes.set(i, split_store_be.get(i));
+            return bytes.value();
+        }();
+        check(split_load_be == value,
+              "forced big-endian page-split store/load use guest byte staging consistently");
+
+        struct aggregate_bytes { std::uint8_t bytes[4]; };
+        const std::uint8_t aggregate_raw[] = {0x11, 0x22, 0x33, 0x44};
+        const auto aggregate = cvm::detail::vram::storage_detail::load_guest<aggregate_bytes, true>(
+            reinterpret_cast<const std::byte*>(aggregate_raw));
+        check(std::memcmp(aggregate.bytes, aggregate_raw, sizeof(aggregate_raw)) == 0,
+              "forced host endian leaves aggregate byte layout intact");
+    }
+
 CVMT_CASE(bounds) {
         mem_plain mem{limit};
         check(throws<cvm::memory_fault>([&] { return err_of(mem.load<std::uint32_t>(limit)); }),
@@ -275,8 +328,19 @@ CVMT_CASE(sv39_translate) {
         mem.set_ctx(ctx);
         check(mem.paging(), "satp.MODE = 8 之后开始翻译");
 
-        mem.store<std::uint64_t>(va, 0x0123'4567'89AB'CDEFull);
-        check(mem.load_phys<std::uint64_t>(pa).value == 0x0123'4567'89AB'CDEFull, "三级翻译落到物理页");
+        constexpr std::uint64_t guest_value = 0x0123'4567'89AB'CDEFull;
+        mem.store<std::uint64_t>(va, guest_value);
+        check(mem.load_phys<std::uint64_t>(pa).value == guest_value, "三级翻译落到物理页");
+        const std::uint8_t guest_bytes[] = {0xEF, 0xCD, 0xAB, 0x89, 0x67, 0x45, 0x23, 0x01};
+        std::uint8_t raw_bytes[sizeof(guest_bytes)]{};
+        mem.read(pa, raw_bytes, sizeof(raw_bytes));
+        check(std::memcmp(raw_bytes, guest_bytes, sizeof(raw_bytes)) == 0,
+              "Sv39 typed cached store leaves guest little-endian bytes in RAM");
+        check(mem.load<std::uint64_t>(va).value == guest_value,
+              "Sv39 cached typed load returns the little-endian scalar value");
+        check(mem.fetch<std::uint32_t>(va).value == 0x89AB'CDEFu &&
+              mem.fetch<std::uint32_t>(va).value == 0x89AB'CDEFu,
+              "Sv39 typed fetch and its cached fast path decode little-endian");
 
         // VA[63:39] 必须等于 VA[38]，否则是垃圾地址
         constexpr std::uint64_t bad = 0x0000'0100'0000'0000ull;
@@ -507,6 +571,14 @@ CVMT_CASE(sv39_fetch_cross_page) {
             m32.set_ctx(c);
             check(m32.fetch<std::uint32_t>(va).value == inst, "Sv32 取指");
             check(m32.fetch<std::uint32_t>(va + 0xFFE).value == inst, "Sv32 页尾跨页取指");
+            check(!m32.store<std::uint32_t>(va + 0xFFE, inst), "Sv32 page-split typed store");
+            check(m32.load<std::uint32_t>(va + 0xFFE).value == inst,
+                  "Sv32 page-split typed load decodes guest little-endian");
+            check(m32.load_phys<std::uint8_t>(pa0 + 0xFFE).value == bytes[0] &&
+                      m32.load_phys<std::uint8_t>(pa1).value == bytes[2],
+                  "Sv32 page-split store writes guest little-endian byte order");
+            check(m32.fetch<std::uint32_t>(va + 0xFFE).value == inst,
+                  "Sv32 page-split fetch decodes guest little-endian");
         }
 
         // 三级页表：同构，页表基址抬高
@@ -529,6 +601,14 @@ CVMT_CASE(sv39_fetch_cross_page) {
             m39.set_ctx(c);
             check(m39.fetch<std::uint32_t>(va).value == inst, "Sv39 取指");
             check(m39.fetch<std::uint32_t>(va + 0xFFE).value == inst, "Sv39 页尾跨页取指");
+            check(!m39.store<std::uint32_t>(va + 0xFFE, inst), "Sv39 page-split typed store");
+            check(m39.load<std::uint32_t>(va + 0xFFE).value == inst,
+                  "Sv39 page-split typed load decodes guest little-endian");
+            check(m39.load_phys<std::uint8_t>(pa0 + 0xFFE).value == bytes[0] &&
+                      m39.load_phys<std::uint8_t>(pa1).value == bytes[2],
+                  "Sv39 page-split store writes guest little-endian byte order");
+            check(m39.fetch<std::uint32_t>(va + 0xFFE).value == inst,
+                  "Sv39 page-split fetch decodes guest little-endian");
         }
     }
 

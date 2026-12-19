@@ -30,6 +30,18 @@ namespace cvm {
                       "vcpu: 必须且只能有一个基础 ISA（rv32i / rv64i）");
         static_assert(!has<cvm::isa::d> || has<cvm::isa::f>,
                       "vcpu: d 复用 f 的浮点寄存器组，须同时启用 f");
+        static_assert(!has<cvm::isa::zfhmin> || has<cvm::isa::f>,
+                      "Zfhmin requires F");
+        static_assert(!has<cvm::isa::zfa> || has<cvm::isa::f>,
+                      "vcpu: zfa 依赖 f");
+        static_assert(!has<cvm::isa::zcb> || has<cvm::isa::c>,
+                      "vcpu: zcb 依赖 c（Zca）");
+        static_assert(!has<cvm::isa::zcmop> || has<cvm::isa::c>,
+                      "vcpu: zcmop 依赖 c（Zca）");
+        static_assert(!has<cvm::isa::zvbb> || has<cvm::isa::v>,
+                      "vcpu: zvbb 依赖 v");
+        static_assert(!has<cvm::isa::supm> || has<cvm::isa::mode_u>,
+                      "vcpu: supm 依赖 mode_u");
         // 特权级的一切都要经控制状态寄存器：没有它，模式切换与陷入无从落地。
         // M 未「启用」的语义是宿主模拟 M：异常与中断经 step() 返回值交还宿主处理
         static_assert((!has<cvm::isa::mode_s> && !has<cvm::isa::mode_u>) || has<cvm::isa::zicsr>,

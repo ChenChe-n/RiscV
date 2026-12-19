@@ -1,0 +1,157 @@
+#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "cvm/cvm.hpp"
+#include "cvm/dt/dtb.hpp"
+#include "../framework/framework.hpp"
+
+namespace {
+    namespace isa = cvm::isa;
+    using cvmtest::check;
+
+    struct fdt_props {
+        std::unordered_map<std::string, std::vector<std::byte>> props;
+
+        static std::uint32_t be32(const std::byte* p) {
+            return (std::uint32_t(std::to_integer<unsigned char>(p[0])) << 24) |
+                   (std::uint32_t(std::to_integer<unsigned char>(p[1])) << 16) |
+                   (std::uint32_t(std::to_integer<unsigned char>(p[2])) << 8) |
+                   std::uint32_t(std::to_integer<unsigned char>(p[3]));
+        }
+
+        explicit fdt_props(const std::vector<std::byte>& blob) {
+            const auto struct_off = be32(blob.data() + 8);
+            const auto strings_off = be32(blob.data() + 12);
+            const auto total = be32(blob.data() + 4);
+            std::size_t off = struct_off;
+            while (off + 4 <= total) {
+                const auto token = be32(blob.data() + off);
+                off += 4;
+                if (token == 1) {
+                    while (off < total && blob[off] != std::byte{}) ++off;
+                    ++off;
+                    off = (off + 3) & ~std::size_t(3);
+                } else if (token == 2) {
+                    continue;
+                } else if (token == 3) {
+                    const auto len = be32(blob.data() + off);
+                    const auto nameoff = be32(blob.data() + off + 4);
+                    off += 8;
+                    const char* name = reinterpret_cast<const char*>(blob.data() + strings_off + nameoff);
+                    props[std::string(name)] = {blob.begin() + off, blob.begin() + off + len};
+                    off += len;
+                    off = (off + 3) & ~std::size_t(3);
+                } else if (token == 9) {
+                    return;
+                } else if (token != 4) {
+                    throw std::runtime_error("bad FDT token");
+                }
+            }
+            throw std::runtime_error("missing FDT_END");
+        }
+
+        std::string string(const char* key) const {
+            auto it = props.find(key);
+            if (it == props.end()) return {};
+            return std::string(reinterpret_cast<const char*>(it->second.data()));
+        }
+        std::vector<std::string> stringlist(const char* key) const {
+            std::vector<std::string> out;
+            auto it = props.find(key);
+            if (it == props.end()) return out;
+            const auto& raw = it->second;
+            for (std::size_t i = 0; i < raw.size();) {
+                const char* s = reinterpret_cast<const char*>(raw.data() + i);
+                const auto len = std::char_traits<char>::length(s);
+                out.emplace_back(s, len);
+                i += len + 1;
+            }
+            return out;
+        }
+        bool has(const char* key) const { return props.contains(key); }
+        std::uint32_t u32(const char* key) const {
+            const auto& raw = props.at(key);
+            return be32(raw.data());
+        }
+    };
+
+    template <class... Ext>
+    fdt_props props_for() {
+        cvm::vm<Ext...> machine{0x1000};
+        return fdt_props{cvm::dt::generate(machine)};
+    }
+}
+
+CVMT_CASE(dtb_isa_exact_extensions_and_omissions) {
+    const auto p = props_for<isa::rv64i, isa::m, isa::a, isa::f, isa::d, isa::c,
+        isa::zicsr, isa::zifencei, isa::zicntr, isa::zihpm, isa::zba, isa::zbb,
+        isa::zbs, isa::zicond, isa::zcb, isa::zcmop, isa::zimop, isa::zihintpause,
+        isa::zihintntl, isa::zfa, isa::zfhmin, isa::zawrs, isa::zicbom, isa::zicbop,
+        isa::zicboz, isa::zic64b, isa::ziccif, isa::ziccrse, isa::ziccamoa,
+        isa::za64rs, isa::mode_s, isa::mode_u, isa::sv39, isa::v, isa::zkt,
+        isa::zicclsm, isa::zvfhmin, isa::zvbb, isa::zvkt, isa::supm, isa::svpbmt,
+        isa::smstateen, isa::sstc>();
+
+    const std::vector<std::string> expected{
+        "i", "m", "a", "f", "d", "c", "b", "svade", "za64rs", "zawrs",
+        "zba", "zbb", "zbs", "zcb", "zcmop", "zfa", "zfhmin", "zic64b",
+        "zicbom", "zicbop", "zicboz", "ziccamoa", "ziccif", "ziccrse",
+        "zicntr", "zicond", "zicsr", "zifencei", "zihintntl", "zihintpause",
+        "zihpm", "zimop"};
+    check(p.string("riscv,isa-base") == "rv64i", "isa-base exact RV64 base");
+    const std::string expected_legacy =
+        "rv64imafdcb_svade_za64rs_zawrs_zba_zbb_zbs_zcb_zcmop_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop";
+    check(p.string("riscv,isa") == expected_legacy,
+          (std::string("legacy ISA format: ") + p.string("riscv,isa")).c_str());
+    check(p.stringlist("riscv,isa-extensions") == expected,
+          "modern ISA extension stringlist contains only supported registered names");
+    const auto actual = p.stringlist("riscv,isa-extensions");
+    for (const char* omitted : {"v", "zkt", "zicclsm", "zvfhmin", "zvbb", "zvkt",
+                                "supm", "svpbmt", "smstateen", "sstc", "za128rs", "s", "u"}) {
+        check(std::find(actual.begin(), actual.end(), omitted) == actual.end(),
+              std::string("extension omitted: ") + omitted);
+        if (std::string(omitted).size() > 1)
+            check(p.string("riscv,isa").find(std::string("_") + omitted) == std::string::npos,
+                  std::string("legacy extension omitted: ") + omitted);
+    }
+}
+
+CVMT_CASE(dtb_bitmanip_b_requires_all_three_subextensions) {
+    const auto zba_only = props_for<isa::rv64i, isa::zba>();
+    const auto full_b = props_for<isa::rv64i, isa::zba, isa::zbb, isa::zbs>();
+    const auto partial = zba_only.stringlist("riscv,isa-extensions");
+    const auto complete = full_b.stringlist("riscv,isa-extensions");
+    check(std::find(partial.begin(), partial.end(), "b") == partial.end(),
+          "partial bitmanip subsets do not claim composite B");
+    check(std::find(complete.begin(), complete.end(), "b") != complete.end(),
+          "Zba+Zbb+Zbs report composite B");
+}
+
+CVMT_CASE(dtb_cbo_block_sizes_follow_each_extension) {
+    const auto none = props_for<isa::rv64i>();
+    const auto bom = props_for<isa::rv64i, isa::zicbom>();
+    const auto bop = props_for<isa::rv64i, isa::zicbop>();
+    const auto boz = props_for<isa::rv64i, isa::zicboz>();
+    const auto all = props_for<isa::rv64i, isa::zicbom, isa::zicbop, isa::zicboz>();
+
+    check(!none.has("riscv,cbom-block-size") && !none.has("riscv,cbop-block-size") &&
+              !none.has("riscv,cboz-block-size"), "no CBO sizes without CBO extensions");
+    check(bom.has("riscv,cbom-block-size") && bom.u32("riscv,cbom-block-size") == 64 &&
+              !bom.has("riscv,cbop-block-size") && !bom.has("riscv,cboz-block-size"),
+          "Zicbom reports only 64-byte CBOM block size");
+    check(bop.has("riscv,cbop-block-size") && bop.u32("riscv,cbop-block-size") == 64 &&
+              !bop.has("riscv,cbom-block-size") && !bop.has("riscv,cboz-block-size"),
+          "Zicbop reports only 64-byte CBOP block size");
+    check(boz.has("riscv,cboz-block-size") && boz.u32("riscv,cboz-block-size") == 64 &&
+              !boz.has("riscv,cbom-block-size") && !boz.has("riscv,cbop-block-size"),
+          "Zicboz reports only 64-byte CBOZ block size");
+    check(all.u32("riscv,cbom-block-size") == 64 && all.u32("riscv,cbop-block-size") == 64 &&
+              all.u32("riscv,cboz-block-size") == 64, "all enabled CBO sizes are 64 bytes");
+}
+
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
+}

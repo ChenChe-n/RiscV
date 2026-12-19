@@ -20,7 +20,7 @@ MSVC 在模板实例化之后才出现的风格类警告级别——另外两个
 可执行文件也能由 MinGW-W64 的 GCC 编出，与 MSVC 共用同一份 Windows
 socket 实现：
 
-    g++ -std=c++23 -O2 -Wall -Wextra -Werror -frounding-math -ffp-contract=off \
+    g++ -std=c++23 -O2 -Wall -Wextra -Werror \
         -static -I include tools/console.cpp tools/net/sock_win.cpp \
         -o console.exe -lws2_32 -liphlpapi
 

@@ -1,0 +1,478 @@
+#pragma once
+
+/// Zvfhmin vector half/single conversion instructions.
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+
+#include "cvm/cpu/exec/modules/softfloat.hpp"
+#include "cvm/cpu/exec/modules/f.hpp"
+#include "cvm/cpu/exec/modules/vector.hpp"
+#include "cvm/cpu/isa.hpp"
+
+namespace cvm::detail::exec {
+
+    namespace vector_float {
+
+        enum class arith_form : std::uint8_t { vv, vf };
+        enum class arith_op : std::uint8_t { add, sub, rsub, mul, div, rdiv };
+
+        template <arith_op Op, arith_form Form>
+        struct vf_arithmetic {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned expected_funct3 = Form == arith_form::vv ? 1u : 5u;
+                constexpr unsigned expected_funct6 = Op == arith_op::add ? 0u :
+                    (Op == arith_op::sub ? 2u :
+                     (Op == arith_op::rsub ? 3u :
+                      (Op == arith_op::mul ? 0x24u :
+                       (Op == arith_op::div ? 0x20u : 0x21u))));
+                if (((raw >> 26) & 0x3Fu) != expected_funct6 ||
+                    ((raw >> 12) & 7u) != expected_funct3 ||
+                    ((Op == arith_op::rsub || Op == arith_op::rdiv) && Form != arith_form::vf))
+                    return make_trap(illegal_instruction{raw});
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 32u && type.sew != 64u))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned operand = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
+                    (Form == arith_form::vv && !vector::valid_group(operand, type)) ||
+                    (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
+                if (frm > 4u)
+                    return make_trap(illegal_instruction{raw});
+
+                std::uint64_t scalar = 0;
+                if constexpr (Form == arith_form::vf) {
+                    if (type.sew == 32u)
+                        scalar = f::fp::value<32>::load(c.f, static_cast<std::uint8_t>(operand));
+                    else
+                        scalar = f::fp::value<64>::load(c.f, static_cast<std::uint8_t>(operand));
+                }
+
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                auto& v = c.v;
+                const auto sources = v;
+                std::uint32_t flags = 0;
+
+                if (vstart < vl) {
+                    flags = softfp::with_round(frm, [&] {
+                        for (std::uint64_t i = vstart; i < vl; ++i) {
+                            const bool active = vm ||
+                                ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                            if (active) {
+                                const std::uint64_t vector_src = vector::element(sources, vs2, i, type.sew);
+                                const std::uint64_t other_src = [&]() {
+                                    if constexpr (Form == arith_form::vv)
+                                        return vector::element(sources, operand, i, type.sew);
+                                    else
+                                        return scalar;
+                                }();
+                                const std::uint64_t lhs =
+                                    (Op == arith_op::rsub || Op == arith_op::rdiv) ? other_src : vector_src;
+                                const std::uint64_t rhs = Op == arith_op::add ? other_src :
+                                    ((Op == arith_op::rsub || Op == arith_op::rdiv) ? vector_src : other_src);
+                                const std::uint64_t result = type.sew == 32u
+                                    ? (Op == arith_op::add
+                                        ? softfp::api<32>::add(static_cast<std::uint32_t>(lhs),
+                                                              static_cast<std::uint32_t>(rhs))
+                                        : (Op == arith_op::mul
+                                            ? softfp::api<32>::mul(static_cast<std::uint32_t>(lhs),
+                                                                  static_cast<std::uint32_t>(rhs))
+                                            : ((Op == arith_op::div || Op == arith_op::rdiv)
+                                                ? softfp::api<32>::div(static_cast<std::uint32_t>(lhs),
+                                                                      static_cast<std::uint32_t>(rhs))
+                                                : softfp::api<32>::sub(static_cast<std::uint32_t>(lhs),
+                                                                      static_cast<std::uint32_t>(rhs)))))
+                                    : (Op == arith_op::add
+                                        ? softfp::api<64>::add(lhs, rhs)
+                                        : (Op == arith_op::mul
+                                            ? softfp::api<64>::mul(lhs, rhs)
+                                            : ((Op == arith_op::div || Op == arith_op::rdiv)
+                                                ? softfp::api<64>::div(lhs, rhs)
+                                                : softfp::api<64>::sub(lhs, rhs))));
+                                vector::set_element(v, vd, i, type.sew, result);
+                            } else if (vma) {
+                                vector::set_element(v, vd, i, type.sew,
+                                                    vector::element_mask(type.sew));
+                            }
+                        }
+                    });
+
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            vector::set_element(v, vd, i, type.sew,
+                                                vector::element_mask(type.sew));
+                    }
+                }
+
+                c.f.fcsr |= flags;
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+        struct vfsqrt {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                if (((raw >> 26) & 0x3Fu) != 0x13u ||
+                    ((raw >> 12) & 7u) != 1u || ((raw >> 15) & 0x1Fu) != 0u)
+                    return make_trap(illegal_instruction{raw});
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 32u && type.sew != 64u))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
+                    (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
+                if (frm > 4u)
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                const auto sources = c.v;
+                std::uint32_t flags = 0;
+                if (vstart < vl) {
+                    flags = softfp::with_round(frm, [&] {
+                        for (std::uint64_t i = vstart; i < vl; ++i) {
+                            const bool active = vm ||
+                                ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                            if (active) {
+                                const std::uint64_t value = vector::element(sources, vs2, i, type.sew);
+                                const std::uint64_t result = type.sew == 32u
+                                    ? softfp::api<32>::sqrt(static_cast<std::uint32_t>(value))
+                                    : softfp::api<64>::sqrt(value);
+                                vector::set_element(c.v, vd, i, type.sew, result);
+                            } else if (vma) {
+                                vector::set_element(c.v, vd, i, type.sew,
+                                                    vector::element_mask(type.sew));
+                            }
+                        }
+                    });
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            vector::set_element(c.v, vd, i, type.sew,
+                                                vector::element_mask(type.sew));
+                    }
+                }
+                c.f.fcsr |= flags;
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+        enum class compare_op : std::uint8_t { equal, not_equal, less_than, less_equal };
+
+        template <compare_op Op, arith_form Form>
+        struct compare {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned expected_funct6 = Op == compare_op::equal ? 0x18u :
+                    (Op == compare_op::not_equal ? 0x1Cu :
+                     (Op == compare_op::less_than ? 0x1Bu : 0x19u));
+                constexpr unsigned expected_funct3 = Form == arith_form::vv ? 1u : 5u;
+                if (((raw >> 26) & 0x3Fu) != expected_funct6 ||
+                    ((raw >> 12) & 7u) != expected_funct3)
+                    return make_trap(illegal_instruction{raw});
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 32u && type.sew != 64u))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned operand = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!vector::valid_group(vs2, type) ||
+                    (Form == arith_form::vv && !vector::valid_group(operand, type)))
+                    return make_trap(illegal_instruction{raw});
+
+                // A mask destination may overlap the low-numbered register of a
+                // wider source group, but not a later register in that group.
+                const unsigned group_regs = type.lmul_den == 1 ? type.lmul_num : 1u;
+                const auto reserved_overlap = [&](unsigned source) {
+                    return vd > source && vd < source + group_regs;
+                };
+                if ((Form == arith_form::vv && reserved_overlap(operand)) ||
+                    reserved_overlap(vs2))
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint64_t scalar = [&] {
+                    if constexpr (Form == arith_form::vf) {
+                        if (type.sew == 32u)
+                            return static_cast<std::uint64_t>(
+                                f::fp::value<32>::load(c.f, static_cast<std::uint8_t>(operand)));
+                        return f::fp::value<64>::load(c.f, static_cast<std::uint8_t>(operand));
+                    } else {
+                        return std::uint64_t{0};
+                    }
+                }();
+
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                auto& v = c.v;
+                auto result = v.reg[vd];
+                std::uint32_t flags = 0;
+                if (vstart < vl) {
+                    flags = softfp::with_round(0, [&] {
+                        for (std::uint64_t i = vstart; i < vl; ++i) {
+                            const bool active = vm ||
+                                ((v.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                            bool bit = ((result[static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                            if (active) {
+                                const std::uint64_t lhs = vector::element(v, vs2, i, type.sew);
+                                const std::uint64_t rhs = [&] {
+                                    if constexpr (Form == arith_form::vv)
+                                        return vector::element(v, operand, i, type.sew);
+                                    else
+                                        return scalar;
+                                }();
+                                if (type.sew == 32u) {
+                                    const auto a = static_cast<std::uint32_t>(lhs);
+                                    const auto b = static_cast<std::uint32_t>(rhs);
+                                    if constexpr (Op == compare_op::equal)
+                                        bit = softfp::api<32>::eq(a, b);
+                                    else if constexpr (Op == compare_op::not_equal)
+                                        bit = !softfp::api<32>::eq(a, b);
+                                    else if constexpr (Op == compare_op::less_than)
+                                        bit = softfp::api<32>::lt(a, b);
+                                    else
+                                        bit = softfp::api<32>::le(a, b);
+                                } else {
+                                    if constexpr (Op == compare_op::equal)
+                                        bit = softfp::api<64>::eq(lhs, rhs);
+                                    else if constexpr (Op == compare_op::not_equal)
+                                        bit = !softfp::api<64>::eq(lhs, rhs);
+                                    else if constexpr (Op == compare_op::less_than)
+                                        bit = softfp::api<64>::lt(lhs, rhs);
+                                    else
+                                        bit = softfp::api<64>::le(lhs, rhs);
+                                }
+                            } else if (vma) {
+                                bit = true;
+                            }
+
+                            const std::uint64_t bit_mask = std::uint64_t{1} << (i % 64);
+                            auto& word = result[static_cast<unsigned>(i / 64)];
+                            word = bit ? (word | bit_mask) : (word & ~bit_mask);
+                        }
+                    });
+                    // Mask-producing comparisons are always tail-agnostic.
+                    for (std::uint64_t i = vl; i < type.vlmax; ++i)
+                        result[static_cast<unsigned>(i / 64)] |=
+                            std::uint64_t{1} << (i % 64);
+                    v.reg[vd] = result;
+                }
+
+                c.f.fcsr |= flags;
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+        template <bool Widen>
+        struct convert_f_f {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned subop = Widen ? 0x0Cu : 0x14u;
+                if (((raw >> 26) & 0x3Fu) != 0x12u ||
+                    ((raw >> 12) & 7u) != 1u ||
+                    ((raw >> 15) & 0x1Fu) != subop)
+                    return make_trap(illegal_instruction{raw});
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) || type.sew != 16u)
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                const unsigned source_eew = Widen ? 16u : 32u;
+                const unsigned dest_eew = Widen ? 32u : 16u;
+                if (!vector::valid_memory_emul(vs2, type, source_eew) ||
+                    !vector::valid_memory_emul(vd, type, dest_eew) ||
+                    (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned source_num = type.lmul_num * source_eew;
+                const unsigned source_den = type.lmul_den * type.sew;
+                const unsigned dest_num = type.lmul_num * dest_eew;
+                const unsigned dest_den = type.lmul_den * type.sew;
+                const unsigned source_regs = source_num >= source_den
+                    ? source_num / source_den : 1u;
+                const unsigned dest_regs = dest_num >= dest_den
+                    ? dest_num / dest_den : 1u;
+                const bool overlap = vd < vs2 + source_regs && vs2 < vd + dest_regs;
+                if constexpr (Widen) {
+                    // Widening overlap is legal only in the high part of vd's
+                    // group, with an integral source EMUL of at least one.
+                    if (overlap && !(source_num >= source_den &&
+                                     vd + dest_regs == vs2 + source_regs))
+                        return make_trap(illegal_instruction{raw});
+                } else {
+                    // Narrowing may overlap only when both groups start at vd.
+                    if (overlap && vd != vs2)
+                        return make_trap(illegal_instruction{raw});
+                }
+
+                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
+                if (frm > 4u)
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                std::array<std::uint32_t, ::cvm::detail::reg::vector_vlen_bits> source{};
+                for (std::uint64_t i = vstart; i < vl; ++i)
+                    source[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(
+                        vector::element(c.v, vs2, i, source_eew));
+
+                const std::uint32_t flags = softfp::with_round(frm, [&] {
+                    for (std::uint64_t i = vstart; i < vl; ++i) {
+                        const bool active = vm ||
+                            ((c.v.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                        if (!active) {
+                            if (vma)
+                                vector::set_element(c.v, vd, i, dest_eew,
+                                                    vector::element_mask(dest_eew));
+                            continue;
+                        }
+
+                        if constexpr (Widen) {
+                            const auto result = softfp::convert<16, 32>(
+                                static_cast<std::uint16_t>(source[static_cast<std::size_t>(i)]));
+                            vector::set_element(c.v, vd, i, dest_eew, result);
+                        } else {
+                            const auto result = softfp::convert<32, 16>(source[static_cast<std::size_t>(i)]);
+                            vector::set_element(c.v, vd, i, dest_eew, result);
+                        }
+                    }
+                });
+                c.f.fcsr |= flags;
+
+                if (vstart < vl && vta) {
+                    const std::uint64_t tail_end = std::max(
+                        type.vlmax,
+                        static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / dest_eew));
+                    for (std::uint64_t i = vl; i < tail_end; ++i)
+                        vector::set_element(c.v, vd, i, dest_eew, vector::element_mask(dest_eew));
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+        struct dispatcher {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+                const unsigned subop = (raw >> 15) & 0x1Fu;
+                if (subop == 0x0Cu)
+                    return convert_f_f<true>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                if (subop == 0x14u)
+                    return convert_f_f<false>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                return make_trap(illegal_instruction{raw});
+            }
+        };
+
+    } // namespace vector_float
+
+    inline constexpr auto vector_float_set = merge(
+        register_function<vector_float::vf_arithmetic<vector_float::arith_op::add,
+                                                            vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x00, 0x7E}>(),
+        register_function<vector_float::vf_arithmetic<vector_float::arith_op::add,
+                                                            vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x00, 0x7E}>(),
+        register_function<vector_float::vf_arithmetic<vector_float::arith_op::sub,
+                                                            vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x04, 0x7E}>(),
+        register_function<vector_float::vf_arithmetic<vector_float::arith_op::sub,
+                                                            vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x04, 0x7E}>(),
+        register_function<vector_float::vf_arithmetic<vector_float::arith_op::rsub,
+                                                            vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x06, 0x7E}>(),
+        register_function<vector_float::vf_arithmetic<vector_float::arith_op::mul,
+                                                            vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x48, 0x7E}>(),
+        register_function<vector_float::vf_arithmetic<vector_float::arith_op::mul,
+                                                            vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x48, 0x7E}>(),
+        register_function<vector_float::vf_arithmetic<vector_float::arith_op::div,
+                                                            vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x40, 0x7E}>(),
+        register_function<vector_float::vf_arithmetic<vector_float::arith_op::div,
+                                                            vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x40, 0x7E}>(),
+        register_function<vector_float::vf_arithmetic<vector_float::arith_op::rdiv,
+                                                            vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x42, 0x7E}>(),
+        register_function<vector_float::vfsqrt,
+                          inst_info{0x57, 0x1, 0x26, 0x7E}>(),
+        register_function<vector_float::compare<vector_float::compare_op::equal, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x30, 0x7E}>(),
+        register_function<vector_float::compare<vector_float::compare_op::equal, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x30, 0x7E}>(),
+        register_function<vector_float::compare<vector_float::compare_op::not_equal, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x38, 0x7E}>(),
+        register_function<vector_float::compare<vector_float::compare_op::not_equal, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x38, 0x7E}>(),
+        register_function<vector_float::compare<vector_float::compare_op::less_than, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x36, 0x7E}>(),
+        register_function<vector_float::compare<vector_float::compare_op::less_than, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x36, 0x7E}>(),
+        register_function<vector_float::compare<vector_float::compare_op::less_equal, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x32, 0x7E}>(),
+        register_function<vector_float::compare<vector_float::compare_op::less_equal, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x32, 0x7E}>());
+
+    inline constexpr auto zvfhmin_vector_set = merge(
+        register_function<vector_float::dispatcher,
+                          inst_info{0x57, 0x1, 0x24, 0x7E}>());
+
+    template <>
+    struct vector_float_set_holder<true> {
+        static constexpr auto value = vector_float_set;
+    };
+
+    template <>
+    struct zvfhmin_vector_set_holder<true> {
+        static constexpr auto value = zvfhmin_vector_set;
+    };
+
+} // namespace cvm::detail::exec

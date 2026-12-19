@@ -506,10 +506,14 @@ if (auto e = store_mem(mem, io,
                 const std::uint8_t rd = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
                 if (rd == 2) {
                     const std::int32_t imm = sext_shl<6, 4>(cimm_of<5, cimm::addi16sp>(raw));
+                    if (imm == 0)
+                        return make_trap(illegal_instruction{raw});
                     c.x.st(2,
                            static_cast<xreg_t<Regs>>(c.x.ld(2) + static_cast<xreg_t<Regs>>(imm)));
                 } else {
                     const std::int32_t imm = sext_shl<6, 12>(cimm_of<2, cimm::ci>(raw));
+                    if (rd == 0 || imm == 0)
+                        return make_trap(illegal_instruction{raw});
                     c.x.st(rd, static_cast<xreg_t<Regs>>(imm));
                 }
                 c.pc += 2;

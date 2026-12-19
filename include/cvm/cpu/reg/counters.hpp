@@ -34,8 +34,7 @@ namespace cvm::detail::reg {
         /// 计数抑制：机器级 CSR，状态就在 counters 里
         inline constexpr std::uint16_t mcountinhibit = 0x320;
         /// 高性能计数器（Zihpm）：3 到 31 号，事件寄存器与计数器各一套，
-        /// 32 位另有高半部视图。存根实现：事件与计数值可写可读，
-        /// 但没有自动计数——固件探测存在性够了，性能分析另说
+        /// 32 位另有高半部视图。当前实现硬连为只读零。
         inline constexpr std::uint16_t mhpmcounter3  = 0xB03;
         inline constexpr std::uint16_t mhpmevent3    = 0x323;
     } // namespace csr_addr
@@ -47,18 +46,18 @@ namespace cvm::detail::reg {
         inline constexpr std::uint32_t wmask = cy | ir;
     } // namespace count_inhibit
 
-    /// Zihpm 的存根槽位数：3..31 号共 29 个
-    inline constexpr unsigned hpm_slots = 29;
+    /// HPM 状态的零大小标记。Zihpm 的最小合法实现将全部 counter/event
+    /// 位硬连为零，因此不需要任何运行时存储；模板参数只控制 CSR 存在性。
+    template <bool Enabled>
+    struct hpm_state {};
 
-    struct counters {
+    template <bool HasHpm>
+    struct counters : hpm_state<HasHpm> {
+        static constexpr bool has_hpm = HasHpm;
+
         std::uint64_t cycle   = 0;
         std::uint64_t instret = 0;
         std::uint32_t inhibit = 0; ///< mcountinhibit 的可写位
-        /// Zihpm 启用时为 29，否则 0——为 0 时 HPM 地址一律不存在
-        unsigned      hpm_count = 0;
-        std::uint64_t hpmcnt[hpm_slots]   = {};
-        std::uint64_t hpmevent[hpm_slots] = {};
-
         /// 复位时刻的宿主单调时间，时间计数从此刻的基值起算
         std::chrono::steady_clock::time_point epoch = std::chrono::steady_clock::now();
         /// 时间的基值，宿主可在复位后注入以对齐实时钟或固定回放
@@ -80,11 +79,8 @@ namespace cvm::detail::reg {
         }
 
         void set_inhibit(std::uint64_t v) noexcept {
-            // HPM 在场时 3 号以上的抑制位随 Zihpm 存在；bit1 恒零不变
-            std::uint32_t wmask = count_inhibit::wmask;
-            for (unsigned i = 0; i < hpm_count; ++i)
-                wmask |= 1u << (3 + i);
-            inhibit = static_cast<std::uint32_t>(v) & wmask;
+            // HPM counters 硬连为零，没有可抑制的计数状态；其 inhibit 位 WARL 为零。
+            inhibit = static_cast<std::uint32_t>(v) & count_inhibit::wmask;
         }
 
         /// 宿主为访存等待、陷入惩罚等注入额外周期；不影响退休计数
@@ -97,7 +93,7 @@ namespace cvm::detail::reg {
     template <class... Ext>
     struct reg_groups_of<isa::zicntr, Ext...> {
         static constexpr bool present = true;
-        counters              ctr{.hpm_count = isa::has<isa::zihpm, Ext...> ? hpm_slots : 0u};
+        counters<isa::has<isa::zihpm, Ext...>> ctr{};
     };
 
     /// 寄存器组是否带计数器槽——控制状态指令层据此把只读地址接进 CSR 空间
@@ -105,6 +101,15 @@ namespace cvm::detail::reg {
     struct has_counters : std::false_type {};
     template <class Regs>
     struct has_counters<Regs, std::void_t<decltype(std::declval<Regs&>().ctr)>> : std::true_type {};
+
+    /// Zihpm is compiled into the counter-group type so CSR dispatch can omit its helper
+    /// entirely when the extension is disabled.
+    template <class Regs, class = void>
+    struct has_hpm_counters : std::false_type {};
+    template <class Regs>
+    struct has_hpm_counters<Regs, std::void_t<decltype(std::declval<Regs&>().ctr)>>
+        : std::bool_constant<std::remove_cv_t<std::remove_reference_t<
+              decltype(std::declval<Regs&>().ctr)>>::has_hpm> {};
 
     /// 一个模拟周期推进一次周期计数；须在取指与分派之前，失败返回时同样成立
     template <class Regs>
@@ -141,7 +146,8 @@ namespace cvm::detail::reg {
     }
 
     /// 只读寄存器：64 位直接给全值；32 位由调用方截断低半部，高半部单独读
-    inline bool counter_read(const counters& c,
+    template <bool HasHpm>
+    inline bool counter_read(const counters<HasHpm>& c,
                              std::uint16_t   addr,
                              std::uint64_t&  out,
                              bool            rv32) noexcept {
@@ -188,68 +194,57 @@ namespace cvm::detail::reg {
         }
     }
 
-    /// HPM 地址 → 槽位；不是 HPM 地址返回 -1。三段：事件、计数、32 位高半部
-    inline int hpm_index(std::uint16_t addr) noexcept {
-        if (addr >= csr_addr::mhpmcounter3 && addr < csr_addr::mhpmcounter3 + hpm_slots)
-            return static_cast<int>(addr - csr_addr::mhpmcounter3);
-        if (addr >= csr_addr::mhpmevent3 && addr < csr_addr::mhpmevent3 + hpm_slots)
-            return static_cast<int>(addr - csr_addr::mhpmevent3);
-        return -1;
+    /// Compatibility-only PMU/debug probe addresses are independent of Zihpm.
+    inline bool pmu_dbg_csr_read(std::uint16_t addr, std::uint64_t& out) noexcept {
+        if (!pmu_dbg_stub(addr))
+            return false;
+        out = 0;
+        return true;
     }
 
-    /// HPM 存根读写：值可存可取，但不自动计数。hpm_count 为零时
-    /// 一律不存在——「未启用即不存在」对 CSR 地址同样成立
-    inline bool hpm_csr_read(const counters& c, std::uint16_t addr,
+    inline bool pmu_dbg_csr_write(std::uint16_t addr) noexcept {
+        return pmu_dbg_stub(addr);
+    }
+
+    /// HPM CSR 地址在 Zihpm 关闭时不存在；开启时全部实现为只读零。
+    /// RV32 的机器级高半部、用户级只读视图和事件选择器高半部同样硬连零。
+    template <bool HasHpm>
+    inline bool hpm_csr_read(const counters<HasHpm>&, std::uint16_t addr,
                              std::uint64_t& out, bool rv32) noexcept {
-        if (c.hpm_count == 0)
-            return false;
-        if (int i = hpm_index(addr); i >= 0) {
-            out = addr >= csr_addr::mhpmcounter3 ? c.hpmcnt[i] : c.hpmevent[i];
-            return true;
-        }
-        if (rv32) {
-            const std::uint16_t a = addr;
-            if (a >= 0xC03 && a < 0xC03 + hpm_slots) {
-                out = c.hpmcnt[a - 0xC03] >> 32;
+        if constexpr (HasHpm) {
+            const bool machine_counter = addr >= 0xB03 && addr <= 0xB1F;
+            const bool event_selector = addr >= 0x323 && addr <= 0x33F;
+            const bool user_counter = addr >= 0xC03 && addr <= 0xC1F;
+            const bool machine_counter_high = rv32 && addr >= 0xB83 && addr <= 0xB9F;
+            const bool user_counter_high = rv32 && addr >= 0xC83 && addr <= 0xC9F;
+            const bool event_selector_high = rv32 && addr >= 0x723 && addr <= 0x73F;
+            if (machine_counter || event_selector || user_counter || machine_counter_high ||
+                user_counter_high || event_selector_high) {
+                out = 0;
                 return true;
             }
-            if (a >= 0x723 && a < 0x723 + hpm_slots) {
-                out = c.hpmevent[a - 0x723] >> 32;
-                return true;
-            }
-        }
-        if (pmu_dbg_stub(addr)) {
-            out = 0;
-            return true;
         }
         return false;
     }
 
-    inline bool hpm_csr_write(counters& c, std::uint16_t addr, std::uint64_t v) noexcept {
-        if (c.hpm_count == 0)
-            return false;
-        if (int i = hpm_index(addr); i >= 0) {
-            if (addr >= csr_addr::mhpmcounter3)
-                c.hpmcnt[i] = v;
-            else
-                c.hpmevent[i] = v;
-            return true;
+    template <bool HasHpm>
+    inline bool hpm_csr_write(counters<HasHpm>&, std::uint16_t addr, std::uint64_t,
+                              bool rv32) noexcept {
+        if constexpr (HasHpm) {
+            // M-mode event selectors and counters (including RV32 high halves) are
+            // implemented as writable CSRs whose implemented bits are all read-only zero.
+            if ((addr >= 0xB03 && addr <= 0xB1F) ||
+                (addr >= 0x323 && addr <= 0x33F) ||
+                (rv32 && addr >= 0xB83 && addr <= 0xB9F) ||
+                (rv32 && addr >= 0x723 && addr <= 0x73F))
+                return true;
         }
-        if (addr >= 0xC03 && addr < 0xC03 + hpm_slots) {
-            std::uint64_t cur = c.hpmcnt[addr - 0xC03];
-            c.hpmcnt[addr - 0xC03] = (cur & 0xFFFFFFFFull) | (v << 32);
-            return true;
-        }
-        if (addr >= 0x723 && addr < 0x723 + hpm_slots) {
-            std::uint64_t cur = c.hpmevent[addr - 0x723];
-            c.hpmevent[addr - 0x723] = (cur & 0xFFFFFFFFull) | (v << 32);
-            return true;
-        }
-        return pmu_dbg_stub(addr); // 写忽略：存根只有「在场」没有行为
+        return false;
     }
 
     /// mcountinhibit 归计数器组：没有计数器的配置里连这个地址都不存在
-    inline bool counter_csr_read(const counters& c, std::uint16_t addr,
+    template <bool HasHpm>
+    inline bool counter_csr_read(const counters<HasHpm>& c, std::uint16_t addr,
                                  std::uint64_t& out) noexcept {
         if (addr != csr_addr::mcountinhibit)
             return false;
@@ -257,7 +252,8 @@ namespace cvm::detail::reg {
         return true;
     }
 
-    inline bool counter_csr_write(counters& c, std::uint16_t addr, std::uint64_t v) noexcept {
+    template <bool HasHpm>
+    inline bool counter_csr_write(counters<HasHpm>& c, std::uint16_t addr, std::uint64_t v) noexcept {
         if (addr != csr_addr::mcountinhibit)
             return false;
         c.set_inhibit(v);

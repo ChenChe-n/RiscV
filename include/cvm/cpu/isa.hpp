@@ -104,7 +104,7 @@ namespace cvm::isa {
         struct zimop {};
         /// 压缩版可能是操作的指令；与 zimop 同族，编码在 16 位空间
         struct zcmop {};
-        /// 附加压缩指令：把一部分位操作与立即数装载编成 16 位，依赖 zbb
+        /// 附加压缩指令：压缩访存与位操作；Zbb、Zba、M 按具体指令分别依赖
         struct zcb {};
         /// 额外浮点指令：立即数装载 fli、min-max、roundint、fclassm 等，依赖 f
         struct zfa {};
@@ -127,7 +127,7 @@ namespace cvm::isa {
         struct zicboz {};
         /// 平台承诺：缓存块 64 字节且自然对齐
         struct zic64b {};
-        /// 平台承诺：保留集至少 64 字节、连续、自然对齐（A 的 LR/SC 依赖它）
+        /// 平台承诺：LR/SC 保留集连续、自然对齐且不大于 64 字节
         struct za64rs {};
 
         // ====================================================================

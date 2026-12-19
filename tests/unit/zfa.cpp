@@ -1,0 +1,179 @@
+// RVA23U64 Zfa S/D semantics and compile-time gating.
+#include <cstdint>
+#include <cstdio>
+
+#include "../framework/framework.hpp"
+#include "cvm/cvm.hpp"
+
+namespace {
+    namespace isa = cvm::isa;
+    using cvmtest::check;
+
+    constexpr std::uint32_t r(std::uint8_t rd, std::uint8_t rm, std::uint8_t rs1,
+                              std::uint8_t rs2, std::uint8_t funct7) {
+        return cvm::detail::decode::R::encode(0x53, rd, rm, rs1, rs2, funct7);
+    }
+
+    using f_only = cvm::vcpu<isa::rv64i, isa::f>;
+    using zfa_f = cvm::vcpu<isa::rv64i, isa::f, isa::zfa>;
+    using d_only = cvm::vcpu<isa::rv64i, isa::f, isa::d>;
+    using zfa_d = cvm::vcpu<isa::rv64i, isa::f, isa::d, isa::zfa>;
+
+    template <class... Ext>
+    cvm::trap_ptr run(cvm::vm<Ext...>& m, std::uint32_t inst) {
+        using cpu_t = typename cvm::vm<Ext...>::cpu_t;
+        return cvm::detail::exec::execute(cpu_t::inst_map, m.regs(), m.mem(), m.io(), inst);
+    }
+
+    constexpr std::uint32_t fli_s_expected[32] = {
+        0xBF800000u, 0x00800000u, 0x37800000u, 0x38000000u,
+        0x3B800000u, 0x3C000000u, 0x3D800000u, 0x3E000000u,
+        0x3E800000u, 0x3EA00000u, 0x3EC00000u, 0x3EE00000u,
+        0x3F000000u, 0x3F200000u, 0x3F400000u, 0x3F600000u,
+        0x3F800000u, 0x3FA00000u, 0x3FC00000u, 0x3FE00000u,
+        0x40000000u, 0x40200000u, 0x40400000u, 0x40800000u,
+        0x41000000u, 0x41800000u, 0x43000000u, 0x43800000u,
+        0x47000000u, 0x47800000u, 0x7F800000u, 0x7FC00000u};
+    constexpr std::uint64_t fli_d_expected[32] = {
+        0xBFF0000000000000ull, 0x0010000000000000ull, 0x3EF0000000000000ull, 0x3F00000000000000ull,
+        0x3F70000000000000ull, 0x3F80000000000000ull, 0x3FB0000000000000ull, 0x3FC0000000000000ull,
+        0x3FD0000000000000ull, 0x3FD4000000000000ull, 0x3FD8000000000000ull, 0x3FDC000000000000ull,
+        0x3FE0000000000000ull, 0x3FE4000000000000ull, 0x3FE8000000000000ull, 0x3FEC000000000000ull,
+        0x3FF0000000000000ull, 0x3FF4000000000000ull, 0x3FF8000000000000ull, 0x3FFC000000000000ull,
+        0x4000000000000000ull, 0x4004000000000000ull, 0x4008000000000000ull, 0x4010000000000000ull,
+        0x4020000000000000ull, 0x4030000000000000ull, 0x4060000000000000ull, 0x4070000000000000ull,
+        0x40E0000000000000ull, 0x40F0000000000000ull, 0x7FF0000000000000ull, 0x7FF8000000000000ull};
+}
+
+CVMT_CASE(zfa_s_d_gating) {
+    static_assert(sizeof(typename f_only::regs_t) == sizeof(typename zfa_f::regs_t));
+    static_assert(sizeof(typename d_only::regs_t) == sizeof(typename zfa_d::regs_t));
+    cvm::vm<isa::rv64i, isa::f> f{0x4000};
+    cvm::vm<isa::rv64i, isa::f, isa::d> d{0x4000};
+    const auto fli_s = r(3, 0, 0, 1, 0x78);
+    const auto fli_d = r(3, 0, 0, 1, 0x79);
+    check(static_cast<bool>(run(f, fli_s)), "FLI.S remains illegal without Zfa");
+    check(static_cast<bool>(run(d, fli_d)), "FLI.D remains illegal without Zfa");
+    check(sizeof(f_only::inst_map) < sizeof(zfa_f::inst_map), "Zfa S handlers exist only when enabled");
+    check(sizeof(d_only::inst_map) < sizeof(zfa_d::inst_map), "Zfa D handlers exist only when enabled");
+    cvm::vm<isa::rv64i, isa::f, isa::zfa> s_only{0x4000};
+    check(static_cast<bool>(run(s_only, fli_d)), "D-form Zfa remains illegal without D");
+}
+
+CVMT_CASE(zfa_fli_s_d_tables) {
+    cvm::vm<isa::rv64i, isa::f, isa::zfa> s{0x4000};
+    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> d{0x4000};
+    for (std::uint8_t i = 0; i < 32; ++i) {
+        check(!run(s, r(3, 0, i, 1, 0x78)), "FLI.S executes for each immediate");
+        check(static_cast<std::uint32_t>(s.regs().f.ld(3)) == fli_s_expected[i], "FLI.S exact constant bits");
+        s.regs().pc = 0;
+        check(!run(d, r(3, 0, i, 1, 0x79)), "FLI.D executes for each immediate");
+        check(d.regs().f.ld(3) == fli_d_expected[i], "FLI.D exact constant bits");
+        d.regs().pc = 0;
+    }
+}
+
+CVMT_CASE(zfa_d_minmax_and_quiet_compare) {
+    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    constexpr std::uint64_t qnan = 0x7FF8000000000001ull;
+    constexpr std::uint64_t snan = 0x7FF0000000000001ull;
+    m.regs().f.st(10, qnan);
+    m.regs().f.st(11, 0x3FF0000000000000ull);
+    m.regs().f.fcsr = 0;
+    check(!run(m, r(12, 2, 10, 11, 0x15)), "FMINM.D executes");
+    check(m.regs().f.ld(12) == 0x7FF8000000000000ull, "FMINM.D returns canonical NaN");
+    check((m.regs().f.fcsr & 0x1Fu) == 0, "quiet NaN FMINM.D does not raise NV");
+    m.regs().pc = 0;
+    check(!run(m, r(12, 3, 10, 11, 0x15)), "FMAXM.D executes");
+    check(m.regs().f.ld(12) == 0x7FF8000000000000ull, "FMAXM.D returns canonical NaN");
+    m.regs().f.st(10, 0x8000000000000000ull);
+    m.regs().f.st(11, 0x0000000000000000ull);
+    m.regs().pc = 0;
+    check(!run(m, r(12, 2, 10, 11, 0x15)), "FMINM.D handles signed zero");
+    check(m.regs().f.ld(12) == 0x8000000000000000ull, "FMINM.D selects negative zero");
+    m.regs().pc = 0;
+    check(!run(m, r(12, 3, 10, 11, 0x15)), "FMAXM.D handles signed zero");
+    check(m.regs().f.ld(12) == 0, "FMAXM.D selects positive zero");
+    m.regs().f.st(10, snan);
+    m.regs().f.fcsr = 0;
+    m.regs().pc = 0;
+    check(!run(m, r(13, 4, 10, 11, 0x51)), "FLEQ.D executes for sNaN");
+    check(m.regs().x.ld(13) == 0 && (m.regs().f.fcsr & 0x1Fu) == 0x10,
+          "FLEQ.D returns false and raises NV for sNaN");
+}
+
+
+CVMT_CASE(zfa_s_minmax_and_quiet_compare) {
+    cvm::vm<isa::rv64i, isa::f, isa::zfa> m{0x4000};
+    constexpr std::uint32_t qnan = 0x7FC00001u;
+    constexpr std::uint32_t snan = 0x7F800001u;
+    m.regs().f.st(10, 0xFFFF'FFFF'0000'0000ull | qnan);
+    m.regs().f.st(11, 0xFFFF'FFFF'3F80'0000ull);
+    m.regs().f.fcsr = 0;
+    check(!run(m, r(12, 2, 10, 11, 0x14)), "FMINM.S executes");
+    check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x7FC00000u,
+          "FMINM.S returns canonical NaN");
+    check((m.regs().f.fcsr & 0x1Fu) == 0, "quiet NaN FMINM.S does not raise NV");
+    m.regs().pc = 0;
+    m.regs().f.st(10, 0xFFFF'FFFF'8000'0000ull);
+    m.regs().f.st(11, 0xFFFF'FFFF'0000'0000ull);
+    check(!run(m, r(12, 2, 10, 11, 0x14)), "FMINM.S handles signed zero");
+    check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x80000000u,
+          "FMINM.S selects negative zero");
+    m.regs().pc = 0;
+    m.regs().f.st(10, 0xFFFF'FFFF'0000'0000ull | snan);
+    m.regs().f.fcsr = 0;
+    check(!run(m, r(13, 5, 10, 11, 0x50)), "FLTQ.S executes for sNaN");
+    check(m.regs().x.ld(13) == 0 && (m.regs().f.fcsr & 0x1Fu) == 0x10,
+          "FLTQ.S returns false and raises NV for sNaN");
+}
+CVMT_CASE(zfa_fround_s_d) {
+    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    m.regs().f.st(10, 0xFFFF'FFFF'3FC0'0000ull); // 1.5f
+    m.regs().f.st(11, 0x3FF8000000000000ull);    // 1.5
+    check(!run(m, r(12, 0, 10, 4, 0x20)), "FROUND.S executes");
+    check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x40000000u, "FROUND.S RNE result");
+    check((m.regs().f.fcsr & 0x1Fu) == 0, "FROUND.S suppresses NX");
+    m.regs().pc = 0;
+    check(!run(m, r(12, 0, 10, 5, 0x20)), "FROUNDNX.S executes");
+    check((m.regs().f.fcsr & 0x1Fu) == 1, "FROUNDNX.S reports NX");
+    m.regs().pc = 0;
+    m.regs().f.fcsr = 0;
+    check(!run(m, r(12, 0, 11, 4, 0x21)), "FROUND.D executes");
+    check(m.regs().f.ld(12) == 0x4000000000000000ull, "FROUND.D RNE result");
+    check((m.regs().f.fcsr & 0x1Fu) == 0, "FROUND.D suppresses NX");
+    m.regs().pc = 0;
+    check(!run(m, r(12, 0, 11, 5, 0x21)), "FROUNDNX.D executes");
+    check((m.regs().f.fcsr & 0x1Fu) == 1, "FROUNDNX.D reports NX");
+    m.regs().pc = 0;
+    check(static_cast<bool>(run(m, r(12, 5, 11, 5, 0x21))), "reserved FROUND.D rm is illegal");
+}
+
+CVMT_CASE(zfa_fcvtmod_w_d) {
+    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    auto run_mod = [&](std::uint64_t input) {
+        m.regs().f.st(10, input);
+        m.regs().f.fcsr = 0;
+        m.regs().pc = 0;
+        return run(m, r(12, 1, 10, 8, 0x61));
+    };
+    check(!run_mod(0x3FF8000000000000ull), "FCVTMOD.W.D executes"); // 1.5
+    check(m.regs().x.ld(12) == 1 && (m.regs().f.fcsr & 0x1Fu) == 1, "1.5 truncates to 1 with NX");
+    check(!run_mod(0xC1E0000000000000ull), "FCVTMOD accepts negative modulo input"); // -2^31
+    check(m.regs().x.ld(12) == 0xFFFFFFFF80000000ull && (m.regs().f.fcsr & 0x1Fu) == 0,
+          "-2^31 is valid and sign extended");
+    check(!run_mod(0x41F0000000000000ull), "FCVTMOD wraps finite out-of-range values"); // 2^32
+    check(m.regs().x.ld(12) == 0 && (m.regs().f.fcsr & 0x1Fu) == 0x10, "2^32 wraps to zero and raises NV");
+    check(!run_mod(0xFFF0000000000000ull), "FCVTMOD handles negative infinity");
+    check(m.regs().x.ld(12) == 0 && (m.regs().f.fcsr & 0x1Fu) == 0x10, "infinity returns zero and raises NV");
+    check(!run_mod(0x7FF8000000000000ull), "FCVTMOD handles NaN");
+    check(m.regs().x.ld(12) == 0 && (m.regs().f.fcsr & 0x1Fu) == 0x10, "NaN returns zero and raises NV");
+    m.regs().pc = 0;
+    check(static_cast<bool>(run(m, r(12, 0, 10, 8, 0x61))), "FCVTMOD rejects non-RTZ rm");
+    m.regs().pc = 0;
+    check(static_cast<bool>(run(m, r(12, 1, 10, 7, 0x61))), "FCVTMOD rejects rs2 other than 8");
+}
+
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
+}
