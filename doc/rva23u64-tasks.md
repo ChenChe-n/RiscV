@@ -7,19 +7,19 @@ Target: fill the mandatory `RVA23U64` profile incrementally. Keep extensions sta
 - [ ] **Zkt / Zvkt platform guarantees**: complete compiler, source, and generated-code review; document what timing guarantees can actually be verified. Existing audits are not a constant-time proof.
 - [ ] **RVV memory conformance**: finish cross-page fault VA/`mtval`, masked-lane, and precise restart coverage for every memory form. Unit/strided stores plus indexed and indexed-segment stores now have targeted Sv39 fault/restart coverage; audit remaining combinations.
 - [ ] **RVV overlap and EEW audit**: check each instruction's register-group overlap, masked `v0` restrictions, and agnostic behavior.
-- [ ] **Remaining RVV functionality**: continue floating widening/FMA/reductions/status interactions, and memory exception semantics. Ordered/unordered single-width sum, min/max, and widening sum reductions are implemented for SEW=32/64 or SEW=32→64, as applicable.
+- [ ] **Remaining RVV functionality**: continue remaining floating widening/status interactions and memory exception semantics. Ordered/unordered single-width sum, min/max, and widening sum reductions are implemented for SEW=32/64 or SEW=32→64, as applicable.
 - [ ] **Profile and zero-overhead acceptance**: verify the complete `RVA23U64` instruction/state/ISA matrix, then compare enabled/disabled register sizes, dispatch tables, and Release code for static removal of extension-specific checks.
 
 ## Recent completed work
 
 - Integrated Berkeley SoftFloat through CMake and moved F/D arithmetic to bit-pattern APIs.
 - Added broad scalar RVA23 support and RVV state, integer, floating, and memory functionality; see source tests for per-instruction coverage.
-- Added RVV whole-register moves, `vrgatherei16.vv`, `vfslide1up/down.vf`, floating scalar moves, `vfwadd/vfwsub` narrow-/wide-source forms, and `vfwmul.vv/.vf`.
+- Added RVV whole-register moves, `vrgatherei16.vv`, `vfslide1up/down.vf`, floating scalar moves, `vfwadd/vfwsub` narrow-/wide-source forms, `vfwmul.vv/.vf`, and `vfwmacc/vfwnmacc/vfwmsac/vfwnmsac.vv/.vf`.
 - Added Sv39 unit-stride, strided, indexed, and indexed-segment store fault/restart tests. Coverage checks `mtval`, committed writes, masked lanes, and restart.
-- Added single-width `vfredosum/usum.vs`, `vfredmin/max.vs`, and widening `vfwredosum/vfwredusum.vs`, with SoftFloat flags/rounding, mask/seed behavior, overlap, tail, legality, and static-gating tests. A fixed-point audit found no missing instruction family among the reviewed RVV 1.0 operations.
+- Added single-width `vfredosum/usum.vs`, `vfredmin/max.vs`, and widening `vfwredosum/vfwredusum.vs`, with SoftFloat flags/rounding, mask/seed behavior, overlap, tail, legality, and static-gating tests. A fixed-point audit found no missing instruction family among the reviewed RVV 1.0 operations. Added mstatus/sstatus tests for VS/SD behavior with and without V.
 
 ## Latest validation
 
-G++ build of the changed `vector_float` and `vector_memory` targets succeeded. Focused CTest passed for both targets; all unit tests passed (**41/41**, 2026-12-20).
+G++ builds of the changed `vector_float`, `vector_memory`, and `priv` targets succeeded. Focused CTest passed; all unit tests passed (**41/41**, 2026-12-20).
 
 Platform notes: [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md), [zkt-audit.md](zkt-audit.md).

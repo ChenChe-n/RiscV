@@ -308,13 +308,13 @@ CVMT_CASE(vector_float_vfwmul_mask_vstart_tail_and_lmul_layout) {
     configure_add(m, 2u, 1u); // e32,m2 -> e64,m4.
     m.regs().v.csr.vl = 8;
     for (unsigned lane = 0; lane < 8; ++lane) {
-        put(m, vs1, lane, 32, 0x3F800000u + lane * 0x00800000u);
+        put(m, vs1, lane, 32, 0x3F800000u + lane * 0x00100000u);
         put(m, vs2, lane, 32, 0x3F800000u);
     }
     check(!execute(m, vfwmul_inst(1, vd, vs1, vs2)),
           "vfwmul handles an LMUL=m2 source group and LMUL=m4 destination group");
     check(get(m, vd, 0, 64) == 0x3FF0000000000000ull &&
-              get(m, vd, 7, 64) == 0x3FF7000000000000ull,
+              get(m, vd, 7, 64) == 0x3FFE000000000000ull,
           "widened elements use contiguous lane layout across the multi-register destination");
 }
 
@@ -513,6 +513,76 @@ CVMT_CASE(vector_float_widening_narrow_overlap_is_mask_tail_agnostic) {
           "legal narrow-source overlap forces masked-off and tail elements agnostic despite vma=vta=0");
 }
 
+CVMT_CASE(vector_float_widening_fused_accumulate_family) {
+    vm_vf m{0x4000};
+    constexpr unsigned d = 8, s2 = 16, s1 = 20, fs1 = 3;
+    constexpr unsigned codes[] = {0x3C, 0x3D, 0x3E, 0x3F};
+    constexpr std::uint64_t expected[] = {0x4026000000000000ull, 0xC026000000000000ull,
+                                          0x3FF0000000000000ull, 0xBFF0000000000000ull};
+    configure_add(m, 2u); m.regs().v.csr.vl = 1;
+    put(m, d, 0, 64, 0x4014000000000000ull); // accumulator 5.0
+    put(m, s2, 0, 32, 0x40000000u); // x = 2.0
+    put(m, s1, 0, 32, 0x40400000u); // y = 3.0
+    for (unsigned op = 0; op < 4; ++op) for (unsigned form = 0; form < 2; ++form) {
+        configure_add(m, 2u); m.regs().v.csr.vl = 1;
+        put(m, d, 0, 64, 0x4014000000000000ull);
+        put(m, s2, 0, 32, 0x40000000u);
+        put(m, s1, 0, 32, 0x40400000u);
+        m.regs().f.f[fs1] = 0xFFFFFFFF40400000ull; // correctly boxed 3.0f
+        const auto trap = execute(m, vf_fused_inst(codes[op], form ? 5 : 1, d,
+                                                    form ? fs1 : s1, s2));
+        check(!trap && get(m, d, 0, 64) == expected[op],
+              "widening fused accumulate variant/form uses fused e64 signs and result");
+    }
+
+    configure_add(m, 2u); m.regs().v.csr.vl = 1;
+    put(m, d, 0, 64, 0x3FF0000000000000ull); put(m, s2, 0, 32, 0x3F800000u);
+    m.regs().f.f[fs1] = 0x000000003F800000ull; // Deliberately unboxed.
+    check(!execute(m, vf_fused_inst(0x3C, 5, d, fs1, s2)) &&
+              get(m, d, 0, 64) == 0x7FF8000000000000ull,
+          "vf form treats an unboxed scalar as canonical NaN");
+
+    // A signaling NaN in a narrow source is widened with NV and accrued into fflags.
+    configure_add(m, 2u); m.regs().v.csr.vl = 1;
+    put(m, d, 0, 64, 0x3FF0000000000000ull);
+    put(m, s2, 0, 32, 0x7F800001u); put(m, s1, 0, 32, 0x3F800000u);
+    check(!execute(m, vf_fused_inst(0x3C, 1, d, s1, s2)) &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "widening fused path accrues SoftFloat invalid from sNaN input");
+
+    // Legal high-half overlap snapshots source data and forces agnostic masked/tail lanes.
+    constexpr unsigned overlap_d = 8, high = 9, other = 12;
+    configure_add(m, 2u); m.regs().v.csr.vl = 3; m.regs().v.csr.vstart = 1; m.regs().v.reg[0] = {0b0010u, 0};
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m, high, lane, 32, 0x40000000u);
+        put(m, other, lane, 32, 0x40400000u);
+    }
+    put(m, overlap_d, 0, 64, 0x4014000000000000ull);
+    put(m, overlap_d, 1, 64, 0x4014000000000000ull);
+    check(!execute(m, vf_fused_inst(0x3C, 1, overlap_d, other, high, false)) &&
+              get(m, overlap_d, 0, 64) == 0x4014000000000000ull &&
+              get(m, overlap_d, 1, 64) == 0x4026000000000000ull &&
+              get(m, overlap_d, 2, 64) == 0xFFFFFFFFFFFFFFFFull &&
+              get(m, overlap_d, 3, 64) == 0xFFFFFFFFFFFFFFFFull && m.regs().v.csr.vstart == 0,
+          "legal high-half overlap snapshots inputs, resumes at vstart, and forces mask/tail agnostic override");
+
+    configure_add(m, 2u, 3u);
+    const auto bad_emul = execute(m, vf_fused_inst(0x3C, 1, d, s1, s2));
+    configure_add(m, 3u);
+    const auto bad_sew = execute(m, vf_fused_inst(0x3C, 1, d, s1, s2));
+    configure_add(m, 2u);
+    const auto bad_form = execute(m, vf_fused_inst(0x3C, 3, d, s1, s2));
+    const auto bad_code = execute(m, vf_fused_inst(0x3B, 1, d, s1, s2));
+    vm_vf_without_d no_d{0x4000};
+    const auto no_d_trap = execute(no_d, vf_fused_inst(0x3C, 1, d, s1, s2));
+    check(bad_emul && std::holds_alternative<cvm::illegal_instruction>(*bad_emul) &&
+          bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
+          bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form) &&
+          bad_code && std::holds_alternative<cvm::illegal_instruction>(*bad_code) &&
+          no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap),
+          "widening fused rejects reserved EMUL/SEW/encoding and requires D");
+}
+
 CVMT_CASE(vector_float_fused_multiply_add_family) {
     vm_vf m{0x4000};
     constexpr unsigned vd = 8, vs2 = 12, vs1 = 16, fs1 = 3;
@@ -578,7 +648,7 @@ CVMT_CASE(vector_float_fused_multiply_add_family) {
     configure_add(m, 1u);
     const auto bad_sew = execute(m, vf_fused_inst(0x2C, 1, vd, vs1, vs2));
     configure_add(m, 2u);
-    const auto bad_funct = execute(m, vf_fused_inst(0x3F, 1, vd, vs1, vs2));
+    const auto bad_funct = execute(m, vf_fused_inst(0x3B, 1, vd, vs1, vs2));
     vm_v_only no_f{0x4000}; vm_without_v no_vector{0x4000};
     const auto no_f_trap = execute(no_f, vf_fused_inst(0x2C, 1, vd, vs1, vs2));
     const auto no_v_trap = execute(no_vector, vf_fused_inst(0x2C, 1, vd, vs1, vs2));
@@ -1121,7 +1191,7 @@ CVMT_CASE(vfsub_vv_vf_and_vfrsub_softfloat_semantics) {
     const auto masked_v0 = execute(m, vfsub_inst(2, 1, 0, vs1, vs2, false));
     check(masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0),
           "vfsub rejects the reserved masked destination v0 encoding");
-    const auto reserved_rounding = execute(m, vfsub_inst(0x3Fu, 1, vd, vs1, vs2));
+    const auto reserved_rounding = execute(m, vfsub_inst(0x3Bu, 1, vd, vs1, vs2));
     check(reserved_rounding && std::holds_alternative<cvm::illegal_instruction>(*reserved_rounding),
           "reserved vector floating encoding does not alias vfsub");
 
@@ -1950,7 +2020,7 @@ CVMT_CASE(vector_float_vfredosum_overlap_vstart_legality_and_gating) {
     m.regs().v.csr.vtype = 0; // Unsupported SEW=8 for FP reduction.
     const auto bad_sew = execute(m, vfredosum_inst(8, 9, 16));
     configure_add(m, 2);
-    const auto bad_funct = execute(m, vfredosum_inst(8, 9, 16, true, 0x3F, 1));
+    const auto bad_funct = execute(m, vfredosum_inst(8, 9, 16, true, 0x3B, 1));
     check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
           "vfredosum rejects unsupported SEW");
     check(bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct),
@@ -2081,7 +2151,7 @@ CVMT_CASE(vector_float_vfredusum_legality_vstart_and_static_gating) {
     m.regs().v.csr.vtype = 0;
     const auto bad_sew = execute(m, vfredusum_inst(8, 9, 16));
     configure_add(m, 2);
-    const auto bad_funct = execute(m, vfredusum_inst(8, 9, 16, true, 0x3Fu, 1));
+    const auto bad_funct = execute(m, vfredusum_inst(8, 9, 16, true, 0x3Bu, 1));
     // funct6=1/funct3=0 has no vector.hpp registration; funct3=7 is covered by vset decode.
     const auto bad_funct3 = execute(m, vfredusum_inst(8, 9, 16, true, 0x01u, 0));
     check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
@@ -2212,7 +2282,7 @@ CVMT_CASE(vector_float_vfredminmax_legality_and_static_gating) {
     configure_add(m, 1);
     const auto bad_sew = execute(m, vfredminmax_inst(false, 8, 9, 16));
     configure_add(m, 2);
-    const auto bad_funct = execute(m, vfredminmax_inst(false, 8, 9, 16, true, 0x3F));
+    const auto bad_funct = execute(m, vfredminmax_inst(false, 8, 9, 16, true, 0x3B));
     check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
               bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct),
           "vfredmin/max reject unsupported SEW and reserved funct6");
@@ -2343,7 +2413,7 @@ CVMT_CASE(vector_float_vfwredsum_legality_and_static_gating) {
     const auto bad_vstart = execute(m, vfwredsum_inst(0x33, 8, 9, 16));
     configure_add(m, 2);
     m.regs().v.csr.vl = 1;
-    const auto bad_funct = execute(m, vfwredsum_inst(0x3F, 8, 9, 16));
+    const auto bad_funct = execute(m, vfwredsum_inst(0x3B, 8, 9, 16));
     const auto bad_funct3 = execute(m, vfwredsum_inst(0x33, 8, 9, 16, true, 0));
     check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
           "widening reductions reject SEW=64");

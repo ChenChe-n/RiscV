@@ -550,6 +550,84 @@ namespace cvm::detail::exec {
             }
         };
 
+        template <fused_op Op, arith_form Form>
+        struct vf_widening_fused {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned funct6 = Op == fused_op::macc ? 0x3Cu :
+                    (Op == fused_op::nmacc ? 0x3Du :
+                     (Op == fused_op::msac ? 0x3Eu : 0x3Fu));
+                constexpr unsigned funct3 = Form == arith_form::vv ? 1u : 5u;
+                if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != funct3)
+                    return make_trap(illegal_instruction{raw});
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) || type.sew != 32u)
+                    return make_trap(illegal_instruction{raw});
+                const unsigned vd = (raw >> 7) & 31u, vs1 = (raw >> 15) & 31u, vs2 = (raw >> 20) & 31u;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!vector::valid_memory_emul(vd, type, 64u) || !vector::valid_group(vs2, type) ||
+                    (Form == arith_form::vv && !vector::valid_group(vs1, type)) || (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+                const unsigned src_regs = type.lmul_num >= type.lmul_den ? type.lmul_num / type.lmul_den : 1u;
+                const unsigned dest_num = type.lmul_num * 2u;
+                const unsigned dest_regs = dest_num >= type.lmul_den ? dest_num / type.lmul_den : 1u;
+                const auto overlaps = [&](unsigned source) {
+                    return vd < source + src_regs && source < vd + dest_regs;
+                };
+                const auto legal_overlap = [&](unsigned source) {
+                    return !overlaps(source) || (type.lmul_num >= type.lmul_den &&
+                                                  vd + dest_regs == source + src_regs);
+                };
+                if (!legal_overlap(vs2) || (Form == arith_form::vv && !legal_overlap(vs1)))
+                    return make_trap(illegal_instruction{raw});
+                const bool src_overlap = overlaps(vs2) || (Form == arith_form::vv && overlaps(vs1));
+                const auto frm = static_cast<std::uint32_t>((c.f.fcsr >> 5) & 7u);
+                if (frm > 4u) return make_trap(illegal_instruction{raw});
+                const std::uint32_t scalar = [&] {
+                    if constexpr (Form == arith_form::vf)
+                        return f::fp::value<32>::load(c.f, static_cast<std::uint8_t>(vs1));
+                    return std::uint32_t{0};
+                }();
+                const auto vl = c.v.csr.vl, vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) || src_overlap;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) || src_overlap;
+                const auto sources = c.v;
+                std::uint32_t flags = 0;
+                if (vstart < vl) {
+                    flags = softfp::with_round(frm, [&] {
+                        for (std::uint64_t i = vstart; i < vl; ++i) {
+                            const bool active = vm || ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u);
+                            if (active) {
+                                const auto x32 = static_cast<std::uint32_t>(vector::element(sources, vs2, i, 32u));
+                                const auto y32 = [&] {
+                                    if constexpr (Form == arith_form::vv)
+                                        return static_cast<std::uint32_t>(vector::element(sources, vs1, i, 32u));
+                                    return scalar;
+                                }();
+                                const auto x = softfp::convert<32, 64>(x32);
+                                const auto y = softfp::convert<32, 64>(y32);
+                                const auto addend = vector::element(sources, vd, i, 64u);
+                                constexpr bool neg_prod = Op == fused_op::nmacc || Op == fused_op::nmsac;
+                                constexpr bool neg_add = Op == fused_op::nmacc || Op == fused_op::msac;
+                                const auto result = softfp::api<64>::mul_add(
+                                    x ^ (neg_prod ? 0x8000000000000000ull : 0ull), y,
+                                    addend ^ (neg_add ? 0x8000000000000000ull : 0ull));
+                                vector::set_element(c.v, vd, i, 64u, result);
+                            } else if (vma) {
+                                vector::set_element(c.v, vd, i, 64u, vector::element_mask(64u));
+                            }
+                        }
+                    });
+                    if (vta) for (std::uint64_t i = vl; i < type.vlmax; ++i)
+                        vector::set_element(c.v, vd, i, 64u, vector::element_mask(64u));
+                }
+                c.f.fcsr |= flags;
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         template <arith_form Form>
         struct vf_widening_multiply {
             template <class Regs, class Mem, class Io>
@@ -1272,6 +1350,14 @@ namespace cvm::detail::exec {
     } // namespace vector_float
 
     inline constexpr auto vector_float_set = merge(
+        register_function<vector_float::vf_widening_fused<vector_float::fused_op::macc, vector_float::arith_form::vv>, inst_info{0x57, 0x1, 0x78, 0x7E}>(),
+        register_function<vector_float::vf_widening_fused<vector_float::fused_op::macc, vector_float::arith_form::vf>, inst_info{0x57, 0x5, 0x78, 0x7E}>(),
+        register_function<vector_float::vf_widening_fused<vector_float::fused_op::nmacc, vector_float::arith_form::vv>, inst_info{0x57, 0x1, 0x7A, 0x7E}>(),
+        register_function<vector_float::vf_widening_fused<vector_float::fused_op::nmacc, vector_float::arith_form::vf>, inst_info{0x57, 0x5, 0x7A, 0x7E}>(),
+        register_function<vector_float::vf_widening_fused<vector_float::fused_op::msac, vector_float::arith_form::vv>, inst_info{0x57, 0x1, 0x7C, 0x7E}>(),
+        register_function<vector_float::vf_widening_fused<vector_float::fused_op::msac, vector_float::arith_form::vf>, inst_info{0x57, 0x5, 0x7C, 0x7E}>(),
+        register_function<vector_float::vf_widening_fused<vector_float::fused_op::nmsac, vector_float::arith_form::vv>, inst_info{0x57, 0x1, 0x7E, 0x7E}>(),
+        register_function<vector_float::vf_widening_fused<vector_float::fused_op::nmsac, vector_float::arith_form::vf>, inst_info{0x57, 0x5, 0x7E, 0x7E}>(),
         register_function<vector_float::vf_widening_multiply<vector_float::arith_form::vv>,
                           inst_info{0x57, 0x1, 0x70, 0x7E}>(),
         register_function<vector_float::vf_widening_multiply<vector_float::arith_form::vf>,
