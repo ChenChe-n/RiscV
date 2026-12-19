@@ -262,6 +262,24 @@ CVMT_CASE(vector_whole_register_alignment_encoding_and_fault_restart) {
               get_vector_element(m.regs().v.reg, 8, 2, 32) == 0xAABBCCDDu &&
               get_vector_element(m.regs().v.reg, 8, 3, 32) == 0xEEFF0011u,
           "whole-register restart preserves earlier data and completes the remaining elements");
+
+    m.regs().x.st(3, 0x3FF8);
+    for (unsigned lane = 0; lane < 4; ++lane)
+        set_vector_element(m.regs().v.reg, 8, lane, 32, 0xA0A0A000u + lane);
+    trap = execute(m, whole_register(32, 1, true, 8, 3));
+    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+              m.regs().v.csr.vstart == 2 && m.regs().pc == code,
+          "whole-register store records the failing element for restart");
+    check(m.mem().template load<std::uint32_t>(0x3FF8).value == 0xA0A0A000u &&
+              m.mem().template load<std::uint32_t>(0x3FFC).value == 0xA0A0A001u,
+          "whole-register store commits completed elements before a fault");
+    m.regs().x.st(3, 0x2500);
+    check(!execute(m, whole_register(32, 1, true, 8, 3)),
+          "whole-register store restarts at saved vstart after memory repair");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              m.mem().template load<std::uint32_t>(0x2508).value == 0xA0A0A002u &&
+              m.mem().template load<std::uint32_t>(0x250C).value == 0xA0A0A003u,
+          "whole-register store restart writes only remaining elements and retires");
 }
 
 CVMT_CASE(vector_fault_only_first_widths_success_mask_and_tail) {
