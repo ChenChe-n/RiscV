@@ -14,7 +14,7 @@
 ### RVV
 
 - [ ] **整数定点余项**：补齐剩余定点指令。
-- [ ] **排列余项**：补齐已实现 slides/gather/compress 的逐项语义测试，并核对/实现浮点 slide-one、`vrgatherei16`、whole-register move 和浮点/整数 scalar move 余项。
+- [ ] **排列余项**：补齐已实现 slides/gather/compress 的逐项语义测试，并核对/实现浮点 slide-one、`vrgatherei16`、whole-register move 与浮点 scalar move（`vfmv.f.s`/`vfmv.s.f`）余项；整数 `vmv.x.s`/`vmv.s.x` 已实现。
 - [ ] **访存验收**：覆盖所有访存形式的跨页访问、fault VA/`mtval`、masked lane 不访存及修复映射后的精确重启。
 - [ ] **EEW/重叠审计**：逐指令核对 masked `v0` 冲突、源/目的组重叠与 agnostic 规则；修正不符合规范的实现和用例。
 - [ ] **浮点余项**：补齐其余向量浮点运算、转换、归约、浮点状态交互和访存异常语义。`vmfeq/vmfne/vmflt/vmfle`、`vfmin/vfmax` 的 `.vv/.vf` 已实现。
@@ -34,6 +34,6 @@
 - **平台与内存**：已覆盖 Ziccif、Ziccamoa、Ziccrse、Za64rs、Zicclsm 标量、Zicbom/Zicboz/Zic64b 当前功能、Supm 基础与多种标量/向量地址路径；Sv39 下 unit segment、indexed 与 indexed segment fault/restart 已覆盖，向量浮点位模式数据覆盖待补。
 - **向量基础与整数**：已实现 V 状态/CSR、配置、基础算术、逻辑、比较、位操作、乘除、widening/narrowing、饱和算术、`vsmul.vv/.vx`（SEW=8/16/32/64，覆盖 vxrm、vxsat、mask、vstart、尾部策略和重叠）、reductions、mask 操作、`vmv.x.s`/`vmv.s.x` 与 merge、部分排列和 unit/strided/segment 访存。Zvbb 已单独门控。整数定点及其他剩余范围见待办。
 - **向量浮点**：SoftFloat 支持 SEW=32/64 的 add/sub/reverse-subtract/multiply/divide/reverse-divide/sqrt、融合乘加八运算 `vfmacc/vfnmacc/vfmsac/vfnmsac/vfmadd/vfnmadd/vfmsub/vfnmsub.vv/.vf`、`vmfeq/vmfne/vmflt/vmfle.vv/.vf`、`vfmin/vfmax.vv/.vf`，以及 Zvfhmin half↔single 转换；转换、归约、状态交互与异常语义等余项见待办。
-- **最近回归基线（2026-12-19）**：G++ 全量构建 102/102、unit CTest 41/41 通过；`vector_float` 与 `vector_integer` focused 回归通过，覆盖 FMA 符号/融合舍入和 `vsmul` 定点舍入/饱和。逐项历史记录见 Git 提交和测试源码。
+- **最近回归基线（2026-12-19）**：G++ 全量构建 102/102、unit CTest 41/41 通过；`vector_float`、`vector_integer` 和 `vector_memory` focused CTest 通过，覆盖 FMA 符号/融合舍入、`vsmul` 舍入/饱和、整数 scalar move 与 Supm indexed segment 重启。
 
 详细平台审计见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)、[zkt-audit.md](zkt-audit.md)。
