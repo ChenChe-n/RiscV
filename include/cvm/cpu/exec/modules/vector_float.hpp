@@ -1449,6 +1449,20 @@ namespace cvm::detail::exec {
             }
         };
 
+        template <class Regs>
+        struct has_zvfhmin : std::false_type {};
+
+        template <class... Ext>
+        struct has_zvfhmin<::cvm::detail::reg::bank<Ext...>>
+            : std::bool_constant<(std::is_same_v<::cvm::isa::zvfhmin, Ext> || ...)> {};
+
+        template <class Regs>
+        struct has_d : std::false_type {};
+
+        template <class... Ext>
+        struct has_d<::cvm::detail::reg::bank<Ext...>>
+            : std::bool_constant<(std::is_same_v<::cvm::isa::d, Ext> || ...)> {};
+
         template <bool Widen>
         struct convert_f_f {
             template <class Regs, class Mem, class Io>
@@ -1460,14 +1474,22 @@ namespace cvm::detail::exec {
                     return make_trap(illegal_instruction{raw});
 
                 vector::decoded_vtype type{};
-                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) || type.sew != 16u)
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 16u && type.sew != 32u))
                     return make_trap(illegal_instruction{raw});
+                if (type.sew == 16u) {
+                    if constexpr (!has_zvfhmin<Regs>::value)
+                        return make_trap(illegal_instruction{raw});
+                } else {
+                    if constexpr (!has_d<Regs>::value)
+                        return make_trap(illegal_instruction{raw});
+                }
 
                 const unsigned vd = (raw >> 7) & 0x1Fu;
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
-                const unsigned source_eew = Widen ? 16u : 32u;
-                const unsigned dest_eew = Widen ? 32u : 16u;
+                const unsigned source_eew = Widen ? type.sew : type.sew * 2u;
+                const unsigned dest_eew = Widen ? type.sew * 2u : type.sew;
                 if (!vector::valid_memory_emul(vs2, type, source_eew) ||
                     !vector::valid_memory_emul(vd, type, dest_eew) ||
                     (!vm && vd == 0))
@@ -1502,10 +1524,10 @@ namespace cvm::detail::exec {
                 const std::uint64_t vstart = c.v.csr.vstart;
                 const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
                 const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
-                std::array<std::uint32_t, ::cvm::detail::reg::vector_vlen_bits> source{};
+                std::array<std::uint64_t, ::cvm::detail::reg::vector_vlen_bits> source{};
                 for (std::uint64_t i = vstart; i < vl; ++i)
-                    source[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(
-                        vector::element(c.v, vs2, i, source_eew));
+                    source[static_cast<std::size_t>(i)] =
+                        vector::element(c.v, vs2, i, source_eew);
 
                 const std::uint32_t flags = softfp::with_round(frm, [&] {
                     for (std::uint64_t i = vstart; i < vl; ++i) {
@@ -1518,14 +1540,20 @@ namespace cvm::detail::exec {
                             continue;
                         }
 
+                        const std::uint64_t input = source[static_cast<std::size_t>(i)];
+                        std::uint64_t result = 0;
                         if constexpr (Widen) {
-                            const auto result = softfp::convert<16, 32>(
-                                static_cast<std::uint16_t>(source[static_cast<std::size_t>(i)]));
-                            vector::set_element(c.v, vd, i, dest_eew, result);
+                            if (type.sew == 16u)
+                                result = softfp::convert<16, 32>(static_cast<std::uint16_t>(input));
+                            else
+                                result = softfp::convert<32, 64>(static_cast<std::uint32_t>(input));
                         } else {
-                            const auto result = softfp::convert<32, 16>(source[static_cast<std::size_t>(i)]);
-                            vector::set_element(c.v, vd, i, dest_eew, result);
+                            if (type.sew == 16u)
+                                result = softfp::convert<32, 16>(static_cast<std::uint32_t>(input));
+                            else
+                                result = softfp::convert<64, 32>(input);
                         }
+                        vector::set_element(c.v, vd, i, dest_eew, result);
                     }
                 });
                 c.f.fcsr |= flags;
@@ -1547,20 +1575,6 @@ namespace cvm::detail::exec {
         enum class numeric_conversion : std::uint8_t {
             xu_from_f, x_from_f, rtz_xu_from_f, rtz_x_from_f, f_from_xu, f_from_x
         };
-
-        template <class Regs>
-        struct has_zvfhmin : std::false_type {};
-
-        template <class... Ext>
-        struct has_zvfhmin<::cvm::detail::reg::bank<Ext...>>
-            : std::bool_constant<(std::is_same_v<::cvm::isa::zvfhmin, Ext> || ...)> {};
-
-        template <class Regs>
-        struct has_d : std::false_type {};
-
-        template <class... Ext>
-        struct has_d<::cvm::detail::reg::bank<Ext...>>
-            : std::bool_constant<(std::is_same_v<::cvm::isa::d, Ext> || ...)> {};
 
         template <numeric_conversion Op>
         struct convert_numeric {
@@ -1668,11 +1682,11 @@ namespace cvm::detail::exec {
                 case 6: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::rtz_xu_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
                 case 7: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::rtz_x_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
                 case 0x0C:
-                    if constexpr (has_zvfhmin<Regs>::value)
+                    if constexpr (has_zvfhmin<Regs>::value || has_d<Regs>::value)
                         return convert_f_f<true>::template exec<Regs, Mem, Io>(c, mem, io, raw);
                     break;
                 case 0x14:
-                    if constexpr (has_zvfhmin<Regs>::value)
+                    if constexpr (has_zvfhmin<Regs>::value || has_d<Regs>::value)
                         return convert_f_f<false>::template exec<Regs, Mem, Io>(c, mem, io, raw);
                     break;
                 default: break;

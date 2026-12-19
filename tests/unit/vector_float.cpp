@@ -1507,6 +1507,85 @@ CVMT_CASE(zvfhmin_vector_conversion_dispatch_and_compile_time_gating) {
           "vector half conversion is illegal without V");
 }
 
+CVMT_CASE(base_vector_float_width_conversions_require_d_and_handle_flags) {
+    vm_vf m{0x4000};
+    m.regs().v.csr.vtype = 2u << 3; // SEW=32, LMUL=1
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 0;
+    m.regs().f.fcsr = 0x08u; // Keep an existing DZ flag.
+    put(m, vs2, 0, 32, 0x3FC00000u); // 1.5f
+    put(m, vs2, 1, 32, 0x7F800001u); // signaling NaN
+    check(!execute(m, convert_inst(0x0C)),
+          "base vfwcvt.f.f.v widens binary32 to binary64 without Zvfhmin");
+    check(get(m, vd, 0, 64) == 0x3FF8000000000000ull,
+          "base widening conversion preserves exact 1.5");
+    check((get(m, vd, 1, 64) & 0x7FF0000000000000ull) == 0x7FF0000000000000ull &&
+              (get(m, vd, 1, 64) & 0x000FFFFFFFFFFFFFull) != 0,
+          "base widening conversion preserves signaling NaN as a NaN");
+    check((m.regs().f.fcsr & 0x1Fu) == 0x18u &&
+              ((m.regs().f.fcsr >> 5) & 7u) == 0,
+          "base widening raises NV, preserves old DZ, and leaves frm unchanged");
+
+    m.regs().v.csr.vstart = 0;
+    m.regs().f.fcsr = 0x08u;
+    put(m, vs2, 0, 64, 0x3FF8000000000000ull); // 1.5
+    put(m, vs2, 1, 64, 0x7FF0000000000001ull); // signaling NaN
+    check(!execute(m, convert_inst(0x14)),
+          "base vfncvt.f.f.w narrows binary64 to binary32 without Zvfhmin");
+    check(get(m, vd, 0, 32) == 0x3FC00000u &&
+              (get(m, vd, 1, 32) & 0x7F800000u) == 0x7F800000u &&
+              (get(m, vd, 1, 32) & 0x007FFFFFu) != 0,
+          "base narrowing conversion returns exact 1.5 and a NaN");
+    check((m.regs().f.fcsr & 0x1Fu) == 0x18u &&
+              ((m.regs().f.fcsr >> 5) & 7u) == 0,
+          "base narrowing raises NV, preserves old DZ, and leaves frm unchanged");
+
+    // Prestart and masked signaling NaNs must not be evaluated by either op.
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.csr.vl = 3;
+    m.regs().v.reg[0] = {0b0010u, 0}; // lane 1 active, lanes 0 and 2 inactive
+    put(m, vs2, 0, 32, 0x7F800001u);
+    put(m, vs2, 1, 32, 0x3F800000u);
+    put(m, vs2, 2, 32, 0x7F800001u);
+    m.regs().f.fcsr = 0;
+    check(!execute(m, convert_inst(0x0C, vd, vs2, false)),
+          "masked base widening starts at vstart");
+    check((m.regs().f.fcsr & 0x1Fu) == 0,
+          "prestart and masked signaling NaNs do not raise NV in base widening");
+
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.csr.vl = 3;
+    m.regs().v.reg[0] = {0b0010u, 0};
+    put(m, vs2, 0, 64, 0x7FF0000000000001ull);
+    put(m, vs2, 1, 64, 0x3FF0000000000000ull);
+    put(m, vs2, 2, 64, 0x7FF0000000000001ull);
+    m.regs().f.fcsr = 0;
+    check(!execute(m, convert_inst(0x14, vd, vs2, false)),
+          "masked base narrowing starts at vstart");
+    check((m.regs().f.fcsr & 0x1Fu) == 0,
+          "prestart and masked signaling NaNs do not raise NV in base narrowing");
+
+    vm_vf_without_d no_d{0x4000};
+    no_d.regs().v.csr.vtype = 2u << 3;
+    no_d.regs().v.csr.vl = 1;
+    auto trap = execute(no_d, convert_inst(0x0C));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "base widening conversions are illegal without D at SEW=32");
+    trap = execute(no_d, convert_inst(0x14));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "base narrowing conversions are illegal without D at SEW=32");
+
+    vm_without_zvfhmin no_half{0x4000};
+    no_half.regs().v.csr.vtype = 1u << 3;
+    no_half.regs().v.csr.vl = 1;
+    trap = execute(no_half, convert_inst(0x0C));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "half widening remains illegal without Zvfhmin at SEW=16");
+    trap = execute(no_half, convert_inst(0x14));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "half narrowing remains illegal without Zvfhmin at SEW=16");
+}
+
 CVMT_CASE(zvfhmin_vfwcvt_nan_subnormal_and_active_lane_flags) {
     vm m{0x4000};
     configure(m);
@@ -1595,10 +1674,12 @@ CVMT_CASE(zvfhmin_vector_mask_vstart_tail_and_encoding_validation) {
     const auto bad_subop = execute(m, convert_inst(0x0D));
     check(bad_subop && std::holds_alternative<cvm::illegal_instruction>(*bad_subop),
           "unsupported conversion sub-op is illegal");
-    m.regs().v.csr.vtype = 2u << 3; // SEW=32, not Zvfhmin SEW=16
-    const auto bad_sew = execute(m, convert_inst(0x0C));
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
-          "Zvfhmin conversion rejects SEW other than 16");
+    m.regs().v.csr.vtype = 2u << 3; // Base V supports the D-dependent SEW=32 form.
+    m.regs().v.csr.vl = 1;
+    put(m, vs2, 0, 32, 0x3F800000u);
+    check(!execute(m, convert_inst(0x0C)) &&
+              get(m, vd, 0, 64) == 0x3FF0000000000000ull,
+          "base vfwcvt accepts SEW=32 and widens binary32 to binary64");
 
     configure(m, 0);
     const auto masked_v0 = execute(m, convert_inst(0x0C, 0, vs2, false));
