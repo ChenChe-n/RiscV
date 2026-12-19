@@ -84,6 +84,13 @@ namespace {
                (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
     }
 
+    constexpr std::uint32_t vfsgnj_inst(unsigned funct6, unsigned funct3, unsigned vd,
+                                         unsigned operand, unsigned vs2, bool vm = true) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+               ((operand & 31u) << 15) | ((funct3 & 7u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
+    }
+
     constexpr std::uint32_t vfminmax_inst(unsigned funct6, unsigned funct3, unsigned d,
                                           unsigned operand, unsigned s, bool vm = true) {
         return ((funct6 & 0x3Fu) << 26) | ((s & 31u) << 20) |
@@ -139,6 +146,100 @@ CVMT_CASE(vector_float_dispatch_requires_f_and_d) {
     check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
               no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
           "widening vector floating arithmetic is illegal without F or V");
+}
+
+CVMT_CASE(vector_float_sign_injection_vv_vf_bitwise) {
+    vm_vf              m{0x4000};
+    constexpr unsigned d = 8, s2 = 12, s1 = 16, fs1 = 3;
+    constexpr unsigned funct6[] = {0x08u, 0x09u, 0x0Au};
+
+    for (const unsigned sew_code : {2u, 3u}) {
+        const unsigned      sew       = sew_code == 2u ? 32u : 64u;
+        const std::uint64_t sign      = sew == 32u ? 0x80000000ull : 0x8000000000000000ull;
+        const std::uint64_t lane_mask = sew == 32u ? 0xFFFFFFFFull : ~std::uint64_t{0};
+        const std::uint64_t payload   = sew == 32u ? 0x7FA12345ull : 0x7FF0123456789ABCull;
+
+        for (unsigned op = 0; op < 3; ++op) {
+            configure_add(m, sew_code);
+            m.regs().v.csr.vl = 2;
+            put(m, s2, 0, sew, payload);
+            put(m, s2, 1, sew, payload | sign);
+            put(m, s1, 0, sew, 0);
+            put(m, s1, 1, sew, sign);
+            check(!execute(m, vfsgnj_inst(funct6[op], 1, d, s1, s2)),
+                  "vv sign injection executes");
+
+            const std::uint64_t expected0 = (payload & (lane_mask ^ sign)) |
+                                            (op == 0 ? 0 : op == 1 ? sign
+                                                                   : 0);
+            const std::uint64_t expected1 = (payload & (lane_mask ^ sign)) |
+                                            (op == 0 ? sign : 0);
+            check(get(m, d, 0, sew) == expected0 && get(m, d, 1, sew) == expected1,
+                  "vv operations preserve payload and apply sign rules");
+
+            configure_add(m, sew_code);
+            m.regs().v.csr.vl = 1;
+            put(m, s2, 0, sew, payload);
+            if (sew == 32u) {
+                cvm::detail::exec::f::fp::value<32>::store_bits(
+                    m.regs().f,
+                    fs1,
+                    static_cast<std::uint32_t>(sign));
+            } else {
+                cvm::detail::exec::f::fp::value<64>::store_bits(m.regs().f, fs1, sign);
+            }
+            const std::uint64_t expected_scalar = (payload & (lane_mask ^ sign)) |
+                                                  (op == 1 ? 0 : sign);
+            const auto flags = m.regs().f.fcsr;
+            check(!execute(m, vfsgnj_inst(funct6[op], 5, d, fs1, s2)),
+                  "vf sign injection executes");
+            check(get(m, d, 0, sew) == expected_scalar && m.regs().f.fcsr == flags,
+                  "vf operations preserve payload and leave flags unchanged");
+        }
+    }
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl     = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0][0]  = 0b1010u;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m, s2, lane, 32, 0x7FA12345u);
+        put(m, s1, lane, 32, 0x80000000u);
+    }
+    put(m, d, 0, 32, 0x1234u);
+    put(m, d, 1, 32, 0x5678u);
+    put(m, d, 2, 32, 0x9ABCDEF0u);
+    put(m, d, 3, 32, 0xDEF0u);
+    check(!execute(m, vfsgnj_inst(0x08, 1, d, s1, s2, false)),
+          "masked sign injection executes");
+    check(get(m, d, 0, 32) == 0x1234u,
+          "vstart preserves prestart destination lane");
+    check(get(m, d, 1, 32) == 0xFFA12345u && get(m, d, 3, 32) == 0xFFA12345u,
+          "active masked lanes receive the injected sign");
+    check(get(m, d, 2, 32) == 0x9ABCDEF0u && m.regs().v.csr.vstart == 0,
+          "masked undisturbed lane retains destination and vstart resets");
+
+    configure_add(m, 2u, 0u, 1u);
+    m.regs().v.csr.vl = 1;
+    put(m, s2, 0, 32, 0x7FA12345u);
+    put(m, s1, 0, 32, 0x80000000u);
+    check(!execute(m, vfsgnj_inst(0x08, 1, d, s1, s2)),
+          "tail-agnostic sign injection executes");
+    check(get(m, d, 0, 32) == 0xFFA12345u && get(m, d, 1, 32) == 0xFFFFFFFFu,
+          "tail-agnostic policy fills tail elements");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl     = 1;
+    const auto bad_funct6 = execute(m, vfsgnj_inst(0x0B, 1, d, s1, s2));
+    const auto bad_funct3 = execute(m, vfsgnj_inst(0x08, 3, d, s1, s2));
+    const auto masked_vd0 = execute(m, vfsgnj_inst(0x08, 1, 0, s1, s2, false));
+    vm_v_only  no_f{0x4000};
+    const auto gated = execute(no_f, vfsgnj_inst(0x08, 1, d, s1, s2));
+    check(bad_funct6 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct6) &&
+              bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3) &&
+              masked_vd0 && std::holds_alternative<cvm::illegal_instruction>(*masked_vd0) &&
+              gated && std::holds_alternative<cvm::illegal_instruction>(*gated),
+          "invalid encodings, masked vd=v0, and static F gating");
 }
 
 CVMT_CASE(vector_float_widening_add_sub_vv_vf_softfloat) {

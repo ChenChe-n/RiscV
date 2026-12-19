@@ -22,6 +22,90 @@ namespace cvm::detail::exec {
 
         enum class fused_op : std::uint8_t { macc, nmacc, msac, nmsac, madd, nmadd, msub, nmsub };
 
+        enum class sign_inject_op : std::uint8_t { copy, negate, xor_ };
+
+        template <sign_inject_op Op, arith_form Form>
+        struct vf_sign_inject {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned funct6 = Op == sign_inject_op::copy
+                    ? 0x08u
+                    : (Op == sign_inject_op::negate ? 0x09u : 0x0Au);
+                constexpr unsigned funct3 = Form == arith_form::vv ? 1u : 5u;
+                if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != funct3)
+                    return make_trap(illegal_instruction{raw});
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 32u && type.sew != 64u))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd  = (raw >> 7) & 0x1Fu;
+                const unsigned vs1 = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool     vm  = ((raw >> 25) & 1u) != 0;
+                if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
+                    (Form == arith_form::vv && !vector::valid_group(vs1, type)) ||
+                    (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint64_t scalar = [&] {
+                    if constexpr (Form == arith_form::vf) {
+                        if (type.sew == 32u)
+                            return static_cast<std::uint64_t>(f::fp::value<32>::load(
+                                c.f,
+                                static_cast<std::uint8_t>(vs1)));
+                        return f::fp::value<64>::load(c.f, static_cast<std::uint8_t>(vs1));
+                    }
+                    return std::uint64_t{0};
+                }();
+                const std::uint64_t sign      = type.sew == 32u
+                                                    ? 0x80000000ull
+                                                    : 0x8000000000000000ull;
+                const std::uint64_t lane_mask = type.sew == 32u
+                                                    ? 0xFFFFFFFFull
+                                                    : ~std::uint64_t{0};
+                const std::uint64_t vl        = c.v.csr.vl;
+                const std::uint64_t vstart    = c.v.csr.vstart;
+                const bool          vta       = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool          vma       = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                auto&               v         = c.v;
+                const auto          sources   = v;
+
+                if (vstart < vl) {
+                    for (std::uint64_t i = vstart; i < vl; ++i) {
+                        const bool active = vm ||
+                                            ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                        if (active) {
+                            const std::uint64_t x = vector::element(sources, vs2, i, type.sew);
+                            const std::uint64_t y = [&] {
+                                if constexpr (Form == arith_form::vv)
+                                    return vector::element(sources, vs1, i, type.sew);
+                                return scalar;
+                            }();
+                            const std::uint64_t y_sign      = y & sign;
+                            const std::uint64_t result_sign =
+                                Op == sign_inject_op::copy
+                                    ? y_sign
+                                    : (Op == sign_inject_op::negate ? (y_sign ^ sign) : ((x ^ y) & sign));
+                            vector::set_element(v, vd, i, type.sew, (x & (lane_mask ^ sign)) | result_sign);
+                        } else if (vma) {
+                            vector::set_element(v, vd, i, type.sew, lane_mask);
+                        }
+                    }
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            vector::set_element(v, vd, i, type.sew, lane_mask);
+                    }
+                }
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
         template <fused_op Op, arith_form Form>
         struct vf_fused {
             template <class Regs, class Mem, class Io>
@@ -1721,6 +1805,24 @@ namespace cvm::detail::exec {
                           inst_info{0x57, 0x5, 0x1C, 0x7E}>(),
         register_function<vector_float::vf_slide1<vector_float::slide1_kind::down>,
                           inst_info{0x57, 0x5, 0x1E, 0x7E}>(),
+        register_function<vector_float::vf_sign_inject<vector_float::sign_inject_op::copy,
+                                                       vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x10, 0x7E}>(),
+        register_function<vector_float::vf_sign_inject<vector_float::sign_inject_op::copy,
+                                                       vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x10, 0x7E}>(),
+        register_function<vector_float::vf_sign_inject<vector_float::sign_inject_op::negate,
+                                                       vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x12, 0x7E}>(),
+        register_function<vector_float::vf_sign_inject<vector_float::sign_inject_op::negate,
+                                                       vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x12, 0x7E}>(),
+        register_function<vector_float::vf_sign_inject<vector_float::sign_inject_op::xor_,
+                                                       vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x14, 0x7E}>(),
+        register_function<vector_float::vf_sign_inject<vector_float::sign_inject_op::xor_,
+                                                       vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x14, 0x7E}>(),
         register_function<vector_float::vf_minmax<false, vector_float::arith_form::vv>,
                           inst_info{0x57, 0x1, 0x08, 0x7E}>(),
         register_function<vector_float::vf_minmax<false, vector_float::arith_form::vf>,
