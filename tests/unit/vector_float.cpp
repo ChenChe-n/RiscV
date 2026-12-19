@@ -228,6 +228,152 @@ CVMT_CASE(vector_float_widening_add_sub_vv_vf_softfloat) {
 }
 
 
+constexpr std::uint32_t vfwmul_inst(unsigned funct3, unsigned vd, unsigned operand,
+                                     unsigned vs2, bool vm = true, unsigned funct6 = 0x38u) {
+    return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+           ((operand & 31u) << 15) | ((funct3 & 7u) << 12) |
+           (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
+}
+
+CVMT_CASE(vector_float_vfwmul_exact_products_and_special_values) {
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 8, vs1 = 12, vs2 = 16, fs1 = 3;
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 2;
+    put(m, vs2, 0, 32, 0x3FC00000u); // 1.5
+    put(m, vs2, 1, 32, 0x7F800000u); // +infinity
+    put(m, vs1, 0, 32, 0x40100000u); // 2.25
+    put(m, vs1, 1, 32, 0x00000000u); // +zero
+    check(!execute(m, vfwmul_inst(1, vd, vs1, vs2)), "vfwmul.vv executes");
+    check(get(m, vd, 0, 64) == 0x400B000000000000ull &&
+              (get(m, vd, 1, 64) & 0x7FF0000000000000ull) == 0x7FF0000000000000ull &&
+              (get(m, vd, 1, 64) & 0x000FFFFFFFFFFFFFull) != 0,
+          "vfwmul widens e32 operands and returns the exact binary64 product, including inf*zero NaN");
+    check((m.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "infinity times zero raises NV without spurious inexact flags");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 0x08u;
+    put(m, vs2, 0, 32, 0x7FC12345u); // qNaN with payload
+    put(m, vs1, 0, 32, 0x3F800000u);
+    check(!execute(m, vfwmul_inst(1, vd, vs1, vs2)), "vfwmul handles quiet NaN input");
+    check((get(m, vd, 0, 64) & 0x7FF8000000000000ull) == 0x7FF8000000000000ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x08u,
+          "quiet NaN propagates without NV and preserves accrued flags");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    put(m, vs2, 0, 32, 0x7F800001u); // sNaN
+    put(m, vs1, 0, 32, 0x3F800000u);
+    check(!execute(m, vfwmul_inst(1, vd, vs1, vs2)), "vfwmul handles signaling NaN input");
+    check((get(m, vd, 0, 64) & 0x7FF8000000000000ull) == 0x7FF8000000000000ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "signaling NaN is quieted and raises NV");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.f[fs1] = 0xFFFFFFFF40000000ull; // boxed 2.0f
+    put(m, vs2, 0, 32, 0x3F400000u); // 0.75f
+    check(!execute(m, vfwmul_inst(5, vd, fs1, vs2)), "vfwmul.vf executes with a NaN-boxed scalar");
+    check(get(m, vd, 0, 64) == 0x3FF8000000000000ull,
+          "vfwmul.vf reads the boxed binary32 scalar and widens its exact product");
+    m.regs().f.f[fs1] = 0x0000000040000000ull; // Invalid boxing reads as canonical qNaN.
+    check(!execute(m, vfwmul_inst(5, vd, fs1, vs2)), "vfwmul.vf accepts an unboxed scalar register");
+    check((get(m, vd, 0, 64) & 0x7FF8000000000000ull) == 0x7FF8000000000000ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0,
+          "unboxed scalar is interpreted as canonical quiet NaN without NV");
+}
+
+CVMT_CASE(vector_float_vfwmul_mask_vstart_tail_and_lmul_layout) {
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
+    configure_add(m, 2u, 0u, 1u, 1u);
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0010u, 0};
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m, vd, lane, 64, 0x4000000000000000ull);
+        put(m, vs1, lane, 32, 0x40000000u);
+        put(m, vs2, lane, 32, 0x3F800000u);
+    }
+    check(!execute(m, vfwmul_inst(1, vd, vs1, vs2, false)),
+          "masked vfwmul starts at vstart");
+    check(get(m, vd, 0, 64) == 0x4000000000000000ull &&
+              get(m, vd, 1, 64) == 0x4000000000000000ull &&
+              get(m, vd, 2, 64) == 0xFFFFFFFFFFFFFFFFull &&
+              get(m, vd, 3, 64) == 0xFFFFFFFFFFFFFFFFull && m.regs().v.csr.vstart == 0,
+          "vfwmul applies vstart, vma, and vta across the widened destination group");
+
+    configure_add(m, 2u, 1u); // e32,m2 -> e64,m4.
+    m.regs().v.csr.vl = 8;
+    for (unsigned lane = 0; lane < 8; ++lane) {
+        put(m, vs1, lane, 32, 0x3F800000u + lane * 0x00800000u);
+        put(m, vs2, lane, 32, 0x3F800000u);
+    }
+    check(!execute(m, vfwmul_inst(1, vd, vs1, vs2)),
+          "vfwmul handles an LMUL=m2 source group and LMUL=m4 destination group");
+    check(get(m, vd, 0, 64) == 0x3FF0000000000000ull &&
+              get(m, vd, 7, 64) == 0x3FF7000000000000ull,
+          "widened elements use contiguous lane layout across the multi-register destination");
+}
+
+CVMT_CASE(vector_float_vfwmul_widening_overlap_and_legality) {
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 8;
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 2;
+    put(m, vd + 1, 0, 32, 0x40000000u);
+    put(m, vd + 1, 1, 32, 0x40400000u);
+    check(!execute(m, vfwmul_inst(1, vd, vd + 1, vd + 1)),
+          "vfwmul permits narrow source groups to overlap the high half of vd");
+    check(get(m, vd, 0, 64) == 0x4010000000000000ull &&
+              get(m, vd, 1, 64) == 0x4022000000000000ull,
+          "vfwmul snapshots overlapping narrow sources before writing the wide group");
+
+    configure_add(m, 2u);
+    const auto low_overlap = execute(m, vfwmul_inst(1, vd, 12, vd));
+    check(low_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_overlap),
+          "vfwmul rejects overlap with the low destination portion for e32,m1");
+
+    configure_add(m, 2u, 1u); // e32,m2: narrow groups use two registers; wide group uses four.
+    const auto partial_overlap = execute(m, vfwmul_inst(1, vd, 16, vd + 1));
+    check(partial_overlap && std::holds_alternative<cvm::illegal_instruction>(*partial_overlap),
+          "vfwmul rejects e32,m2 source at vd+1 overlapping only part of the wide destination group");
+
+    configure_add(m, 2u, 3u); // e32,m8 would require e64,m16.
+    const auto bad_emul = execute(m, vfwmul_inst(1, vd, 12, 16));
+    check(bad_emul && std::holds_alternative<cvm::illegal_instruction>(*bad_emul),
+          "vfwmul rejects an e64 destination EMUL greater than eight");
+    configure_add(m, 3u);
+    const auto bad_sew = execute(m, vfwmul_inst(1, vd, 12, 16));
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+          "vfwmul rejects configured SEW=64");
+    configure_add(m, 2u);
+    const auto bad_funct6 = execute(m, vfwmul_inst(1, vd, 12, 16, true, 0x39));
+    const auto bad_funct3 = execute(m, vfwmul_inst(3, vd, 12, 16));
+    check(bad_funct6 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct6) &&
+              bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+          "vfwmul rejects unallocated funct6 and funct3 encodings");
+}
+
+CVMT_CASE(vector_float_vfwmul_static_gating) {
+    vm_vf_without_d no_d{0x4000};
+    vm_v_only no_f{0x4000};
+    vm_without_v no_v{0x4000};
+    check(sizeof(vm_vf_without_d::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map) &&
+              sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map) &&
+              sizeof(vm_without_v::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
+          "vfwmul dispatch is statically gated on V+F+D");
+    const auto no_d_trap = execute(no_d, vfwmul_inst(1, 8, 12, 16));
+    const auto no_f_trap = execute(no_f, vfwmul_inst(1, 8, 12, 16));
+    const auto no_v_trap = execute(no_v, vfwmul_inst(1, 8, 12, 16));
+    check(no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
+              no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "vfwmul is illegal when any of V, F, or D is absent");
+}
+
 CVMT_CASE(vector_float_widening_add_sub_wide_source_forms) {
     vm_vf m{0x4000};
     constexpr unsigned d = 8, wide = 8, narrow = 9, fs1 = 3;
