@@ -42,6 +42,11 @@ endfunction()
 foreach(t gating dtb_isa software_float m zba zbb zbs zicond zcb zcmop zimop zihintpause zihintntl zfa zfhmin zawrs zicclsm zicbop cmo ziccif vector_state vector_config vector_integer vector_float zvbb vector_memory supm_config supm rva23_profile amo vram envtrap priv window mtime uart plic combo virtio_net nat debug)
     cvm_test(${t} unit unit)
 endforeach()
+# MinGW's default COFF object format caps the number of sections in a large
+# translation unit. vector_float instantiates enough test templates to hit it.
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(vector_float PRIVATE -Wa,-mbig-obj)
+endif()
 
 # ---- 部件级：需要交叉工具链编译裸机客户机 ----
 cvm_test(virtio unit guest)
