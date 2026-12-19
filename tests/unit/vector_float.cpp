@@ -16,6 +16,7 @@ namespace {
     using vm_without_f = cvm::vm<isa::rv64i, isa::v, isa::zvfhmin>;
     using vm_vf = cvm::vm<isa::rv64i, isa::v, isa::f, isa::d>;
     using vm_vf_without_d = cvm::vm<isa::rv64i, isa::v, isa::f>;
+    using vm_zvfh_without_d = cvm::vm<isa::rv64i, isa::v, isa::f, isa::zvfhmin>;
     using vm_v_only = cvm::vm<isa::rv64i, isa::v>;
     constexpr std::uint64_t code = 0x1000;
     constexpr unsigned vd = 8;
@@ -260,7 +261,7 @@ CVMT_CASE(vfsqrt_softfloat_semantics_masking_and_gating) {
     const auto bad_sew = execute(m, vfsqrt_inst(vd, vs2));
     configure_add(m, 2u);
     const auto bad_vs1 = execute(m, vfsqrt_inst(vd, vs2, true, 1));
-    const auto bad_funct6 = execute(m, vfsqrt_inst(vd, vs2, true, 0, 0x12));
+    const auto bad_funct6 = execute(m, vfsqrt_inst(vd, vs2, true, 0, 0x11));
     const auto bad_funct3 = execute(m, vfsqrt_inst(vd, vs2, true, 0, 0x13, 5));
     const auto masked_v0 = execute(m, vfsqrt_inst(0, vs2, false));
     check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm) &&
@@ -499,7 +500,7 @@ CVMT_CASE(vfadd_vv_vf_single_double_and_compile_time_gating) {
     static_assert(sizeof(vm_v_only::regs_t) < sizeof(vm_vf::regs_t));
     check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
           "vfadd dispatch is added only when both V and F are enabled");
-    check(sizeof(vm_without_zvfhmin::cpu_t::inst_map) < sizeof(vm::cpu_t::inst_map),
+    check(sizeof(vm_without_zvfhmin::cpu_t::inst_map) == sizeof(vm::cpu_t::inst_map),
           "vfadd remains present without Zvfhmin while half conversions are absent");
     vm_vf m{0x4000};
     constexpr unsigned vd = 4, vs1 = 8, vs2 = 12;
@@ -632,8 +633,8 @@ CVMT_CASE(vfsub_vv_vf_and_vfrsub_softfloat_semantics) {
     static_assert(sizeof(vm_v_only::regs_t) < sizeof(vm_vf::regs_t));
     check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
           "vector floating subtraction dispatch requires both V and F");
-    check(sizeof(vm_without_zvfhmin::cpu_t::inst_map) < sizeof(vm::cpu_t::inst_map),
-          "single and double subtraction does not require Zvfhmin");
+    check(sizeof(vm_without_zvfhmin::cpu_t::inst_map) == sizeof(vm::cpu_t::inst_map),
+          "single and double subtraction shares the numeric conversion decoder key");
 
     vm_vf m{0x4000};
     constexpr unsigned vd = 4, vs1 = 8, vs2 = 12, fs1 = 3;
@@ -748,8 +749,8 @@ CVMT_CASE(vfsub_vv_vf_and_vfrsub_softfloat_semantics) {
 
 CVMT_CASE(zvfhmin_vector_conversion_dispatch_and_compile_time_gating) {
     static_assert(sizeof(vm_without_zvfhmin::regs_t) == sizeof(vm::regs_t));
-    check(sizeof(vm_without_zvfhmin::cpu_t::inst_map) < sizeof(vm::cpu_t::inst_map),
-          "Zvfhmin handlers are added only when V, F, and Zvfhmin are enabled");
+    check(sizeof(vm_without_zvfhmin::cpu_t::inst_map) == sizeof(vm::cpu_t::inst_map),
+          "numeric conversion dispatch shares the vector FP decoder key");
     check(sizeof(vm_without_v::cpu_t::inst_map) < sizeof(vm::cpu_t::inst_map),
           "Zvfhmin handlers are absent when V is disabled");
     check(sizeof(vm_without_f::cpu_t::inst_map) < sizeof(vm::cpu_t::inst_map),
@@ -767,6 +768,13 @@ CVMT_CASE(zvfhmin_vector_conversion_dispatch_and_compile_time_gating) {
     const auto disabled = execute(no_half, convert_inst(0x0C));
     check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
           "vector half conversion is illegal without Zvfhmin");
+    vm_zvfh_without_d half_without_d{0x4000};
+    half_without_d.regs().v.csr.vtype = 1u << 3;
+    half_without_d.regs().v.csr.vl = 1;
+    put(half_without_d, vs2, 0, 16, 0x3C00);
+    check(!execute(half_without_d, convert_inst(0x0C)) &&
+              get(half_without_d, vd, 0, 32) == 0x3F800000u,
+          "Zvfhmin half conversion remains available without D");
     vm_without_v no_vector{0x4000};
     const auto no_v = execute(no_vector, convert_inst(0x0C));
     check(no_v && std::holds_alternative<cvm::illegal_instruction>(*no_v),
@@ -1113,6 +1121,134 @@ CVMT_CASE(vfmin_vfmax_semantics_masking_and_gating) {
               no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
           "vector min/max is statically gated by V and F");
 }
+
+CVMT_CASE(rv_vfcvt_single_width_rounding_saturation_and_flags) {
+    vm_vf m{0x4000};
+    constexpr unsigned d = 8, s = 16;
+    for (unsigned sew : {32u, 64u}) {
+        const unsigned sew_code = sew == 32u ? 2u : 3u;
+        const std::uint64_t one_half = sew == 32u ? 0x3FC00000u : 0x3FF8000000000000ull;
+        const std::uint64_t neg_one_half = sew == 32u ? 0xBFC00000u : 0xBFF8000000000000ull;
+        const std::uint64_t qnan = sew == 32u ? 0x7FC12345u : 0x7FF8123456789ABCull;
+        const std::uint64_t snan = sew == 32u ? 0x7F800001u : 0x7FF0000000000001ull;
+        const std::uint64_t pinf = sew == 32u ? 0x7F800000u : 0x7FF0000000000000ull;
+        const std::uint64_t ninf = sew == 32u ? 0xFF800000u : 0xFFF0000000000000ull;
+        const std::uint64_t imax = sew == 32u ? 0x7FFFFFFFu : 0x7FFFFFFFFFFFFFFFull;
+        const std::uint64_t imin = sew == 32u ? 0x80000000u : 0x8000000000000000ull;
+        const std::uint64_t umax = sew == 32u ? 0xFFFFFFFFu : 0xFFFFFFFFFFFFFFFFull;
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = sew == 32u ? 6 : 2;
+        m.regs().f.fcsr = 0;
+        put(m, s, 0, sew, one_half);
+        put(m, s, 1, sew, neg_one_half);
+        if (sew == 32u) {
+            put(m, s, 2, sew, pinf); put(m, s, 3, sew, ninf);
+            put(m, s, 4, sew, qnan); put(m, s, 5, sew, snan);
+        }
+        check(!execute(m, convert_inst(1, d, s)), "vfcvt.x.f.v executes at SEW 32/64");
+        check(get(m, d, 0, sew) == 2 && get(m, d, 1, sew) == (sew == 32u ? 0xFFFFFFFEu : 0xFFFFFFFFFFFFFFFEull),
+              "RNE signed conversion rounds and saturates negative values");
+        check((m.regs().f.fcsr & 0x1Fu) == (sew == 32u ? 0x11u : 0x01u),
+              "valid fractional lane raises NX and invalid lane raises NV");
+        if (sew == 32u) {
+            check(get(m, d, 2, sew) == imax && get(m, d, 3, sew) == imin &&
+                      get(m, d, 4, sew) == imax && get(m, d, 5, sew) == imax,
+                  "infinities and both NaN classes saturate signed results");
+        }
+
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = (2u << 5); // RDN
+        put(m, s, 0, sew, one_half);
+        check(!execute(m, convert_inst(0, d, s)) && get(m, d, 0, sew) == 1 &&
+                  (m.regs().f.fcsr & 1u),
+              "unsigned conversion uses dynamic RDN and accrues NX");
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = (3u << 5); // RUP, ignored by RTZ
+        put(m, s, 0, sew, one_half);
+        check(!execute(m, convert_inst(6, d, s)) && get(m, d, 0, sew) == 1 &&
+                  ((m.regs().f.fcsr >> 5) & 7u) == 3u && (m.regs().f.fcsr & 1u),
+              "RTZ form ignores frm, leaves frm intact, and raises NX");
+
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = (3u << 5);
+        put(m, s, 0, sew, one_half);
+        check(!execute(m, convert_inst(7, d, s)) && get(m, d, 0, sew) == 1 &&
+                  (m.regs().f.fcsr & 1u),
+              "signed RTZ conversion truncates toward zero");
+        configure_add(m, sew_code); m.regs().v.csr.vl = sew == 32u ? 1 : 2;
+        const std::uint64_t int_inexact = sew == 32u ? 16777217u : 0x0020000000000001ull;
+        put(m, s, 0, sew, int_inexact);
+        put(m, s, 1, sew, umax);
+        check(!execute(m, convert_inst(2, d, s)), "vfcvt.f.xu.v executes at SEW 32/64");
+        check((get(m, d, 0, sew) & (sew == 32u ? 0xFFFFFFFFull : umax)) != int_inexact &&
+                  (m.regs().f.fcsr & 1u),
+              "unsigned integer-to-float rounds inexact wide integers and raises NX");
+
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = (3u << 5);
+        put(m, s, 0, sew, int_inexact);
+        check(!execute(m, convert_inst(2, d, s)) && (m.regs().f.fcsr & 1u),
+              "integer-to-float honors dynamic RUP and flags inexactness");
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        const std::uint64_t signed_inexact = (std::uint64_t{1} << (sew - 1u)) | 1u;
+        put(m, s, 0, sew, signed_inexact);
+        check(!execute(m, convert_inst(3, d, s)) &&
+                  get(m, d, 0, sew) == (sew == 32u ? 0xCF000000u : 0xC3E0000000000000ull) &&
+                  (m.regs().f.fcsr & 1u),
+              "signed integer-to-float preserves sign and accrues NX");
+    }
+
+    configure_add(m, 2u); m.regs().v.csr.vl = 3; m.regs().v.csr.vstart = 1;
+    m.regs().v.csr.vtype |= (1u << 6) | (1u << 7);
+    m.regs().v.csr.vxrm = 3; m.regs().v.csr.vxsat = 1;
+    m.regs().v.reg[0] = {0b1010u, 0};
+    m.regs().v.reg[d] = {0xA5A5A5A5A5A5A5A5ull, 0};
+    m.regs().f.fcsr = 0x08u;
+    put(m, s, 0, 32, 0x7F800001u); // prestart sNaN
+    put(m, s, 1, 32, 0x3FC00000u); // active 1.5
+    put(m, s, 2, 32, 0x7F800001u); // masked sNaN
+    put(m, s, 3, 32, 0x7F800000u); // active +infinity
+    check(!execute(m, convert_inst(0, d, s, false)),
+          "masked conversion honors vstart and agnostic policies");
+    check(get(m, d, 0, 32) == 0xA5A5A5A5u, std::format("prestart {:08x}", get(m, d, 0, 32)));
+    check(get(m, d, 1, 32) == 2, std::format("active {:08x}", get(m, d, 1, 32)));
+    check(get(m, d, 2, 32) == 0xFFFFFFFFu, std::format("mask {:08x}", get(m, d, 2, 32)));
+    check(get(m, d, 3, 32) == 0xFFFFFFFFu, std::format("tail {:08x}", get(m, d, 3, 32)));
+    check((m.regs().f.fcsr & 0x1Fu) == 0x09u && m.regs().v.csr.vxrm == 3 &&
+              m.regs().v.csr.vxsat == 1 && m.regs().v.csr.vstart == 0,
+          "only active conversions accrue flags; vxrm/vxsat are untouched");
+
+    configure_add(m, 2u); m.regs().v.csr.vl = 2;
+    put(m, d, 0, 32, 0x3FC00000u); put(m, d, 1, 32, 0x40200000u);
+    check(!execute(m, convert_inst(6, d, d)) && get(m, d, 0, 32) == 1 &&
+              get(m, d, 1, 32) == 2,
+          "same-register conversion overlap reads the original source lanes");
+
+    configure_add(m, 2u); m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 5u << 5;
+    put(m, s, 0, 32, 0x3F800000u);
+    const auto bad_frm = execute(m, convert_inst(0, d, s));
+    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
+          "normal conversion rejects reserved dynamic frm");
+    m.regs().f.fcsr = 5u << 5;
+    check(!execute(m, convert_inst(7, d, s)),
+          "fixed-RTZ conversion ignores reserved dynamic frm");
+
+    vm_v_only no_f{0x4000};
+    const auto no_f_trap = execute(no_f, convert_inst(0, d, s));
+    vm_without_v no_vector{0x4000};
+    const auto no_v_trap = execute(no_vector, convert_inst(0, d, s));
+    vm_vf_without_d no_d{0x4000};
+    const auto no_d_trap = execute(no_d, convert_inst(0, d, s));
+    vm_zvfh_without_d zvfh_only{0x4000};
+    const auto no_d_with_zvfh = execute(zvfh_only, convert_inst(0, d, s));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap) &&
+              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
+              no_d_with_zvfh && std::holds_alternative<cvm::illegal_instruction>(*no_d_with_zvfh),
+          "numeric conversion requires V+F+D even when Zvfhmin has a dispatcher");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

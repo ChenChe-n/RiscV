@@ -385,7 +385,7 @@ namespace cvm::detail::exec {
         static constexpr auto value = bundle<>{};
     };
 
-    template <bool Enabled>
+    template <bool Enabled, bool HasD>
     struct zvfhmin_vector_set_holder {
         static constexpr auto value = bundle<>{};
     };
@@ -410,7 +410,8 @@ namespace cvm::detail::exec {
         auto with_zvfhmin = set_concat(
             with_vector_float, zvfhmin_vector_set_holder<set_has_isa<::cvm::isa::v, Isa...> &&
                                                  set_has_isa<::cvm::isa::f, Isa...> &&
-                                                 set_has_isa<::cvm::isa::zvfhmin, Isa...>>::value);
+                                                 set_has_isa<::cvm::isa::zvfhmin, Isa...>,
+                                                 set_has_isa<::cvm::isa::d, Isa...>>::value);
         if constexpr (set_has_isa<::cvm::isa::zfa, Isa...> &&
                       set_has_isa<::cvm::isa::d, Isa...>) {
             auto with_zfa_d = set_concat(

@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
+#include <type_traits>
 
 #include "cvm/cpu/exec/modules/softfloat.hpp"
 #include "cvm/cpu/exec/modules/f.hpp"
@@ -601,14 +603,139 @@ namespace cvm::detail::exec {
             }
         };
 
+        enum class numeric_conversion : std::uint8_t {
+            xu_from_f, x_from_f, rtz_xu_from_f, rtz_x_from_f, f_from_xu, f_from_x
+        };
+
+        template <class Regs>
+        struct has_zvfhmin : std::false_type {};
+
+        template <class... Ext>
+        struct has_zvfhmin<::cvm::detail::reg::bank<Ext...>>
+            : std::bool_constant<(std::is_same_v<::cvm::isa::zvfhmin, Ext> || ...)> {};
+
+        template <class Regs>
+        struct has_d : std::false_type {};
+
+        template <class... Ext>
+        struct has_d<::cvm::detail::reg::bank<Ext...>>
+            : std::bool_constant<(std::is_same_v<::cvm::isa::d, Ext> || ...)> {};
+
+        template <numeric_conversion Op>
+        struct convert_numeric {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned subop = Op == numeric_conversion::xu_from_f ? 0u :
+                    (Op == numeric_conversion::x_from_f ? 1u :
+                     (Op == numeric_conversion::f_from_xu ? 2u :
+                      (Op == numeric_conversion::f_from_x ? 3u :
+                       (Op == numeric_conversion::rtz_xu_from_f ? 6u : 7u))));
+                if (((raw >> 26) & 0x3Fu) != 0x12u || ((raw >> 12) & 7u) != 1u ||
+                    ((raw >> 15) & 0x1Fu) != subop)
+                    return make_trap(illegal_instruction{raw});
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 32u && type.sew != 64u))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
+                    (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
+                constexpr bool uses_frm = Op != numeric_conversion::rtz_xu_from_f &&
+                    Op != numeric_conversion::rtz_x_from_f;
+                if constexpr (uses_frm) {
+                    if (frm > 4u) return make_trap(illegal_instruction{raw});
+                }
+                const std::uint32_t rm = uses_frm ? frm : 1u;
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                const auto sources = c.v;
+                std::uint32_t flags = 0;
+
+                if (vstart < vl) {
+                    flags = softfp::with_round(rm, [&] {
+                        for (std::uint64_t i = vstart; i < vl; ++i) {
+                            const bool active = vm ||
+                                ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                            if (!active) {
+                                if (vma)
+                                    vector::set_element(c.v, vd, i, type.sew,
+                                                        vector::element_mask(type.sew));
+                                continue;
+                            }
+                            const std::uint64_t src = vector::element(sources, vs2, i, type.sew);
+                            std::uint64_t result = 0;
+                            if constexpr (Op == numeric_conversion::xu_from_f ||
+                                          Op == numeric_conversion::rtz_xu_from_f) {
+                                result = type.sew == 32u
+                                    ? softfp::api<32>::to_int<std::uint32_t>(
+                                          static_cast<std::uint32_t>(src), rm)
+                                    : softfp::api<64>::to_int<std::uint64_t>(src, rm);
+                            } else if constexpr (Op == numeric_conversion::x_from_f ||
+                                                 Op == numeric_conversion::rtz_x_from_f) {
+                                result = type.sew == 32u
+                                    ? static_cast<std::uint32_t>(softfp::api<32>::to_int<std::int32_t>(
+                                          static_cast<std::uint32_t>(src), rm))
+                                    : std::bit_cast<std::uint64_t>(
+                                          softfp::api<64>::to_int<std::int64_t>(src, rm));
+                            } else if constexpr (Op == numeric_conversion::f_from_xu) {
+                                result = type.sew == 32u
+                                    ? softfp::api<32>::from_int(static_cast<std::uint32_t>(src))
+                                    : softfp::api<64>::from_int(src);
+                            } else {
+                                result = type.sew == 32u
+                                    ? softfp::api<32>::from_int(std::bit_cast<std::int32_t>(
+                                          static_cast<std::uint32_t>(src)))
+                                    : softfp::api<64>::from_int(std::bit_cast<std::int64_t>(src));
+                            }
+                            vector::set_element(c.v, vd, i, type.sew, result);
+                        }
+                    });
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            vector::set_element(c.v, vd, i, type.sew,
+                                                vector::element_mask(type.sew));
+                    }
+                }
+                c.f.fcsr |= flags;
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         struct dispatcher {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 const unsigned subop = (raw >> 15) & 0x1Fu;
-                if (subop == 0x0Cu)
-                    return convert_f_f<true>::template exec<Regs, Mem, Io>(c, mem, io, raw);
-                if (subop == 0x14u)
-                    return convert_f_f<false>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                switch (subop) {
+                case 0: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::xu_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
+                case 1: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::x_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
+                case 2: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::f_from_xu>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
+                case 3: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::f_from_x>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
+                case 6: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::rtz_xu_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
+                case 7: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::rtz_x_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
+                case 0x0C:
+                    if constexpr (has_zvfhmin<Regs>::value)
+                        return convert_f_f<true>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 0x14:
+                    if constexpr (has_zvfhmin<Regs>::value)
+                        return convert_f_f<false>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                default: break;
+                }
                 return make_trap(illegal_instruction{raw});
             }
         };
@@ -678,6 +805,9 @@ namespace cvm::detail::exec {
                           inst_info{0x57, 0x1, 0x56, 0x7E}>(),
         register_function<vector_float::vf_fused<vector_float::fused_op::nmsub, vector_float::arith_form::vf>,
                           inst_info{0x57, 0x5, 0x56, 0x7E}>(),
+        register_function<vector_float::dispatcher,
+                          inst_info{0x57, 0x1, 0x24},
+                          inst_info{0x57, 0x1, 0x25}>(),
         register_function<vector_float::vf_minmax<false, vector_float::arith_form::vv>,
                           inst_info{0x57, 0x1, 0x08, 0x7E}>(),
         register_function<vector_float::vf_minmax<false, vector_float::arith_form::vf>,
@@ -715,8 +845,13 @@ namespace cvm::detail::exec {
     };
 
     template <>
-    struct zvfhmin_vector_set_holder<true> {
+    struct zvfhmin_vector_set_holder<true, false> {
         static constexpr auto value = zvfhmin_vector_set;
+    };
+
+    template <>
+    struct zvfhmin_vector_set_holder<true, true> {
+        static constexpr auto value = bundle<>{};
     };
 
 } // namespace cvm::detail::exec
