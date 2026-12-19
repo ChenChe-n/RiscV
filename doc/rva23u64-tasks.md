@@ -7,7 +7,7 @@ Target: incrementally complete mandatory `RVA23U64` support. Keep extensions sta
 - [ ] **Zkt / Zvkt guarantees**: review compiler, source, and generated code; document verifiable timing properties. Existing audits are not a constant-time proof.
 - [ ] **RVV memory and restart semantics**: finish the mask, fault, `vstart`, segment, and cross-page interaction matrix.
 - [ ] **RVV overlap and EEW**: audit register-group overlap, `v0` restrictions, and tail/mask agnostic behavior across instruction families.
-- [ ] **Profile acceptance**: finish the mandatory instruction/state/ISA matrix and inspect Release output for static-gating overhead.
+- [ ] **Profile acceptance**: the extension bundle contains the mandatory RVA23U64 v1.0 labels; finish the instruction/state/CSR behavior matrix and inspect Release output for static-gating overhead. The current profile test is a smoke test, not full conformance evidence.
 
 ## Implemented and covered
 
