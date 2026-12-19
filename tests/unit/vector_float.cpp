@@ -1821,6 +1821,145 @@ CVMT_CASE(vector_float_vfredosum_overlap_vstart_legality_and_gating) {
               no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
           "vfredosum dispatch is statically gated on V+F+D");
 }
+constexpr std::uint32_t vfredusum_inst(unsigned d, unsigned s1, unsigned s2, bool vm = true,
+                                       unsigned funct6 = 0x01u, unsigned funct3 = 1u) {
+    return vfredosum_inst(d, s1, s2, vm, funct6, funct3);
+}
+
+CVMT_CASE(vector_float_vfredusum_matches_ordered_results_flags_and_rounding) {
+    constexpr unsigned d = 8, seed = 9, src = 16;
+    for (const auto [sew_code, sew, one, half_ulp, snan] : {
+             std::array<std::uint64_t, 5>{2, 32, 0x3F800000u, 0x33800000u, 0x7F812345u},
+             std::array<std::uint64_t, 5>{3, 64, 0x3FF0000000000000ull,
+                                          0x3CA0000000000000ull, 0x7FF0000000000123ull}}) {
+        for (unsigned rm = 0; rm <= 4; ++rm) {
+            vm_vf ordered{code}, unordered{code};
+            configure_add(ordered, static_cast<unsigned>(sew_code));
+            configure_add(unordered, static_cast<unsigned>(sew_code));
+            ordered.regs().v.csr.vl = unordered.regs().v.csr.vl = 3;
+            ordered.regs().f.fcsr = unordered.regs().f.fcsr = (rm << 5) | 0x08u;
+            put(ordered, seed, 0, static_cast<unsigned>(sew), one);
+            put(unordered, seed, 0, static_cast<unsigned>(sew), one);
+            put(ordered, src, 0, static_cast<unsigned>(sew), half_ulp);
+            put(unordered, src, 0, static_cast<unsigned>(sew), half_ulp);
+            put(ordered, src, 1, static_cast<unsigned>(sew), snan);
+            put(unordered, src, 1, static_cast<unsigned>(sew), snan);
+            put(ordered, src, 2, static_cast<unsigned>(sew), one);
+            put(unordered, src, 2, static_cast<unsigned>(sew), one);
+            check(!execute(ordered, vfredosum_inst(d, seed, src)) &&
+                      !execute(unordered, vfredusum_inst(d, seed, src)),
+                  "vfredusum and vfredosum execute for both SEW values and every static rounding mode");
+            check(get(ordered, d, 0, static_cast<unsigned>(sew)) ==
+                      get(unordered, d, 0, static_cast<unsigned>(sew)) &&
+                      ordered.regs().f.fcsr == unordered.regs().f.fcsr &&
+                      (unordered.regs().f.fcsr & 0x1Fu) == 0x19u,
+                  "unordered sum matches ordered result and preserves sticky flags while accruing NV/NX");
+        }
+    }
+}
+
+CVMT_CASE(vector_float_vfredusum_masks_seed_overlap_tail_and_vl_zero) {
+    constexpr unsigned d = 8, seed = 10, src = 16;
+    for (const auto [sew_code, sew, snan] : {
+             std::array<std::uint64_t, 3>{2, 32, 0x7F812345u},
+             std::array<std::uint64_t, 3>{3, 64, 0x7FF0000000000123ull}}) {
+        for (const auto [mask_bits, vm] : {std::array<unsigned, 2>{0xFu, 1u},
+                                           std::array<unsigned, 2>{0x5u, 0u},
+                                           std::array<unsigned, 2>{0u, 0u}}) {
+            vm_vf ordered{code}, unordered{code};
+            configure_add(ordered, static_cast<unsigned>(sew_code), 2, 1);
+            configure_add(unordered, static_cast<unsigned>(sew_code), 2, 1);
+            ordered.regs().v.csr.vl = unordered.regs().v.csr.vl = 4;
+            ordered.regs().v.reg[0] = unordered.regs().v.reg[0] = {mask_bits, 0};
+            ordered.regs().f.fcsr = unordered.regs().f.fcsr = (0x12u) | (2u << 5);
+            put(ordered, seed, 0, static_cast<unsigned>(sew), snan);
+            put(unordered, seed, 0, static_cast<unsigned>(sew), snan);
+            for (unsigned lane = 0; lane < 4; ++lane) {
+                put(ordered, src, lane, static_cast<unsigned>(sew), 0x3F800000u);
+                put(unordered, src, lane, static_cast<unsigned>(sew), 0x3F800000u);
+            }
+            put(ordered, d, 1, static_cast<unsigned>(sew), 0x12345678u);
+            put(unordered, d, 1, static_cast<unsigned>(sew), 0x12345678u);
+            check(!execute(ordered, vfredosum_inst(d, seed, src, vm != 0)) &&
+                      !execute(unordered, vfredusum_inst(d, seed, src, vm != 0)),
+                  "vfredusum masked, partially active, and unmasked reductions execute");
+            check(get(ordered, d, 0, static_cast<unsigned>(sew)) ==
+                      get(unordered, d, 0, static_cast<unsigned>(sew)) &&
+                      ordered.regs().f.fcsr == unordered.regs().f.fcsr &&
+                      ordered.regs().v.reg == unordered.regs().v.reg,
+                  "mask state, seed behavior, tail policy, and flags match ordered sum");
+        }
+    }
+
+    vm_vf ordered{code}, unordered{code};
+    configure_add(ordered, 2);
+    configure_add(unordered, 2);
+    ordered.regs().v.csr.vl = unordered.regs().v.csr.vl = 0;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(ordered, d, lane, 32, 0xA5000000u + lane);
+        put(unordered, d, lane, 32, 0xA5000000u + lane);
+    }
+    const auto before = ordered.regs().v;
+    check(!execute(ordered, vfredosum_inst(d, seed, src)) &&
+              !execute(unordered, vfredusum_inst(d, seed, src)) &&
+              ordered.regs().v.reg == before.reg && ordered.regs().v.reg == unordered.regs().v.reg,
+          "vfredusum vl=0 is a complete vector-register no-op like vfredosum");
+
+    configure_add(ordered, 2);
+    configure_add(unordered, 2);
+    ordered.regs().v.csr.vl = unordered.regs().v.csr.vl = 4;
+    ordered.regs().v.reg[0] = unordered.regs().v.reg[0] = {0b0101u, 0};
+    put(ordered, 4, 0, 32, 0x3F800000u);
+    put(unordered, 4, 0, 32, 0x3F800000u);
+    put(ordered, 12, 0, 32, 0x3F800000u);
+    put(unordered, 12, 0, 32, 0x3F800000u);
+    put(ordered, 12, 2, 32, 0x40400000u);
+    put(unordered, 12, 2, 32, 0x40400000u);
+    check(!execute(ordered, vfredosum_inst(0, 4, 12, false)) &&
+              !execute(unordered, vfredusum_inst(0, 4, 12, false)) &&
+              get(ordered, 0, 0, 32) == get(unordered, 0, 0, 32) &&
+              ordered.regs().v.reg == unordered.regs().v.reg,
+          "vfredusum snapshots v0 mask before overlapping destination write");
+}
+
+CVMT_CASE(vector_float_vfredusum_legality_vstart_and_static_gating) {
+    vm_vf m{code};
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 1;
+    const auto bad_vstart = execute(m, vfredusum_inst(8, 9, 16));
+    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart),
+          "vfredusum traps when vstart is nonzero");
+
+    configure_add(m, 2);
+    m.regs().v.csr.vtype = 0;
+    const auto bad_sew = execute(m, vfredusum_inst(8, 9, 16));
+    configure_add(m, 2);
+    const auto bad_funct = execute(m, vfredusum_inst(8, 9, 16, true, 0x3Fu, 1));
+    // funct6=1/funct3=0 has no vector.hpp registration; funct3=7 is covered by vset decode.
+    const auto bad_funct3 = execute(m, vfredusum_inst(8, 9, 16, true, 0x01u, 0));
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+          "vfredusum rejects unsupported SEW");
+    check(bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct),
+          "vfredusum rejects an unallocated funct6");
+    check(bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+          "vfredusum rejects an unregistered funct3 encoding");
+
+    vm_v_only no_f{code};
+    vm_vf_without_d no_d{code};
+    vm_without_v no_v{code};
+    const auto no_f_trap = execute(no_f, vfredusum_inst(8, 9, 16));
+    const auto no_d_trap = execute(no_d, vfredusum_inst(8, 9, 16));
+    const auto no_v_trap = execute(no_v, vfredusum_inst(8, 9, 16));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "vfredusum dispatch is statically gated on V+F+D");
+    static_assert(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map));
+    static_assert(sizeof(vm_vf_without_d::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map));
+    static_assert(sizeof(vm_without_v::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map));
+}
+
 constexpr std::uint32_t vfredminmax_inst(bool is_max, unsigned d, unsigned seed, unsigned src,
                                         bool vm = true, unsigned funct6_override = 0xFFu,
                                         unsigned funct3 = 1u) {

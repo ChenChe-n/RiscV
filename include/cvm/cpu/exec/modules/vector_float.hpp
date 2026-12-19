@@ -187,10 +187,11 @@ namespace cvm::detail::exec {
                 return nullptr;
             }
         };
-        struct vfredosum {
+        template <unsigned Funct6>
+        struct vfredsum {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                if (((raw >> 26) & 0x3Fu) != 0x03u || ((raw >> 12) & 7u) != 1u)
+                if (((raw >> 26) & 0x3Fu) != Funct6 || ((raw >> 12) & 7u) != 1u)
                     return make_trap(illegal_instruction{raw});
 
                 vector::decoded_vtype type{};
@@ -1213,8 +1214,10 @@ namespace cvm::detail::exec {
         register_function<vector_float::dispatcher,
                           inst_info{0x57, 0x1, 0x24},
                           inst_info{0x57, 0x1, 0x25}>(),
-        register_function<vector_float::vfredosum,
+        register_function<vector_float::vfredsum<0x03>,
                           inst_info{0x57, 0x1, 0x06, 0x7E}>(),
+        register_function<vector_float::vfredsum<0x01>,
+                          inst_info{0x57, 0x1, 0x02, 0x7E}>(),
         register_function<vector_float::vfredminmax<false>,
                           inst_info{0x57, 0x1, 0x0A, 0x7E}>(),
         register_function<vector_float::vfredminmax<true>,
