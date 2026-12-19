@@ -2498,6 +2498,30 @@ CVMT_CASE(vector_float_vfwredsum_legality_and_static_gating) {
               no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
           "widening reduction is statically gated on V+F+D");
 }
+CVMT_CASE(vector_float_generated_overflow_underflow_flags_preserve_frm) {
+    vm_vf m{code};
+    constexpr unsigned d = 8, a = 12, b = 16;
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = (2u << 5) | 0x08u; // RDN and preexisting DZ.
+    put(m, a, 0, 32, 0x7F7FFFFFu);
+    put(m, b, 0, 32, 0x7F7FFFFFu);
+    check(!execute(m, vfadd_inst(1, d, a, b)), "vector add overflows binary32");
+    check(get(m, d, 0, 32) == 0x7F7FFFFFu && (m.regs().f.fcsr & 0x1Fu) == 0x0Du &&
+              ((m.regs().f.fcsr >> 5) & 7u) == 2u,
+          "overflow raises OF|NX, preserves old DZ, and leaves frm unchanged");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 0x10u; // RNE and preexisting NV.
+    put(m, a, 0, 32, 0x00000001u); // Smallest positive subnormal.
+    put(m, b, 0, 32, 0x3F000000u); // 0.5.
+    check(!execute(m, vfmul_inst(1, d, a, b)), "vector multiply underflows inexactly");
+    check(get(m, d, 0, 32) == 0 && (m.regs().f.fcsr & 0x1Fu) == 0x13u &&
+              ((m.regs().f.fcsr >> 5) & 7u) == 0u,
+          "tiny inexact result raises UF|NX, preserves old NV, and leaves frm unchanged");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }
