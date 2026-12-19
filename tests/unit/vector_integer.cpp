@@ -2344,3 +2344,167 @@ CVMT_CASE(vector_averaging_mask_vstart_tail_and_edge_behavior) {
     check(get(m.regs().v.reg, 7, 3, 8) == 0xFF, "averaging applies tail agnostic policy");
     check(m.regs().v.csr.vxsat == 0, "averaging does not set vxsat");
 }
+
+
+namespace {
+    constexpr std::uint32_t permute_inst(unsigned funct6, unsigned funct3, unsigned vd,
+                                         unsigned operand, unsigned vs2, bool vm = true) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) | ((operand & 31u) << 15) |
+               ((funct3 & 7u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+               ((vd & 31u) << 7) | 0x57u;
+    }
+}
+
+CVMT_CASE(vector_integer_slide_permutation_lanes_bounds_mask_and_overlap) {
+    vm64 m{0x4000};
+    configure_full(m, 0); // e8,m1, vlmax=16
+    for (unsigned i = 0; i < 16; ++i) put(m.regs().v.reg, 6, i, 8, 0x10 + i);
+    m.regs().x.st(3, 2);
+    check(!execute(m, permute_inst(0x0E, 4, 8, 3, 6)), "vslideup.vx executes with scalar offset");
+    for (unsigned i = 0; i < 2; ++i)
+        check(get(m.regs().v.reg, 8, i, 8) == 0, "vslideup leaves vacated low lanes undisturbed");
+    for (unsigned i = 2; i < 16; ++i)
+        check(get(m.regs().v.reg, 8, i, 8) == 0x10 + i - 2, "vslideup shifts source lanes upward");
+
+    configure_full(m, 0);
+    check(!execute(m, permute_inst(0x0E, 3, 9, 1, 6)), "vslideup.vi accepts immediate offset");
+    check(get(m.regs().v.reg, 9, 1, 8) == 0x10 && get(m.regs().v.reg, 9, 15, 8) == 0x1E,
+          "vslideup.vi uses zero-extended immediate");
+    check(!execute(m, permute_inst(0x0E, 3, 10, 16, 6)), "vslideup.vi offset at VLMAX executes");
+    for (unsigned i = 0; i < 16; ++i)
+        check(get(m.regs().v.reg, 10, i, 8) == 0, "vslideup offset at VLMAX leaves all lanes undisturbed");
+    const auto illegal_up_overlap = execute(m, permute_inst(0x0E, 4, 6, 3, 6));
+    check(illegal_up_overlap && std::holds_alternative<cvm::illegal_instruction>(*illegal_up_overlap),
+          "vslideup rejects overlapping destination and source groups");
+
+    configure_full(m, 1u << 7); // vma=1
+    for (unsigned i = 0; i < 16; ++i) put(m.regs().v.reg, 8, i, 8, 0xA0 + i);
+    put(m.regs().v.reg, 0, 0, 1, 1); put(m.regs().v.reg, 0, 1, 1, 0);
+    put(m.regs().v.reg, 0, 2, 1, 1); put(m.regs().v.reg, 0, 3, 1, 1);
+    m.regs().v.csr.vl = 4; m.regs().v.csr.vstart = 1; m.regs().x.st(3, 1);
+    check(!execute(m, permute_inst(0x0E, 4, 8, 3, 6, false)), "masked vslideup.vx resumes at vstart");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0xA0 && get(m.regs().v.reg, 8, 1, 8) == 0xFF &&
+          get(m.regs().v.reg, 8, 2, 8) == 0x11 && get(m.regs().v.reg, 8, 3, 8) == 0x12,
+          "vslideup mask, vacated lane, and vstart policies are applied");
+    check(m.regs().v.csr.vstart == 0, "vslideup clears vstart");
+
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 4; m.regs().x.st(3, 2);
+    check(!execute(m, permute_inst(0x0F, 4, 8, 3, 6)), "vslidedown.vx executes");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0x12 && get(m.regs().v.reg, 8, 1, 8) == 0x13 &&
+          get(m.regs().v.reg, 8, 2, 8) == 0x14 && get(m.regs().v.reg, 8, 3, 8) == 0x15,
+          "vslidedown reads source lanes through VLMAX");
+    m.regs().x.st(3, 16);
+    check(!execute(m, permute_inst(0x0F, 4, 9, 3, 6)), "vslidedown offset at VLMAX executes");
+    for (unsigned i = 0; i < 4; ++i)
+        check(get(m.regs().v.reg, 9, i, 8) == 0, "vslidedown offset at VLMAX produces zero");
+    check(!execute(m, permute_inst(0x0F, 3, 10, 2, 6)), "vslidedown.vi executes");
+    check(get(m.regs().v.reg, 10, 0, 0 + 8) == 0x12 && get(m.regs().v.reg, 10, 2, 0 + 8) == 0x14,
+          "vslidedown.vi shifts and zero-fills");
+
+    configure_full(m, (1u << 6) | (1u << 7)); // vta=vma=1
+    for (unsigned i = 0; i < 16; ++i) put(m.regs().v.reg, 8, i, 8, 0xA0 + i);
+    put(m.regs().v.reg, 0, 1, 1, 0); put(m.regs().v.reg, 0, 2, 1, 0);
+    m.regs().v.csr.vl = 3; m.regs().v.csr.vstart = 1;
+    check(!execute(m, permute_inst(0x0F, 4, 8, 3, 6, false)), "masked vslidedown resumes at vstart");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0xA0 && get(m.regs().v.reg, 8, 1, 8) == 0xFF &&
+          get(m.regs().v.reg, 8, 2, 8) == 0xFF && get(m.regs().v.reg, 8, 3, 8) == 0xFF,
+          "vslidedown applies prestart, vma, and vta");
+}
+
+CVMT_CASE(vector_integer_slide1_scalar_mask_vstart_and_tail) {
+    vm64 m{0x4000};
+    configure_full(m, 1u << 6); // e8,m1, vta=1
+    for (unsigned i = 0; i < 16; ++i) put(m.regs().v.reg, 6, i, 8, i + 1);
+    m.regs().x.st(3, 0x1AB);
+    check(!execute(m, permute_inst(0x0E, 6, 8, 3, 6)), "vslide1up.vx allows source overlap");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0xAB && get(m.regs().v.reg, 8, 1, 8) == 1 &&
+          get(m.regs().v.reg, 8, 15, 8) == 15, "vslide1up inserts scalar and shifts source lanes");
+    configure_full(m, 0);
+    check(!execute(m, permute_inst(0x0F, 6, 6, 3, 6)), "vslide1down permits overlapping source");
+    check(get(m.regs().v.reg, 6, 0, 8) == 2 && get(m.regs().v.reg, 6, 14, 8) == 16 &&
+          get(m.regs().v.reg, 6, 15, 8) == 0xAB, "vslide1down uses original overlapping source and scalar tail");
+
+    configure_full(m, (1u << 6) | (1u << 7));
+    for (unsigned i = 0; i < 16; ++i) put(m.regs().v.reg, 8, i, 8, 0xA0 + i);
+    put(m.regs().v.reg, 0, 0, 1, 1); put(m.regs().v.reg, 0, 1, 1, 0);
+    put(m.regs().v.reg, 0, 2, 1, 1);
+    m.regs().v.csr.vl = 3; m.regs().v.csr.vstart = 1;
+    check(!execute(m, permute_inst(0x0E, 6, 8, 3, 6, false)), "masked vslide1up resumes at vstart");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0xA0 && get(m.regs().v.reg, 8, 1, 8) == 0xFF &&
+          get(m.regs().v.reg, 8, 2, 8) == 3 && get(m.regs().v.reg, 8, 3, 8) == 0xFF,
+          "vslide1up applies vstart, vma, and vta");
+}
+
+CVMT_CASE(vector_integer_gather_forms_indices_mask_and_vstart) {
+    vm64 m{0x4000};
+    configure_full(m, 0);
+    for (unsigned i = 0; i < 16; ++i) put(m.regs().v.reg, 6, i, 8, 0x20 + i);
+    const std::array<unsigned, 4> indices{3, 0, 15, 16};
+    for (unsigned i = 0; i < 4; ++i) put(m.regs().v.reg, 4, i, 8, indices[i]);
+    m.regs().v.csr.vl = 4;
+    check(!execute(m, permute_inst(0x0C, 0, 8, 4, 6)), "vrgather.vv executes");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0x23 && get(m.regs().v.reg, 8, 1, 8) == 0x20 &&
+          get(m.regs().v.reg, 8, 2, 8) == 0x2F && get(m.regs().v.reg, 8, 3, 8) == 0,
+          "vrgather.vv indexes source and zero-fills index at VLMAX");
+    m.regs().x.st(3, 5);
+    check(!execute(m, permute_inst(0x0C, 4, 9, 3, 6)), "vrgather.vx executes");
+    check(get(m.regs().v.reg, 9, 0, 8) == 0x25 && get(m.regs().v.reg, 9, 3, 8) == 0x25,
+          "vrgather.vx broadcasts selected source lane");
+    check(!execute(m, permute_inst(0x0C, 3, 10, 31, 6)), "vrgather.vi accepts maximum immediate");
+    check(get(m.regs().v.reg, 10, 0, 8) == 0, "vrgather.vi out-of-range index yields zero");
+
+    configure_full(m, (1u << 6) | (1u << 7));
+    for (unsigned i = 0; i < 16; ++i) put(m.regs().v.reg, 8, i, 8, 0xA0 + i);
+    put(m.regs().v.reg, 0, 0, 1, 1); put(m.regs().v.reg, 0, 1, 1, 0);
+    put(m.regs().v.reg, 0, 2, 1, 1); put(m.regs().v.reg, 4, 1, 8, 2);
+    put(m.regs().v.reg, 4, 2, 8, 2);
+    m.regs().v.csr.vl = 3; m.regs().v.csr.vstart = 1;
+    check(!execute(m, permute_inst(0x0C, 0, 8, 4, 6, false)), "masked vrgather.vv resumes at vstart");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0xA0 && get(m.regs().v.reg, 8, 1, 8) == 0xFF &&
+          get(m.regs().v.reg, 8, 2, 8) == 0x22 && get(m.regs().v.reg, 8, 3, 8) == 0xFF,
+          "vrgather applies vstart, vma, and vta");
+    const auto overlap = execute(m, permute_inst(0x0C, 0, 6, 4, 6));
+    check(overlap && std::holds_alternative<cvm::illegal_instruction>(*overlap),
+          "vrgather.vv rejects destination overlap with source");
+}
+
+CVMT_CASE(vector_integer_compress_iota_vid_and_v_gating) {
+    vm64 m{0x4000};
+    configure_full(m, 1u << 6); // e8,m1, vta=1
+    for (unsigned i = 0; i < 16; ++i) put(m.regs().v.reg, 6, i, 8, 0x30 + i);
+    for (unsigned i = 0; i < 16; ++i) put(m.regs().v.reg, 4, i, 1, (i % 2) == 0);
+    m.regs().v.csr.vl = 6;
+    check(!execute(m, permute_inst(0x17, 2, 8, 4, 6)), "vcompress.vm executes with vm=1");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0x30 && get(m.regs().v.reg, 8, 1, 8) == 0x32 &&
+          get(m.regs().v.reg, 8, 2, 8) == 0x34 && get(m.regs().v.reg, 8, 3, 8) == 0xFF,
+          "vcompress packs selected lanes and applies tail agnostic policy");
+    m.regs().v.csr.vstart = 1;
+    const auto bad_compress_start = execute(m, permute_inst(0x17, 2, 8, 4, 6));
+    check(bad_compress_start && std::holds_alternative<cvm::illegal_instruction>(*bad_compress_start),
+          "vcompress rejects nonzero vstart");
+
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 6;
+    for (unsigned i = 0; i < 6; ++i) put(m.regs().v.reg, 4, i, 1, (i == 1 || i == 2 || i == 5));
+    check(!execute(m, permute_inst(0x14, 2, 8, 0x10, 4)), "viota.m executes");
+    const std::array<unsigned, 6> iota{0, 0, 1, 2, 2, 2};
+    for (unsigned i = 0; i < iota.size(); ++i)
+        check(get(m.regs().v.reg, 8, i, 8) == iota[i], "viota counts selected mask bits before each lane");
+    m.regs().v.csr.vstart = 1;
+    const auto bad_iota_start = execute(m, permute_inst(0x14, 2, 8, 0x10, 4));
+    check(bad_iota_start && std::holds_alternative<cvm::illegal_instruction>(*bad_iota_start),
+          "viota rejects nonzero vstart");
+
+    configure_full(m, 1u << 6);
+    m.regs().v.csr.vl = 4; m.regs().v.csr.vstart = 1;
+    check(!execute(m, permute_inst(0x14, 2, 8, 0x11, 0)), "vid.v executes from nonzero vstart");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0 && get(m.regs().v.reg, 8, 1, 8) == 1 &&
+          get(m.regs().v.reg, 8, 2, 8) == 2 && get(m.regs().v.reg, 8, 3, 8) == 3 &&
+          get(m.regs().v.reg, 8, 4, 8) == 0xFF, "vid writes lane indices from vstart and applies vta");
+
+    vm_plain plain{0x4000};
+    const auto disabled = execute(plain, permute_inst(0x0C, 3, 8, 0, 6));
+    check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+          "integer permutation instructions are gated when V is disabled");
+}
