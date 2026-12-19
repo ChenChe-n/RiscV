@@ -105,6 +105,90 @@ namespace {
     }
 } // namespace
 
+constexpr std::uint32_t vf_fused_inst(unsigned funct6, unsigned funct3, unsigned d,
+                                      unsigned s1, unsigned s2, bool vm = true) {
+    return ((funct6 & 0x3Fu) << 26) | ((s2 & 31u) << 20) | ((s1 & 31u) << 15) |
+           ((funct3 & 7u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+           ((d & 31u) << 7) | 0x57u;
+}
+
+CVMT_CASE(vector_float_fused_multiply_add_family) {
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 8, vs2 = 12, vs1 = 16, fs1 = 3;
+    constexpr unsigned codes[] = {0x2C, 0x2D, 0x2E, 0x2F, 0x28, 0x29, 0x2A, 0x2B};
+    for (unsigned sew_code : {2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const auto bits = [sew](std::uint64_t x) {
+            return sew == 32 ? static_cast<std::uint64_t>(0xFFFFFFFF00000000ull | static_cast<std::uint32_t>(x)) : x;
+        };
+        const std::uint64_t two = sew == 32 ? 0x40000000u : 0x4000000000000000ull;
+        const std::uint64_t three = sew == 32 ? 0x40400000u : 0x4008000000000000ull;
+        const std::uint64_t five = sew == 32 ? 0x40A00000u : 0x4014000000000000ull;
+        const std::uint64_t seven = sew == 32 ? 0x40E00000u : 0x401C000000000000ull;
+        for (unsigned op = 0; op < 8; ++op) for (unsigned form = 0; form < 2; ++form) {
+            configure_add(m, sew_code);
+            m.regs().v.csr.vl = 1;
+            put(m, vd, 0, sew, op < 4 ? seven : two);
+            put(m, vs2, 0, sew, op < 4 ? five : five);
+            put(m, vs1, 0, sew, three);
+            m.regs().f.f[fs1] = bits(three);
+            const unsigned src1 = form ? fs1 : vs1;
+            const auto fused_trap = execute(m, vf_fused_inst(codes[op], form ? 5 : 1, vd, src1, vs2));
+            check(!fused_trap, "all fused multiply-add op/form/SEW encodings execute");
+            const std::uint64_t expected[] = {
+                sew == 32 ? 0x41B00000u : 0x4036000000000000ull, // 3*5+7=22
+                sew == 32 ? 0xC1000000u : 0xC020000000000000ull, // -(3*5)+7=-8
+                sew == 32 ? 0x41000000u : 0x4020000000000000ull, // 3*5-7=8
+                sew == 32 ? 0xC1B00000u : 0xC036000000000000ull, // -(3*5)-7=-22
+                sew == 32 ? 0x41300000u : 0x4026000000000000ull, // 2*3+5=11
+                sew == 32 ? 0xBF800000u : 0xBFF0000000000000ull, // -(2*3)+5=-1
+                sew == 32 ? 0x3F800000u : 0x3FF0000000000000ull, // 2*3-5=1
+                sew == 32 ? 0xC1300000u : 0xC026000000000000ull  // -(2*3)-5=-11
+            };
+            check(get(m, vd, 0, sew) == expected[op], "fused operation uses architectural signs and operand order");
+        }
+    }
+
+    configure_add(m, 2u); m.regs().v.csr.vl = 1;
+    put(m, vs2, 0, 32, 0x3F7FFFFEu); put(m, vs1, 0, 32, 0x3F800001u);
+    put(m, vd, 0, 32, 0xBF800000u);
+    check(!execute(m, vf_fused_inst(0x2C, 1, vd, vs1, vs2)), "fused rounding sample executes");
+    check(get(m, vd, 0, 32) == 0xA8800000u,
+          "SoftFloat mul_add preserves a tiny result lost by separate multiply and add");
+
+    configure_add(m, 2u, 0u, 1u, 1u); m.regs().v.csr.vl = 3; m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b010u, 0};
+    put(m, vd, 0, 32, 0x3F800000u); put(m, vd, 1, 32, 0x3F800000u); put(m, vd, 2, 32, 0x3F800000u);
+    put(m, vs2, 0, 32, 0x40000000u); put(m, vs2, 1, 32, 0x40000000u); put(m, vs2, 2, 32, 0x40000000u);
+    put(m, vs1, 0, 32, 0x40400000u); put(m, vs1, 1, 32, 0x40400000u); put(m, vs1, 2, 32, 0x40400000u);
+    check(!execute(m, vf_fused_inst(0x2C, 1, vd, vs1, vs2, false)), "fused op allows vd/source overlap with mask and vstart");
+    check(get(m, vd, 0, 32) == 0x3F800000u && get(m, vd, 1, 32) == 0x40E00000u &&
+          get(m, vd, 2, 32) == 0xFFFFFFFFu && get(m, vd, 3, 32) == 0xFFFFFFFFu &&
+          m.regs().v.csr.vstart == 0, "fused op honors prestart, mask and tail policies");
+    configure_add(m, 2u); m.regs().v.csr.vl = 1; m.regs().f.fcsr = 0x08u;
+    put(m, vd, 0, 32, 0x3F800000u); put(m, vs2, 0, 32, 0x7F800001u);
+    put(m, vs1, 0, 32, 0x40000000u);
+    check(!execute(m, vf_fused_inst(0x2C, 1, vd, vs1, vs2)), "fused sNaN lane executes");
+    check(get(m, vd, 0, 32) == 0x7FC00000u && (m.regs().f.fcsr & 0x1Fu) == 0x18u,
+          "fused op canonicalizes NaN, raises NV and accrues existing DZ");
+
+    configure_add(m, 2u); m.regs().v.csr.vl = 1; m.regs().f.fcsr = 5u << 5;
+    const auto bad_frm = execute(m, vf_fused_inst(0x2C, 1, vd, vs1, vs2));
+    configure_add(m, 1u);
+    const auto bad_sew = execute(m, vf_fused_inst(0x2C, 1, vd, vs1, vs2));
+    configure_add(m, 2u);
+    const auto bad_funct = execute(m, vf_fused_inst(0x3F, 1, vd, vs1, vs2));
+    vm_v_only no_f{0x4000}; vm_without_v no_vector{0x4000};
+    const auto no_f_trap = execute(no_f, vf_fused_inst(0x2C, 1, vd, vs1, vs2));
+    const auto no_v_trap = execute(no_vector, vf_fused_inst(0x2C, 1, vd, vs1, vs2));
+    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm) &&
+          bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
+          bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct) &&
+          no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+          no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "fused family rejects invalid frm/SEW/form and requires V+F");
+
+}
 CVMT_CASE(vfsqrt_softfloat_semantics_masking_and_gating) {
     check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
           "vfsqrt dispatch requires V and F");

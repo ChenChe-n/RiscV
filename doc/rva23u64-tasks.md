@@ -32,8 +32,8 @@
 
 - **软件浮点与标量扩展**：Berkeley SoftFloat 3e 经 CMake 静态集成；F/D 算术使用位模式 API。已实现并测试 RVA23U64 所需的 Zba/Zbb/Zbs/Zicond/Zcb/Zcmop/Zimop/Zihintpause/Zihintntl/Zfa/Zfhmin/Zawrs/Zicbop/CMO 等当前登记功能，以及相关编译期静态门控。
 - **平台与内存**：已覆盖 Ziccif、Ziccamoa、Ziccrse、Za64rs、Zicclsm 标量、Zicbom/Zicboz/Zic64b 当前功能、Supm 基础与多种标量/向量地址路径；Supm 部分向量 fault 场景仍待验收。
-- **向量基础与整数**：已实现 V 状态/CSR、配置、基础算术、逻辑、比较、位操作、乘除、widening/narrowing、饱和算术、reductions、mask 操作、move/merge、部分排列和 unit/strided/segment 访存。Zvbb 已单独门控。剩余范围见待办。
-- **向量浮点**：SoftFloat 支持 SEW=32/64 的 add/sub/reverse-subtract/multiply/divide/reverse-divide/sqrt、`vmfeq/vmfne/vmflt/vmfle.vv/.vf`，以及 Zvfhmin half↔single 转换；其他余项见待办。
-- **最近回归基线（2026-12-19）**：MinGW G++ 全量构建 104/104、unit CTest 41/41 通过；另有 `vector_float` 与 `vector_integer` focused 回归通过。具体较早的逐项记录已压缩，保留在 Git 历史和测试源码中。
+- **向量基础与整数**：已实现 V 状态/CSR、配置、基础算术、逻辑、比较、位操作、乘除、widening/narrowing、饱和算术、`vsmul.vv/.vx`（SEW=8/16/32/64，覆盖 vxrm、vxsat、mask、vstart、尾部策略和重叠）、reductions、mask 操作、move/merge、部分排列和 unit/strided/segment 访存。Zvbb 已单独门控。整数定点及其他剩余范围见待办。
+- **向量浮点**：SoftFloat 支持 SEW=32/64 的 add/sub/reverse-subtract/multiply/divide/reverse-divide/sqrt、融合乘加八运算 `vfmacc/vfnmacc/vfmsac/vfnmsac/vfmadd/vfnmadd/vfmsub/vfnmsub.vv/.vf`、`vmfeq/vmfne/vmflt/vmfle.vv/.vf`、`vfmin/vfmax.vv/.vf`，以及 Zvfhmin half↔single 转换；转换、归约、状态交互与异常语义等余项见待办。
+- **最近回归基线（2026-12-19）**：G++ 全量构建 102/102、unit CTest 41/41 通过；`vector_float` 与 `vector_integer` focused 回归通过，覆盖 FMA 符号/融合舍入和 `vsmul` 定点舍入/饱和。逐项历史记录见 Git 提交和测试源码。
 
 详细平台审计见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)、[zkt-audit.md](zkt-audit.md)。

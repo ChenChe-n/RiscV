@@ -18,6 +18,99 @@ namespace cvm::detail::exec {
         enum class arith_form : std::uint8_t { vv, vf };
         enum class arith_op : std::uint8_t { add, sub, rsub, mul, div, rdiv };
 
+        enum class fused_op : std::uint8_t { macc, nmacc, msac, nmsac, madd, nmadd, msub, nmsub };
+
+        template <fused_op Op, arith_form Form>
+        struct vf_fused {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned funct6 = Op == fused_op::macc ? 0x2Cu :
+                    (Op == fused_op::nmacc ? 0x2Du :
+                     (Op == fused_op::msac ? 0x2Eu :
+                      (Op == fused_op::nmsac ? 0x2Fu :
+                       (Op == fused_op::madd ? 0x28u :
+                        (Op == fused_op::nmadd ? 0x29u :
+                         (Op == fused_op::msub ? 0x2Au : 0x2Bu))))));
+                constexpr unsigned funct3 = Form == arith_form::vv ? 1u : 5u;
+                if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != funct3)
+                    return make_trap(illegal_instruction{raw});
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 32u && type.sew != 64u))
+                    return make_trap(illegal_instruction{raw});
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned vs1 = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
+                    (Form == arith_form::vv && !vector::valid_group(vs1, type)) ||
+                    (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
+                if (frm > 4u) return make_trap(illegal_instruction{raw});
+                std::uint64_t scalar = 0;
+                if constexpr (Form == arith_form::vf) {
+                    scalar = type.sew == 32u
+                        ? f::fp::value<32>::load(c.f, static_cast<std::uint8_t>(vs1))
+                        : f::fp::value<64>::load(c.f, static_cast<std::uint8_t>(vs1));
+                }
+
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                auto& v = c.v;
+                const auto sources = v;
+                std::uint32_t flags = 0;
+                if (vstart < vl) {
+                    flags = softfp::with_round(frm, [&] {
+                        for (std::uint64_t i = vstart; i < vl; ++i) {
+                            const bool active = vm ||
+                                ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                            if (active) {
+                                const auto x = vector::element(sources, vs2, i, type.sew);
+                                const auto y = [&] {
+                                    if constexpr (Form == arith_form::vv)
+                                        return vector::element(sources, vs1, i, type.sew);
+                                    return scalar;
+                                }();
+                                const auto old_d = vector::element(sources, vd, i, type.sew);
+                                const bool overwrite = Op == fused_op::madd || Op == fused_op::nmadd ||
+                                    Op == fused_op::msub || Op == fused_op::nmsub;
+                                const bool negate_product = Op == fused_op::nmacc || Op == fused_op::nmsac ||
+                                    Op == fused_op::nmadd || Op == fused_op::nmsub;
+                                const bool negate_addend = Op == fused_op::msac || Op == fused_op::nmsac ||
+                                    Op == fused_op::msub || Op == fused_op::nmsub;
+                                const auto sign = type.sew == 32u ? std::uint64_t{0x80000000u}
+                                                                  : std::uint64_t{0x8000000000000000ull};
+                                const auto a = (overwrite ? old_d : y) ^ (negate_product ? sign : 0u);
+                                const auto b = overwrite ? y : x;
+                                const auto csrc = (overwrite ? x : old_d) ^ (negate_addend ? sign : 0u);
+                                const auto result = type.sew == 32u
+                                    ? softfp::api<32>::mul_add(static_cast<std::uint32_t>(a),
+                                          static_cast<std::uint32_t>(b), static_cast<std::uint32_t>(csrc))
+                                    : softfp::api<64>::mul_add(a, b, csrc);
+                                vector::set_element(v, vd, i, type.sew, result);
+                            } else if (vma) {
+                                vector::set_element(v, vd, i, type.sew, vector::element_mask(type.sew));
+                            }
+                        }
+                    });
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            vector::set_element(v, vd, i, type.sew, vector::element_mask(type.sew));
+                    }
+                }
+                c.f.fcsr |= flags;
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
         template <arith_op Op, arith_form Form>
         struct vf_arithmetic {
             template <class Regs, class Mem, class Io>
@@ -553,6 +646,38 @@ namespace cvm::detail::exec {
         register_function<vector_float::vf_arithmetic<vector_float::arith_op::rdiv,
                                                             vector_float::arith_form::vf>,
                           inst_info{0x57, 0x5, 0x42, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::macc, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x58, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::macc, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x58, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::nmacc, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x5A, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::nmacc, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x5A, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::msac, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x5C, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::msac, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x5C, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::nmsac, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x5E, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::nmsac, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x5E, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::madd, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x50, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::madd, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x50, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::nmadd, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x52, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::nmadd, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x52, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::msub, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x54, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::msub, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x54, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::nmsub, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x56, 0x7E}>(),
+        register_function<vector_float::vf_fused<vector_float::fused_op::nmsub, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x56, 0x7E}>(),
         register_function<vector_float::vf_minmax<false, vector_float::arith_form::vv>,
                           inst_info{0x57, 0x1, 0x08, 0x7E}>(),
         register_function<vector_float::vf_minmax<false, vector_float::arith_form::vf>,
