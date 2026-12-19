@@ -1680,6 +1680,65 @@ CVMT_CASE(zicclsm_sv39_vector_cross_page_and_restart) {
           "restarted vector load completes remaining elements and retires");
 }
 
+CVMT_CASE(supm_sv39_fp_payload_vector_load_fault_and_restart) {
+    using vm64_supm_fp_sv39 = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+                                      isa::sv39, isa::supm, isa::v, isa::f>;
+    vm64_supm_fp_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().upm.set_pmlen(7);
+    const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "Supm FP payload page-table leaf is stored");
+        m.mem().bump_version();
+    };
+    map_user_page(8, sv39_data0);
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+          "MPRV with MPP=U enables Supm vector data accesses");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+
+    constexpr std::uint64_t payload0 = 0x7FF8000000000042ull;
+    constexpr std::uint64_t payload1 = 0xFFF0000000000001ull;
+    constexpr std::uint64_t payload2 = 0x0000000000000001ull;
+    m.regs().v.csr.vtype = 3u << 3; // e64,m1
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0xFE00'0000'0000'8FF8ull);
+    store_sv39_pa(m, sv39_data0 + 0xFF8, payload0);
+    check(!m.mem().template store_phys<std::uint32_t>(code, vle64(8, 3)),
+          "ordinary vle64 instruction is installed physically");
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "later-lane Supm page fault is delivered to M mode");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+                      "payload load fault redirects PC to mtvec");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+                      "payload load fault records the failing lane in vstart");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 13 && mtval == sv39_va1 && mepc == code,
+          "payload load page fault reports cause 13 and mtval 0x9000");
+    cvmtest::check_eq(get_vector_element(m.regs().v.reg, 8, 0, 64), payload0,
+                      "completed floating-point payload bits survive the later-lane fault");
+
+    map_user_page(9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, payload1);
+    store_sv39_pa(m, sv39_data1 + 8, payload2);
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv); // MPP=U after trap return setup.
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "payload load restarts after mapping the missing page");
+    check(m.regs().v.csr.vstart == 0 &&
+              static_cast<std::uint64_t>(m.regs().pc) == code + 4 &&
+              get_vector_element(m.regs().v.reg, 8, 0, 64) == payload0 &&
+              get_vector_element(m.regs().v.reg, 8, 1, 64) == payload1 &&
+              get_vector_element(m.regs().v.reg, 8, 2, 64) == payload2,
+          "restarted ordinary vector load preserves prior and loads remaining payload bits");
+}
 CVMT_CASE(supm_sv39_unit_segment_fault_reports_masked_mtval_and_restarts) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
