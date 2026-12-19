@@ -22,6 +22,16 @@ namespace {
         return ((vtype & 0x7FFu) << 20) | ((rs1 & 31u) << 15) | (7u << 12) |
                ((rd & 31u) << 7) | 0x57u;
     }
+    constexpr std::uint32_t whole_register(unsigned eew, unsigned nregs, bool store,
+                                           unsigned vd_vs3, unsigned rs1, bool vm = true,
+                                           unsigned lumop = 8) {
+        const unsigned width = eew == 8 ? 0u : eew == 16 ? 5u : eew == 32 ? 6u : 7u;
+        return (static_cast<std::uint32_t>(nregs - 1u) << 29) |
+               (static_cast<std::uint32_t>(vm) << 25) |
+               ((lumop & 0x1Fu) << 20) | (width << 12) |
+               ((rs1 & 31u) << 15) | ((vd_vs3 & 31u) << 7) |
+               (store ? 0x27u : 0x07u);
+    }
     constexpr std::uint32_t vlm(unsigned vd, unsigned rs1) {
         return (1u << 25) | (0x0Bu << 20) | ((rs1 & 31u) << 15) |
                ((vd & 31u) << 7) | 0x07u;
@@ -162,6 +172,96 @@ namespace {
         check(!execute(m, vsetvli(2, 1, vtype)), "vsetvli sets the test vector type");
         m.regs().v.csr.vl = vl;
     }
+}
+
+
+CVMT_CASE(vector_whole_register_load_store_all_counts_and_widths) {
+    vm64 m{0x4000};
+    for (const unsigned eew : {8u, 16u, 32u, 64u}) {
+        const unsigned bytes = eew / 8u;
+        for (const unsigned nregs : {1u, 2u, 4u, 8u}) {
+            const unsigned base_reg = 8;
+            const unsigned elements_per_reg = cvm::detail::reg::vector_vlen_bits / eew;
+            const unsigned elements = nregs * elements_per_reg;
+            configure(m, 1u << 31, 0); // Whole-register memory ignores vill and vl.
+            m.regs().v.csr.vstart = 0;
+            m.regs().x.st(3, 0x2200);
+            for (unsigned i = 0; i < elements; ++i) {
+                const std::uint64_t value = 0x1020304050607080ull + i * 0x0101010101010101ull;
+                set_vector_element(m.regs().v.reg, base_reg + i / elements_per_reg,
+                                   i % elements_per_reg, eew, value);
+            }
+            check(!execute(m, whole_register(eew, nregs, true, base_reg, 3)),
+                  "whole-register store accepts every legal count and EEW");
+            for (unsigned i = 0; i < elements; ++i) {
+                const auto stored = eew == 8 ? m.mem().template load<std::uint8_t>(0x2200 + i * bytes).value :
+                    eew == 16 ? m.mem().template load<std::uint16_t>(0x2200 + i * bytes).value :
+                    eew == 32 ? m.mem().template load<std::uint32_t>(0x2200 + i * bytes).value :
+                                m.mem().template load<std::uint64_t>(0x2200 + i * bytes).value;
+                const auto expected = eew == 8 ? (0x80u + i) & 0xFFu :
+                    eew == 16 ? (0x7080u + i * 0x0101u) & 0xFFFFu :
+                    eew == 32 ? (0x50607080u + i * 0x01010101u) & 0xFFFFFFFFu :
+                                0x1020304050607080ull + i * 0x0101010101010101ull;
+                check(stored == expected,
+                      "whole-register store writes consecutive register-group bytes");
+            }
+            for (unsigned r = base_reg; r < base_reg + nregs; ++r)
+                for (unsigned lane = 0; lane < elements_per_reg; ++lane)
+                    set_vector_element(m.regs().v.reg, r, lane, eew, 0);
+            check(!execute(m, whole_register(eew, nregs, false, base_reg, 3)),
+                  "whole-register load accepts every legal count and EEW");
+            for (unsigned i = 0; i < elements; ++i) {
+                const auto expected = eew == 8 ? (0x80u + i) & 0xFFu :
+                    eew == 16 ? (0x7080u + i * 0x0101u) & 0xFFFFu :
+                    eew == 32 ? (0x50607080u + i * 0x01010101u) & 0xFFFFFFFFu :
+                                0x1020304050607080ull + i * 0x0101010101010101ull;
+                check(get_vector_element(m.regs().v.reg, base_reg + i / elements_per_reg,
+                                         i % elements_per_reg, eew) == expected,
+                      "whole-register load fills consecutive register-group elements");
+            }
+        }
+    }
+}
+
+CVMT_CASE(vector_whole_register_alignment_encoding_and_fault_restart) {
+    vm64 m{0x4000};
+    configure(m, 1u << 31, 0);
+    m.regs().x.st(3, 0x2200);
+    auto trap = execute(m, whole_register(32, 2, false, 1, 3));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "whole-register load rejects a register group misaligned to its count");
+    trap = execute(m, whole_register(32, 3, false, 8, 3));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "whole-register load rejects a non-power-of-two register count");
+    trap = execute(m, whole_register(32, 1, false, 8, 3, false));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "whole-register load requires vm=1");
+    trap = execute(m, whole_register(32, 1, false, 8, 3, true, 9));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "whole-register load rejects reserved lumop");
+
+    m.regs().x.st(3, 0x3FF8);
+    m.mem().template store<std::uint32_t>(0x3FF8, 0x11223344u);
+    m.mem().template store<std::uint32_t>(0x3FFC, 0x55667788u);
+    set_vector_element(m.regs().v.reg, 8, 0, 32, 0xA0A0A0A0u);
+    set_vector_element(m.regs().v.reg, 8, 1, 32, 0xB0B0B0B0u);
+    trap = execute(m, whole_register(32, 1, false, 8, 3));
+    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+              m.regs().v.csr.vstart == 2 && m.regs().pc == code,
+          "whole-register load records the failing element for restart");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 32) == 0x11223344u &&
+              get_vector_element(m.regs().v.reg, 8, 1, 32) == 0x55667788u,
+          "whole-register load preserves completed elements before a fault");
+    m.regs().x.st(3, 0x2500);
+    m.mem().template store<std::uint32_t>(0x2508, 0xAABBCCDDu);
+    m.mem().template store<std::uint32_t>(0x250C, 0xEEFF0011u);
+    check(!execute(m, whole_register(32, 1, false, 8, 3)),
+          "whole-register load restarts at vstart after memory repair");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 32) == 0x11223344u &&
+              get_vector_element(m.regs().v.reg, 8, 1, 32) == 0x55667788u &&
+              get_vector_element(m.regs().v.reg, 8, 2, 32) == 0xAABBCCDDu &&
+              get_vector_element(m.regs().v.reg, 8, 3, 32) == 0xEEFF0011u,
+          "whole-register restart preserves earlier data and completes the remaining elements");
 }
 
 CVMT_CASE(vector_fault_only_first_widths_success_mask_and_tail) {
@@ -1439,8 +1539,11 @@ CVMT_CASE(vector_strided_segment_mask_vstart_fault_and_validation) {
           "masked strided segment load rejects a destination group overlapping v0");
     check(!execute(m, strided_segment(16, 2, false, 0, 3, 4, true)),
           "unmasked strided segment load accepts a destination group starting at v0");
-    check(!execute(m, strided_segment(16, 2, true, 0, 3, 4, false)),
-          "masked strided segment store accepts vs3 group starting at v0");
+    trap = execute(m, strided_segment(16, 2, true, 0, 3, 4, false));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "masked strided segment store rejects source group overlapping mask register v0");
+    check(!execute(m, strided_segment(16, 2, true, 0, 3, 4, true)),
+          "unmasked strided segment store accepts source group starting at v0");
     vm64_no_v no_v{0x4000};
     no_v.mem().template store<std::uint32_t>(code, strided_segment(16, 2, false, 8, 3, 4));
     no_v.regs().pc = code;
@@ -1448,6 +1551,45 @@ CVMT_CASE(vector_strided_segment_mask_vstart_fault_and_validation) {
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "strided segment remains illegal when V is disabled");
 }
+
+CVMT_CASE(vector_masked_memory_sources_cannot_overlap_v0) {
+    vm64 m{0x4000};
+    configure(m, 2u << 3, 1); // e32,m1; vector data and index EEWs differ from mask EEW=1.
+    const auto expect_illegal = [&](std::uint32_t inst, const char* message) {
+        const auto trap = execute(m, inst);
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap), message);
+    };
+
+    expect_illegal(vse32(0, 3, false),
+                   "masked unit-stride store rejects data source v0");
+    expect_illegal(strided(32, true, 0, 3, 4, false),
+                   "masked strided store rejects data source v0");
+    expect_illegal(segment(32, 2, true, 0, 3, false),
+                   "masked unit-stride segment store rejects data group v0");
+    expect_illegal(strided_segment(32, 2, true, 0, 3, 4, false),
+                   "masked strided segment store rejects data group v0");
+    expect_illegal(indexed(32, true, 8, 3, 0, false),
+                   "masked indexed store rejects index source v0");
+    expect_illegal(indexed(32, true, 0, 3, 16, false),
+                   "masked indexed store rejects data source v0");
+    expect_illegal(indexed_segment(32, 2, true, false, 8, 3, 0, false),
+                   "masked indexed segment store rejects index source v0");
+    expect_illegal(indexed_segment(32, 2, true, true, 8, 3, 0, false),
+                   "masked ordered indexed segment store rejects index source v0");
+    check(!execute(m, indexed(32, true, 8, 3, 8, true)),
+          "indexed store permits same-EEW data and index source overlap");
+    expect_illegal(indexed(8, true, 8, 3, 8, true),
+                   "indexed store rejects overlapping source groups with different EEWs");
+    check(!execute(m, indexed_segment(32, 2, true, false, 8, 3, 8, true)),
+          "indexed segment store permits same-EEW data and index source overlap");
+    expect_illegal(indexed_segment(8, 2, true, false, 8, 3, 8, true),
+                   "indexed segment store rejects overlapping source groups with different EEWs");
+    expect_illegal(indexed(32, false, 8, 3, 0, false),
+                   "masked indexed load rejects index source v0");
+    expect_illegal(indexed_segment(32, 2, false, false, 8, 3, 0, false),
+                   "masked indexed segment load rejects index source v0");
+}
+
 CVMT_CASE(vector_unit_stride_segment_load_store_all_widths_and_fields) {
     vm64 m{0x4000};
     for (const unsigned eew : {8u, 16u, 32u, 64u}) {
@@ -1539,8 +1681,11 @@ CVMT_CASE(vector_unit_stride_segment_mask_vstart_tail_and_validation) {
           "masked unit-stride segment load rejects a destination group overlapping v0");
     check(!execute(m, segment(16, 2, false, 0, 3, true)),
           "unmasked unit-stride segment load accepts a destination group starting at v0");
-    check(!execute(m, segment(16, 2, true, 0, 3, false)),
-          "masked unit-stride segment store accepts vs3 group starting at v0");
+    trap = execute(m, segment(16, 2, true, 0, 3, false));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "masked unit-stride segment store rejects data group overlapping mask register v0");
+    check(!execute(m, segment(16, 2, true, 0, 3, true)),
+          "unmasked unit-stride segment store accepts data group starting at v0");
 
     vm64_no_v no_v{0x4000};
     no_v.mem().template store<std::uint32_t>(code, segment(16, 2, false, 8, 3));

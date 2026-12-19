@@ -212,6 +212,63 @@ namespace cvm::detail::exec {
             return (base % group) == 0 && base + group <= 32;
         }
 
+        template <unsigned Eew, bool Store>
+        struct whole_register_memory {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
+                constexpr std::uint32_t opcode = Store ? 0x27u : 0x07u;
+                constexpr unsigned width = Eew == 8 ? 0u : Eew == 16 ? 5u :
+                                           Eew == 32 ? 6u : 7u;
+                const unsigned nregs = ((raw >> 29) & 7u) + 1u;
+                const unsigned vd_vs3 = (raw >> 7) & 0x1Fu;
+                const std::uint64_t evl =
+                    static_cast<std::uint64_t>(nregs) *
+                    (::cvm::detail::reg::vector_vlen_bits / Eew);
+                if ((raw & 0x7Fu) != opcode || ((raw >> 12) & 7u) != width ||
+                    ((raw >> 28) & 1u) != 0 || ((raw >> 26) & 3u) != 0 ||
+                    ((raw >> 25) & 1u) == 0 || ((raw >> 20) & 0x1Fu) != 0x08u ||
+                    (nregs != 1u && nregs != 2u && nregs != 4u && nregs != 8u) ||
+                    vd_vs3 % nregs != 0 || vd_vs3 + nregs > 32u ||
+                    c.v.csr.vstart >= evl)
+                    return make_trap(illegal_instruction{raw});
+
+                using xreg_type = xreg_t<Regs>;
+                using value_type = std::conditional_t<Eew == 8, std::uint8_t,
+                    std::conditional_t<Eew == 16, std::uint16_t,
+                        std::conditional_t<Eew == 32, std::uint32_t, std::uint64_t>>>;
+                const xreg_type base = static_cast<xreg_type>(c.x.ld((raw >> 15) & 0x1Fu));
+                constexpr std::uint64_t elements_per_reg =
+                    ::cvm::detail::reg::vector_vlen_bits / Eew;
+                for (std::uint64_t i = c.v.csr.vstart; i < evl; ++i) {
+                    const xreg_type xaddr = static_cast<xreg_type>(
+                        base + static_cast<xreg_type>(i * (Eew / 8u)));
+                    const std::uint64_t address = mask_user_data_pointer(
+                        c, static_cast<std::uint64_t>(xaddr));
+                    const unsigned reg = vd_vs3 + static_cast<unsigned>(i / elements_per_reg);
+                    const unsigned lane = static_cast<unsigned>(i % elements_per_reg);
+                    if constexpr (Store) {
+                        const auto value = static_cast<value_type>(
+                            element(c.v, reg, lane, Eew));
+                        if (auto err = mem.template store<value_type>(address, value)) {
+                            c.v.csr.vstart = i;
+                            return err;
+                        }
+                    } else {
+                        auto loaded = mem.template load<value_type>(address);
+                        if (loaded.err) {
+                            c.v.csr.vstart = i;
+                            return std::move(loaded.err);
+                        }
+                        set_element(c.v, reg, lane, Eew, loaded.value);
+                    }
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         // vlm.v/vsm.v reuse the unit-stride byte-load/store dispatch cell.
         // Their lumop/sumop field is not part of the dispatch key, so the
         // byte handlers route this exact encoding here before normal checks.
@@ -304,7 +361,7 @@ namespace cvm::detail::exec {
                 const unsigned dest_end = base_reg + field_reg_span * nf;
                 const bool dest_overlaps_v0 = base_reg < 1u && 0u < dest_end;
                 if (emul_num * nf > emul_den * 8u || dest_end > 32u ||
-                    (!Store && !vm && dest_overlaps_v0))
+                    (!vm && dest_overlaps_v0))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t base = static_cast<std::uint64_t>(
@@ -398,7 +455,7 @@ namespace cvm::detail::exec {
                 const unsigned dest_end = vd_vs3 + reg_span * nf;
                 const bool dest_overlaps_v0 = vd_vs3 < 1u && 0u < dest_end;
                 if (emul_num * nf > emul_den * 8u || dest_end > 32u ||
-                    (!Store && !vm && dest_overlaps_v0))
+                    (!vm && dest_overlaps_v0))
                     return make_trap(illegal_instruction{raw});
 
                 using xreg_type = xreg_t<Regs>;
@@ -491,15 +548,20 @@ namespace cvm::detail::exec {
                 const unsigned index_regs = index_num < index_den ? 1u : index_num / index_den;
                 if (data_num * nf > data_den * 8u ||
                     vd_vs3 + field_reg_span * nf > 32u ||
-                    (!Store && !vm && vd_vs3 == 0))
+                    (!vm && (vd_vs3 == 0 || index_reg == 0)))
                     return make_trap(illegal_instruction{raw});
 
+                const unsigned data_end = vd_vs3 + field_reg_span * nf;
+                const unsigned index_end = index_reg + index_regs;
                 if constexpr (!Store) {
                     // Indexed segment loads must retain the index vector until
                     // the whole operation can be restarted after a fault.
-                    const unsigned dest_end = vd_vs3 + field_reg_span * nf;
-                    const unsigned index_end = index_reg + index_regs;
-                    if (vd_vs3 < index_end && index_reg < dest_end)
+                    if (vd_vs3 < index_end && index_reg < data_end)
+                        return make_trap(illegal_instruction{raw});
+                } else {
+                    // One vector register cannot be read at two different EEWs.
+                    if (type.sew != IndexEew && vd_vs3 < index_end &&
+                        index_reg < data_end)
                         return make_trap(illegal_instruction{raw});
                 }
 
@@ -749,6 +811,12 @@ namespace cvm::detail::exec {
         struct unit_stride {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+                if constexpr (!Strided) {
+                    if (((raw >> 26) & 3u) == 0u &&
+                        ((raw >> 20) & 0x1Fu) == 0x08u)
+                        return whole_register_memory<Eew, Store>::
+                            template exec<Regs, Mem, Io>(c, mem, io, raw);
+                }
                 if constexpr (Strided) {
                     if (((raw >> 29) & 7u) != 0)
                         return strided_segment<Eew, Store>::template exec<Regs, Mem, Io>(
@@ -807,7 +875,7 @@ namespace cvm::detail::exec {
                 const unsigned vd_vs3 = (raw >> 7) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!valid_memory_emul(vd_vs3, type, Eew) ||
-                    (!Store && !vm && vd_vs3 == 0))
+                    (!vm && vd_vs3 == 0))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t base = static_cast<std::uint64_t>(
@@ -921,8 +989,21 @@ namespace cvm::detail::exec {
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!valid_group(vd_vs3, type) ||
                     !valid_memory_emul(index_reg, type, IndexEew) ||
-                    (!Store && !vm && vd_vs3 == 0))
+                    (!vm && (vd_vs3 == 0 || index_reg == 0)))
                     return make_trap(illegal_instruction{raw});
+                if constexpr (Store) {
+                    const unsigned data_regs = type.lmul_num < type.lmul_den
+                        ? 1u : type.lmul_num / type.lmul_den;
+                    const unsigned index_num = type.lmul_num * IndexEew;
+                    const unsigned index_den = type.lmul_den * type.sew;
+                    const unsigned index_regs = index_num < index_den
+                        ? 1u : index_num / index_den;
+                    const unsigned data_end = vd_vs3 + data_regs;
+                    const unsigned index_end = index_reg + index_regs;
+                    if (type.sew != IndexEew && vd_vs3 < index_end &&
+                        index_reg < data_end)
+                        return make_trap(illegal_instruction{raw});
+                }
 
                 using xreg_type = xreg_t<Regs>;
                 const auto xbase = static_cast<xreg_type>(c.x.ld((raw >> 15) & 0x1Fu));
