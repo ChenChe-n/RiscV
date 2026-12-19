@@ -63,7 +63,7 @@ namespace cvm::detail::exec {
                 decoded_vtype dst_type = type;
                 if (widening) dst_type.lmul_num *= 2;
                 if (!valid_group(vd, dst_type) || !valid_group(vs2, type) ||
-                    (!vm && vd == 0))
+                    (!vm && (vd == 0 || vs2 == 0 || (Form == vv && rs1 == 0))))
                     return make_trap(illegal_instruction{raw});
                 if constexpr (Form == vv) {
                     if (!valid_group(rs1, type)) return make_trap(illegal_instruction{raw});

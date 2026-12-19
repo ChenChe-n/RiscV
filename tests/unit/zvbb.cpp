@@ -86,6 +86,28 @@ CVMT_CASE(zvbb_logic_rotate_and_unary) {
 }
 
 
+CVMT_CASE(zvbb_masked_sources_cannot_alias_v0_at_different_eew) {
+    auto vs2_v0 = start<isa::rv64i, isa::v, isa::zvbb>(
+        opv(8, 12, 0, 0, 0x01, false), 0, 0, 1);
+    auto trap = vs2_v0.step();
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "masked vandn rejects v0 as vs2 because mask and data reads use different EEWs");
+
+    auto vs1_v0 = start<isa::rv64i, isa::v, isa::zvbb>(
+        opv(8, 0, 12, 0, 0x01, false), 0, 0, 1);
+    trap = vs1_v0.step();
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "masked vandn rejects v0 as vs1 because mask and data reads use different EEWs");
+
+    auto unmasked_v0 = start<isa::rv64i, isa::v, isa::zvbb>(
+        opv(8, 12, 0, 0, 0x01), 0, 0, 1);
+    cvm::detail::exec::vector::set_element(unmasked_v0.regs().v, 0, 0, 8, 0xF0);
+    cvm::detail::exec::vector::set_element(unmasked_v0.regs().v, 12, 0, 8, 0x0F);
+    check(step_ok(unmasked_v0), "unmasked vandn permits v0 as a data source");
+    check(cvm::detail::exec::vector::element(unmasked_v0.regs().v, 8, 0, 8) == 0xF0,
+          "unmasked vandn reads the v0 data element normally");
+}
+
 CVMT_CASE(zvbb_count_operations_cover_zero_and_element_boundaries) {
     for (const unsigned sew : {8u, 16u, 32u, 64u}) {
         const unsigned sew_code = sew == 8 ? 0u : sew == 16 ? 1u : sew == 32 ? 2u : 3u;

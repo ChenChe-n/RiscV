@@ -566,6 +566,31 @@ CVMT_CASE(vle8_mask_vstart_and_tail_policy) {
               "fractional EMUL tail agnosticism covers the physical register tail");
 }
 
+CVMT_CASE(unit_stride_vstart_at_or_past_vl_suppresses_all_access_and_writes) {
+    vm64 m{0x4000};
+    configure(m, (1u << 6), 3); // e8,m1, vta=1
+    m.regs().x.st(3, 0x5000); // outside RAM: any attempted access must fault
+
+    for (const std::uint64_t start : {3u, 4u}) {
+        m.regs().v.csr.vstart = start;
+        for (unsigned i = 0; i < 16; ++i)
+            set_byte(m.regs().v.reg, 5, i, static_cast<std::uint8_t>(0x40 + i));
+        check(!execute(m, vle8(5, 3)), "vle8 with vstart at or beyond vl performs no memory access");
+        bool unchanged = m.regs().pc == code + 4 && m.regs().v.csr.vstart == 0;
+        for (unsigned i = 0; i < 16; ++i)
+            unchanged = unchanged && get_byte(m.regs().v.reg, 5, i) == 0x40 + i;
+        check(unchanged,
+              "vle8 clears vstart and preserves every destination byte, including agnostic tail");
+
+        m.regs().v.csr.vstart = start;
+        for (unsigned i = 0; i < 16; ++i)
+            set_byte(m.regs().v.reg, 6, i, static_cast<std::uint8_t>(0x80 + i));
+        check(!execute(m, vse8(6, 3)), "vse8 with vstart at or beyond vl performs no memory access");
+        check(m.regs().pc == code + 4 && m.regs().v.csr.vstart == 0,
+              "vse8 with no body elements clears vstart and retires normally");
+    }
+}
+
 CVMT_CASE(vector_memory_partial_fault_restart_and_store_mask) {
     vm64 m{0x4000};
     configure(m, 0, 4);
