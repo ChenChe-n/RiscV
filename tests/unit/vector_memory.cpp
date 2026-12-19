@@ -1635,6 +1635,13 @@ CVMT_CASE(vector_masked_memory_sources_cannot_overlap_v0) {
           "indexed segment store permits same-EEW data and index source overlap");
     expect_illegal(indexed_segment(8, 2, true, false, 8, 3, 8, true),
                    "indexed segment store rejects overlapping source groups with different EEWs");
+
+    configure(m, 1u, 0); // e8,m2; EI16 has EMUL=4, overlapping data groups begin at v10.
+    expect_illegal(indexed_segment(16, 2, true, false, 10, 3, 8, true),
+                   "indexed segment store rejects partial cross-register overlap at different EEWs");
+    check(!execute(m, indexed_segment(16, 2, true, false, 16, 3, 8, true)),
+          "indexed segment store accepts disjoint groups after partial-overlap validation");
+
     expect_illegal(indexed(32, false, 8, 3, 0, false),
                    "masked indexed load rejects index source v0");
     expect_illegal(indexed_segment(32, 2, false, false, 8, 3, 0, false),
