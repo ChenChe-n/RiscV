@@ -357,11 +357,15 @@ namespace cvm::detail::exec {
                 }
 
                 if constexpr (!Store) {
-                    if (vstart < vl && vta)
+                    if (vstart < vl && vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / Eew));
                         for (unsigned field = 0; field < nf; ++field)
-                            for (std::uint64_t i = vl; i < type.vlmax; ++i)
+                            for (std::uint64_t i = vl; i < tail_end; ++i)
                                 set_element(c.v, base_reg + field * field_reg_span,
                                             i, Eew, element_mask(Eew));
+                    }
                 }
 
                 c.v.csr.vstart = 0;
@@ -442,10 +446,14 @@ namespace cvm::detail::exec {
                     }
                 }
                 if constexpr (!Store) {
-                    if (vstart < vl && vta)
+                    if (vstart < vl && vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / Eew));
                         for (unsigned f = 0; f < nf; ++f)
-                            for (std::uint64_t i = vl; i < type.vlmax; ++i)
+                            for (std::uint64_t i = vl; i < tail_end; ++i)
                                 set_element(c.v, vd_vs3 + f * reg_span, i, Eew, element_mask(Eew));
+                    }
                 }
                 c.v.csr.vstart = 0;
                 c.pc += 4;
@@ -682,11 +690,15 @@ namespace cvm::detail::exec {
                 const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
 
                 const auto apply_tail = [&]() {
-                    if (vstart < original_vl && vta)
+                    if (vstart < original_vl && vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / Eew));
                         for (unsigned field = 0; field < nf; ++field)
-                            for (std::uint64_t i = c.v.csr.vl; i < type.vlmax; ++i)
+                            for (std::uint64_t i = c.v.csr.vl; i < tail_end; ++i)
                                 set_element(c.v, vd + field * field_reg_span, i, Eew,
                                             element_mask(Eew));
+                    }
                 };
 
                 for (std::uint64_t i = vstart; i < original_vl; ++i) {

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <variant>
+#include <string>
 
 #include "cvm/cvm.hpp"
 #include "../framework/framework.hpp"
@@ -1547,6 +1548,45 @@ CVMT_CASE(vector_unit_stride_segment_mask_vstart_tail_and_validation) {
     trap = no_v.step();
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "segment instructions remain illegal when V is disabled");
+}
+
+CVMT_CASE(vector_segment_fractional_emul_tail_covers_physical_register) {
+    vm64 m{0x4000};
+    const auto initialize = [&] {
+        configure(m, (2u << 3) | 7u | (1u << 6), 1); // e32,mf2,vl=1,vta=1
+        m.regs().x.st(3, 0x2200);
+        m.regs().x.st(4, 8);
+        m.mem().template store<std::uint32_t>(0x2200, 0x11223344u);
+        m.mem().template store<std::uint32_t>(0x2204, 0x55667788u);
+        for (unsigned field = 0; field < 2; ++field)
+            for (unsigned lane = 0; lane < 4; ++lane)
+                set_vector_element(m.regs().v.reg, 8 + field, lane, 32,
+                                   0xA0000000u + field * 0x100u + lane);
+    };
+    const auto check_tail = [&](const char* context) {
+        check(get_vector_element(m.regs().v.reg, 8, 0, 32) == 0x11223344u &&
+                  get_vector_element(m.regs().v.reg, 9, 0, 32) == 0x55667788u,
+              std::string(context) + " loads the active fields");
+        for (unsigned field = 0; field < 2; ++field)
+            for (unsigned lane = 1; lane < 4; ++lane)
+                check(get_vector_element(m.regs().v.reg, 8 + field, lane, 32) == 0xFFFFFFFFu,
+                      std::string(context) + " makes the fractional physical-register tail agnostic");
+    };
+
+    initialize();
+    check(!execute(m, segment(32, 2, false, 8, 3)),
+          "unit-stride fractional-EMUL segment load executes");
+    check_tail("unit-stride segment load");
+
+    initialize();
+    check(!execute(m, strided_segment(32, 2, false, 8, 3, 4)),
+          "strided fractional-EMUL segment load executes");
+    check_tail("strided segment load");
+
+    initialize();
+    check(!execute(m, segment_ff(32, 2, 8, 3)),
+          "fault-only-first fractional-EMUL segment load executes");
+    check_tail("fault-only-first segment load");
 }
 
 CVMT_CASE(vector_unit_stride_segment_fault_only_first_all_nf_eew_and_tail) {
