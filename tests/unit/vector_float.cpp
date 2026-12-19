@@ -1323,6 +1323,151 @@ CVMT_CASE(vector_float_slide1_vf_mask_vstart_overlap_and_legality) {
           "slide-one rejects illegal overlap, encoding, SEW, masked v0, and missing F/D gating");
 }
 
+constexpr std::uint32_t vfscalar_move_inst(bool to_scalar, unsigned d,
+                                                unsigned scalar_or_vector,
+                                                bool vm = true) {
+    const unsigned funct3 = to_scalar ? 1u : 5u;
+    const unsigned vs2 = to_scalar ? scalar_or_vector : 0u;
+    const unsigned rs1 = to_scalar ? 0u : scalar_or_vector;
+    return (0x10u << 26) | (static_cast<std::uint32_t>(vm) << 25) |
+           ((vs2 & 31u) << 20) | ((rs1 & 31u) << 15) | (funct3 << 12) |
+           ((d & 31u) << 7) | 0x57u;
+}
+
+CVMT_CASE(vector_float_scalar_moves_preserve_bits_and_nan_boxing) {
+    vm_vf m{0x4000};
+    constexpr unsigned reg = 7;
+    for (unsigned sew_code : {2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t payload = sew == 32u ? 0x7F812345u : 0x7FF0123456789ABCull;
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = 0;
+        m.regs().v.csr.vstart = 5;
+        put(m, reg, 0, sew, payload);
+        m.regs().f.f[reg] = 0x0123456789ABCDEFull;
+        check(!execute(m, vfscalar_move_inst(true, reg, reg)), "vfmv.f.s executes regardless of vl and vstart");
+        const std::uint64_t expected_f = sew == 32u
+            ? (0xFFFFFFFF00000000ull | static_cast<std::uint32_t>(payload)) : payload;
+        check(m.regs().f.f[reg] == expected_f,
+              "vfmv.f.s transfers raw element bits and NaN-boxes SEW=32");
+        check(m.regs().v.csr.vstart == 0,
+              "vfmv.f.s clears vstart after its unconditional element-zero read");
+
+        configure_add(m, sew_code);
+        m.regs().v.csr.vl = 1;
+        // A same-numbered vector and FP register is legal; these are separate files.
+        m.regs().f.f[reg] = sew == 32u
+            ? (0xFFFFFFFF00000000ull | static_cast<std::uint32_t>(payload)) : payload;
+        put(m, reg, 0, sew, 0);
+        check(!execute(m, vfscalar_move_inst(false, reg, reg)), "vfmv.s.f executes with equal register indices");
+        check(get(m, reg, 0, sew) == payload,
+              "vfmv.s.f preserves boxed SEW=32 NaN payload and SEW=64 raw bits");
+    }
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.f[reg] = 0x000000003F800000ull; // Invalid NaN-boxing reads as canonical qNaN.
+    check(!execute(m, vfscalar_move_inst(false, reg, reg)), "vfmv.s.f handles an unboxed SEW=32 scalar");
+    check(get(m, reg, 0, 32) == 0x7FC00000u,
+          "vfmv.s.f canonicalizes an invalidly boxed SEW=32 scalar through the FP helper");
+}
+
+CVMT_CASE(vector_float_scalar_move_vstart_and_tail_semantics) {
+    vm_vf m{0x4000};
+    constexpr unsigned d = 8;
+    constexpr unsigned fs1 = 8;
+
+    configure_add(m, 2u, 0, 0u);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().f.f[fs1] = 0xFFFFFFFF40200000ull;
+    for (unsigned i = 0; i < 4; ++i) put(m, d, i, 32, 0xA5A50000u + i);
+    check(!execute(m, vfscalar_move_inst(false, d, fs1)), "vfmv.s.f completes with vstart=1");
+    check(get(m, d, 0, 32) == 0xA5A50000u && get(m, d, 1, 32) == 0xA5A50001u &&
+              get(m, d, 2, 32) == 0xA5A50002u && get(m, d, 3, 32) == 0xA5A50003u &&
+              m.regs().v.csr.vstart == 0,
+          "vfmv.s.f preserves prestart element zero and undisturbed tail when vstart is nonzero");
+
+    configure_add(m, 2u, 0, 1u);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().f.f[fs1] = 0xFFFFFFFF40400000ull;
+    for (unsigned i = 0; i < 8; ++i) put(m, d, i, 32, 0xA5A50000u + i);
+    check(!execute(m, vfscalar_move_inst(false, d, fs1)),
+          "vfmv.s.f completes with nonzero vstart and tail-agnostic policy");
+    bool prestart_and_tail = get(m, d, 0, 32) == 0xA5A50000u;
+    for (unsigned i = 1; i < 4; ++i)
+        prestart_and_tail = prestart_and_tail && get(m, d, i, 32) == 0xFFFFFFFFu;
+    for (unsigned i = 4; i < 8; ++i)
+        prestart_and_tail = prestart_and_tail && get(m, d, i, 32) == 0xA5A50000u + i;
+    check(prestart_and_tail,
+          "vfmv.s.f preserves prestart lane zero, applies tail policy in vd, and leaves vd+1 unchanged");
+
+    configure_add(m, 2u, 0, 1u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.f[fs1] = 0xFFFFFFFF40400000ull;
+    for (unsigned i = 0; i < 4; ++i) put(m, d, i, 32, 0xA5A50000u + i);
+    check(!execute(m, vfscalar_move_inst(false, d, fs1)), "vfmv.s.f executes at vstart=0 and vl=1");
+    check(get(m, d, 0, 32) == 0x40400000u && get(m, d, 1, 32) == 0xFFFFFFFFu &&
+              get(m, d, 2, 32) == 0xFFFFFFFFu && get(m, d, 3, 32) == 0xFFFFFFFFu,
+          "vfmv.s.f writes lane zero and applies tail-agnostic policy through the physical VLEN");
+
+    configure_add(m, 2u, 1u, 1u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.f[fs1] = 0xFFFFFFFF40A00000ull;
+    for (unsigned i = 0; i < 8; ++i) put(m, d, i, 32, 0x5A5A0000u + i);
+    check(!execute(m, vfscalar_move_inst(false, d, fs1)), "vfmv.s.f executes with LMUL=2");
+    bool lmul2_tail_agnostic = get(m, d, 0, 32) == 0x40A00000u;
+    for (unsigned i = 1; i < 4; ++i)
+        lmul2_tail_agnostic = lmul2_tail_agnostic && get(m, d, i, 32) == 0xFFFFFFFFu;
+    for (unsigned i = 4; i < 8; ++i)
+        lmul2_tail_agnostic = lmul2_tail_agnostic && get(m, d, i, 32) == 0x5A5A0000u + i;
+    check(lmul2_tail_agnostic,
+          "vfmv.s.f applies tail policy only in vd and leaves the LMUL=2 neighbor register unchanged");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 0;
+    m.regs().f.f[fs1] = 0xFFFFFFFF40800000ull;
+    for (unsigned i = 0; i < 4; ++i) put(m, d, i, 32, 0x5A5A0000u + i);
+    check(!execute(m, vfscalar_move_inst(false, d, fs1)), "vfmv.s.f completes with vl=0");
+    check(get(m, d, 0, 32) == 0x5A5A0000u && get(m, d, 1, 32) == 0x5A5A0001u &&
+              get(m, d, 2, 32) == 0x5A5A0002u && get(m, d, 3, 32) == 0x5A5A0003u,
+          "vfmv.s.f leaves the destination unchanged when vl=0");
+}
+
+CVMT_CASE(vector_float_scalar_moves_encoding_and_static_gating) {
+    vm_vf m{0x4000};
+    configure_add(m, 2u);
+    const auto bad_up_reserved = execute(m, vfscalar_move_inst(true, 8, 16) | (1u << 15));
+    const auto bad_down_reserved = execute(m, vfscalar_move_inst(false, 8, 3) | (1u << 20));
+    const auto bad_vm = execute(m, vfscalar_move_inst(true, 8, 16, false));
+    const auto bad_sew = [&] {
+        m.regs().v.csr.vtype = 1u << 3; // SEW=16
+        return execute(m, vfscalar_move_inst(false, 8, 3));
+    }();
+    const auto bad_form = execute(m, vfscalar_move_inst(true, 8, 16) ^ (1u << 12));
+
+    vm_vf_without_d no_d{0x4000};
+    vm_v_only no_f{0x4000};
+    vm_without_v no_v{0x4000};
+    const auto no_d_trap = execute(no_d, vfscalar_move_inst(true, 8, 16));
+    const auto no_f_trap = execute(no_f, vfscalar_move_inst(true, 8, 16));
+    const auto no_v_trap = execute(no_v, vfscalar_move_inst(true, 8, 16));
+    check(bad_up_reserved && std::holds_alternative<cvm::illegal_instruction>(*bad_up_reserved) &&
+              bad_down_reserved && std::holds_alternative<cvm::illegal_instruction>(*bad_down_reserved) &&
+              bad_vm && std::holds_alternative<cvm::illegal_instruction>(*bad_vm) &&
+              bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
+              bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form),
+          "scalar moves reject reserved fields, vm=0, unsupported SEW, and wrong funct3");
+    check(no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
+              no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "vfmv scalar moves are statically gated on V+F+D");
+    static_assert(sizeof(vm_vf_without_d::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map));
+    static_assert(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map));
+    static_assert(sizeof(vm_without_v::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map));
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

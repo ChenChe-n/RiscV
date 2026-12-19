@@ -185,6 +185,61 @@ namespace cvm::detail::exec {
             }
         };
 
+        // Scalar/vector moves transfer element bits without a floating-point
+        // operation. FP register helpers apply SEW=32 NaN-boxing semantics.
+        template <bool ToScalar>
+        struct vf_scalar_move {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned funct3 = ToScalar ? 1u : 5u;
+                if (((raw >> 26) & 0x3Fu) != 0x10u ||
+                    ((raw >> 12) & 7u) != funct3 ||
+                    ((raw >> 25) & 1u) == 0)
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned rs1 = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                if constexpr (ToScalar) {
+                    if (rs1 != 0) return make_trap(illegal_instruction{raw});
+                } else {
+                    if (vs2 != 0) return make_trap(illegal_instruction{raw});
+                }
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 32u && type.sew != 64u))
+                    return make_trap(illegal_instruction{raw});
+
+                if constexpr (ToScalar) {
+                    const auto bits = vector::element(c.v, vs2, 0, type.sew);
+                    if (type.sew == 32u)
+                        f::fp::value<32>::store_bits(c.f, static_cast<std::uint8_t>(vd),
+                            static_cast<std::uint32_t>(bits));
+                    else
+                        f::fp::value<64>::store_bits(c.f, static_cast<std::uint8_t>(vd), bits);
+                } else if (c.v.csr.vstart < c.v.csr.vl) {
+                    if (c.v.csr.vstart == 0) {
+                        const std::uint64_t bits = type.sew == 32u
+                            ? f::fp::value<32>::load(c.f, static_cast<std::uint8_t>(rs1))
+                            : f::fp::value<64>::load(c.f, static_cast<std::uint8_t>(rs1));
+                        vector::set_element(c.v, vd, 0, type.sew, bits);
+                    }
+                    if (((c.v.csr.vtype >> 6) & 1u) != 0) {
+                        const std::uint64_t register_lanes =
+                            ::cvm::detail::reg::vector_vlen_bits / type.sew;
+                        for (std::uint64_t i = 1; i < register_lanes; ++i)
+                            vector::set_element(c.v, vd, i, type.sew,
+                                vector::element_mask(type.sew));
+                    }
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         template <arith_op Op, arith_form Form>
         struct vf_arithmetic {
             template <class Regs, class Mem, class Io>
@@ -880,6 +935,10 @@ namespace cvm::detail::exec {
         register_function<vector_float::dispatcher,
                           inst_info{0x57, 0x1, 0x24},
                           inst_info{0x57, 0x1, 0x25}>(),
+        register_function<vector_float::vf_scalar_move<true>,
+                          inst_info{0x57, 0x1, 0x20, 0x7E}>(),
+        register_function<vector_float::vf_scalar_move<false>,
+                          inst_info{0x57, 0x5, 0x20, 0x7E}>(),
         register_function<vector_float::vf_slide1<vector_float::slide1_kind::up>,
                           inst_info{0x57, 0x5, 0x1C, 0x7E}>(),
         register_function<vector_float::vf_slide1<vector_float::slide1_kind::down>,

@@ -31,8 +31,8 @@
 
 - **软件浮点与标量扩展**：Berkeley SoftFloat 3e 经 CMake 静态集成；F/D 算术使用位模式 API。已实现并测试 RVA23U64 所需的 Zba/Zbb/Zbs/Zicond/Zcb/Zcmop/Zimop/Zihintpause/Zihintntl/Zfa/Zfhmin/Zawrs/Zicbop/CMO 等当前登记功能，以及相关编译期静态门控。
 - **平台与内存**：已覆盖 Ziccif、Ziccamoa、Ziccrse、Za64rs、Zicclsm 标量、Zicbom/Zicboz/Zic64b 当前功能、Supm 基础与多种标量/向量地址路径；Sv39 下 scalar、unit segment、indexed、indexed segment 及浮点位模式向量数据的 fault/restart 已覆盖。
-- **向量基础与整数**：已实现 V 状态/CSR、配置、基础算术、逻辑、比较、位操作、乘除、widening/narrowing、饱和算术、`vsmul.vv/.vx`（SEW=8/16/32/64，覆盖 vxrm、vxsat、mask、vstart、尾部策略和重叠）、`vssrl/vssra.vv/.vx/.vi`（覆盖 vxrm、位宽边界、mask/vstart，且不改 vxsat）、`vaaddu/vaadd/vasubu/vasub.vv/.vx`（SEW=8/16/32/64，四种 vxrm）、reductions、mask 操作、`vmv.x.s`/`vmv.s.x` 与 merge、slides/gather/compress 与 `vfslide1up/down.vf`，以及 unit/strided/segment 访存。Zvbb 已单独门控。整数定点及其他剩余范围见待办。
+- **向量基础与整数**：已实现 V 状态/CSR、配置、基础算术、逻辑、比较、位操作、乘除、widening/narrowing、饱和算术、`vsmul.vv/.vx`（SEW=8/16/32/64，覆盖 vxrm、vxsat、mask、vstart、尾部策略和重叠）、`vssrl/vssra.vv/.vx/.vi`（覆盖 vxrm、位宽边界、mask/vstart，且不改 vxsat）、`vaaddu/vaadd/vasubu/vasub.vv/.vx`（SEW=8/16/32/64，四种 vxrm）、reductions、mask 操作、`vmv.x.s`/`vmv.s.x` 与 merge、slides/gather/compress/`vrgatherei16.vv`、`vfslide1up/down.vf`、`vfmv.f.s`/`vfmv.s.f`，以及 unit/strided/segment 访存。Zvbb 已单独门控。整数定点及其他剩余范围见待办。
 - **向量浮点**：完整向量浮点算术/数值转换指令表仅在 V+F+D 同时启用时静态加入；SoftFloat 支持 SEW=32/64 的 add/sub/reverse-subtract/multiply/divide/reverse-divide/sqrt、signed/unsigned float↔integer conversions 与 RTZ variants、融合乘加八运算 `vfmacc/vfnmacc/vfmsac/vfnmsac/vfmadd/vfnmadd/vfmsub/vfnmsub.vv/.vf`、`vmfeq/vmfne/vmflt/vmfle.vv/.vf`、`vfmin/vfmax.vv/.vf`，以及 Zvfhmin half↔single 转换；widening、归约、状态交互与异常语义等余项见待办。
-- **最近回归基线（2026-12-19）**：此前 G++ 全量构建 104/104、unit CTest 41/41 通过；本轮 G++ `vector_integer` 与 `vector_float` focused build、CTest 均通过（2/2），新增整数 slide/gather/compress/iota/vid 语义测试及 `vfslide1up/down.vf`。
+- **最近回归基线（2026-12-20）**：此前 G++ 全量构建 104/104、unit CTest 41/41 通过；本轮 G++ `vector_integer` 与 `vector_float` focused build、CTest 通过（2/2），并重跑全量 unit CTest（41/41）。新增整数排列语义测试、`vrgatherei16.vv`、`vfslide1up/down.vf` 与浮点 scalar move。
 
 详细平台审计见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)、[zkt-audit.md](zkt-audit.md)。
