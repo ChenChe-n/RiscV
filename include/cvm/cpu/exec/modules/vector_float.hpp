@@ -190,6 +190,117 @@ namespace cvm::detail::exec {
             }
         };
 
+        template <bool Max, arith_form Form>
+        struct vf_minmax {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned funct6 = Max ? 0x06u : 0x04u;
+                constexpr unsigned funct3 = Form == arith_form::vv ? 1u : 5u;
+                if (((raw >> 26) & 0x3Fu) != funct6 ||
+                    ((raw >> 12) & 7u) != funct3)
+                    return make_trap(illegal_instruction{raw});
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 32u && type.sew != 64u))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned operand = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
+                    (Form == arith_form::vv && !vector::valid_group(operand, type)) ||
+                    (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint64_t scalar = [&] {
+                    if constexpr (Form == arith_form::vf) {
+                        if (type.sew == 32u)
+                            return static_cast<std::uint64_t>(
+                                f::fp::value<32>::load(c.f, static_cast<std::uint8_t>(operand)));
+                        return f::fp::value<64>::load(c.f, static_cast<std::uint8_t>(operand));
+                    }
+                    return std::uint64_t{0};
+                }();
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                const auto sources = c.v;
+                std::uint32_t flags = 0;
+                bool saw_snan = false;
+                if (vstart < vl) {
+                    flags = softfp::with_round(0, [&] {
+                        for (std::uint64_t i = vstart; i < vl; ++i) {
+                            const bool active = vm ||
+                                ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                            if (active) {
+                                const std::uint64_t a = vector::element(sources, vs2, i, type.sew);
+                                const std::uint64_t b = [&] {
+                                    if constexpr (Form == arith_form::vv)
+                                        return vector::element(sources, operand, i, type.sew);
+                                    return scalar;
+                                }();
+                                const std::uint64_t result = type.sew == 32u
+                                    ? [&] {
+                                        const auto x = static_cast<std::uint32_t>(a);
+                                        const auto y = static_cast<std::uint32_t>(b);
+                                        const bool xn = f::fp::is_nan<32>(x);
+                                        const bool yn = f::fp::is_nan<32>(y);
+                                        if (f::fp::is_snan<32>(x) || f::fp::is_snan<32>(y)) saw_snan = true;
+                                        if (xn || yn) return static_cast<std::uint64_t>(
+                                            xn && yn ? f::fp::value<32>::canonical : (xn ? y : x));
+                                        const bool both_zero =
+                                            (x & f::fp::value<32>::mag_mask) == 0 &&
+                                            (y & f::fp::value<32>::mag_mask) == 0;
+                                        if (both_zero)
+                                            return static_cast<std::uint64_t>(
+                                                Max ? ((x & f::fp::value<32>::sign_mask) ? y : x)
+                                                    : ((x & f::fp::value<32>::sign_mask) ? x : y));
+                                        if (x == y) return static_cast<std::uint64_t>(x);
+                                        const bool less = softfp::api<32>::lt(x, y);
+                                        return static_cast<std::uint64_t>((Max == less) ? y : x);
+                                    }()
+                                    : [&] {
+                                        const bool xn = f::fp::is_nan<64>(a);
+                                        const bool yn = f::fp::is_nan<64>(b);
+                                        if (f::fp::is_snan<64>(a) || f::fp::is_snan<64>(b)) saw_snan = true;
+                                        if (xn || yn)
+                                            return xn && yn ? f::fp::value<64>::canonical : (xn ? b : a);
+                                        const bool both_zero =
+                                            (a & f::fp::value<64>::mag_mask) == 0 &&
+                                            (b & f::fp::value<64>::mag_mask) == 0;
+                                        if (both_zero)
+                                            return Max ? ((a & f::fp::value<64>::sign_mask) ? b : a)
+                                                       : ((a & f::fp::value<64>::sign_mask) ? a : b);
+                                        if (a == b) return a;
+                                        const bool less = softfp::api<64>::lt(a, b);
+                                        return (Max == less) ? b : a;
+                                    }();
+                                vector::set_element(c.v, vd, i, type.sew, result);
+                            } else if (vma) {
+                                vector::set_element(c.v, vd, i, type.sew,
+                                                    vector::element_mask(type.sew));
+                            }
+                        }
+                    });
+                    if (saw_snan) flags |= 0x10u;
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            vector::set_element(c.v, vd, i, type.sew,
+                                                vector::element_mask(type.sew));
+                    }
+                }
+                c.f.fcsr |= flags;
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
         enum class compare_op : std::uint8_t { equal, not_equal, less_than, less_equal };
 
         template <compare_op Op, arith_form Form>
@@ -442,6 +553,14 @@ namespace cvm::detail::exec {
         register_function<vector_float::vf_arithmetic<vector_float::arith_op::rdiv,
                                                             vector_float::arith_form::vf>,
                           inst_info{0x57, 0x5, 0x42, 0x7E}>(),
+        register_function<vector_float::vf_minmax<false, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x08, 0x7E}>(),
+        register_function<vector_float::vf_minmax<false, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x08, 0x7E}>(),
+        register_function<vector_float::vf_minmax<true, vector_float::arith_form::vv>,
+                          inst_info{0x57, 0x1, 0x0C, 0x7E}>(),
+        register_function<vector_float::vf_minmax<true, vector_float::arith_form::vf>,
+                          inst_info{0x57, 0x5, 0x0C, 0x7E}>(),
         register_function<vector_float::vfsqrt,
                           inst_info{0x57, 0x1, 0x26, 0x7E}>(),
         register_function<vector_float::compare<vector_float::compare_op::equal, vector_float::arith_form::vv>,

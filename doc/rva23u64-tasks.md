@@ -17,7 +17,7 @@
 - [ ] **排列余项**：核对并实现 V 1.0 要求的其余排列形式。
 - [ ] **访存验收**：覆盖所有访存形式的跨页访问、fault VA/`mtval`、masked lane 不访存及修复映射后的精确重启。
 - [ ] **EEW/重叠审计**：逐指令核对 masked `v0` 冲突、源/目的组重叠与 agnostic 规则；修正不符合规范的实现和用例。
-- [ ] **浮点余项**：补齐其余向量浮点运算、转换、归约、浮点状态交互和访存异常语义。`vmfeq/vmfne/vmflt/vmfle` 的 `.vv/.vf` 已实现。
+- [ ] **浮点余项**：补齐其余向量浮点运算、转换、归约、浮点状态交互和访存异常语义。`vmfeq/vmfne/vmflt/vmfle`、`vfmin/vfmax` 的 `.vv/.vf` 已实现。
 - [ ] **Zvkt**：实现并验证向量数据无关延迟的平台承诺；当前只有标签，没有执行路径或宿主机器码证据。
 
 ### 最终验收
@@ -27,6 +27,7 @@
 
 ## 已完成范围摘要
 
+- **RVV 浮点 min/max**：实现 `vfmin/vfmax.vv/.vf`，SEW=32/64；SoftFloat 数值比较与 NaN 处理，sNaN 置 NV、双 NaN 返回 canonical NaN，min/max 正确选择 signed zero。测试覆盖 vv/vf、mask/vstart、非法编码/SEW 与 V/F 门控。MinGW G++：focused `vector_float` build/CTest（1/1 通过）；全量 build（104/104）和 unit CTest（41/41）通过，2026-12-19。
 - **RVV 浮点比较**：实现 `vmfeq/vmfne/vmflt/vmfle.vv/.vf`，通过 SoftFloat 累积 NV；覆盖 qNaN/sNaN、signed zero、标量 NaN-boxing、mask/vstart/vma、v0 目的快照、tail-agnostic、非法重叠与 V/F 静态门控。MinGW G++：`cmake --build build-softfloat-cmake --target vector_float -j 8` 与 `ctest --test-dir build-softfloat-cmake -R "^vector_float$" --output-on-failure`（1/1 通过，2026-12-19）。
 
 - **软件浮点与标量扩展**：Berkeley SoftFloat 3e 经 CMake 静态集成；F/D 算术使用位模式 API。已实现并测试 RVA23U64 所需的 Zba/Zbb/Zbs/Zicond/Zcb/Zcmop/Zimop/Zihintpause/Zihintntl/Zfa/Zfhmin/Zawrs/Zicbop/CMO 等当前登记功能，以及相关编译期静态门控。

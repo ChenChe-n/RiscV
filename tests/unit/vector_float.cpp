@@ -80,6 +80,13 @@ namespace {
                (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
     }
 
+    constexpr std::uint32_t vfminmax_inst(unsigned funct6, unsigned funct3, unsigned d,
+                                          unsigned operand, unsigned s, bool vm = true) {
+        return ((funct6 & 0x3Fu) << 26) | ((s & 31u) << 20) |
+               ((operand & 31u) << 15) | ((funct3 & 7u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) | ((d & 31u) << 7) | 0x57u;
+    }
+
     constexpr std::uint32_t vfsqrt_inst(unsigned vd, unsigned vs2, bool vm = true,
                                         unsigned vs1 = 0, unsigned funct6 = 0x13u,
                                         unsigned funct3 = 1u) {
@@ -925,6 +932,90 @@ CVMT_CASE(vector_float_compare_vv_vf_semantics_and_masking) {
     check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
               no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
           "floating comparisons are gated by F and V");
+}
+CVMT_CASE(vfmin_vfmax_semantics_masking_and_gating) {
+    check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
+          "vector min/max dispatch requires both V and F");
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 4, vs2 = 12, vs1 = 20;
+    for (unsigned sew : {32u, 64u}) {
+        const unsigned sew_code = sew == 32u ? 2u : 3u;
+        const std::uint64_t one = sew == 32u ? 0x3F800000u : 0x3FF0000000000000ull;
+        const std::uint64_t pzero = 0;
+        const std::uint64_t nzero = sew == 32u ? 0x80000000u : 0x8000000000000000ull;
+        const std::uint64_t qnan = sew == 32u ? 0x7FC12345u : 0x7FF8123456789ABCull;
+        const std::uint64_t snan = sew == 32u ? 0x7F800001u : 0x7FF0000000000001ull;
+        const std::uint64_t cnan = sew == 32u ? 0x7FC00000u : 0x7FF8000000000000ull;
+        for (unsigned funct6 : {4u, 6u}) {
+            const bool is_max = funct6 == 6u;
+            configure_add(m, sew_code); m.regs().v.csr.vl = 5;
+            put(m, vs2, 0, sew, nzero); put(m, vs1, 0, sew, pzero);
+            put(m, vs2, 1, sew, qnan); put(m, vs1, 1, sew, one);
+            put(m, vs2, 2, sew, snan); put(m, vs1, 2, sew, one);
+            put(m, vs2, 3, sew, qnan); put(m, vs1, 3, sew, snan);
+            put(m, vs2, 4, sew, one); put(m, vs1, 4, sew, qnan);
+            check(!execute(m, vfminmax_inst(funct6, 1, vd, vs1, vs2)), "vv min/max executes");
+            check(get(m, vd, 0, sew) == (is_max ? pzero : nzero), "vv min/max selects signed zero");
+            check(get(m, vd, 1, sew) == one && get(m, vd, 2, sew) == one &&
+                      get(m, vd, 3, sew) == cnan && get(m, vd, 4, sew) == one,
+                  "vv min/max selects numbers over NaNs and canonicalizes two NaNs");
+            check((m.regs().f.fcsr & 0x10u) != 0, "vv min/max raises NV for signaling NaN");
+            configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+            put(m, vs2, 0, sew, snan); put(m, vs1, 0, sew, one);
+            check(!execute(m, vfminmax_inst(funct6, 1, vd, vs1, vs2)) &&
+                      get(m, vd, 0, sew) == one && (m.regs().f.fcsr & 0x10u),
+                  "vv min/max raises NV for sNaN-only input");
+
+            configure_add(m, sew_code); m.regs().v.csr.vl = 4;
+            m.regs().f.f[3] = sew == 32u ? (0xFFFFFFFF00000000ull | one) : one;
+            put(m, vs2, 0, sew, nzero); put(m, vs2, 1, sew, qnan);
+            put(m, vs2, 2, sew, snan); put(m, vs2, 3, sew, one);
+            check(!execute(m, vfminmax_inst(funct6, 5, vd, 3, vs2)), "vf min/max executes");
+            check(get(m, vd, 0, sew) == (is_max ? one : nzero) &&
+                      get(m, vd, 1, sew) == one && get(m, vd, 2, sew) == one &&
+                      get(m, vd, 3, sew) == one && (m.regs().f.fcsr & 0x10u),
+                  "vf min/max handles zeros, NaNs, and scalar operand");
+            configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+            m.regs().f.f[3] = sew == 32u ? (0xFFFFFFFF00000000ull | one) : one;
+            put(m, vs2, 0, sew, snan);
+            check(!execute(m, vfminmax_inst(funct6, 5, vd, 3, vs2)) &&
+                      get(m, vd, 0, sew) == one && (m.regs().f.fcsr & 0x10u),
+                  "vf min/max raises NV for sNaN-only input");
+        }
+    }
+
+    configure_add(m, 2u, 0, 1u, 1u); m.regs().v.csr.vl = 4; m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0101, 0};
+    m.regs().v.reg[vd] = {0xA5u, 0};
+    put(m, vs2, 0, 32, 0x7F800001u); put(m, vs1, 0, 32, 0x3F800000u);
+    put(m, vs2, 1, 32, 0x7F800001u); put(m, vs1, 1, 32, 0x3F800000u);
+    put(m, vs2, 2, 32, 0x40000000u); put(m, vs1, 2, 32, 0x3F800000u);
+    put(m, vs2, 3, 32, 0x7F800001u); put(m, vs1, 3, 32, 0x3F800000u);
+    check(!execute(m, vfminmax_inst(4, 1, vd, vs1, vs2, false)), "masked min honors vstart");
+    check((m.regs().f.fcsr & 0x10u) == 0 && m.regs().v.csr.vstart == 0 &&
+              get(m, vd, 0, 32) == 0xA5u && get(m, vd, 1, 32) == 0xFFFFFFFFu &&
+              get(m, vd, 2, 32) == 0x3F800000u && get(m, vd, 3, 32) == 0xFFFFFFFFu,
+          "masked and prestart sNaNs do not raise NV; vma/vta apply");
+
+    configure_add(m, 2u); m.regs().v.csr.vl = 1;
+    bool rejected_invalid_encoding = false;
+    for (unsigned funct6 = 0; funct6 < 64 && !rejected_invalid_encoding; ++funct6) {
+        configure_add(m, 2u); m.regs().v.csr.vl = 0;
+        const auto trap = execute(m, vfminmax_inst(funct6, 1, vd, vs1, vs2));
+        rejected_invalid_encoding = trap &&
+            std::holds_alternative<cvm::illegal_instruction>(*trap);
+    }
+    configure_add(m, 1u);
+    const auto bad_sew = execute(m, vfminmax_inst(4, 1, vd, vs1, vs2));
+    check(rejected_invalid_encoding, "unallocated funct6 encoding is illegal");
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+          "min/max rejects SEW=16");
+    vm_v_only no_f{0x4000}; vm_without_v no_vector{0x4000};
+    const auto no_f_trap = execute(no_f, vfminmax_inst(4, 1, vd, vs1, vs2));
+    const auto no_v_trap = execute(no_vector, vfminmax_inst(4, 1, vd, vs1, vs2));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "vector min/max is statically gated by V and F");
 }
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
