@@ -1793,6 +1793,85 @@ CVMT_CASE(zicclsm_sv39_vector_cross_page_and_restart) {
           "restarted vector load completes remaining elements and retires");
 }
 
+CVMT_CASE(supm_sv39_cross_page_vector_element_fault_mtval_and_restart) {
+    vm64_supm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().upm.set_pmlen(7);
+    const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "cross-page vector element user page-table leaf is stored");
+        m.mem().bump_version();
+    };
+    map_user_page(8, sv39_data0);
+    m.regs().v.csr.vtype = 1u << 3; // e16,m1
+    m.regs().v.csr.vl = 1;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0xFE00'0000'0000'8FFFull);
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0xA55A);
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x34});
+    check(!m.mem().template store_phys<std::uint32_t>(code, vle16(8, 3)),
+          "cross-page e16 load instruction is installed physically");
+    check(!m.mem().template store_phys<std::uint32_t>(code + 4, vse16(8, 3)),
+          "cross-page e16 store instruction is installed physically");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "cross-page e16 load faults on its unmapped second byte");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 13 && mtval == sv39_va1 && mepc == code &&
+              m.regs().v.csr.vstart == 0,
+          "cross-page e16 load reports the exact faulting byte and keeps element vstart");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 16) == 0xA55A,
+          "cross-page e16 load does not partially commit a faulting vector element");
+
+    map_user_page(9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0x12});
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "cross-page e16 load restarts after mapping the second byte");
+    check(m.regs().v.csr.vstart == 0 &&
+              static_cast<std::uint64_t>(m.regs().pc) == code + 4 &&
+              get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1234,
+          "cross-page e16 load retry commits the complete element and retires");
+
+    check(!m.mem().template store_phys<std::uint64_t>(sv39_l0 + 9 * sizeof(std::uint64_t), 0),
+          "second page is unmapped before testing the crossing store");
+    m.mem().bump_version();
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0xBEEF);
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x77});
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code + 4;
+    check(!m.step(), "cross-page e16 store faults on its unmapped second byte");
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 15 && mtval == sv39_va1 && mepc == code + 4 &&
+              m.regs().v.csr.vstart == 0,
+          "cross-page e16 store reports the exact faulting byte and keeps element vstart");
+    check(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value == 0xEF,
+          "cross-page e16 store exposes the first byte written before the second-byte fault");
+
+    map_user_page(9, sv39_data1);
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code + 4;
+    check(!m.step(), "cross-page e16 store restarts after mapping the second byte");
+    check(m.regs().v.csr.vstart == 0 &&
+              static_cast<std::uint64_t>(m.regs().pc) == code + 8 &&
+              load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value == 0xEF &&
+              load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value == 0xBE,
+          "cross-page e16 store retry completes the element across both physical pages and retires");
+}
+
 CVMT_CASE(supm_sv39_fp_payload_vector_load_fault_and_restart) {
     using vm64_supm_fp_sv39 = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                                       isa::sv39, isa::supm, isa::v, isa::f>;
