@@ -28,6 +28,7 @@ namespace {
     constexpr std::uint64_t user_code = 0x2000;
     constexpr std::uint32_t mret = 0x30200073u;
     constexpr std::uint32_t addi_x3_5 = 0x00500193u;
+    constexpr std::uint32_t ld_x5_0_x4 = 0x00023283u;
     constexpr std::uint32_t vector_convert(unsigned subop, unsigned vd, unsigned vs2) {
         return (0x12u << 26) | (1u << 25) | ((vs2 & 31u) << 20) |
                ((subop & 31u) << 15) | (1u << 12) | ((vd & 31u) << 7) | 0x57u;
@@ -88,15 +89,25 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check((c.f.fcsr & 0x1Fu) == 0x01u,
                    "profile narrowing raises NX for an inexact result");
 
-    // Enter U mode and execute an ordinary user instruction with the full
-    // RVA23U64 extension bundle enabled.
+    // Enter U mode and execute a tagged-pointer load through the complete
+    // RVA23U64 bundle. This integrates Supm with user privilege and dispatch.
+    cvmtest::check(c.upm.set_pmlen(7), "profile selects mandatory PMLEN=7 before U mode");
+    constexpr std::uint64_t user_data = 0x3000;
+    constexpr std::uint64_t tagged_user_data = 0xFE00'0000'0000'3000ull;
+    constexpr std::uint64_t user_data_value = 0xA55A'1234'FEDC'9876ull;
+    c.x.st(4, tagged_user_data);
+    m.mem().template store<std::uint64_t>(user_data, user_data_value);
     c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
     c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
     m.mem().template store<std::uint32_t>(machine_code, mret);
-    m.mem().template store<std::uint32_t>(user_code, addi_x3_5);
+    m.mem().template store<std::uint32_t>(user_code, ld_x5_0_x4);
+    m.mem().template store<std::uint32_t>(user_code + 4, addi_x3_5);
     c.pc = machine_code;
     cvmtest::check(!m.step(), "machine-mode MRET executes in the profile VM");
     cvmtest::check(c.csr.level() == cvm::mode_u, "profile VM transitions into U mode");
+    cvmtest::check(!m.step(), "U-mode LD masks a tagged pointer through Supm");
+    cvmtest::check(c.x.ld(5) == user_data_value && c.pc == user_code + 4,
+                   "profile Supm load reads the low 57-bit address in U mode");
     cvmtest::check(!m.step(), "U mode executes a base integer instruction");
     cvmtest::check(c.x.ld(3) == 5, "profile user instruction updates its destination");
 }
