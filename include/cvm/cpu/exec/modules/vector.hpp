@@ -1218,6 +1218,73 @@ namespace cvm::detail::exec {
         using vrgather_vx = vrgather<gather_form::vx>;
         using vrgather_vi = vrgather<gather_form::vi>;
 
+        struct vrgatherei16_vv {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                if (((raw >> 26) & 0x3Fu) != 0x0Eu || ((raw >> 12) & 7u) != 0u)
+                    return make_trap(illegal_instruction{raw});
+
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned vs1 = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!valid_group(vd, type) || !valid_group(vs2, type) ||
+                    !valid_memory_emul(vs1, type, 16u) || (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned data_group_regs = type.lmul_den == 1 ? type.lmul_num : 1u;
+                const unsigned index_emul_num = type.lmul_num * 16u;
+                const unsigned index_emul_den = type.lmul_den * type.sew;
+                const unsigned index_group_regs = index_emul_num < index_emul_den
+                    ? 1u : index_emul_num / index_emul_den;
+                const auto overlaps = [](unsigned lhs, unsigned lhs_regs,
+                                         unsigned rhs, unsigned rhs_regs) {
+                    return lhs < rhs + rhs_regs && rhs < lhs + lhs_regs;
+                };
+                if (overlaps(vd, data_group_regs, vs2, data_group_regs) ||
+                    overlaps(vd, data_group_regs, vs1, index_group_regs))
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                auto& v = c.v;
+                const auto& sources = v;
+
+                if (vstart < vl) {
+                    for (std::uint64_t i = vstart; i < vl; ++i) {
+                        const bool active = vm ||
+                            ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                        if (active) {
+                            const std::uint64_t index = element(sources, vs1, i, 16u);
+                            const std::uint64_t value = index < type.vlmax
+                                ? element(sources, vs2, index, type.sew) : 0;
+                            set_element(v, vd, i, type.sew, value);
+                        } else if (vma) {
+                            set_element(v, vd, i, type.sew, element_mask(type.sew));
+                        }
+                    }
+
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            set_element(v, vd, i, type.sew, element_mask(type.sew));
+                    }
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         enum class logical_kind : std::uint8_t { bit_and, bit_or, bit_xor };
         enum class logical_form : std::uint8_t { vv, vx, vi };
 
@@ -3727,6 +3794,8 @@ namespace cvm::detail::exec {
                           inst_info{0x57, 0x4, 0x18, 0x7E}>(),
         register_function<vector::vrgather_vi,
                           inst_info{0x57, 0x3, 0x18, 0x7E}>(),
+        register_function<vector::vrgatherei16_vv,
+                          inst_info{0x57, 0x0, 0x1C, 0x7E}>(),
         register_function<vector::average<vector::average_kind::add_unsigned, vector::average_form::vv>, inst_info{0x57, 0x2, 0x10, 0x7E}>(),
         register_function<vector::average<vector::average_kind::add_unsigned, vector::average_form::vx>, inst_info{0x57, 0x6, 0x10, 0x7E}>(),
         register_function<vector::average<vector::average_kind::add_signed, vector::average_form::vv>, inst_info{0x57, 0x2, 0x12, 0x7E}>(),

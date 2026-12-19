@@ -2469,6 +2469,72 @@ CVMT_CASE(vector_integer_gather_forms_indices_mask_and_vstart) {
           "vrgather.vv rejects destination overlap with source");
 }
 
+CVMT_CASE(vector_integer_vrgatherei16_indices_mask_vstart_overlap_and_gating) {
+    vm64 m{0x4000};
+    configure_full(m, (1u << 6) | (1u << 7)); // e8,m1, vma=1, vta=1
+    for (unsigned i = 0; i < 16; ++i) put(m.regs().v.reg, 12, i, 8, 0x40 + i);
+    const std::array<unsigned, 4> indices{15, 16, 0xFFFF, 3};
+    for (unsigned i = 0; i < indices.size(); ++i) put(m.regs().v.reg, 4, i, 16, indices[i]);
+    m.regs().v.csr.vl = 4;
+    check(!execute(m, permute_inst(0x0E, 0, 8, 4, 12)), "vrgatherei16.vv executes for e8 data");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0x4F &&
+          get(m.regs().v.reg, 8, 1, 8) == 0 &&
+          get(m.regs().v.reg, 8, 2, 8) == 0 &&
+          get(m.regs().v.reg, 8, 3, 8) == 0x43,
+          "vrgatherei16 uses unsigned 16-bit indices and zero-fills indices outside VLMAX");
+
+    configure_full(m, (1u << 6) | (1u << 7));
+    for (unsigned i = 0; i < 16; ++i) put(m.regs().v.reg, 12, i, 8, 0x60 + i);
+    for (unsigned i = 0; i < 4; ++i) put(m.regs().v.reg, 4, i, 16, i + 1);
+    put(m.regs().v.reg, 0, 0, 1, 1);
+    put(m.regs().v.reg, 0, 1, 1, 0);
+    put(m.regs().v.reg, 0, 2, 1, 1);
+    put(m.regs().v.reg, 4, 2, 16, 0xFFFF);
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    check(!execute(m, permute_inst(0x0E, 0, 8, 4, 12, false)),
+          "masked vrgatherei16 resumes from vstart");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0x4F &&
+          get(m.regs().v.reg, 8, 1, 8) == 0xFF &&
+          get(m.regs().v.reg, 8, 2, 8) == 0 &&
+          get(m.regs().v.reg, 8, 3, 8) == 0xFF,
+          "vrgatherei16 applies prestart, mask agnostic, gather bounds, and tail policies");
+    check(m.regs().v.csr.vstart == 0, "vrgatherei16 clears vstart after completion");
+
+    configure_full(m, (1u << 3) | (1u << 6)); // e16,m1, vta=1
+    for (unsigned i = 0; i < 8; ++i) put(m.regs().v.reg, 12, i, 16, 0x120 + i);
+    const std::array<unsigned, 4> e16_indices{7, 8, 0xFFFF, 2};
+    for (unsigned i = 0; i < e16_indices.size(); ++i) put(m.regs().v.reg, 4, i, 16, e16_indices[i]);
+    m.regs().v.csr.vl = 4;
+    check(!execute(m, permute_inst(0x0E, 0, 8, 4, 12)), "vrgatherei16.vv executes for e16 data");
+    check(get(m.regs().v.reg, 8, 0, 16) == 0x127 &&
+          get(m.regs().v.reg, 8, 1, 16) == 0 &&
+          get(m.regs().v.reg, 8, 2, 16) == 0 &&
+          get(m.regs().v.reg, 8, 3, 16) == 0x122,
+          "e16 gather indexes are 16-bit and out-of-range values produce zero");
+
+    const auto bad_funct3 = execute(m, permute_inst(0x0E, 1, 8, 4, 12));
+    check(bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+          "vrgatherei16 rejects reserved funct3 encoding");
+    const auto data_overlap = execute(m, permute_inst(0x0E, 0, 12, 4, 12));
+    check(data_overlap && std::holds_alternative<cvm::illegal_instruction>(*data_overlap),
+          "vrgatherei16 rejects vd overlap with vs2");
+    const auto index_overlap = execute(m, permute_inst(0x0E, 0, 4, 4, 12));
+    check(index_overlap && std::holds_alternative<cvm::illegal_instruction>(*index_overlap),
+          "vrgatherei16 rejects vd overlap with the index group");
+
+    configure_full(m, 1u); // e8,m2: 16-bit indices have EMUL=m4
+    const auto misaligned_index_group = execute(m, permute_inst(0x0E, 0, 8, 6, 16));
+    check(misaligned_index_group &&
+          std::holds_alternative<cvm::illegal_instruction>(*misaligned_index_group),
+          "vrgatherei16 rejects misaligned index EMUL group");
+
+    vm_plain plain{0x4000};
+    const auto disabled = execute(plain, permute_inst(0x0E, 0, 8, 4, 12));
+    check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+          "vrgatherei16 is gated when V is disabled");
+}
+
 CVMT_CASE(vector_integer_compress_iota_vid_and_v_gating) {
     vm64 m{0x4000};
     configure_full(m, 1u << 6); // e8,m1, vta=1
