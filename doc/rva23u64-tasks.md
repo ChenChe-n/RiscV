@@ -1,27 +1,26 @@
 # RVA23U64 implementation status
 
-Target: fill the mandatory `RVA23U64` profile incrementally. Keep extensions statically gated so disabled extensions add no state, dispatch entries, or runtime checks. `Zifencei` is optional; the U profile does not require S-mode. Zihpm implements its legal minimum behavior.
+Target: incrementally complete mandatory `RVA23U64` support. Keep extensions statically gated so disabled features add no state, dispatch entries, or runtime checks. `Zifencei` is optional, S-mode is not required, and Zihpm implements its legal minimum.
 
 ## Open tasks
 
-- [ ] **Zkt / Zvkt platform guarantees**: complete compiler, source, and generated-code review; document what timing guarantees can actually be verified. Existing audits are not a constant-time proof.
-- [ ] **RVV memory conformance**: audit remaining mask and restart combinations across memory forms; ordered indexed-segment field faults and cross-page multi-byte faults now have focused restart coverage.
-- [ ] **RVV overlap and EEW audit**: check each instruction's register-group overlap, masked `v0` restrictions, and agnostic behavior.
-- [ ] **Remaining RVV functionality**: continue auditing memory exception semantics and instruction interactions. Base `vfwcvt.f.f.v`/`vfncvt.f.f.w` now support FP32↔FP64 with D; Zvfhmin provides FP16↔FP32. Ordered/unordered single-width sum, min/max, and widening sum reductions are also implemented.
-- [ ] **Profile and zero-overhead acceptance**: finish the `RVA23U64` instruction/state/ISA matrix and Release-code inspection. `gating` now directly verifies V-disabled state and `vsetvli` dispatch absence, plus enabled-state/table growth; selected scalar extensions have similar checks.
+- [ ] **Zkt / Zvkt guarantees**: review compiler, source, and generated code; document verifiable timing properties. Existing audits are not a constant-time proof.
+- [ ] **RVV memory and restart semantics**: finish the mask, fault, `vstart`, segment, and cross-page interaction matrix.
+- [ ] **RVV overlap and EEW**: audit register-group overlap, `v0` restrictions, and tail/mask agnostic behavior across instruction families.
+- [ ] **Profile acceptance**: finish the mandatory instruction/state/ISA matrix and inspect Release output for static-gating overhead.
 
-## Recent completed work
+## Implemented and covered
 
-- Integrated Berkeley SoftFloat through CMake and moved F/D arithmetic to bit-pattern APIs.
-- Added broad scalar RVA23 support and RVV state, integer, floating, and memory functionality; see source tests for per-instruction coverage.
-- Added RVV whole-register moves, `vrgatherei16.vv`, `vfslide1up/down.vf`, floating scalar moves, base FP32↔FP64 `vfwcvt.f.f.v`/`vfncvt.f.f.w` alongside Zvfhmin FP16↔FP32 forms, `vfwadd/vfwsub` narrow-/wide-source forms, `vfwmul.vv/.vf`, and `vfwmacc/vfwnmacc/vfwmsac/vfwnmsac.vv/.vf`.
-- Added ordered indexed NF=1 `vloxei*`/`vsoxei*` handlers and tests for all index EEW/data SEW combinations, ordering, masks, `vstart`, overlap, illegal encodings, static gating, and Supm/Sv39 fault restart. Added unit-stride segment-store field fault/restart coverage, including exact `mtval`, partial field commits, nonzero `vstart`, and masked-lane restart. Added ordered indexed-segment field-fault/restart coverage and SEW=16 cross-page load/store fault-address and restart coverage, including the implementation’s split-store partial-byte behavior. Existing Sv39 coverage also checks unit-stride, strided, indexed, and segment accesses.
-- Added single-width `vfredosum/usum.vs`, `vfredmin/max.vs`, and widening `vfwredosum/vfwredusum.vs`, with SoftFloat flags/rounding, mask/seed behavior, overlap, tail, legality, and static-gating tests. Added independent RMM tie cases, FCSR CSR-alias-to-vector-operation coverage, and generated OF/UF flag cases with sticky-flag and frm preservation checks. A fixed-point audit found no missing instruction family among the reviewed RVV 1.0 operations. Added mstatus/sstatus tests for VS/SD behavior with and without V.
-- Implemented the RVV `VFUNARY1` family: `vfrec7.v`, `vfrsqrt7.v`, and `vfclass.v`; retained `vfsqrt.v`. Added SEW=32/64 approximation-table, boundary, special-value, flags, mask/vstart/overlap, encoding, and static-gating coverage.
-- Implemented `vfsgnj.vv/.vf`, `vfsgnjn.vv/.vf`, and `vfsgnjx.vv/.vf` as bitwise operations. Tests cover SEW=32/64, NaN payload preservation, mask/vstart/tail behavior, unchanged flags, encoding, and static gating.
+- Integrated Berkeley SoftFloat through CMake and moved scalar F/D arithmetic to bit-pattern APIs.
+- Implemented broad RVA23 scalar support and RVV state, integer, floating-point, and memory functionality. See unit tests for per-instruction coverage.
+- RVV additions include whole-register moves, `vrgatherei16`, slide and scalar-move forms, FP32↔FP64 and Zvfhmin FP16↔FP32 conversions, widening arithmetic and fused operations, reductions, unary approximation/classification, and bitwise sign injection.
+- Added ordered indexed loads/stores and segment memory handlers with ordering, legality, mask, overlap, fault/restart, and static-gating coverage. Added segment field-fault and cross-page multi-byte restart cases.
+- Fractional-EMUL unit-stride, strided, and fault-only-first segment loads now agnostic-fill the physical-register tail; indexed segment tails already covered this extent. Tests cover e32,mf2 across all three load forms.
+- Base FP64→FP32 narrowing tests cover all five rounding modes and NX; the `RVA23U64` profile integration test exercises FP32→FP64 and FP64→FP32 through instruction dispatch and checks NV/NX.
+- `gating` verifies V-disabled state and dispatch absence plus enabled-state/table growth; selected scalar extensions have similar checks. Tests also cover mstatus/sstatus VS and SD behavior.
 
 ## Latest validation
 
-Full G++ build and unit CTest passed (**41/41**, 2026-12-20), including base FP32↔FP64 vector conversion, masked segment-load legality, ordered indexed, segment-store, cross-page memory coverage, and V state/dispatch gate assertions. `gating` and `rva23_profile` are included in that run. Added MinGW-GCC `-Wa,-mbig-obj` for `vector_float` to handle its COFF section count; compile-time size and dispatch checks currently cover selected extensions.
+Full G++ build and unit CTest passed **41/41** on 2026-12-20. This run includes the fractional-EMUL segment-tail, all-frm narrowing, profile conversion, RVV memory restart, and static-gating coverage. MinGW GCC uses `-Wa,-mbig-obj` for the large `vector_float` test translation unit.
 
 Platform notes: [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md), [zkt-audit.md](zkt-audit.md).
