@@ -8,7 +8,7 @@ Target: fill the mandatory `RVA23U64` profile incrementally. Keep extensions sta
 - [ ] **RVV memory conformance**: audit remaining mask and restart combinations across memory forms; ordered indexed-segment field faults and cross-page multi-byte faults now have focused restart coverage.
 - [ ] **RVV overlap and EEW audit**: check each instruction's register-group overlap, masked `v0` restrictions, and agnostic behavior.
 - [ ] **Remaining RVV functionality**: continue remaining floating widening/status interactions and memory exception semantics. Ordered/unordered single-width sum, min/max, and widening sum reductions are implemented for SEW=32/64 or SEW=32→64, as applicable.
-- [ ] **Profile and zero-overhead acceptance**: verify the complete `RVA23U64` instruction/state/ISA matrix, then compare enabled/disabled register sizes, dispatch tables, and Release code for static removal of extension-specific checks.
+- [ ] **Profile and zero-overhead acceptance**: finish the `RVA23U64` instruction/state/ISA matrix and Release-code inspection. `gating` now directly verifies V-disabled state and `vsetvli` dispatch absence, plus enabled-state/table growth; selected scalar extensions have similar checks.
 
 ## Recent completed work
 
@@ -22,6 +22,6 @@ Target: fill the mandatory `RVA23U64` profile incrementally. Keep extensions sta
 
 ## Latest validation
 
-Full G++ build and unit CTest passed (**41/41**, 2026-12-20), including the ordered indexed, segment-store, and cross-page memory coverage. `gating` and `rva23_profile` are included in that run. Added MinGW-GCC `-Wa,-mbig-obj` for `vector_float` to handle its COFF section count; compile-time size and dispatch checks currently cover selected extensions.
+Full G++ build and unit CTest passed (**41/41**, 2026-12-20), including the ordered indexed, segment-store, cross-page memory coverage, and the new V state/dispatch gate assertions. `gating` and `rva23_profile` are included in that run. Added MinGW-GCC `-Wa,-mbig-obj` for `vector_float` to handle its COFF section count; compile-time size and dispatch checks currently cover selected extensions.
 
 Platform notes: [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md), [zkt-audit.md](zkt-audit.md).
