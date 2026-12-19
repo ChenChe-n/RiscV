@@ -26,7 +26,7 @@ namespace {
     constexpr std::uint32_t integer_extend_inst(unsigned selector, unsigned vd,
                                                 unsigned vs2, bool vm = true) {
         return (0x12u << 26) | ((vs2 & 31u) << 20) | ((selector & 31u) << 15) |
-               (6u << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+               (2u << 12) | (static_cast<std::uint32_t>(vm) << 25) |
                ((vd & 31u) << 7) | 0x57u;
     }
 

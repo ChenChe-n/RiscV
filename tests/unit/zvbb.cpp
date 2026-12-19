@@ -221,6 +221,14 @@ CVMT_CASE(zvbb_mask_vstart_tail_and_widen) {
           "vwsll shifts in 2*SEW result width");
 }
 
+CVMT_CASE(zvbb_dispatch_preserves_rvv_integer_extension) {
+    auto m = start<isa::rv64i, isa::v, isa::zvbb>(opv(8, 6, 4, 2, 0x12), 1, 0, 4);
+    m.regs().v.reg[4][0] = 0x0000000000000080ull;
+    check(step_ok(m), "V integer extension dispatches with Zvbb enabled");
+    check(m.regs().v.reg[8][0] == 0x0000000000000080ull,
+          "unary selector routes to vzext.vf2 instead of Zvbb unary handler");
+}
+
 CVMT_CASE(zvbb_widening_overlap_and_fractional_tail) {
     // Widening overlap is legal only when the narrow source occupies the
     // highest-numbered part of the wide destination group.

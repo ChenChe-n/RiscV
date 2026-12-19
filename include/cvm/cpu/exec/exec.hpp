@@ -380,6 +380,13 @@ namespace cvm::detail::exec {
         static constexpr auto value = bundle<>{};
     };
 
+    // V integer extensions and Zvbb unary bit operations share one dispatch key;
+    // select the combined handler at compile time when both extensions are enabled.
+    template <bool HasV, bool HasZvbb>
+    struct vector_integer_unary_set_holder {
+        static constexpr auto value = bundle<>{};
+    };
+
     template <bool Enabled>
     struct vector_float_set_holder {
         static constexpr auto value = bundle<>{};
@@ -403,8 +410,12 @@ namespace cvm::detail::exec {
             set_concat(set_concat_all(bundle<>{}, inst_set_for<Isa, Xlen>::value...),
                        zvbb_of<Isa...>()),
             privilege_of<Xlen, Isa...>());
+        auto with_vector_unary = set_concat(
+            base, vector_integer_unary_set_holder<
+                      set_has_isa<::cvm::isa::v, Isa...>,
+                      set_has_isa<::cvm::isa::zvbb, Isa...>>::value);
         auto with_vector_float = set_concat(
-            base, vector_float_set_holder<set_has_isa<::cvm::isa::v, Isa...> &&
+            with_vector_unary, vector_float_set_holder<set_has_isa<::cvm::isa::v, Isa...> &&
                                           set_has_isa<::cvm::isa::f, Isa...> &&
                                           set_has_isa<::cvm::isa::d, Isa...>>::value);
         auto with_zvfhmin = set_concat(

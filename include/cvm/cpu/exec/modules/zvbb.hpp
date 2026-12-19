@@ -200,10 +200,19 @@ namespace cvm::detail::exec {
         using vwsll_vi = instruction<widen_shift_left, vi>;
     }
 
+    struct integer_unary_dispatch {
+        template <class Regs, class Mem, class Io>
+        static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+            const unsigned selector = (raw >> 15) & 0x1Fu;
+            if (selector >= 2 && selector <= 7)
+                return vector::integer_extend::exec(c, mem, io, raw);
+            return zvbb::vbitmanip::exec(c, mem, io, raw);
+        }
+    };
+
     inline constexpr auto zvbb_set = merge(
         register_function<zvbb::vandn_vv, inst_info{0x57, 0x0, 0x02, 0x7E}>(),
         register_function<zvbb::vandn_vx, inst_info{0x57, 0x4, 0x02, 0x7E}>(),
-        register_function<zvbb::vbitmanip, inst_info{0x57, 0x2, 0x24, 0x7E}>(),
         register_function<zvbb::vrol_vv, inst_info{0x57, 0x0, 0x2A, 0x7E}>(),
         register_function<zvbb::vrol_vx, inst_info{0x57, 0x4, 0x2A, 0x7E}>(),
         register_function<zvbb::vror_vv, inst_info{0x57, 0x0, 0x28, 0x7E}>(),
@@ -216,6 +225,18 @@ namespace cvm::detail::exec {
     template <>
     struct zvbb_set_holder<true> {
         static constexpr auto value = zvbb_set;
+    };
+
+    template <>
+    struct vector_integer_unary_set_holder<true, false> {
+        static constexpr auto value = merge(register_function<
+            vector::integer_extend, inst_info{0x57, 0x2, 0x24, 0x7E}>());
+    };
+
+    template <>
+    struct vector_integer_unary_set_holder<true, true> {
+        static constexpr auto value = merge(register_function<
+            integer_unary_dispatch, inst_info{0x57, 0x2, 0x24, 0x7E}>());
     };
 
     // Zvbb is merged only by zvbb_of when both V and Zvbb are selected.

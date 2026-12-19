@@ -1,0 +1,164 @@
+#include <array>
+#include <cstdint>
+#include <variant>
+
+#include "cvm/cvm.hpp"
+#include "../framework/framework.hpp"
+
+namespace {
+    using cvmtest::check;
+    namespace isa = cvm::isa;
+    using vm64 = cvm::vm<isa::rv64i, isa::v>;
+    using vm_plain = cvm::vm<isa::rv64i>;
+    constexpr std::uint64_t code = 0x1000;
+
+    constexpr std::uint32_t vsetvli(unsigned rd, unsigned rs1, unsigned vtype) {
+        return ((vtype & 0x7FFu) << 20) | ((rs1 & 31u) << 15) | (7u << 12) |
+               ((rd & 31u) << 7) | 0x57u;
+    }
+    constexpr std::uint32_t carry_inst(unsigned funct6, unsigned funct3, unsigned vd,
+                                       unsigned operand, unsigned vs2, bool vm) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+               ((operand & 31u) << 15) | ((funct3 & 7u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
+    }
+    template <class VM>
+    auto execute(VM& m, std::uint32_t inst) {
+        m.mem().template store<std::uint32_t>(code, inst);
+        m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
+        return m.step();
+    }
+    constexpr std::uint64_t mask_for(unsigned sew) {
+        return sew == 64 ? ~std::uint64_t{0} : ((std::uint64_t{1} << sew) - 1);
+    }
+    void put(std::array<std::array<std::uint64_t, 2>, 32>& regs, unsigned base,
+             std::uint64_t i, unsigned sew, std::uint64_t value) {
+        const std::uint64_t bit = i * sew;
+        const unsigned r = base + static_cast<unsigned>(bit / 128);
+        const unsigned within = static_cast<unsigned>(bit % 128);
+        const auto mask = mask_for(sew) << (within % 64);
+        regs[r][within / 64] = (regs[r][within / 64] & ~mask) |
+                               ((value << (within % 64)) & mask);
+    }
+    std::uint64_t get(const std::array<std::array<std::uint64_t, 2>, 32>& regs,
+                      unsigned base, std::uint64_t i, unsigned sew) {
+        const std::uint64_t bit = i * sew;
+        const unsigned r = base + static_cast<unsigned>(bit / 128);
+        const unsigned within = static_cast<unsigned>(bit % 128);
+        return (regs[r][within / 64] >> (within % 64)) & mask_for(sew);
+    }
+    void configure(vm64& m, unsigned vtype = (1u << 6)) {
+        m.regs().x.st(1, ~std::uint64_t{0});
+        check(!execute(m, vsetvli(2, 1, vtype)), "vsetvli configures vector type");
+    }
+    bool illegal(auto&& trap) {
+        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+    }
+}
+
+CVMT_CASE(vector_carry_chain_arithmetic_and_mask_results) {
+    constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
+    vm64 m{0x4000};
+    configure(m);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    // Carry-in bits are consumed from v0 even though vm=0 means no predicate mask.
+    m.regs().v.reg[0][0] = 0b0101;
+    put(m.regs().v.reg, vs1, 0, 8, 200); put(m.regs().v.reg, vs2, 0, 8, 1);
+    put(m.regs().v.reg, vs1, 1, 8, 255); put(m.regs().v.reg, vs2, 1, 8, 0);
+    put(m.regs().v.reg, vs1, 2, 8, 3);   put(m.regs().v.reg, vs2, 2, 8, 4);
+    put(m.regs().v.reg, vs1, 3, 8, 2);   put(m.regs().v.reg, vs2, 3, 8, 1);
+    put(m.regs().v.reg, vd, 0, 8, 0xA1); put(m.regs().v.reg, vd, 1, 8, 0xA2);
+    put(m.regs().v.reg, vd, 2, 8, 0xA3); put(m.regs().v.reg, vd, 3, 8, 0xA4);
+    check(!execute(m, carry_inst(0x10, 0, vd, vs1, vs2, false)), "vadc.vv vm=0 executes");
+    check(get(m.regs().v.reg, vd, 0, 8) == 0xA1 && get(m.regs().v.reg, vd, 1, 8) == 0xFF &&
+          get(m.regs().v.reg, vd, 2, 8) == 8 && get(m.regs().v.reg, vd, 3, 8) == 3,
+          "vadc honors vstart and adds v0 carry-in per lane");
+    check(get(m.regs().v.reg, vd, 4, 8) == 0xFF && m.regs().v.csr.vstart == 0,
+          "vadc applies vta to tails and clears vstart");
+    check(illegal(execute(m, carry_inst(0x10, 0, vd, vs1, vs2, true))),
+          "vadc rejects vm=1 because carry-in form requires vm=0");
+
+    configure(m, (1u << 7)); // e8,m1; vta=0
+    m.regs().v.csr.vl = 4;
+    m.regs().v.reg[0][0] = 0b0011;
+    put(m.regs().v.reg, vs1, 0, 8, 255); put(m.regs().v.reg, vs2, 0, 8, 1);
+    put(m.regs().v.reg, vs1, 1, 8, 255); put(m.regs().v.reg, vs2, 1, 8, 0);
+    put(m.regs().v.reg, vs1, 2, 8, 1);   put(m.regs().v.reg, vs2, 2, 8, 2);
+    put(m.regs().v.reg, vs1, 3, 8, 0);   put(m.regs().v.reg, vs2, 3, 8, 0);
+    m.regs().v.reg[vd] = {0xA5A5A5A5A5A5A5A5ull, 0x5A5A5A5A5A5A5A5Aull};
+    check(!execute(m, carry_inst(0x11, 0, vd, vs1, vs2, false)), "vmadc.vv with carry-in executes");
+    check((m.regs().v.reg[vd][0] & 0xF) == 0b0011,
+          "vmadc writes carry-out mask bits using v0 carry-in");
+    check(!execute(m, carry_inst(0x11, 0, vd, vs1, vs2, true)), "vmadc.vv without carry-in executes");
+    check((m.regs().v.reg[vd][0] & 0xF) == 0b0001,
+          "vmadc vm=1 omits carry-in");
+    check((m.regs().v.reg[vd][0] >> 4) & 1u,
+          "vmadc forces mask-result tail bits agnostic when vta=0");
+
+    m.regs().v.csr.vstart = 0;
+    m.regs().v.reg[0][0] = 0b0101;
+    put(m.regs().v.reg, vs1, 0, 8, 1); put(m.regs().v.reg, vs2, 0, 8, 5);
+    put(m.regs().v.reg, vs1, 1, 8, 1); put(m.regs().v.reg, vs2, 1, 8, 2);
+    put(m.regs().v.reg, vs1, 2, 8, 255); put(m.regs().v.reg, vs2, 2, 8, 0);
+    put(m.regs().v.reg, vs1, 3, 8, 3); put(m.regs().v.reg, vs2, 3, 8, 3);
+    check(!execute(m, carry_inst(0x12, 0, vd, vs1, vs2, false)), "vsbc.vv executes");
+    check(get(m.regs().v.reg, vd, 0, 8) == 3 && get(m.regs().v.reg, vd, 1, 8) == 1 &&
+          get(m.regs().v.reg, vd, 2, 8) == 0 && get(m.regs().v.reg, vd, 3, 8) == 0,
+          "vsbc computes vs2-vs1-v0 borrow-in");
+
+    m.regs().v.reg[0][0] = 0b0011;
+    put(m.regs().v.reg, vs1, 0, 8, 4); put(m.regs().v.reg, vs2, 0, 8, 3);
+    put(m.regs().v.reg, vs1, 1, 8, 5); put(m.regs().v.reg, vs2, 1, 8, 5);
+    put(m.regs().v.reg, vs1, 2, 8, 1); put(m.regs().v.reg, vs2, 2, 8, 2);
+    put(m.regs().v.reg, vs1, 3, 8, 0); put(m.regs().v.reg, vs2, 3, 8, 1);
+    check(!execute(m, carry_inst(0x13, 0, vd, vs1, vs2, false)), "vmsbc.vv with borrow-in executes");
+    check((m.regs().v.reg[vd][0] & 0xF) == 0b0011,
+          "vmsbc writes borrow-out mask bits with borrow-in");
+    check(!execute(m, carry_inst(0x13, 0, vd, vs1, vs2, true)), "vmsbc.vv without borrow-in executes");
+    check((m.regs().v.reg[vd][0] & 0xF) == 0b0001,
+          "vmsbc vm=1 omits borrow-in");
+}
+
+CVMT_CASE(vector_carry_chain_scalar_legality_gating_and_vx_forms) {
+    constexpr unsigned vd = 8, vs2 = 12;
+    vm64 m{0x4000};
+    configure(m, 3u << 3); // e64,m1
+    m.regs().v.csr.vl = 2;
+    m.regs().x.st(3, 1);
+    m.regs().v.reg[0][0] = 0b01;
+    put(m.regs().v.reg, vs2, 0, 64, ~std::uint64_t{0});
+    put(m.regs().v.reg, vs2, 1, 64, 5);
+    check(!execute(m, carry_inst(0x10, 4, vd, 3, vs2, false)), "vadc.vx executes");
+    check(get(m.regs().v.reg, vd, 0, 64) == 1 && get(m.regs().v.reg, vd, 1, 64) == 6,
+          "vadc.vx handles 64-bit wrap and carry-in");
+    check(!execute(m, carry_inst(0x11, 4, vd, 3, vs2, true)), "vmadc.vx vm=1 executes");
+    check((m.regs().v.reg[vd][0] & 3u) == 1,
+          "vmadc.vx vm=1 reports carry without carry-in");
+    check(illegal(execute(m, carry_inst(0x12, 4, 0, 3, vs2, false))),
+          "vsbc rejects destination v0");
+    check(illegal(execute(m, carry_inst(0x10, 4, vd, 3, vs2, true))),
+          "vadc rejects vm=1");
+    check(!execute(m, carry_inst(0x10, 3, vd, 31, vs2, false)),
+          "vadc.vi accepts signed immediate -1");
+    check(get(m.regs().v.reg, vd, 1, 64) == 4,
+          "vadc.vi sign-extends imm5 before addition");
+    check(!execute(m, carry_inst(0x11, 3, 0, 31, vs2, false)),
+          "vmadc.vi permits vd=v0 when writing mask results");
+    check(illegal(execute(m, carry_inst(0x12, 3, vd, 3, vs2, false))),
+          "vsbc rejects immediate form");
+    check(illegal(execute(m, carry_inst(0x13, 3, vd, 3, vs2, false))),
+          "vmsbc rejects immediate form");
+    check(illegal(execute(m, carry_inst(0x10, 0, vd, 0, vs2, false))),
+          "vadc carry-in form rejects v0 as SEW data source");
+    check(illegal(execute(m, carry_inst(0x11, 0, vd, 3, 0, false))),
+          "vmadc carry-in form rejects v0 as SEW data source");
+    vm_plain plain{0x4000};
+    check(illegal(execute(plain, carry_inst(0x10, 0, vd, 3, vs2, false))),
+          "carry chain remains unavailable without isa::v");
+}
+
+
+int main(int argc, char** argv) {
+    return cvmtest::main_all(argc, argv);
+}

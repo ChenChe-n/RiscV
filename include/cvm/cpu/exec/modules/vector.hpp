@@ -2136,10 +2136,138 @@ namespace cvm::detail::exec {
         using vmxnor_mm = mask_boolean<0x1F>;
 
 
+        enum class carry_kind : std::uint8_t { add, add_to_mask, sub, sub_to_mask };
+        enum class carry_form : std::uint8_t { vv, vx, vi };
+
+        template <carry_kind Kind, carry_form Form>
+        struct carry_chain {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned funct6 = Kind == carry_kind::add ? 0x10u :
+                    Kind == carry_kind::add_to_mask ? 0x11u :
+                    Kind == carry_kind::sub ? 0x12u : 0x13u;
+                constexpr unsigned funct3 = Form == carry_form::vv ? 0u :
+                    Form == carry_form::vx ? 4u : 3u;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != funct3 ||
+                    ((Kind == carry_kind::add || Kind == carry_kind::sub) && vm))
+                    return make_trap(illegal_instruction{raw});
+
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned operand = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                constexpr bool mask_result = Kind == carry_kind::add_to_mask ||
+                                             Kind == carry_kind::sub_to_mask;
+                const bool carry_input = !vm;
+                if (!valid_group(vs2, type) ||
+                    (Form == carry_form::vv && !valid_group(operand, type)) ||
+                    (!mask_result && vd == 0) ||
+                    (!mask_result && !valid_group(vd, type)) ||
+                    (carry_input && (vs2 == 0 ||
+                                     (Form == carry_form::vv && operand == 0))))
+                    return make_trap(illegal_instruction{raw});
+
+                if constexpr (mask_result) {
+                    const unsigned source_span = type.lmul_den == 1 ? type.lmul_num : 1u;
+                    const auto illegal_mask_overlap = [&](unsigned source) {
+                        // A mask destination may overlap only the low register of
+                        // a source group when the source has EMUL greater than one.
+                        return source_span > 1 && vd > source && vd < source + source_span;
+                    };
+                    if (illegal_mask_overlap(vs2) ||
+                        (Form == carry_form::vv && illegal_mask_overlap(operand)))
+                        return make_trap(illegal_instruction{raw});
+                }
+
+                std::uint64_t scalar = 0;
+                if constexpr (Form == carry_form::vx) {
+                    constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
+                    scalar = static_cast<std::uint64_t>(c.x.ld(operand));
+                    if constexpr (xlen < 64) {
+                        if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1u) != 0)
+                            scalar |= ~element_mask(xlen);
+                    }
+                    scalar &= element_mask(type.sew);
+                } else if constexpr (Form == carry_form::vi) {
+                    const unsigned imm = operand & 0x1Fu;
+                    scalar = (imm & 0x10u) != 0 ? (0xFFFFFFFFFFFFFFE0ull | imm) : imm;
+                    scalar &= element_mask(type.sew);
+                }
+
+                auto& v = c.v;
+                const auto sources = v;
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                if (vstart < vl) {
+                    if constexpr (mask_result) {
+                        auto result = v.reg[vd];
+                        for (std::uint64_t i = vstart; i < vl; ++i) {
+                            const std::uint64_t a = Form == carry_form::vv
+                                ? element(sources, operand, i, type.sew) : scalar;
+                            const std::uint64_t b = element(sources, vs2, i, type.sew);
+                            const bool carry_in = !vm &&
+                                ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                            bool carry_out;
+                            if constexpr (Kind == carry_kind::add_to_mask) {
+                                const std::uint64_t sum = a + b;
+                                const std::uint64_t mask = element_mask(type.sew);
+                                const bool first_carry = type.sew == 64 ? sum < a : sum > mask;
+                                carry_out = first_carry || (carry_in && sum == mask);
+                            } else {
+                                carry_out = b < a || (carry_in && b == a);
+                            }
+                            const std::uint64_t bit = std::uint64_t{1} << (i % 64);
+                            auto& word = result[static_cast<unsigned>(i / 64)];
+                            word = carry_out ? (word | bit) : (word & ~bit);
+                        }
+                        // Mask-result tails are always agnostic when the body executes.
+                        for (std::uint64_t i = vl; i < type.vlmax; ++i)
+                            result[static_cast<unsigned>(i / 64)] |=
+                                std::uint64_t{1} << (i % 64);
+                        v.reg[vd] = result;
+                    } else {
+                        for (std::uint64_t i = vstart; i < vl; ++i) {
+                            const std::uint64_t a = Form == carry_form::vv
+                                ? element(sources, operand, i, type.sew) : scalar;
+                            const std::uint64_t b = element(sources, vs2, i, type.sew);
+                            const bool carry_in =
+                                ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                            const std::uint64_t value = Kind == carry_kind::add
+                                ? a + b + static_cast<unsigned>(carry_in)
+                                : b - a - static_cast<unsigned>(carry_in);
+                            set_element(v, vd, i, type.sew, value & element_mask(type.sew));
+                        }
+                        if (((c.v.csr.vtype >> 6) & 1u) != 0)
+                            for (std::uint64_t i = vl; i < type.vlmax; ++i)
+                                set_element(v, vd, i, type.sew, element_mask(type.sew));
+                    }
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+        using vadc_vv = carry_chain<carry_kind::add, carry_form::vv>;
+        using vadc_vx = carry_chain<carry_kind::add, carry_form::vx>;
+        using vadc_vi = carry_chain<carry_kind::add, carry_form::vi>;
+        using vmadc_vv = carry_chain<carry_kind::add_to_mask, carry_form::vv>;
+        using vmadc_vx = carry_chain<carry_kind::add_to_mask, carry_form::vx>;
+        using vmadc_vi = carry_chain<carry_kind::add_to_mask, carry_form::vi>;
+        using vsbc_vv = carry_chain<carry_kind::sub, carry_form::vv>;
+        using vsbc_vx = carry_chain<carry_kind::sub, carry_form::vx>;
+        using vmsbc_vv = carry_chain<carry_kind::sub_to_mask, carry_form::vv>;
+        using vmsbc_vx = carry_chain<carry_kind::sub_to_mask, carry_form::vx>;
+
         struct integer_extend {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                if (((raw >> 26) & 0x3Fu) != 0x12u || ((raw >> 12) & 7u) != 6u)
+                if (((raw >> 26) & 0x3Fu) != 0x12u || ((raw >> 12) & 7u) != 2u)
                     return make_trap(illegal_instruction{raw});
 
                 const unsigned selector = (raw >> 15) & 0x1Fu;
@@ -3980,7 +4108,16 @@ namespace cvm::detail::exec {
         register_function<vector::vmorn_mm, inst_info{0x57, 0x2, 0x39, 0x7F}>(),
         register_function<vector::vmxnor_mm, inst_info{0x57, 0x2, 0x3F, 0x7F}>(),
         register_function<vector::vmsgt_vi, inst_info{0x57, 0x3, 0x3E, 0x7E}>(),
-        register_function<vector::integer_extend, inst_info{0x57, 0x6, 0x24, 0x7E}>(),
+        register_function<vector::vadc_vv, inst_info{0x57, 0x0, 0x20, 0x7F}>(),
+        register_function<vector::vadc_vx, inst_info{0x57, 0x4, 0x20, 0x7F}>(),
+        register_function<vector::vadc_vi, inst_info{0x57, 0x3, 0x20, 0x7F}>(),
+        register_function<vector::vmadc_vv, inst_info{0x57, 0x0, 0x22, 0x7E}>(),
+        register_function<vector::vmadc_vx, inst_info{0x57, 0x4, 0x22, 0x7E}>(),
+        register_function<vector::vmadc_vi, inst_info{0x57, 0x3, 0x22, 0x7E}>(),
+        register_function<vector::vsbc_vv, inst_info{0x57, 0x0, 0x24, 0x7F}>(),
+        register_function<vector::vsbc_vx, inst_info{0x57, 0x4, 0x24, 0x7F}>(),
+        register_function<vector::vmsbc_vv, inst_info{0x57, 0x0, 0x26, 0x7E}>(),
+        register_function<vector::vmsbc_vx, inst_info{0x57, 0x4, 0x26, 0x7E}>(),
         register_function<vector::vwaddu_vv, inst_info{0x57, 0x2, 0x60, 0x7E}>(),
         register_function<vector::vwaddu_vx, inst_info{0x57, 0x6, 0x60, 0x7E}>(),
         register_function<vector::vwadd_vv, inst_info{0x57, 0x2, 0x62, 0x7E}>(),
