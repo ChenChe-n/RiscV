@@ -4,10 +4,11 @@ Target: incrementally complete mandatory `RVA23U64` support. Keep extensions sta
 
 ## Open tasks
 
-- [ ] **Zkt / Zvkt guarantees**: review compiler, source, and generated code; document verifiable timing properties. Existing audits are not a constant-time proof.
+- [ ] **Zkt coverage**: extend the documented scalar source/code review beyond its representative GCC spot-check. No host-wide constant-time claim is made.
+- [ ] **Zvkt coverage**: map the normative instruction list to implemented handlers and review generated code and data-dependent paths; do not infer a universal timing guarantee.
 - [ ] **RVV memory and restart semantics**: finish the mask, fault, `vstart`, segment, and cross-page interaction matrix.
 - [ ] **RVV overlap and EEW**: audit register-group overlap, `v0` restrictions, and tail/mask agnostic behavior across instruction families.
-- [ ] **Profile acceptance**: the extension bundle contains the mandatory RVA23U64 v1.0 labels; finish the instruction/state/CSR behavior matrix and inspect Release output for static-gating overhead. The current profile test is a smoke test, not full conformance evidence.
+- [ ] **Profile acceptance**: finish the instruction/state/CSR behavior matrix. The profile test now includes a U-mode tagged-pointer load, but is still partial acceptance evidence.
 
 ## Implemented and covered
 
@@ -20,10 +21,10 @@ Target: incrementally complete mandatory `RVA23U64` support. Keep extensions sta
 - Implemented `vl1re*`–`vl8re*` and `vs1r`–`vs8r` whole-register memory operations. Tests cover every supported EEW and register count, alignment/reserved encodings, independence from `vl`/`vtype`, `vstart >= EVL` no-op behavior, and load/store memory-fault restart. Ordinary unit-stride `vle8`/`vse8` tests now cover `vstart == vl` and `vstart > vl`, including no memory access and preservation of the entire load destination under `vta=1`. Masked vector stores and indexed memory operations reject source-group overlap with `v0`; indexed stores reject overlapping data/index groups with differing EEWs. `vlm`/`vsm` now have Sv39 page-fault and `vstart` restart coverage.
 - Fractional-EMUL unit-stride, strided, and fault-only-first segment loads now agnostic-fill the physical-register tail; indexed segment tails already covered this extent. Tests cover e32,mf2 across all three load forms, including fault-only-first `vl` shortening after a suppressed segment fault.
 - Base FP64→FP32 narrowing tests cover all five rounding modes and NX; the `RVA23U64` profile integration test exercises FP32→FP64 and FP64→FP32 through instruction dispatch and checks NV/NX.
-- `gating` verifies V-disabled state and dispatch absence plus enabled-state/table growth; selected scalar extensions have similar checks. Tests also cover mstatus/sstatus VS and SD behavior.
+- `gating` verifies V-disabled state and dispatch absence plus enabled-state/table growth; selected scalar extensions have similar checks. Tests also cover mstatus/sstatus VS and SD behavior. A MinGW GCC 14.2 x86-64 `-O3 -DNDEBUG` assembly spot-check compared the ordinary RV64I dispatcher with RV64I+V: each wrapper had 54 instructions and normalized bodies matched except for the static `inst_map` address, showing no V-specific runtime dispatch check on the ordinary path. This only covers that dispatcher path and build.
 
 ## Latest validation
 
-Incremental G++ builds for `zvbb`, `vector_integer`, and `vector_memory` succeeded; the full unit CTest passed **41/41** on 2026-12-20. The run includes masked Zvbb `v0` source legality, `vcompress.vm` destination overlap, indexed segment partial overlap, and unit-stride `vstart >= vl` no-access cases, alongside the previously listed coverage. MinGW GCC uses `-Wa,-mbig-obj` for the large `vector_float` test translation unit.
+Incremental G++ builds for `zvbb`, `vector_integer`, `vector_memory`, and `rva23_profile` succeeded; the full unit CTest passed **41/41** on 2026-12-20. Coverage includes masked Zvbb `v0` legality, `vcompress.vm` destination overlap, indexed segment partial overlap, `vstart >= vl` no-access behavior, and profile U-mode Supm pointer masking. MinGW GCC uses `-Wa,-mbig-obj` for the large `vector_float` test translation unit.
 
 Platform notes: [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md), [zkt-audit.md](zkt-audit.md).
