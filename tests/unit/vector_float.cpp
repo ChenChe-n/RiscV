@@ -1821,6 +1821,127 @@ CVMT_CASE(vector_float_vfredosum_overlap_vstart_legality_and_gating) {
               no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
           "vfredosum dispatch is statically gated on V+F+D");
 }
+constexpr std::uint32_t vfredminmax_inst(bool is_max, unsigned d, unsigned seed, unsigned src,
+                                        bool vm = true, unsigned funct6_override = 0xFFu,
+                                        unsigned funct3 = 1u) {
+    const unsigned funct6 = funct6_override == 0xFFu ? (is_max ? 0x07u : 0x05u) : funct6_override;
+    return ((funct6 & 0x3Fu) << 26) | ((src & 31u) << 20) | ((seed & 31u) << 15) |
+           ((funct3 & 7u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+           ((d & 31u) << 7) | 0x57u;
+}
+
+CVMT_CASE(vector_float_vfredminmax_numbers_and_signed_zero) {
+    vm_vf m{code};
+    for (const auto [sew_code, sew, one, two, three, expected_min, expected_max] : {
+             std::array<std::uint64_t, 7>{2, 32, 0x3F800000u, 0xC0000000u, 0x40400000u,
+                                          0xC0000000u, 0x40400000u},
+             std::array<std::uint64_t, 7>{3, 64, 0x3FF0000000000000ull, 0xC000000000000000ull,
+                                          0x4008000000000000ull, 0xC000000000000000ull,
+                                          0x4008000000000000ull}}) {
+        configure_add(m, static_cast<unsigned>(sew_code));
+        m.regs().v.csr.vl = 3;
+        put(m, 9, 0, static_cast<unsigned>(sew), one);
+        put(m, 16, 0, static_cast<unsigned>(sew), two);
+        put(m, 16, 1, static_cast<unsigned>(sew), three);
+        check(!execute(m, vfredminmax_inst(false, 8, 9, 16)) &&
+                  get(m, 8, 0, static_cast<unsigned>(sew)) == expected_min,
+              "vfredmin returns minimum over seed and lanes for SEW=32/64");
+        check(!execute(m, vfredminmax_inst(true, 8, 9, 16)) &&
+                  get(m, 8, 0, static_cast<unsigned>(sew)) == expected_max,
+              "vfredmax returns maximum over seed and lanes for SEW=32/64");
+    }
+
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 1;
+    put(m, 9, 0, 32, 0x80000000u); // -0 seed, +0 lane
+    put(m, 16, 0, 32, 0x00000000u);
+    check(!execute(m, vfredminmax_inst(false, 8, 9, 16)) && get(m, 8, 0, 32) == 0x80000000u,
+          "vfredmin selects negative zero");
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 1;
+    put(m, 9, 0, 32, 0x80000000u);
+    put(m, 16, 0, 32, 0x00000000u);
+    check(!execute(m, vfredminmax_inst(true, 8, 9, 16)) && get(m, 8, 0, 32) == 0x00000000u,
+          "vfredmax selects positive zero");
+
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 2;
+    put(m, 9, 0, 32, 0x7F812345u); // sNaN seed, then numeric operands
+    put(m, 16, 0, 32, 0x40000000u);
+    put(m, 16, 1, 32, 0x40400000u);
+    m.regs().f.fcsr = 0x08u;
+    check(!execute(m, vfredminmax_inst(false, 8, 9, 16)) &&
+              get(m, 8, 0, 32) == 0x40000000u && (m.regs().f.fcsr & 0x1Fu) == 0x18u,
+          "vfredmin uses Number behavior, raises NV for sNaN, and preserves sticky flags");
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 1;
+    put(m, 9, 0, 32, 0x7FC12345u); // qNaN seed and qNaN operand
+    put(m, 16, 0, 32, 0x7FC54321u);
+    check(!execute(m, vfredminmax_inst(true, 8, 9, 16)) &&
+              get(m, 8, 0, 32) == 0x7FC00000u && (m.regs().f.fcsr & 0x1Fu) == 0,
+          "vfredmax canonicalizes two NaNs without raising NV for qNaN");
+}
+
+CVMT_CASE(vector_float_vfredminmax_mask_empty_overlap_and_tail) {
+    vm_vf m{code};
+    configure_add(m, 2, 2, 1); // e32,m4,vta=1
+    m.regs().v.csr.vl = 4;
+    m.regs().v.reg[0] = {0b0101u, 0};
+    put(m, 4, 0, 32, 0x40A00000u); // seed 5
+    put(m, 12, 0, 32, 0x40000000u); // active lane 0 = 2
+    put(m, 12, 1, 32, 0x3F800000u); // masked lane = 1
+    put(m, 12, 2, 32, 0x40400000u); // active lane 2 = 3
+    put(m, 12, 3, 32, 0x3F000000u); // masked lane = 0.5
+    check(!execute(m, vfredminmax_inst(false, 0, 4, 12, false)) && get(m, 0, 0, 32) == 0x40000000u,
+          "vd=v0 is legal and reduction reads the snapshotted mask before writeback");
+    check(get(m, 0, 1, 32) == 0xFFFFFFFFu && get(m, 0, 3, 32) == 0xFFFFFFFFu,
+          "vta marks reduction destination tail elements agnostic");
+
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.reg[0] = {0, 0};
+    put(m, 9, 0, 32, 0x7F812345u);
+    put(m, 16, 0, 32, 0x3F800000u);
+    put(m, 16, 1, 32, 0x40000000u);
+    m.regs().f.fcsr = 0x13u;
+    check(!execute(m, vfredminmax_inst(true, 8, 9, 16, false)) &&
+              get(m, 8, 0, 32) == 0x7F812345u && (m.regs().f.fcsr & 0x1Fu) == 0x13u,
+          "empty active set returns seed bits unchanged and raises no flags");
+
+    configure_add(m, 2, 0, 1);
+    m.regs().v.csr.vl = 0;
+    put(m, 8, 0, 32, 0x12345678u);
+    const auto before = m.regs().v.reg;
+    check(!execute(m, vfredminmax_inst(false, 8, 9, 16)) && m.regs().v.reg == before,
+          "vl=0 leaves vector registers untouched");
+}
+
+CVMT_CASE(vector_float_vfredminmax_legality_and_static_gating) {
+    vm_vf m{code};
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 1;
+    const auto bad_vstart = execute(m, vfredminmax_inst(false, 8, 9, 16));
+    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart),
+          "vfredmin/max trap when vstart is nonzero");
+    configure_add(m, 1);
+    const auto bad_sew = execute(m, vfredminmax_inst(false, 8, 9, 16));
+    configure_add(m, 2);
+    const auto bad_funct = execute(m, vfredminmax_inst(false, 8, 9, 16, true, 0x3F));
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
+              bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct),
+          "vfredmin/max reject unsupported SEW and reserved funct6");
+    vm_v_only no_f{code};
+    vm_vf_without_d no_d{code};
+    vm_without_v no_v{code};
+    const auto no_f_trap = execute(no_f, vfredminmax_inst(false, 8, 9, 16));
+    const auto no_d_trap = execute(no_d, vfredminmax_inst(true, 8, 9, 16));
+    const auto no_v_trap = execute(no_v, vfredminmax_inst(false, 8, 9, 16));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "vfredmin/max dispatch is statically gated on V+F+D");
+}
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

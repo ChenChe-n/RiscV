@@ -5,9 +5,9 @@ Target: fill the mandatory `RVA23U64` profile incrementally. Keep extensions sta
 ## Open tasks
 
 - [ ] **Zkt / Zvkt platform guarantees**: complete compiler, source, and generated-code review; document what timing guarantees can actually be verified. Existing audits are not a constant-time proof.
-- [ ] **RVV memory conformance**: finish cross-page fault VA/`mtval`, masked-lane, and precise restart coverage for every memory form. Unit/strided stores and several load, indexed, and segment paths have targeted Sv39 coverage; audit remaining combinations.
+- [ ] **RVV memory conformance**: finish cross-page fault VA/`mtval`, masked-lane, and precise restart coverage for every memory form. Unit/strided stores plus indexed and indexed-segment stores now have targeted Sv39 fault/restart coverage; audit remaining combinations.
 - [ ] **RVV overlap and EEW audit**: check each instruction's register-group overlap, masked `v0` restrictions, and agnostic behavior.
-- [ ] **Remaining RVV functionality**: continue fixed-point gaps, floating widening/reductions/status interactions, and memory exception semantics. Implemented reductions currently include ordered `vfredosum.vs` for SEW=32/64.
+- [ ] **Remaining RVV functionality**: continue fixed-point gaps, floating widening/reductions/status interactions, and memory exception semantics. Ordered `vfredosum.vs` and `vfredmin/max.vs` are implemented for SEW=32/64.
 - [ ] **Profile and zero-overhead acceptance**: verify the complete `RVA23U64` instruction/state/ISA matrix, then compare enabled/disabled register sizes, dispatch tables, and Release code for static removal of extension-specific checks.
 
 ## Recent completed work
@@ -15,8 +15,8 @@ Target: fill the mandatory `RVA23U64` profile incrementally. Keep extensions sta
 - Integrated Berkeley SoftFloat through CMake and moved F/D arithmetic to bit-pattern APIs.
 - Added broad scalar RVA23 support and RVV state, integer, floating, and memory functionality; see source tests for per-instruction coverage.
 - Added RVV whole-register moves, `vrgatherei16.vv`, `vfslide1up/down.vf`, floating scalar moves, and `vfwadd/vfwsub` narrow-/wide-source forms.
-- Added Sv39 unit-stride, strided, and indexed-store fault/restart tests. Indexed-store coverage checks `mtval`, committed writes, masked lanes, and restart.
-- Added ordered `vfredosum.vs`, including SoftFloat rounding/flags, mask/seed behavior, overlap, `vl=0`, and static gating.
+- Added Sv39 unit-stride, strided, indexed, and indexed-segment store fault/restart tests. Coverage checks `mtval`, committed writes, masked lanes, and restart.
+- Added `vfredosum.vs` and `vfredmin/max.vs`, including SoftFloat rounding/flags, NaN and signed-zero behavior, mask/seed behavior, overlap, `vl=0`, and static gating.
 
 ## Latest validation
 

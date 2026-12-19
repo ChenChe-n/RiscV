@@ -113,6 +113,80 @@ namespace cvm::detail::exec {
                 return nullptr;
             }
         };
+        template <bool Max>
+        struct vfredminmax {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned funct6 = Max ? 0x07u : 0x05u;
+                if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != 1u)
+                    return make_trap(illegal_instruction{raw});
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 32u && type.sew != 64u))
+                    return make_trap(illegal_instruction{raw});
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned vs1 = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!vector::valid_group(vs2, type) || c.v.csr.vstart != 0)
+                    return make_trap(illegal_instruction{raw});
+                const std::uint64_t vl = c.v.csr.vl;
+                if (vl == 0) {
+                    c.v.csr.vstart = 0;
+                    c.pc += 4;
+                    return nullptr;
+                }
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const auto sources = c.v; // vd may overlap vs1, vs2, and v0.
+                std::uint64_t result = vector::element(sources, vs1, 0, type.sew);
+                bool saw_snan = false;
+                for (std::uint64_t i = 0; i < vl; ++i) {
+                    const bool active = vm ||
+                        ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                    if (!active) continue;
+                    const std::uint64_t operand = vector::element(sources, vs2, i, type.sew);
+                    if (type.sew == 32u) {
+                        const auto x = static_cast<std::uint32_t>(result);
+                        const auto y = static_cast<std::uint32_t>(operand);
+                        const bool xn = f::fp::is_nan<32>(x);
+                        const bool yn = f::fp::is_nan<32>(y);
+                        saw_snan |= f::fp::is_snan<32>(x) || f::fp::is_snan<32>(y);
+                        if (xn || yn) result = xn && yn ? f::fp::value<32>::canonical : (xn ? y : x);
+                        else if ((x & f::fp::value<32>::mag_mask) == 0 &&
+                                 (y & f::fp::value<32>::mag_mask) == 0)
+                            result = Max ? ((x & f::fp::value<32>::sign_mask) ? y : x)
+                                         : ((x & f::fp::value<32>::sign_mask) ? x : y);
+                        else if (x != y) {
+                            const bool less = softfp::api<32>::lt(x, y);
+                            result = (Max == less) ? y : x;
+                        }
+                    } else {
+                        const bool xn = f::fp::is_nan<64>(result);
+                        const bool yn = f::fp::is_nan<64>(operand);
+                        saw_snan |= f::fp::is_snan<64>(result) || f::fp::is_snan<64>(operand);
+                        if (xn || yn) result = xn && yn ? f::fp::value<64>::canonical : (xn ? operand : result);
+                        else if ((result & f::fp::value<64>::mag_mask) == 0 &&
+                                 (operand & f::fp::value<64>::mag_mask) == 0)
+                            result = Max ? ((result & f::fp::value<64>::sign_mask) ? operand : result)
+                                         : ((result & f::fp::value<64>::sign_mask) ? result : operand);
+                        else if (result != operand) {
+                            const bool less = softfp::api<64>::lt(result, operand);
+                            result = (Max == less) ? operand : result;
+                        }
+                    }
+                }
+                vector::set_element(c.v, vd, 0, type.sew, result);
+                if (vta) {
+                    const std::uint64_t tail_lanes = ::cvm::detail::reg::vector_vlen_bits / type.sew;
+                    for (std::uint64_t i = 1; i < tail_lanes; ++i)
+                        vector::set_element(c.v, vd, i, type.sew, vector::element_mask(type.sew));
+                }
+                if (saw_snan) c.f.fcsr |= 0x10u;
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
         struct vfredosum {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
@@ -143,7 +217,7 @@ namespace cvm::detail::exec {
                 const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
                 const auto sources = c.v; // vd may overlap vs1, vs2, and v0.
                 std::uint64_t result = vector::element(sources, vs1, 0, type.sew);
-std::uint32_t flags = 0;
+                std::uint32_t flags = 0;
 
                 for (std::uint64_t i = 0; i < vl; ++i) {
                     const bool active = vm ||
@@ -1141,6 +1215,10 @@ std::uint32_t flags = 0;
                           inst_info{0x57, 0x1, 0x25}>(),
         register_function<vector_float::vfredosum,
                           inst_info{0x57, 0x1, 0x06, 0x7E}>(),
+        register_function<vector_float::vfredminmax<false>,
+                          inst_info{0x57, 0x1, 0x0A, 0x7E}>(),
+        register_function<vector_float::vfredminmax<true>,
+                          inst_info{0x57, 0x1, 0x0E, 0x7E}>(),
         register_function<vector_float::vf_scalar_move<true>,
                           inst_info{0x57, 0x1, 0x20, 0x7E}>(),
         register_function<vector_float::vf_scalar_move<false>,
