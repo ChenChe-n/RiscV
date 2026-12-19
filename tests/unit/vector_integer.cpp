@@ -75,6 +75,19 @@ namespace {
                ((vd & 31u) << 7) | 0x57u;
     }
 
+    constexpr std::uint32_t vmv_x_s(unsigned rd, unsigned vs2, bool vm = true,
+                                    unsigned reserved_vs1 = 0) {
+        return (0x10u << 26) | ((vs2 & 31u) << 20) | ((reserved_vs1 & 31u) << 15) |
+               (2u << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+               ((rd & 31u) << 7) | 0x57u;
+    }
+    constexpr std::uint32_t vmv_s_x(unsigned vd, unsigned rs1, bool vm = true,
+                                    unsigned reserved_vs2 = 0) {
+        return (0x10u << 26) | ((reserved_vs2 & 31u) << 20) | ((rs1 & 31u) << 15) |
+               (6u << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+               ((vd & 31u) << 7) | 0x57u;
+    }
+
     constexpr std::uint32_t merge_inst(unsigned funct3, unsigned vd, unsigned operand,
                                        unsigned vs2, bool vm = false) {
         return (0x17u << 26) | ((vs2 & 31u) << 20) | ((operand & 31u) << 15) |
@@ -733,6 +746,118 @@ CVMT_CASE(vector_single_width_shifts_all_forms_widths_and_policies) {
         }
     }
 }
+CVMT_CASE(vector_integer_scalar_moves_element_zero_sign_extension_and_legality) {
+    vm64 m{0x4000};
+    for (unsigned sew_code = 0; sew_code <= 3; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t source = (std::uint64_t{1} << (sew - 1u)) | 0x25u;
+        configure_full(m, sew_code << 3);
+        m.regs().v.csr.vl = 0;
+        m.regs().v.csr.vstart = 3;
+        put(m.regs().v.reg, 6, 0, sew, source);
+        m.regs().x.st(3, 0);
+        check(!execute(m, vmv_x_s(3, 6)), std::format("vmv.x.s executes at e{} with vl=0", sew));
+        std::uint64_t expected = source & mask;
+        if (sew < 64 && ((expected >> (sew - 1u)) & 1u) != 0)
+            expected |= ~mask;
+        cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().x.ld(3)), expected,
+                          std::format("vmv.x.s sign extends e{} element zero", sew));
+        check(m.regs().v.csr.vstart == 0, "vmv.x.s clears vstart after completion");
+    }
+
+    // vmv.s.x truncates to SEW and applies tail policy to the remaining
+    // elements in the single destination register, independent of LMUL.
+    for (unsigned sew_code = 0; sew_code <= 3; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t mask = mask_for(sew);
+        for (const bool vta : {false, true}) {
+            configure_full(m, (sew_code << 3) | (static_cast<unsigned>(vta) << 6));
+            m.regs().v.csr.vl = 4;
+            m.regs().v.csr.vstart = 0;
+            const unsigned lanes = 128u / sew;
+            for (unsigned i = 0; i < lanes; ++i)
+                put(m.regs().v.reg, 7, i, sew, 0x55u & mask);
+            const std::uint64_t scalar = (std::uint64_t{1} << (sew - 1u)) | 0x25u;
+            m.regs().x.st(1, scalar);
+            check(!execute(m, vmv_s_x(7, 1)), std::format("vmv.s.x executes at e{}", sew));
+            cvmtest::check_eq(get(m.regs().v.reg, 7, 0, sew), scalar & mask,
+                              std::format("vmv.s.x writes element zero at e{}", sew));
+            for (unsigned i = 1; i < lanes; ++i)
+                cvmtest::check_eq(get(m.regs().v.reg, 7, i, sew),
+                                  vta ? mask : (0x55u & mask),
+                                  std::format("vmv.s.x tail policy e{} lane{}", sew, i));
+            check(m.regs().v.csr.vstart == 0, "vmv.s.x clears vstart after completion");
+        }
+    }
+
+    // vmv.s.x does not change any destination element when vl=0 or when
+    // vstart is at/after vl, even with tail-agnostic enabled.
+    configure_full(m, (1u << 6) | 1u); // e8,m2,ta=1
+    m.regs().v.csr.vl = 0;
+    m.regs().v.csr.vstart = 0;
+    for (unsigned i = 0; i < 16; ++i)
+        put(m.regs().v.reg, 3, i, 8, 0x5Au);
+    m.regs().x.st(1, 0xFFu);
+    check(!execute(m, vmv_s_x(3, 1)), "vmv.s.x with vl=0 completes");
+    for (unsigned i = 0; i < 16; ++i)
+        check(get(m.regs().v.reg, 3, i, 8) == 0x5Au, "vl=0 leaves vmv.s.x destination unchanged");
+
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 2;
+    check(!execute(m, vmv_s_x(3, 1)), "vmv.s.x with vstart>=vl completes");
+    for (unsigned i = 0; i < 16; ++i)
+        check(get(m.regs().v.reg, 3, i, 8) == 0x5Au,
+              "vstart>=vl leaves vmv.s.x destination and tail unchanged");
+
+    // RV32 transfers only XLEN bits from an e64 element and sign-extends an
+    // XLEN-wide scalar when writing an e64 element.
+    vm32 m32{0x4000};
+    m32.regs().x.st(1, ~std::uint32_t{0});
+    check(!execute(m32, vsetvli(2, 1, 3u << 3)), "configure RV32 e64 vector type");
+    m32.regs().v.csr.vl = 0;
+    put(m32.regs().v.reg, 6, 0, 64, 0x1234'5678'8000'0003ull);
+    check(!execute(m32, vmv_x_s(3, 6)), "RV32 vmv.x.s accepts e64 and transfers low XLEN bits");
+    cvmtest::check_eq(static_cast<std::uint32_t>(m32.regs().x.ld(3)), 0x8000'0003u,
+                      "RV32 vmv.x.s truncates an e64 element to XLEN");
+    m32.regs().x.st(1, ~std::uint32_t{0});
+    check(!execute(m32, vsetvli(2, 1, (3u << 3) | (1u << 6))),
+          "configure RV32 e64 vector type for vmv.s.x");
+    m32.regs().v.csr.vl = 1;
+    m32.regs().x.st(1, 0x8000'0003u);
+    check(!execute(m32, vmv_s_x(5, 1)), "RV32 vmv.s.x accepts e64");
+    cvmtest::check_eq(get(m32.regs().v.reg, 5, 0, 64), 0xFFFF'FFFF'8000'0003ull,
+                      "RV32 vmv.s.x sign extends XLEN to e64");
+
+    // Scalar moves ignore LMUL and register grouping: odd register bases are legal.
+    configure_full(m, (1u << 3) | 1u); // e16,m2
+    m.regs().v.csr.vl = 1;
+    m.regs().x.st(1, 0x1234u);
+    check(!execute(m, vmv_s_x(3, 1)), "vmv.s.x ignores LMUL alignment constraints");
+    cvmtest::check_eq(get(m.regs().v.reg, 3, 0, 16), 0x1234u,
+                      "vmv.s.x uses only the named vector register");
+
+    for (const auto inst : {vmv_x_s(3, 6, false), vmv_x_s(3, 6, true, 1),
+                            vmv_s_x(3, 1, false), vmv_s_x(3, 1, true, 1)}) {
+        const auto invalid = execute(m, inst);
+        check(invalid && std::holds_alternative<cvm::illegal_instruction>(*invalid),
+              "scalar move rejects reserved masked/operand-field encoding");
+    }
+    m.regs().v.csr.vtype = std::uint64_t{1} << 63;
+    for (const auto inst : {vmv_x_s(3, 6), vmv_s_x(3, 1)}) {
+        const auto invalid = execute(m, inst);
+        check(invalid && std::holds_alternative<cvm::illegal_instruction>(*invalid),
+              "scalar move rejects vill vector type");
+    }
+
+    vm_plain plain{0x4000};
+    for (const auto inst : {vmv_x_s(3, 6), vmv_s_x(3, 1)}) {
+        const auto disabled = execute(plain, inst);
+        check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+              "integer scalar moves remain illegal when isa::v is disabled");
+    }
+}
+
 CVMT_CASE(vector_integer_merge_all_forms_selector_overlap_and_policies) {
     constexpr std::array<unsigned, 3> funct3s{{0, 4, 3}}; // vvm, vxm, vim
     constexpr std::array<unsigned, 3> sew_codes{{0, 2, 3}}; // e8, e32, e64

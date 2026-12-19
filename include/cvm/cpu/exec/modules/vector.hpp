@@ -1400,6 +1400,67 @@ namespace cvm::detail::exec {
         using vmerge_vxm = vmerge<merge_form::vxm>;
         using vmerge_vim = vmerge<merge_form::vim>;
 
+        struct vmv_x_s {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
+                if (((raw >> 26) & 0x3Fu) != 0x10u || ((raw >> 12) & 7u) != 2u ||
+                    ((raw >> 25) & 1u) == 0 || ((raw >> 15) & 0x1Fu) != 0)
+                    return make_trap(illegal_instruction{raw});
+
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned rd = (raw >> 7) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                std::uint64_t value = element(c.v, vs2, 0, type.sew);
+                if (type.sew < xlen && ((value >> (type.sew - 1u)) & 1u) != 0)
+                    value |= ~element_mask(type.sew);
+
+                // Scalar moves access element zero regardless of vl/vstart.
+                c.x.st(rd, static_cast<xreg_t<Regs>>(value));
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+        struct vmv_s_x {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
+                if (((raw >> 26) & 0x3Fu) != 0x10u || ((raw >> 12) & 7u) != 6u ||
+                    ((raw >> 25) & 1u) == 0 || ((raw >> 20) & 0x1Fu) != 0)
+                    return make_trap(illegal_instruction{raw});
+
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned rs1 = (raw >> 15) & 0x1Fu;
+                if (c.v.csr.vstart < c.v.csr.vl) {
+                    std::uint64_t value = static_cast<std::uint64_t>(
+                        static_cast<xreg_t<Regs>>(c.x.ld(rs1)));
+                    if (type.sew > xlen && ((value >> (xlen - 1u)) & 1u) != 0)
+                        value |= ~element_mask(xlen);
+                    set_element(c.v, vd, 0, type.sew, value & element_mask(type.sew));
+
+                    if (((c.v.csr.vtype >> 6) & 1u) != 0) {
+                        const std::uint64_t vlmax =
+                            ::cvm::detail::reg::vector_vlen_bits / type.sew;
+                        for (std::uint64_t i = 1; i < vlmax; ++i)
+                            set_element(c.v, vd, i, type.sew, element_mask(type.sew));
+                    }
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         enum class shift_kind : std::uint8_t { left_logical, right_logical, right_arithmetic };
         enum class shift_form : std::uint8_t { vv, vx, vi };
 
@@ -3446,6 +3507,8 @@ namespace cvm::detail::exec {
         register_function<vector::vremu_vx, inst_info{0x57, 0x4, 0x44, 0x7E}>(),
         register_function<vector::vrem_vv, inst_info{0x57, 0x0, 0x46, 0x7E}>(),
         register_function<vector::vrem_vx, inst_info{0x57, 0x4, 0x46, 0x7E}>(),
+        register_function<vector::vmv_x_s, inst_info{0x57, 0x2, 0x20, 0x7E}>(),
+        register_function<vector::vmv_s_x, inst_info{0x57, 0x6, 0x20, 0x7E}>(),
         register_function<vector::vslideup_vx, inst_info{0x57, 0x4, 0x1C, 0x7E}>(),
         register_function<vector::vslideup_vi, inst_info{0x57, 0x3, 0x1C, 0x7E}>(),
         register_function<vector::vslidedown_vx, inst_info{0x57, 0x4, 0x1E, 0x7E}>(),
