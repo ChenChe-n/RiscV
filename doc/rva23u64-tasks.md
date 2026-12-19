@@ -12,7 +12,7 @@
 
 ### RVV
 
-- [ ] **整数定点余项**：补齐剩余定点指令。
+- [ ] **整数定点余项**：实现 `vaaddu/vaadd/vasubu/vasub.vv/.vx`；扩充 `vsaddu/vsadd/vssubu/vssub` 测试至 SEW=16/32。`vsmul` 与 `vssrl/vssra` 已实现。
 - [ ] **排列余项**：补齐已实现 slides/gather/compress 的逐项语义测试，并核对/实现浮点 slide-one、`vrgatherei16`、whole-register move 与浮点 scalar move（`vfmv.f.s`/`vfmv.s.f`）余项；整数 `vmv.x.s`/`vmv.s.x` 已实现。
 - [ ] **访存验收**：覆盖所有访存形式的跨页访问、fault VA/`mtval`、masked lane 不访存及修复映射后的精确重启。
 - [ ] **EEW/重叠审计**：逐指令核对 masked `v0` 冲突、源/目的组重叠与 agnostic 规则；修正不符合规范的实现和用例。
@@ -31,8 +31,8 @@
 
 - **软件浮点与标量扩展**：Berkeley SoftFloat 3e 经 CMake 静态集成；F/D 算术使用位模式 API。已实现并测试 RVA23U64 所需的 Zba/Zbb/Zbs/Zicond/Zcb/Zcmop/Zimop/Zihintpause/Zihintntl/Zfa/Zfhmin/Zawrs/Zicbop/CMO 等当前登记功能，以及相关编译期静态门控。
 - **平台与内存**：已覆盖 Ziccif、Ziccamoa、Ziccrse、Za64rs、Zicclsm 标量、Zicbom/Zicboz/Zic64b 当前功能、Supm 基础与多种标量/向量地址路径；Sv39 下 scalar、unit segment、indexed、indexed segment 及浮点位模式向量数据的 fault/restart 已覆盖。
-- **向量基础与整数**：已实现 V 状态/CSR、配置、基础算术、逻辑、比较、位操作、乘除、widening/narrowing、饱和算术、`vsmul.vv/.vx`（SEW=8/16/32/64，覆盖 vxrm、vxsat、mask、vstart、尾部策略和重叠）、reductions、mask 操作、`vmv.x.s`/`vmv.s.x` 与 merge、部分排列和 unit/strided/segment 访存。Zvbb 已单独门控。整数定点及其他剩余范围见待办。
+- **向量基础与整数**：已实现 V 状态/CSR、配置、基础算术、逻辑、比较、位操作、乘除、widening/narrowing、饱和算术、`vsmul.vv/.vx`（SEW=8/16/32/64，覆盖 vxrm、vxsat、mask、vstart、尾部策略和重叠）、`vssrl/vssra.vv/.vx/.vi`（覆盖 vxrm、位宽边界、mask/vstart，且不改 vxsat）、reductions、mask 操作、`vmv.x.s`/`vmv.s.x` 与 merge、部分排列和 unit/strided/segment 访存。Zvbb 已单独门控。整数定点及其他剩余范围见待办。
 - **向量浮点**：SoftFloat 支持 SEW=32/64 的 add/sub/reverse-subtract/multiply/divide/reverse-divide/sqrt、融合乘加八运算 `vfmacc/vfnmacc/vfmsac/vfnmsac/vfmadd/vfnmadd/vfmsub/vfnmsub.vv/.vf`、`vmfeq/vmfne/vmflt/vmfle.vv/.vf`、`vfmin/vfmax.vv/.vf`，以及 Zvfhmin half↔single 转换；转换、归约、状态交互与异常语义等余项见待办。
-- **最近回归基线（2026-12-19）**：G++ 全量构建 102/102、unit CTest 41/41 通过；`vector_float`、`vector_integer` 和 `vector_memory` focused CTest 通过，覆盖 FMA 符号/融合舍入、`vsmul` 舍入/饱和、整数 scalar move 与 Supm indexed segment 重启。
+- **最近回归基线（2026-12-19）**：G++ 全量构建 104/104、unit CTest 41/41 通过，包含 `vssrl/vssra`、Supm indexed segment 和浮点 payload 重启用例。
 
 详细平台审计见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)、[zkt-audit.md](zkt-audit.md)。

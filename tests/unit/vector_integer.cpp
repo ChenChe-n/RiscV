@@ -746,6 +746,125 @@ CVMT_CASE(vector_single_width_shifts_all_forms_widths_and_policies) {
         }
     }
 }
+CVMT_CASE(vector_scaling_right_shifts_rounding_forms_and_gating) {
+    struct operation { unsigned funct6; bool arithmetic; };
+    constexpr std::array<operation, 2> operations{{{0x2A, false}, {0x2B, true}}};
+    constexpr unsigned vd = 8, shift_vector = 12, vs2 = 16;
+    vm64 m{0x4000};
+
+    const auto reference = [](std::uint64_t raw, unsigned sew, unsigned amount,
+                              unsigned vxrm, bool arithmetic) {
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        const std::uint64_t value = raw & mask;
+        std::uint64_t shifted = value >> amount;
+        if (arithmetic && (value & sign) != 0)
+            shifted |= mask ^ (mask >> amount);
+
+        bool increment = false;
+        if (amount != 0) {
+            const bool guard = ((value >> (amount - 1u)) & 1u) != 0;
+            const std::uint64_t discarded_mask = (std::uint64_t{1} << amount) - 1u;
+            const bool discarded_nonzero = (value & discarded_mask) != 0;
+            const bool lower_nonzero = amount > 1u &&
+                (value & ((std::uint64_t{1} << (amount - 1u)) - 1u)) != 0;
+            const bool retained_lsb = (shifted & 1u) != 0;
+            switch (vxrm) {
+                case 0: increment = guard; break; // RNU
+                case 1: increment = guard && (lower_nonzero || retained_lsb); break; // RNE
+                case 2: increment = false; break; // RDN
+                default: increment = !retained_lsb && discarded_nonzero; break; // ROD
+            }
+        }
+        return (shifted + (increment ? 1u : 0u)) & mask;
+    };
+
+    for (unsigned sew_code = 0; sew_code <= 3; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        const std::array<std::uint64_t, 4> values{{mask, sign | (mask >> 1u), sign | 1u,
+                                                   (mask >> 1u) | 1u}};
+        configure_full(m, sew_code << 3);
+        m.regs().v.csr.vl = values.size();
+
+        for (const auto op : operations) {
+            for (unsigned form = 0; form < 3; ++form) {
+                const unsigned funct3 = form == 0 ? 0u : form == 1 ? 4u : 3u;
+                const unsigned max_amount = form == 2 && sew > 32u ? 31u : sew - 1u;
+                for (unsigned amount_case = 0; amount_case < 3; ++amount_case) {
+                    const unsigned raw_amount = amount_case == 0 ? 0u :
+                        amount_case == 1 ? max_amount : (form == 2 && sew == 64u ? 1u : sew + 1u);
+                    const unsigned effective_amount = raw_amount & (sew - 1u);
+                    for (unsigned vxrm = 0; vxrm < 4; ++vxrm) {
+                        m.regs().v.csr.vxrm = static_cast<std::uint8_t>(vxrm);
+                        m.regs().v.csr.vxsat = 1;
+                        m.regs().x.st(1, raw_amount);
+                        for (unsigned i = 0; i < values.size(); ++i) {
+                            put(m.regs().v.reg, vs2, i, sew, values[i]);
+                            put(m.regs().v.reg, shift_vector, i, sew, raw_amount);
+                        }
+
+                        const unsigned operand = form == 0 ? shift_vector :
+                                                 form == 1 ? 1u : raw_amount;
+                        check(!execute(m, shift_inst(op.funct6, funct3, vd, operand, vs2)),
+                              std::format("scaling shift funct6={} form={} SEW={} vxrm={} amount={}",
+                                          op.funct6, form, sew, vxrm, raw_amount));
+                        for (unsigned i = 0; i < values.size(); ++i)
+                            cvmtest::check_eq(
+                                get(m.regs().v.reg, vd, i, sew),
+                                reference(values[i], sew, effective_amount, vxrm, op.arithmetic),
+                                std::format("scaling shift result funct6={} form={} SEW={} vxrm={} lane={}",
+                                            op.funct6, form, sew, vxrm, i));
+                        check(m.regs().v.csr.vxsat == 1,
+                              "scaling shifts leave vxsat unchanged");
+                    }
+                }
+            }
+        }
+    }
+
+    // Masked lanes, a prestart lane, and vma behavior remain consistent with
+    // the other vector integer shifts.
+    configure_full(m, 1u << 7); // e8,m1, vma=1, vta=0
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.csr.vxrm = 2; // RDN
+    m.regs().v.csr.vxsat = 1;
+    m.regs().v.reg[0] = {0b0100, 0};
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, vd, i, 8, 0x55);
+        put(m.regs().v.reg, vs2, i, 8, i == 2 ? 0x83 : 0x55);
+    }
+    check(!execute(m, shift_inst(0x2B, 3, vd, 1, vs2, false)),
+          "masked vssra.vi resumes at vstart");
+    check(get(m.regs().v.reg, vd, 0, 8) == 0x55,
+          "scaling shift preserves prestart lane");
+    check(get(m.regs().v.reg, vd, 1, 8) == 0xFF &&
+              get(m.regs().v.reg, vd, 3, 8) == 0xFF,
+          "scaling shift applies vma to masked lanes");
+    check(get(m.regs().v.reg, vd, 2, 8) == 0xC1,
+          "active vssra lane rounds signed result according to vxrm");
+    check(m.regs().v.csr.vstart == 0 && m.regs().v.csr.vxsat == 1,
+          "scaling shift clears vstart and preserves vxsat");
+
+    // Unsupported funct3 values are rejected for both operations; the six
+    // legal forms are absent entirely when V is not selected.
+    for (const auto op : operations) {
+        const auto invalid_form = execute(m, shift_inst(op.funct6, 2, vd, 1, vs2));
+        check(invalid_form && std::holds_alternative<cvm::illegal_instruction>(*invalid_form),
+              "scaling shift rejects reserved funct3 encoding");
+    }
+    vm_plain plain{0x4000};
+    for (const auto op : operations) {
+        for (const unsigned funct3 : {0u, 4u, 3u}) {
+            const auto disabled = execute(plain, shift_inst(op.funct6, funct3, vd, 1, vs2));
+            check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+                  "scaling shifts remain illegal when isa::v is disabled");
+        }
+    }
+}
+
 CVMT_CASE(vector_integer_scalar_moves_element_zero_sign_extension_and_legality) {
     vm64 m{0x4000};
     for (unsigned sew_code = 0; sew_code <= 3; ++sew_code) {

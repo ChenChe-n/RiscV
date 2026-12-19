@@ -1554,6 +1554,114 @@ namespace cvm::detail::exec {
         using vsra_vv = shift<shift_kind::right_arithmetic, shift_form::vv>;
         using vsra_vx = shift<shift_kind::right_arithmetic, shift_form::vx>;
         using vsra_vi = shift<shift_kind::right_arithmetic, shift_form::vi>;
+        enum class scaling_shift_kind : std::uint8_t { right_logical, right_arithmetic };
+
+        template <scaling_shift_kind Kind, shift_form Form>
+        struct scaling_shift {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned funct6 = Kind == scaling_shift_kind::right_logical ? 0x2Au : 0x2Bu;
+                constexpr unsigned funct3 = Form == shift_form::vv ? 0u :
+                                            Form == shift_form::vx ? 4u : 3u;
+                if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != funct3)
+                    return make_trap(illegal_instruction{raw});
+
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned operand = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!valid_group(vd, type) || !valid_group(vs2, type) ||
+                    (Form == shift_form::vv && !valid_group(operand, type)) ||
+                    (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned shift_mask = type.sew - 1u;
+                const std::uint64_t scalar = [&]() -> std::uint64_t {
+                    if constexpr (Form == shift_form::vx)
+                        return static_cast<std::uint64_t>(c.x.ld(operand));
+                    else if constexpr (Form == shift_form::vi)
+                        return operand; // uimm5 is zero-extended for vector shifts.
+                    else
+                        return 0;
+                }();
+
+                const std::uint64_t mask = element_mask(type.sew);
+                const std::uint64_t sign_bit = std::uint64_t{1} << (type.sew - 1u);
+                const unsigned vxrm = c.v.csr.vxrm & 3u;
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                const auto sources = c.v;
+
+                if (vstart < vl) {
+                    for (std::uint64_t i = vstart; i < vl; ++i) {
+                        const bool active = vm ||
+                            ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                        if (!active) {
+                            if (vma)
+                                set_element(c.v, vd, i, type.sew, mask);
+                            continue;
+                        }
+
+                        const std::uint64_t value = element(sources, vs2, i, type.sew) & mask;
+                        const unsigned amount = static_cast<unsigned>([&]() -> std::uint64_t {
+                            if constexpr (Form == shift_form::vv)
+                                return element(sources, operand, i, type.sew) & shift_mask;
+                            else
+                                return scalar & shift_mask;
+                        }());
+                        std::uint64_t shifted = value >> amount;
+                        if constexpr (Kind == scaling_shift_kind::right_arithmetic) {
+                            if ((value & sign_bit) != 0)
+                                shifted |= mask ^ (mask >> amount);
+                        }
+
+                        bool increment = false;
+                        if (amount != 0) {
+                            const bool guard = ((value >> (amount - 1u)) & 1u) != 0;
+                            const std::uint64_t discarded_mask =
+                                (std::uint64_t{1} << amount) - 1u;
+                            const bool discarded_nonzero = (value & discarded_mask) != 0;
+                            const bool lower_nonzero = amount > 1u &&
+                                (value & ((std::uint64_t{1} << (amount - 1u)) - 1u)) != 0;
+                            const bool retained_lsb = (shifted & 1u) != 0;
+                            switch (vxrm) {
+                                case 0: increment = guard; break; // RNU
+                                case 1: increment = guard && (lower_nonzero || retained_lsb); break; // RNE
+                                case 2: increment = false; break; // RDN
+                                default: increment = !retained_lsb && discarded_nonzero; break; // ROD
+                            }
+                        }
+                        set_element(c.v, vd, i, type.sew,
+                                    (shifted + (increment ? 1u : 0u)) & mask);
+                    }
+
+                    if (vta) {
+                        const std::uint64_t tail_end =
+                            std::max(type.vlmax,
+                                     static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            set_element(c.v, vd, i, type.sew, mask);
+                    }
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+        using vssrl_vv = scaling_shift<scaling_shift_kind::right_logical, shift_form::vv>;
+        using vssrl_vx = scaling_shift<scaling_shift_kind::right_logical, shift_form::vx>;
+        using vssrl_vi = scaling_shift<scaling_shift_kind::right_logical, shift_form::vi>;
+        using vssra_vv = scaling_shift<scaling_shift_kind::right_arithmetic, shift_form::vv>;
+        using vssra_vx = scaling_shift<scaling_shift_kind::right_arithmetic, shift_form::vx>;
+        using vssra_vi = scaling_shift<scaling_shift_kind::right_arithmetic, shift_form::vi>;
         enum class minmax_kind : std::uint8_t { min_unsigned, min_signed, max_unsigned, max_signed };
         enum class minmax_form : std::uint8_t { vv, vx };
 
@@ -3543,6 +3651,12 @@ namespace cvm::detail::exec {
         register_function<vector::vsra_vv, inst_info{0x57, 0x0, 0x52, 0x7E}>(),
         register_function<vector::vsra_vx, inst_info{0x57, 0x4, 0x52, 0x7E}>(),
         register_function<vector::vsra_vi, inst_info{0x57, 0x3, 0x52, 0x7E}>(),
+        register_function<vector::vssrl_vv, inst_info{0x57, 0x0, 0x54, 0x7E}>(),
+        register_function<vector::vssrl_vx, inst_info{0x57, 0x4, 0x54, 0x7E}>(),
+        register_function<vector::vssrl_vi, inst_info{0x57, 0x3, 0x54, 0x7E}>(),
+        register_function<vector::vssra_vv, inst_info{0x57, 0x0, 0x56, 0x7E}>(),
+        register_function<vector::vssra_vx, inst_info{0x57, 0x4, 0x56, 0x7E}>(),
+        register_function<vector::vssra_vi, inst_info{0x57, 0x3, 0x56, 0x7E}>(),
         register_function<vector::vmerge_vvm, inst_info{0x57, 0x0, 0x2E, 0x7E}>(),
         register_function<vector::vmerge_vxm, inst_info{0x57, 0x4, 0x2E, 0x7E}>(),
         register_function<vector::vmerge_vim, inst_info{0x57, 0x3, 0x2E, 0x7E}>(),
