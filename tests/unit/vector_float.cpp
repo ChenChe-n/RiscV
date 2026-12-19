@@ -15,6 +15,7 @@ namespace {
     using vm_without_v = cvm::vm<isa::rv64i, isa::f, isa::d, isa::zvfhmin>;
     using vm_without_f = cvm::vm<isa::rv64i, isa::v, isa::zvfhmin>;
     using vm_vf = cvm::vm<isa::rv64i, isa::v, isa::f, isa::d>;
+    using vm_vf_csr = cvm::vm<isa::rv64i, isa::v, isa::f, isa::d, isa::zicsr>;
     using vm_vf_without_d = cvm::vm<isa::rv64i, isa::v, isa::f>;
     using vm_zvfh_without_d = cvm::vm<isa::rv64i, isa::v, isa::f, isa::zvfhmin>;
     using vm_v_only = cvm::vm<isa::rv64i, isa::v>;
@@ -1931,6 +1932,68 @@ constexpr std::uint32_t vfredosum_inst(unsigned d, unsigned s1, unsigned s2, boo
     return ((funct6 & 0x3Fu) << 26) | ((s2 & 31u) << 20) | ((s1 & 31u) << 15) |
            ((funct3 & 7u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
            ((d & 31u) << 7) | 0x57u;
+}
+
+constexpr std::uint32_t fp_csr_inst(unsigned funct3, unsigned rd, unsigned csr, unsigned rs1) {
+    return ((csr & 0xFFFu) << 20) | ((rs1 & 31u) << 15) | ((funct3 & 7u) << 12) |
+           ((rd & 31u) << 7) | 0x73u;
+}
+
+CVMT_CASE(vector_float_reduction_rmm_has_independent_tie_expectations) {
+    vm_vf m{code};
+    for (const auto [sew_code, sew, one, half, next, negative_one, negative_half, negative_next] : {
+             std::array<std::uint64_t, 8>{2, 32, 0x3F800000u, 0x33800000u, 0x3F800001u,
+                                          0xBF800000u, 0xB3800000u, 0xBF800001u},
+             std::array<std::uint64_t, 8>{3, 64, 0x3FF0000000000000ull, 0x3CA0000000000000ull,
+                                          0x3FF0000000000001ull, 0xBFF0000000000000ull,
+                                          0xBCA0000000000000ull, 0xBFF0000000000001ull}}) {
+        configure_add(m, static_cast<unsigned>(sew_code));
+        m.regs().v.csr.vl = 1;
+        put(m, 9, 0, static_cast<unsigned>(sew), one);
+        put(m, 16, 0, static_cast<unsigned>(sew), half);
+        m.regs().f.fcsr = 0;
+        check(!execute(m, vfredosum_inst(8, 9, 16)) &&
+                  get(m, 8, 0, static_cast<unsigned>(sew)) == one,
+              "RNE resolves a positive half-ULP tie to even");
+        m.regs().f.fcsr = 4u << 5;
+        put(m, 9, 0, static_cast<unsigned>(sew), one);
+        check(!execute(m, vfredosum_inst(8, 9, 16)) &&
+                  get(m, 8, 0, static_cast<unsigned>(sew)) == next,
+              "RMM resolves a positive half-ULP tie away from zero");
+        put(m, 9, 0, static_cast<unsigned>(sew), negative_one);
+        put(m, 16, 0, static_cast<unsigned>(sew), negative_half);
+        check(!execute(m, vfredosum_inst(8, 9, 16)) &&
+                  get(m, 8, 0, static_cast<unsigned>(sew)) == negative_next,
+              "RMM resolves a negative half-ULP tie away from zero");
+    }
+}
+
+CVMT_CASE(vector_float_fcsr_csr_aliases_control_vector_reduction) {
+    vm_vf_csr m{0x4000};
+    m.regs().v.csr.vtype = 2u << 3; // e32,m1
+    m.regs().v.csr.vl = 1;
+    m.regs().v.csr.vstart = 0;
+    put(m, 9, 0, 32, 0x3F800000u);
+    put(m, 16, 0, 32, 0x33800000u); // half ULP at 1.0
+    m.regs().x.st(5, 3); // RUP
+    check(!execute(m, fp_csr_inst(1, 0, 0x002, 5)), "csrrw writes frm=RUP");
+    check(!execute(m, vfredosum_inst(8, 9, 16)) && get(m, 8, 0, 32) == 0x3F800001u,
+          "vector reduction observes frm written through the CSR instruction");
+    check(!execute(m, fp_csr_inst(2, 6, 0x001, 0)) && m.regs().x.ld(6) == 1,
+          "fflags CSR alias reads vector accrued NX");
+    check(!execute(m, fp_csr_inst(2, 7, 0x002, 0)) && m.regs().x.ld(7) == 3,
+          "frm CSR alias preserves the rounding mode");
+    check(!execute(m, fp_csr_inst(2, 8, 0x003, 0)) && m.regs().x.ld(8) == 0x61,
+          "fcsr CSR alias combines frm and fflags");
+
+    m.regs().x.st(9, 0x08);
+    check(!execute(m, fp_csr_inst(1, 0, 0x001, 9)), "csrrw writes fflags without changing frm");
+    check(!execute(m, fp_csr_inst(2, 7, 0x002, 0)) && m.regs().x.ld(7) == 3,
+          "writing fflags preserves frm");
+    m.regs().x.st(10, 0);
+    check(!execute(m, fp_csr_inst(1, 0, 0x002, 10)), "csrrw writes frm without changing fflags");
+    check(!execute(m, fp_csr_inst(2, 6, 0x001, 0)) && m.regs().x.ld(6) == 0x08,
+          "writing frm preserves accrued fflags");
 }
 
 CVMT_CASE(vector_float_vfredosum_ordered_softfloat_and_overlap) {

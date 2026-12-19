@@ -16,7 +16,7 @@ Target: fill the mandatory `RVA23U64` profile incrementally. Keep extensions sta
 - Added broad scalar RVA23 support and RVV state, integer, floating, and memory functionality; see source tests for per-instruction coverage.
 - Added RVV whole-register moves, `vrgatherei16.vv`, `vfslide1up/down.vf`, floating scalar moves, `vfwadd/vfwsub` narrow-/wide-source forms, `vfwmul.vv/.vf`, and `vfwmacc/vfwnmacc/vfwmsac/vfwnmsac.vv/.vf`.
 - Added Sv39 unit-stride, strided, indexed, and indexed-segment store fault/restart tests. Coverage checks `mtval`, committed writes, masked lanes, and restart.
-- Added single-width `vfredosum/usum.vs`, `vfredmin/max.vs`, and widening `vfwredosum/vfwredusum.vs`, with SoftFloat flags/rounding, mask/seed behavior, overlap, tail, legality, and static-gating tests. A fixed-point audit found no missing instruction family among the reviewed RVV 1.0 operations. Added mstatus/sstatus tests for VS/SD behavior with and without V.
+- Added single-width `vfredosum/usum.vs`, `vfredmin/max.vs`, and widening `vfwredosum/vfwredusum.vs`, with SoftFloat flags/rounding, mask/seed behavior, overlap, tail, legality, and static-gating tests. Added independent RMM tie cases and FCSR CSR-alias-to-vector-operation coverage. A fixed-point audit found no missing instruction family among the reviewed RVV 1.0 operations. Added mstatus/sstatus tests for VS/SD behavior with and without V.
 
 ## Latest validation
 
