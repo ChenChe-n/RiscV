@@ -17,9 +17,10 @@ Target: fill the mandatory `RVA23U64` profile incrementally. Keep extensions sta
 - Added RVV whole-register moves, `vrgatherei16.vv`, `vfslide1up/down.vf`, floating scalar moves, `vfwadd/vfwsub` narrow-/wide-source forms, `vfwmul.vv/.vf`, and `vfwmacc/vfwnmacc/vfwmsac/vfwnmsac.vv/.vf`.
 - Added Sv39 unit-stride, strided, indexed, and indexed-segment store fault/restart tests. Coverage checks `mtval`, committed writes, masked lanes, and restart.
 - Added single-width `vfredosum/usum.vs`, `vfredmin/max.vs`, and widening `vfwredosum/vfwredusum.vs`, with SoftFloat flags/rounding, mask/seed behavior, overlap, tail, legality, and static-gating tests. Added independent RMM tie cases, FCSR CSR-alias-to-vector-operation coverage, and generated OF/UF flag cases with sticky-flag and frm preservation checks. A fixed-point audit found no missing instruction family among the reviewed RVV 1.0 operations. Added mstatus/sstatus tests for VS/SD behavior with and without V.
+- Implemented the RVV `VFUNARY1` family: `vfrec7.v`, `vfrsqrt7.v`, and `vfclass.v`; retained `vfsqrt.v`. Added SEW=32/64 approximation-table, boundary, special-value, flags, mask/vstart/overlap, encoding, and static-gating coverage.
 
 ## Latest validation
 
-G++ builds of the changed `vector_float`, `vector_memory`, and `priv` targets succeeded. Focused CTest passed; all unit tests passed (**41/41**, 2026-12-20).
+G++ build of `vector_float` succeeded. Focused `vector_float` CTest passed; all unit tests passed (**41/41**, 2026-12-20).
 
 Platform notes: [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md), [zkt-audit.md](zkt-audit.md).
