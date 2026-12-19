@@ -725,6 +725,9 @@ namespace cvm::detail::exec {
             }
         };
 
+        template <unsigned IndexEew, bool Store, bool Ordered>
+        struct indexed_unordered;
+
         template <unsigned Eew, bool Store, bool Strided = false>
         struct unit_stride {
             template <class Regs, class Mem, class Io>
@@ -739,8 +742,18 @@ namespace cvm::detail::exec {
                 constexpr std::uint32_t opcode = Store ? 0x27u : 0x07u;
                 constexpr unsigned width = Eew == 8 ? 0u : Eew == 16 ? 5u : Eew == 32 ? 6u : 7u;
                 if constexpr (!Strided) {
-                    if (((raw >> 29) & 7u) != 0) {
-                        const unsigned mop = (raw >> 26) & 3u;
+                    const unsigned nf = (raw >> 29) & 7u;
+                    const unsigned mop = (raw >> 26) & 3u;
+                    if (mop == 3u) {
+                        // The generic unit-stride table entry also catches mop=11.
+                        // NF=1 is ordered indexed; NF>1 is ordered indexed segment.
+                        if (nf == 0)
+                            return indexed_unordered<Eew, Store, true>::
+                                template exec<Regs, Mem, Io>(c, mem, io, raw);
+                        return indexed_segment<Eew, Store, true>::
+                            template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    }
+                    if (nf != 0) {
                         if constexpr (!Store) {
                             if (mop == 0u && ((raw >> 20) & 0x1Fu) == 0x10u)
                                 return unit_stride_segment_fault_only_first<Eew>::
@@ -748,9 +761,6 @@ namespace cvm::detail::exec {
                         }
                         if (mop == 1u)
                             return indexed_segment<Eew, Store, false>::
-                                template exec<Regs, Mem, Io>(c, mem, io, raw);
-                        if (mop == 3u)
-                            return indexed_segment<Eew, Store, true>::
                                 template exec<Regs, Mem, Io>(c, mem, io, raw);
                         return unit_stride_segment<Eew, Store>::template exec<Regs, Mem, Io>(
                             c, mem, io, raw);
@@ -870,19 +880,19 @@ namespace cvm::detail::exec {
         using vsse32 = strided<32, true>;
         using vlse64 = strided<64, false>;
         using vsse64 = strided<64, true>;
-        template <unsigned IndexEew, bool Store>
+        template <unsigned IndexEew, bool Store, bool Ordered = false>
         struct indexed_unordered {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 if (((raw >> 29) & 7u) != 0)
-                    return indexed_segment<IndexEew, Store, false>::
+                    return indexed_segment<IndexEew, Store, Ordered>::
                         template exec<Regs, Mem, Io>(c, mem, io, raw);
                 constexpr std::uint32_t opcode = Store ? 0x27u : 0x07u;
                 constexpr unsigned width = IndexEew == 8 ? 0u : IndexEew == 16 ? 5u :
                                            IndexEew == 32 ? 6u : 7u;
                 if ((raw & 0x7Fu) != opcode || ((raw >> 12) & 7u) != width ||
                     ((raw >> 29) & 7u) != 0 || ((raw >> 28) & 1u) != 0 ||
-                    ((raw >> 26) & 3u) != 1u)
+                    ((raw >> 26) & 3u) != (Ordered ? 3u : 1u))
                     return make_trap(illegal_instruction{raw});
 
                 decoded_vtype type{};
@@ -969,6 +979,14 @@ namespace cvm::detail::exec {
         using vsuxei32 = indexed_unordered<32, true>;
         using vluxei64 = indexed_unordered<64, false>;
         using vsuxei64 = indexed_unordered<64, true>;
+        using vloxei8 = indexed_unordered<8, false, true>;
+        using vsoxei8 = indexed_unordered<8, true, true>;
+        using vloxei16 = indexed_unordered<16, false, true>;
+        using vsoxei16 = indexed_unordered<16, true, true>;
+        using vloxei32 = indexed_unordered<32, false, true>;
+        using vsoxei32 = indexed_unordered<32, true, true>;
+        using vloxei64 = indexed_unordered<64, false, true>;
+        using vsoxei64 = indexed_unordered<64, true, true>;
 
         enum class slide_kind : std::uint8_t { up, down };
         enum class slide_form : std::uint8_t { vx, vi };

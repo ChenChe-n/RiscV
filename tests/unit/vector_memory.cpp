@@ -105,6 +105,14 @@ namespace {
                ((index_reg & 31u) << 20) | ((rs1 & 31u) << 15) |
                ((vd_vs3 & 31u) << 7) | (store ? 0x27u : 0x07u);
     }
+    constexpr std::uint32_t ordered_indexed(unsigned index_eew, bool store, unsigned vd_vs3,
+                                            unsigned rs1, unsigned index_reg, bool vm = true) {
+        const unsigned width = index_eew == 8 ? 0u : index_eew == 16 ? 5u :
+                               index_eew == 32 ? 6u : 7u;
+        return (static_cast<std::uint32_t>(vm) << 25) | (3u << 26) | (width << 12) |
+               ((index_reg & 31u) << 20) | ((rs1 & 31u) << 15) |
+               ((vd_vs3 & 31u) << 7) | (store ? 0x27u : 0x07u);
+    }
     constexpr std::uint32_t indexed_segment(unsigned index_eew, unsigned nf, bool store,
                                             bool ordered, unsigned vd_vs3, unsigned rs1,
                                             unsigned index_reg, bool vm = true) {
@@ -875,6 +883,111 @@ CVMT_CASE(vector_unordered_indexed_mask_fault_restart_and_overlap) {
     check(!execute(m, indexed(8, false, 8, 3, 8)), "overlapping indexed load completes");
     check(get_vector_element(m.regs().v.reg, 8, 1, 32) == 0x76543210u,
           "overlap uses the original snapshotted index for later lane");
+}
+
+
+CVMT_CASE(vector_ordered_indexed_width_mask_vstart_overlap_and_gating) {
+    vm64 m{0x4000};
+    m.regs().x.st(3, 0x2200);
+    for (const unsigned index_eew : {8u, 16u, 32u, 64u}) {
+        for (const unsigned data_sew : {8u, 16u, 32u, 64u}) {
+            const unsigned sew_code = data_sew == 8 ? 0u : data_sew == 16 ? 1u :
+                                      data_sew == 32 ? 2u : 3u;
+            configure(m, sew_code << 3, 1);
+            const std::uint64_t value = data_sew == 8 ? 0xA5u :
+                data_sew == 16 ? 0xBEEFu : data_sew == 32 ? 0x89ABCDEFu :
+                0x0123456789ABCDEFull;
+            set_vector_element(m.regs().v.reg, 16, 0, index_eew, 4);
+            if (data_sew == 8) m.mem().template store<std::uint8_t>(0x2204, value);
+            else if (data_sew == 16) m.mem().template store<std::uint16_t>(0x2204, value);
+            else if (data_sew == 32) m.mem().template store<std::uint32_t>(0x2204, value);
+            else m.mem().template store<std::uint64_t>(0x2204, value);
+            check(!execute(m, ordered_indexed(index_eew, false, 8, 3, 16)),
+                  "vloxei selects index EEW independently of data SEW");
+            check(get_vector_element(m.regs().v.reg, 8, 0, data_sew) == value,
+                  "ordered indexed load transfers the selected data SEW");
+
+            m.regs().x.st(3, 0x2300);
+            check(!execute(m, ordered_indexed(index_eew, true, 8, 3, 16)),
+                  "vsoxei selects index EEW independently of data SEW");
+            std::uint64_t stored = 0;
+            if (data_sew == 8) stored = m.mem().template load<std::uint8_t>(0x2304).value;
+            else if (data_sew == 16) stored = m.mem().template load<std::uint16_t>(0x2304).value;
+            else if (data_sew == 32) stored = m.mem().template load<std::uint32_t>(0x2304).value;
+            else stored = m.mem().template load<std::uint64_t>(0x2304).value;
+            check(stored == value, "ordered indexed store writes the selected data SEW");
+            m.regs().x.st(3, 0x2200);
+        }
+    }
+
+    // Repeated destinations expose the required lane order: lane 1's write wins.
+    configure(m, 0, 2);
+    m.regs().x.st(3, 0x2400);
+    set_vector_element(m.regs().v.reg, 16, 0, 8, 0);
+    set_vector_element(m.regs().v.reg, 16, 1, 8, 0);
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0x31);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0x42);
+    check(!execute(m, ordered_indexed(8, true, 8, 3, 16)),
+          "ordered indexed store accepts repeated element addresses");
+    check(m.mem().template load<std::uint8_t>(0x2400).value == 0x42,
+          "ordered indexed stores access duplicate addresses in lane order");
+
+    configure(m, (1u << 6) | (1u << 7), 4); // e8,m1, vta/vma
+    m.regs().x.st(3, 0x3FFE);
+    m.regs().v.reg[0] = {0b0101, 0}; // lane 1 masked, lane 2 active, lane 3 masked
+    set_vector_element(m.regs().v.reg, 16, 0, 8, 0);
+    set_vector_element(m.regs().v.reg, 16, 1, 8, 0x2000);
+    set_vector_element(m.regs().v.reg, 16, 2, 8, 2);
+    set_vector_element(m.regs().v.reg, 16, 3, 8, 0x3000);
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0xA0);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0xA1);
+    m.mem().template store<std::uint8_t>(0x3FFE, 0x51);
+    m.regs().v.csr.vstart = 1;
+    auto trap = execute(m, ordered_indexed(8, false, 8, 3, 16, false));
+    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+              m.regs().v.csr.vstart == 2 && m.regs().pc == code,
+          "ordered indexed load skips masked lane and records the active faulting lane");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0xA0 &&
+              get_byte(m.regs().v.reg, 8, 1) == 0xFF,
+          "ordered indexed load preserves prestart and applies vma to the masked lane");
+    m.regs().x.st(3, 0x2500);
+    m.mem().template store<std::uint8_t>(0x2502, 0x62);
+    check(!execute(m, ordered_indexed(8, false, 8, 3, 16, false)),
+          "ordered indexed load restarts at vstart");
+    check(get_byte(m.regs().v.reg, 8, 2) == 0x62 &&
+              get_byte(m.regs().v.reg, 8, 3) == 0xFF && m.regs().v.csr.vstart == 0,
+          "ordered indexed restart completes active lane and preserves mask policy");
+
+    // NF=1 indexed loads permit vd/vs2 overlap; indices are snapshotted before writes.
+    configure(m, 2u << 3, 2); // e32,m1; EI8
+    m.regs().x.st(3, 0x2600);
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 8);
+    m.mem().template store<std::uint32_t>(0x2600, 0x00000020u);
+    m.mem().template store<std::uint32_t>(0x2608, 0x76543210u);
+    check(!execute(m, ordered_indexed(8, false, 8, 3, 8)),
+          "ordered indexed load permits ordinary indexed register overlap");
+    check(get_vector_element(m.regs().v.reg, 8, 1, 32) == 0x76543210u,
+          "ordered indexed load uses snapshotted indices across destination overlap");
+
+    configure(m, 2u, 1); // e8,m2; EI64 has reserved EMUL=16.
+    trap = execute(m, ordered_indexed(64, false, 8, 3, 16));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "ordered indexed load rejects index EMUL greater than eight");
+    configure(m, 0, 1);
+    trap = execute(m, ordered_indexed(8, false, 0, 3, 16, false));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "masked ordered indexed load rejects vd=v0");
+    trap = execute(m, ordered_indexed(8, false, 8, 3, 16) | (1u << 28));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "ordered indexed encoding rejects reserved mew");
+
+    vm64_no_v no_v{0x4000};
+    no_v.mem().template store<std::uint32_t>(code, ordered_indexed(8, false, 8, 3, 16));
+    no_v.regs().pc = code;
+    trap = no_v.step();
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "ordered indexed encoding is illegal when V is disabled");
 }
 
 
@@ -1864,6 +1977,74 @@ CVMT_CASE(supm_sv39_indexed_load_fault_reports_masked_mtval_and_restarts) {
                       "indexed restart retires the instruction");
     cvmtest::check_eq(static_cast<unsigned>(get_byte(m.regs().v.reg, 8, 1)), 0x52u,
                       "indexed restart loads the previously faulting lane");
+}
+
+CVMT_CASE(supm_sv39_ordered_indexed_load_fault_mtval_vstart_and_restart) {
+    vm64_supm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().upm.set_pmlen(7);
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+          "MPRV with MPP=U enables Supm for ordered indexed loads");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "ordered indexed load user page-table leaf is stored");
+        m.mem().bump_version();
+    };
+    map_user_page(8, sv39_data0);
+
+    m.regs().v.csr.vtype = 0; // e8,m1
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0xFE00'0000'0000'8FFEull);
+    m.regs().v.reg[0] = {0b011, 0}; // lanes 0 and 1 active; lane 2 masked.
+    set_vector_element(m.regs().v.reg, 16, 0, 8, 0);
+    set_vector_element(m.regs().v.reg, 16, 1, 8, 2); // masked VA 0x9000
+    set_vector_element(m.regs().v.reg, 16, 2, 8, 0x2000); // unmapped VA 0xAFFE
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0xA0);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0xA1);
+    store_sv39_pa(m, sv39_data0 + 0xFFE, std::uint8_t{0x51});
+    check(!m.mem().template store_phys<std::uint32_t>(
+              code, ordered_indexed(8, false, 8, 3, 16, false)),
+          "ordered indexed load instruction is installed physically");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "ordered indexed load page fault is delivered to M mode");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+                      "ordered indexed load fault redirects PC to mtvec");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+                      "ordered indexed load fault records the faulting element");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 13 && mtval == sv39_va1 && mepc == code,
+          "ordered indexed load reports cause 13 and masked fault VA in mtval");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0x51 &&
+              get_byte(m.regs().v.reg, 8, 1) == 0xA1,
+          "ordered indexed load commits the completed lane and preserves the faulting lane");
+
+    map_user_page(9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0x62});
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv); // MPP=U for retried data access.
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "ordered indexed load restarts after mapping the missing page");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+                      "ordered indexed restart clears vstart");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+                      "ordered indexed restart retires the instruction");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0x51 &&
+              get_byte(m.regs().v.reg, 8, 1) == 0x62,
+          "ordered indexed restart loads the faulting lane and preserves the committed lane");
+    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+                          sv39_l0 + 10 * sizeof(std::uint64_t)).value,
+                      std::uint64_t{0},
+                      "masked ordered indexed lane remains unmapped and does not fault");
 }
 
 CVMT_CASE(supm_sv39_indexed_unordered_store_fault_reports_masked_mtval_and_restarts) {
