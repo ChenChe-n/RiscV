@@ -2019,6 +2019,64 @@ CVMT_CASE(zicclsm_sv39_vector_cross_page_and_restart) {
           "restarted vector load completes remaining elements and retires");
 }
 
+CVMT_CASE(sv39_vlm_vsm_fault_and_restart_across_page_boundary) {
+    vm64_zicclsm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false);
+    m.regs().v.csr.vtype = 0; // e8,m1; vlm/vsm use packed bytes.
+    m.regs().v.csr.vl = 24; // three packed bytes, with the last two on unmapped VPN 9.
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, sv39_va1 - 1);
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xA5});
+    check(!m.mem().template store_phys<std::uint32_t>(code, vlm(8, 3)),
+          "Sv39 vlm instruction is installed physically");
+    auto trap = execute_vector_handler(m, vlm(8, 3));
+    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
+              std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::load &&
+              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1 &&
+              m.regs().v.csr.vstart == 1 && m.regs().pc == code,
+          "vlm page fault reports the first missing packed byte and restart index");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0xA5,
+          "vlm retains packed bytes before the page fault");
+
+    set_sv39_page(m, 9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0x5A});
+    store_sv39_pa(m, sv39_data1 + 1, std::uint8_t{0xC3});
+    check(!execute_vector_handler(m, vlm(8, 3)),
+          "vlm restarts at saved vstart after mapping the missing page");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              get_byte(m.regs().v.reg, 8, 0) == 0xA5 &&
+              get_byte(m.regs().v.reg, 8, 1) == 0x5A &&
+              get_byte(m.regs().v.reg, 8, 2) == 0xC3,
+          "vlm restart completes remaining packed bytes and preserves the first byte");
+
+    init_sv39_vector_machine(m, false);
+    m.regs().v.csr.vtype = 0;
+    m.regs().v.csr.vl = 24;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, sv39_va1 - 1);
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0x11);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0x22);
+    set_vector_element(m.regs().v.reg, 8, 2, 8, 0x33);
+    check(!m.mem().template store_phys<std::uint32_t>(code, vsm(8, 3)),
+          "Sv39 vsm instruction is installed physically");
+    trap = execute_vector_handler(m, vsm(8, 3));
+    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
+              std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::store &&
+              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1 &&
+              m.regs().v.csr.vstart == 1 && m.regs().pc == code,
+          "vsm page fault reports the first missing packed byte and restart index");
+    check(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value == 0x11,
+          "vsm retains packed bytes stored before the page fault");
+
+    set_sv39_page(m, 9, sv39_data1);
+    check(!execute_vector_handler(m, vsm(8, 3)),
+          "vsm restarts at saved vstart after mapping the missing page");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1).value == 0x22 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1 + 1).value == 0x33,
+          "vsm restart completes remaining packed bytes in address order");
+}
+
 CVMT_CASE(supm_sv39_cross_page_vector_element_fault_mtval_and_restart) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
