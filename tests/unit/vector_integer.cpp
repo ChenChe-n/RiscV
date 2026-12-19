@@ -39,6 +39,13 @@ namespace {
                ((vd & 31u) << 7) | 0x57u;
     }
 
+    constexpr std::uint32_t average_inst(unsigned funct6, bool vx, unsigned vd,
+                                         unsigned operand, unsigned vs2, bool vm = true) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) | ((operand & 31u) << 15) |
+               ((vx ? 6u : 2u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+               ((vd & 31u) << 7) | 0x57u;
+    }
+
     constexpr std::uint32_t vsmul_inst(bool vx, unsigned vd, unsigned operand,
                                        unsigned vs2, bool vm = true) {
         return (0x27u << 26) | ((vs2 & 31u) << 20) | ((operand & 31u) << 15) |
@@ -2243,3 +2250,97 @@ int main(int argc, char** argv) {
 }
 
 
+
+
+CVMT_CASE(vector_averaging_arithmetic_all_forms_widths_and_rounding) {
+    struct operation { unsigned funct6; bool is_signed; bool is_add; };
+    constexpr std::array<operation, 4> ops{{
+        {0x08, false, true}, {0x09, true, true},
+        {0x0A, false, false}, {0x0B, true, false}
+    }};
+    const auto expected = [](std::uint64_t a, std::uint64_t b, unsigned sew,
+                             unsigned vxrm, bool is_signed, bool is_add) {
+        const std::uint64_t mask = mask_for(sew);
+        const bool remainder = ((a ^ b) & 1u) != 0;
+        std::uint64_t quotient;
+        if (!is_signed) {
+            quotient = is_add ? (a >> 1) + (b >> 1) + ((a & 1u) + (b & 1u)) / 2u
+                              : ((a - b) & mask) >> 1;
+        } else {
+            const std::uint64_t sign = std::uint64_t{1} << (sew - 1);
+            const std::uint64_t inverse_b = (~b) & mask;
+            const std::uint64_t xor_term = is_add ? (a ^ b) : (a ^ inverse_b);
+            const std::uint64_t shifted = (xor_term >> 1) | ((xor_term & sign) ? sign : 0u);
+            quotient = is_add ? ((a & b) + shifted) & mask : ((a & inverse_b) + shifted) & mask;
+            if (!is_add && ((a ^ b) & 1u) == 0)
+                quotient = (quotient + 1u) & mask;
+        }
+        if (remainder && (vxrm == 0 || (vxrm == 1 && (quotient & 1u)) || vxrm == 3))
+            quotient = vxrm == 3 ? (quotient | 1u) : (quotient + 1u) & mask;
+        return quotient;
+    };
+    constexpr std::array<unsigned, 4> widths{8, 16, 32, 64};
+    for (unsigned sew_code = 0; sew_code < widths.size(); ++sew_code) {
+        const unsigned sew = widths[sew_code];
+        for (const auto op : ops) {
+            for (unsigned form = 0; form < 2; ++form) {
+                for (unsigned vxrm = 0; vxrm < 4; ++vxrm) {
+                    vm64 m{0x4000};
+                    configure_full(m, sew_code << 3);
+                    const unsigned active_lanes = sew == 64 ? 2u : 4u;
+                    m.regs().v.csr.vl = active_lanes;
+                    m.regs().v.csr.vxrm = static_cast<std::uint8_t>(vxrm);
+                    m.regs().v.csr.vxsat = 1;
+                    const auto mask = mask_for(sew);
+                    const std::array<std::uint64_t, 4> lhs{{0, mask, mask >> 1, (std::uint64_t{1} << (sew - 1))}};
+                    const std::array<std::uint64_t, 4> rhs{{1, mask, mask >> 1, 1}};
+                    for (unsigned i = 0; i < active_lanes; ++i) {
+                        put(m.regs().v.reg, 5, i, sew, lhs[i]);
+                        put(m.regs().v.reg, 6, i, sew, rhs[i]);
+                    }
+                    m.regs().x.st(1, rhs[1]);
+                    const auto inst = average_inst(op.funct6, form != 0, 7,
+                                                   form ? 1 : 6, 5);
+                    check(!execute(m, inst), "averaging instruction executes");
+                    for (unsigned i = 0; i < active_lanes; ++i) {
+                        const auto b = form ? rhs[1] & mask : rhs[i];
+                        const auto got = get(m.regs().v.reg, 7, i, sew);
+                        const auto want = expected(lhs[i], b, sew, vxrm, op.is_signed, op.is_add);
+                        check(got == want,
+                              std::format("averaging funct6={:02x} form={} SEW={} vxrm={} lane={} a={:x} b={:x} got={:x} want={:x}",
+                                          op.funct6, form, sew, vxrm, i, lhs[i], b, got, want));
+                    }
+                    check(m.regs().v.csr.vxsat == 1, "averaging leaves vxsat unchanged");
+                    check(m.regs().v.csr.vstart == 0, "averaging clears vstart on completion");
+                }
+            }
+        }
+    }
+}
+
+CVMT_CASE(vector_averaging_mask_vstart_tail_and_edge_behavior) {
+    vm64 m{0x4000};
+    configure_full(m, (1u << 6) | (1u << 7)); // e8, vta=vma=1
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.csr.vxrm = 2;
+    m.regs().v.csr.vxsat = 0;
+    put(m.regs().v.reg, 5, 0, 8, 0x12);
+    put(m.regs().v.reg, 5, 1, 8, 0xFF);
+    put(m.regs().v.reg, 5, 2, 8, 0x80);
+    put(m.regs().v.reg, 6, 0, 8, 0x01);
+    put(m.regs().v.reg, 6, 1, 8, 0x01);
+    put(m.regs().v.reg, 6, 2, 8, 0x01);
+    put(m.regs().v.reg, 0, 0, 1, 1);
+    put(m.regs().v.reg, 0, 1, 1, 0);
+    put(m.regs().v.reg, 0, 2, 1, 1);
+    put(m.regs().v.reg, 7, 0, 8, 0xAA);
+    put(m.regs().v.reg, 7, 1, 8, 0xBB);
+    check(!execute(m, average_inst(0x0B, false, 7, 6, 5, false)),
+          "masked vasub.vv resumes at vstart");
+    check(get(m.regs().v.reg, 7, 0, 8) == 0xAA, "averaging preserves prestart lane");
+    check(get(m.regs().v.reg, 7, 1, 8) == 0xFF, "averaging applies vma to masked lane");
+    check(get(m.regs().v.reg, 7, 2, 8) == 0xBF, "signed subtract edge rounds toward minus infinity");
+    check(get(m.regs().v.reg, 7, 3, 8) == 0xFF, "averaging applies tail agnostic policy");
+    check(m.regs().v.csr.vxsat == 0, "averaging does not set vxsat");
+}

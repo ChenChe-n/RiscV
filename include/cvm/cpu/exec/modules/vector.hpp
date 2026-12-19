@@ -1947,6 +1947,104 @@ namespace cvm::detail::exec {
         using vmxnor_mm = mask_boolean<0x1F>;
 
 
+        enum class average_kind : std::uint8_t { add_unsigned, add_signed, sub_unsigned, sub_signed };
+        enum class average_form : std::uint8_t { vv, vx };
+
+        template <average_kind Kind, average_form Form>
+        struct average {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr bool is_unsigned = Kind == average_kind::add_unsigned ||
+                                             Kind == average_kind::sub_unsigned;
+                constexpr bool is_add = Kind == average_kind::add_unsigned ||
+                                        Kind == average_kind::add_signed;
+                constexpr unsigned funct6 = Kind == average_kind::add_unsigned ? 0x08u :
+                                            Kind == average_kind::add_signed ? 0x09u :
+                                            Kind == average_kind::sub_unsigned ? 0x0Au : 0x0Bu;
+                constexpr unsigned funct3 = Form == average_form::vv ? 2u : 6u;
+                if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != funct3)
+                    return make_trap(illegal_instruction{raw});
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned operand = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!valid_group(vd, type) || !valid_group(vs2, type) ||
+                    (Form == average_form::vv && !valid_group(operand, type)) || (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+
+                std::uint64_t scalar = 0;
+                if constexpr (Form == average_form::vx) {
+                    constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
+                    scalar = static_cast<std::uint64_t>(c.x.ld(operand));
+                    if constexpr (xlen < 64) {
+                        if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1u) != 0)
+                            scalar |= ~element_mask(xlen);
+                    }
+                    scalar &= element_mask(type.sew);
+                }
+                const unsigned vxrm = c.v.csr.vxrm & 3u;
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                auto& v = c.v;
+                if (vstart < vl) {
+                    for (std::uint64_t i = vstart; i < vl; ++i) {
+                        const bool active = vm ||
+                            ((v.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                        if (!active) {
+                            if (vma) set_element(v, vd, i, type.sew, element_mask(type.sew));
+                            continue;
+                        }
+                        const std::uint64_t mask = element_mask(type.sew);
+                        const std::uint64_t a = element(v, vs2, i, type.sew);
+                        const std::uint64_t b = Form == average_form::vv
+                            ? element(v, operand, i, type.sew) : scalar;
+                        const bool remainder = ((a ^ b) & 1u) != 0;
+                        std::uint64_t quotient;
+                        if constexpr (is_unsigned) {
+                            if constexpr (is_add) {
+                                quotient = (a >> 1) + (b >> 1) + ((a & 1u) + (b & 1u)) / 2u;
+                            } else {
+                                quotient = ((a - b) & mask) >> 1;
+                            }
+                        } else {
+                            const std::uint64_t sign = std::uint64_t{1} << (type.sew - 1);
+                            const std::uint64_t complement_b = (~b) & mask;
+                            const std::uint64_t xor_term = is_add ? (a ^ b) : (a ^ complement_b);
+                            const std::uint64_t shifted = (xor_term >> 1) |
+                                ((xor_term & sign) ? sign : 0u);
+                            quotient = is_add ? ((a & b) + shifted) & mask
+                                              : ((a & complement_b) + shifted) & mask;
+                            if constexpr (!is_add) {
+                                if (((a ^ b) & 1u) == 0)
+                                    quotient = (quotient + 1u) & mask;
+                            }
+                        }
+                        if (remainder && (vxrm == 0 || (vxrm == 1 && (quotient & 1u)) || vxrm == 3)) {
+                            if (vxrm == 3) quotient |= 1u;
+                            else quotient = (quotient + 1u) & mask;
+                        }
+                        set_element(v, vd, i, type.sew,
+                                    quotient & mask);
+                    }
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            set_element(v, vd, i, type.sew, element_mask(type.sew));
+                    }
+                }
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         struct vadd_vx {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
@@ -3629,6 +3727,14 @@ namespace cvm::detail::exec {
                           inst_info{0x57, 0x4, 0x18, 0x7E}>(),
         register_function<vector::vrgather_vi,
                           inst_info{0x57, 0x3, 0x18, 0x7E}>(),
+        register_function<vector::average<vector::average_kind::add_unsigned, vector::average_form::vv>, inst_info{0x57, 0x2, 0x10, 0x7E}>(),
+        register_function<vector::average<vector::average_kind::add_unsigned, vector::average_form::vx>, inst_info{0x57, 0x6, 0x10, 0x7E}>(),
+        register_function<vector::average<vector::average_kind::add_signed, vector::average_form::vv>, inst_info{0x57, 0x2, 0x12, 0x7E}>(),
+        register_function<vector::average<vector::average_kind::add_signed, vector::average_form::vx>, inst_info{0x57, 0x6, 0x12, 0x7E}>(),
+        register_function<vector::average<vector::average_kind::sub_unsigned, vector::average_form::vv>, inst_info{0x57, 0x2, 0x14, 0x7E}>(),
+        register_function<vector::average<vector::average_kind::sub_unsigned, vector::average_form::vx>, inst_info{0x57, 0x6, 0x14, 0x7E}>(),
+        register_function<vector::average<vector::average_kind::sub_signed, vector::average_form::vv>, inst_info{0x57, 0x2, 0x16, 0x7E}>(),
+        register_function<vector::average<vector::average_kind::sub_signed, vector::average_form::vx>, inst_info{0x57, 0x6, 0x16, 0x7E}>(),
         register_function<vector::vadd_vv, inst_info{0x57, 0x0, 0x00, 0x7E}>(),
         register_function<vector::vadd_vx, inst_info{0x57, 0x4, 0x00, 0x7E}>(),
         register_function<vector::vadd_vi, inst_info{0x57, 0x3, 0x00, 0x7E}>(),
