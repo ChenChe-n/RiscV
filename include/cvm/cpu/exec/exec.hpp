@@ -405,7 +405,8 @@ namespace cvm::detail::exec {
             privilege_of<Xlen, Isa...>());
         auto with_vector_float = set_concat(
             base, vector_float_set_holder<set_has_isa<::cvm::isa::v, Isa...> &&
-                                          set_has_isa<::cvm::isa::f, Isa...>>::value);
+                                          set_has_isa<::cvm::isa::f, Isa...> &&
+                                          set_has_isa<::cvm::isa::d, Isa...>>::value);
         auto with_zvfhmin = set_concat(
             with_vector_float, zvfhmin_vector_set_holder<set_has_isa<::cvm::isa::v, Isa...> &&
                                                  set_has_isa<::cvm::isa::f, Isa...> &&

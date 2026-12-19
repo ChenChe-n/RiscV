@@ -10,11 +10,12 @@
 namespace {
     namespace isa = cvm::isa;
     using cvmtest::check;
-    using vm = cvm::vm<isa::rv64i, isa::f, isa::v, isa::zvfhmin>;
-    using vm_without_zvfhmin = cvm::vm<isa::rv64i, isa::f, isa::v>;
-    using vm_without_v = cvm::vm<isa::rv64i, isa::f, isa::zvfhmin>;
+    using vm = cvm::vm<isa::rv64i, isa::f, isa::d, isa::v, isa::zvfhmin>;
+    using vm_without_zvfhmin = cvm::vm<isa::rv64i, isa::f, isa::d, isa::v>;
+    using vm_without_v = cvm::vm<isa::rv64i, isa::f, isa::d, isa::zvfhmin>;
     using vm_without_f = cvm::vm<isa::rv64i, isa::v, isa::zvfhmin>;
-    using vm_vf = cvm::vm<isa::rv64i, isa::v, isa::f>;
+    using vm_vf = cvm::vm<isa::rv64i, isa::v, isa::f, isa::d>;
+    using vm_vf_without_d = cvm::vm<isa::rv64i, isa::v, isa::f>;
     using vm_v_only = cvm::vm<isa::rv64i, isa::v>;
     constexpr std::uint64_t code = 0x1000;
     constexpr unsigned vd = 8;
@@ -110,6 +111,17 @@ constexpr std::uint32_t vf_fused_inst(unsigned funct6, unsigned funct3, unsigned
     return ((funct6 & 0x3Fu) << 26) | ((s2 & 31u) << 20) | ((s1 & 31u) << 15) |
            ((funct3 & 7u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
            ((d & 31u) << 7) | 0x57u;
+}
+
+CVMT_CASE(vector_float_dispatch_requires_f_and_d) {
+    static_assert(sizeof(vm_vf_without_d::regs_t) == sizeof(vm_vf::regs_t));
+    check(sizeof(vm_vf_without_d::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
+          "full vector floating-point dispatch requires V, F, and D");
+
+    vm_vf_without_d m{0x4000};
+    const auto trap = execute(m, vfadd_inst(1, vd, vs2, vs2));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "vector floating-point arithmetic is illegal without D");
 }
 
 CVMT_CASE(vector_float_fused_multiply_add_family) {
