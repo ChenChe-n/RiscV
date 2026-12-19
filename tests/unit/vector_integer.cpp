@@ -23,6 +23,13 @@ namespace {
         return ((vtype & 0x7FFu) << 20) | ((rs1 & 31u) << 15) | (7u << 12) |
                ((rd & 31u) << 7) | 0x57u;
     }
+    constexpr std::uint32_t integer_extend_inst(unsigned selector, unsigned vd,
+                                                unsigned vs2, bool vm = true) {
+        return (0x12u << 26) | ((vs2 & 31u) << 20) | ((selector & 31u) << 15) |
+               (6u << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+               ((vd & 31u) << 7) | 0x57u;
+    }
+
     constexpr std::uint32_t vsub(unsigned vd, unsigned vs1, unsigned vs2, bool vm = true) {
         return (0x02u << 26) | ((vs2 & 31u) << 20) | ((vs1 & 31u) << 15) |
                (static_cast<std::uint32_t>(vm) << 25) |
@@ -2753,4 +2760,76 @@ CVMT_CASE(vector_whole_register_moves_byte_restart_alignment_and_gating) {
     const auto disabled = execute(plain, whole_register_move_inst(0, 0, 0));
     check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
           "whole-register moves are statically gated when V is disabled");
+}
+
+
+CVMT_CASE(vector_integer_sign_and_zero_extend_forms) {
+    vm64 m{0x4000};
+    configure_full(m, 1u << 3); // e16,m1, VL=8.
+    constexpr unsigned source = 4;
+    constexpr unsigned dest = 12;
+    constexpr std::array<std::uint8_t, 8> values{
+        0x00, 0x01, 0x7f, 0x80, 0x81, 0xfe, 0xff, 0x55};
+    for (unsigned i = 0; i < values.size(); ++i)
+        put(m.regs().v.reg, source, i, 8, values[i]);
+
+    constexpr std::array<std::array<unsigned, 3>, 6> forms{{
+        {{6, 2, 16}}, {{4, 4, 32}}, {{2, 8, 64}},
+        {{7, 2, 16}}, {{5, 4, 32}}, {{3, 8, 64}}
+    }};
+    for (const auto form : forms) {
+        const unsigned selector = form[0];
+        const unsigned sew = form[2];
+        // Set the required SEW, preserving LMUL=1.
+        configure_full(m, ((sew / 8u == 2u ? 1u : sew / 8u == 4u ? 2u : 3u) << 3));
+        check(!execute(m, integer_extend_inst(selector, dest, source)),
+              "integer extension form executes at its minimum SEW");
+        for (unsigned i = 0; i < 16u / (sew / 8u); ++i) {
+            const std::uint64_t input = values[i];
+            const bool is_signed = selector & 1u;
+            const std::uint64_t expected = is_signed && (input & 0x80u)
+                ? input | (~std::uint64_t{0} << 8u) : input;
+            check(get(m.regs().v.reg, dest, i, sew) == (expected & mask_for(sew)),
+                  "integer extension applies source width and signedness");
+        }
+    }
+
+    configure_full(m, 1u << 3); // e16,m1
+    m.regs().v.reg[0][0] = 0b0101u;
+    for (unsigned i = 0; i < 8; ++i)
+        put(m.regs().v.reg, dest, i, 16, 0x1234);
+    for (unsigned i = 0; i < values.size(); ++i)
+        put(m.regs().v.reg, source, i, 8, values[i]);
+    check(!execute(m, integer_extend_inst(7, dest, source, false)),
+          "masked vsext.vf2 executes");
+    check(get(m.regs().v.reg, dest, 0, 16) == 0 &&
+          get(m.regs().v.reg, dest, 1, 16) == 0x1234 &&
+          get(m.regs().v.reg, dest, 2, 16) == 0x7f &&
+          get(m.regs().v.reg, dest, 3, 16) == 0x1234,
+          "masked extension honors v0 and sign extension");
+
+    const auto reserved_selector = execute(m, integer_extend_inst(1, dest, source));
+    check(reserved_selector && std::holds_alternative<cvm::illegal_instruction>(*reserved_selector),
+          "integer extension rejects reserved selectors");
+
+    configure_full(m, 2u << 3); // e32,m1: vf8 would require unsupported EEW=4.
+    const auto too_narrow = execute(m, integer_extend_inst(2, dest, source));
+    check(too_narrow && std::holds_alternative<cvm::illegal_instruction>(*too_narrow),
+          "integer extension rejects source EEW below eight bits");
+    configure_full(m, 1u << 3);
+    const auto masked_v0_source = execute(m, integer_extend_inst(7, dest, 0, false));
+    check(masked_v0_source &&
+              std::holds_alternative<cvm::illegal_instruction>(*masked_v0_source),
+          "masked integer extension rejects source overlap with v0 mask");
+
+    // e16,m2: vf2 source EMUL=m1 may overlap only the high half of vd.
+    configure_full(m, (1u << 3) | 1u);
+    put(m.regs().v.reg, 9, 0, 8, 0x80);
+    check(!execute(m, integer_extend_inst(7, 8, 9)),
+          "integer extension permits legal high-half overlap");
+    check(get(m.regs().v.reg, 8, 0, 16) == 0xff80,
+          "legal extension overlap reads the original source");
+    const auto low_overlap = execute(m, integer_extend_inst(7, 8, 8));
+    check(low_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_overlap),
+          "integer extension rejects low-half destination overlap");
 }

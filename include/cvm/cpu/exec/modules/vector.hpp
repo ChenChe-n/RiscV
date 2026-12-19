@@ -2136,6 +2136,89 @@ namespace cvm::detail::exec {
         using vmxnor_mm = mask_boolean<0x1F>;
 
 
+        struct integer_extend {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                if (((raw >> 26) & 0x3Fu) != 0x12u || ((raw >> 12) & 7u) != 6u)
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned selector = (raw >> 15) & 0x1Fu;
+                unsigned ratio = 0;
+                bool signed_extend = false;
+                switch (selector) {
+                case 6: ratio = 2; break; // vzext.vf2
+                case 4: ratio = 4; break; // vzext.vf4
+                case 2: ratio = 8; break; // vzext.vf8
+                case 7: ratio = 2; signed_extend = true; break;
+                case 5: ratio = 4; signed_extend = true; break;
+                case 3: ratio = 8; signed_extend = true; break;
+                default: return make_trap(illegal_instruction{raw});
+                }
+
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type) || type.sew < 8u * ratio)
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                decoded_vtype source_type = type;
+                if (source_type.lmul_num % ratio == 0)
+                    source_type.lmul_num /= ratio;
+                else
+                    source_type.lmul_den *= ratio;
+                if (source_type.lmul_num * 8u < source_type.lmul_den)
+                    return make_trap(illegal_instruction{raw});
+                const auto group_span = [](const decoded_vtype& t) {
+                    return t.lmul_den == 1 ? t.lmul_num : 1u;
+                };
+                if (!valid_group(vd, type) || !valid_group(vs2, source_type) ||
+                    (!vm && (vd == 0 || vs2 == 0)))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned dest_span = group_span(type);
+                const unsigned source_span = group_span(source_type);
+                const bool overlap = vd < vs2 + source_span && vs2 < vd + dest_span;
+                if (overlap && !(source_type.lmul_den == 1 &&
+                                 source_type.lmul_num < type.lmul_num &&
+                                 vs2 == vd + dest_span - source_span))
+                    return make_trap(illegal_instruction{raw});
+
+                const auto sources = c.v;
+                auto& v = c.v;
+                const unsigned source_sew = type.sew / ratio;
+                const std::uint64_t source_mask = element_mask(source_sew);
+                const std::uint64_t dest_mask = element_mask(type.sew);
+                const std::uint64_t sign_bit = std::uint64_t{1} << (source_sew - 1u);
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                if (vstart < vl) {
+                    for (std::uint64_t i = vstart; i < vl; ++i) {
+                        const bool active = vm ||
+                            ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                        if (!active) {
+                            if (vma || overlap)
+                                set_element(v, vd, i, type.sew, dest_mask);
+                            continue;
+                        }
+                        std::uint64_t value = element(sources, vs2, i, source_sew) & source_mask;
+                        if (signed_extend && (value & sign_bit) != 0)
+                            value |= ~source_mask;
+                        set_element(v, vd, i, type.sew, value & dest_mask);
+                    }
+                    if (vta || overlap) {
+                        for (std::uint64_t i = vl; i < type.vlmax; ++i)
+                            set_element(v, vd, i, type.sew, dest_mask);
+                    }
+                }
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         enum class average_kind : std::uint8_t { add_unsigned, add_signed, sub_unsigned, sub_signed };
         enum class average_form : std::uint8_t { vv, vx };
 
@@ -3897,6 +3980,7 @@ namespace cvm::detail::exec {
         register_function<vector::vmorn_mm, inst_info{0x57, 0x2, 0x39, 0x7F}>(),
         register_function<vector::vmxnor_mm, inst_info{0x57, 0x2, 0x3F, 0x7F}>(),
         register_function<vector::vmsgt_vi, inst_info{0x57, 0x3, 0x3E, 0x7E}>(),
+        register_function<vector::integer_extend, inst_info{0x57, 0x6, 0x24, 0x7E}>(),
         register_function<vector::vwaddu_vv, inst_info{0x57, 0x2, 0x60, 0x7E}>(),
         register_function<vector::vwaddu_vx, inst_info{0x57, 0x6, 0x60, 0x7E}>(),
         register_function<vector::vwadd_vv, inst_info{0x57, 0x2, 0x62, 0x7E}>(),
