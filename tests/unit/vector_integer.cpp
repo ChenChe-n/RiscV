@@ -53,6 +53,14 @@ namespace {
                (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
     }
 
+    constexpr std::uint32_t whole_register_move_inst(unsigned vd, unsigned simm,
+                                                       unsigned vs2, bool vm = true,
+                                                       unsigned funct3 = 3) {
+        return (0x27u << 26) | ((vs2 & 31u) << 20) | ((simm & 31u) << 15) |
+               ((funct3 & 7u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+               ((vd & 31u) << 7) | 0x57u;
+    }
+
     constexpr std::uint32_t vsub_vx(unsigned vd, unsigned rs1, unsigned vs2, bool vm = true) {
         return (0x02u << 26) | ((vs2 & 31u) << 20) | ((rs1 & 31u) << 15) | (4u << 12) |
                (static_cast<std::uint32_t>(vm) << 25) |
@@ -2573,4 +2581,111 @@ CVMT_CASE(vector_integer_compress_iota_vid_and_v_gating) {
     const auto disabled = execute(plain, permute_inst(0x0C, 3, 8, 0, 6));
     check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
           "integer permutation instructions are gated when V is disabled");
+}
+
+CVMT_CASE(vector_whole_register_moves_byte_restart_alignment_and_gating) {
+    vm64 m{0x4000};
+    const std::array<std::array<unsigned, 2>, 4> forms{{
+        {0, 1}, {1, 2}, {3, 4}, {7, 8}
+    }};
+    for (const auto& form : forms) {
+        const unsigned simm = form[0];
+        const unsigned nreg = form[1];
+        for (unsigned r = 0; r < 32; ++r) {
+            m.regs().v.reg[r][0] = 0x1020304050607080ull + r;
+            m.regs().v.reg[r][1] = 0x8877665544332200ull + r;
+        }
+        m.regs().v.csr.vtype = std::uint64_t{1} << 63; // legal vill encoding
+        m.regs().v.csr.vl = 0;
+        m.regs().v.csr.vstart = 0;
+        const auto source_before = m.regs().v.reg;
+        check(!execute(m, whole_register_move_inst(16, simm, 8)),
+              "whole-register move accepts each legal NREG with vill and vl=0");
+        for (unsigned i = 0; i < nreg * 16; ++i)
+            check(get(m.regs().v.reg, 16, i, 8) == get(source_before, 8, i, 8),
+                  "whole-register move copies every byte in the register group");
+        check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63) &&
+              m.regs().v.csr.vl == 0 && m.regs().v.csr.vstart == 0,
+              "whole-register move ignores vtype and vl and clears vstart");
+    }
+
+    for (unsigned r = 0; r < 32; ++r) {
+        m.regs().v.reg[r][0] = 0x1111000000000000ull + r;
+        m.regs().v.reg[r][1] = 0x2222000000000000ull + r;
+    }
+    m.regs().v.csr.vtype = 0; // e8: vstart counts byte elements for this restart case.
+    m.regs().v.csr.vl = 1;
+    m.regs().v.csr.vstart = 5;
+    const auto restart_source = m.regs().v.reg;
+    const auto restart_destination = m.regs().v.reg;
+    check(!execute(m, whole_register_move_inst(16, 1, 8)),
+          "whole-register move resumes from a nonzero byte vstart");
+    for (unsigned i = 0; i < 32; ++i) {
+        const auto expected = i < 5 ? get(restart_destination, 16, i, 8)
+                                    : get(restart_source, 8, i, 8);
+        check(get(m.regs().v.reg, 16, i, 8) == expected,
+              "whole-register move preserves prestart bytes and copies remaining bytes");
+    }
+    check(m.regs().v.csr.vstart == 0 && m.regs().v.csr.vtype == 0 &&
+          m.regs().v.csr.vl == 1,
+          "whole-register move restart leaves vtype and vl unchanged");
+
+    for (const unsigned sew : {32u, 64u}) {
+        configure_full(m, sew == 32 ? (2u << 3) : (3u << 3));
+        m.regs().v.csr.vl = 1;
+        const unsigned start = sew == 32 ? 3u : 1u;
+        m.regs().v.csr.vstart = start;
+        for (unsigned r = 0; r < 2; ++r) {
+            for (unsigned lane = 0; lane < 2; ++lane) {
+                m.regs().v.reg[8 + r][lane] =
+                    0x1020304050607080ull + (r * 2 + lane) * 0x1111111111111111ull;
+                m.regs().v.reg[16 + r][lane] =
+                    0xFFEEDDCCBBAA9988ull - (r * 2 + lane) * 0x0101010101010101ull;
+            }
+        }
+        const auto width_source = m.regs().v.reg;
+        const auto width_destination = m.regs().v.reg;
+        const std::uint64_t evl = 2 * 128 / sew;
+        check(!execute(m, whole_register_move_inst(16, 1, 8)),
+              "whole-register move resumes using current SEW element indices");
+        for (std::uint64_t i = 0; i < evl; ++i) {
+            const auto expected = i < start ? get(width_destination, 16, i, sew)
+                                            : get(width_source, 8, i, sew);
+            check(get(m.regs().v.reg, 16, i, sew) == expected,
+                  "whole-register move uses SEW-sized elements for vstart restart");
+        }
+        check(m.regs().v.csr.vstart == 0 && m.regs().v.csr.vl == 1,
+              "SEW-dependent whole-register move clears vstart and ignores vl");
+    }
+
+    m.regs().v.csr.vtype = 0; // e8 NREG=2 permits vstart=7.
+    m.regs().v.csr.vstart = 7;
+    const auto same_group_before = m.regs().v.reg;
+    check(!execute(m, whole_register_move_inst(8, 1, 8)),
+          "whole-register move with identical groups is a no-op");
+    check(m.regs().v.reg == same_group_before && m.regs().v.csr.vstart == 0,
+          "identical whole-register groups preserve data and complete vstart");
+
+    const auto expect_illegal = [&](std::uint32_t inst, const char* message) {
+        const auto result = execute(m, inst);
+        check(result && std::holds_alternative<cvm::illegal_instruction>(*result), message);
+    };
+    m.regs().v.csr.vstart = 0;
+    expect_illegal(whole_register_move_inst(8, 2, 8),
+                   "whole-register move rejects reserved simm");
+    expect_illegal(whole_register_move_inst(6, 3, 8),
+                   "vmv4r rejects misaligned destination group");
+    expect_illegal(whole_register_move_inst(8, 7, 12),
+                   "vmv8r rejects misaligned source group");
+    expect_illegal(whole_register_move_inst(8, 0, 8, false),
+                   "whole-register move requires vm=1");
+    m.regs().v.csr.vtype = 0; // e8 NREG=2 has EVL=32 elements.
+    m.regs().v.csr.vstart = 32;
+    expect_illegal(whole_register_move_inst(16, 1, 8),
+                   "whole-register move rejects vstart at EVL");
+
+    vm_plain plain{0x4000};
+    const auto disabled = execute(plain, whole_register_move_inst(0, 0, 0));
+    check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+          "whole-register moves are statically gated when V is disabled");
 }

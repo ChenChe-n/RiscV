@@ -3394,6 +3394,66 @@ namespace cvm::detail::exec {
         using vsmul_vv = fractional_multiply<fractional_multiply_form::vv>;
         using vsmul_vx = fractional_multiply<fractional_multiply_form::vx>;
 
+        struct whole_register_move {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned simm = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!vm || ((raw >> 12) & 7u) != 3u)
+                    return make_trap(illegal_instruction{raw});
+
+                unsigned nreg = 0;
+                switch (simm) {
+                case 0: nreg = 1; break;
+                case 1: nreg = 2; break;
+                case 3: nreg = 4; break;
+                case 7: nreg = 8; break;
+                default: return make_trap(illegal_instruction{raw});
+                }
+
+                if ((vd % nreg) != 0 || (vs2 % nreg) != 0 ||
+                    vd + nreg > 32 || vs2 + nreg > 32)
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint64_t vstart = c.v.csr.vstart;
+                constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
+                constexpr std::uint64_t vill_mask = std::uint64_t{1} << (xlen - 1);
+                const bool vill = (c.v.csr.vtype & vill_mask) != 0;
+                decoded_vtype type{};
+                if (!vill && !decode_vtype<Regs>(c.v.csr.vtype, type))
+                    return make_trap(illegal_instruction{raw});
+
+                // A vill state has no usable SEW for a nonzero element index.
+                // At vstart=0, the move still copies the complete physical group.
+                if (vill && vstart != 0)
+                    return make_trap(illegal_instruction{raw});
+                const std::uint64_t evl = vill ? 0 :
+                    (static_cast<std::uint64_t>(nreg) *
+                     ::cvm::detail::reg::vector_vlen_bits / type.sew);
+                if (!vill && vstart >= evl)
+                    return make_trap(illegal_instruction{raw});
+
+                // Snapshot source so an identical or overlapping group is safe.
+                const auto source = c.v;
+                if (vd != vs2) {
+                    if (vill) {
+                        for (unsigned reg = 0; reg < nreg; ++reg)
+                            c.v.reg[vd + reg] = source.reg[vs2 + reg];
+                    } else {
+                        for (std::uint64_t i = vstart; i < evl; ++i)
+                            set_element(c.v, vd, i, type.sew,
+                                        element(source, vs2, i, type.sew));
+                    }
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         template <multiply_kind Kind, multiply_form Form>
         struct multiply {
             template <class Regs, class Mem, class Io>
@@ -3749,6 +3809,7 @@ namespace cvm::detail::exec {
         register_function<vector::vnsra_wi, inst_info{0x57, 0x3, 0x5A, 0x7E}>(),
         register_function<vector::vsmul_vv, inst_info{0x57, 0x0, 0x4E, 0x7E}>(),
         register_function<vector::vsmul_vx, inst_info{0x57, 0x4, 0x4E, 0x7E}>(),
+        register_function<vector::whole_register_move, inst_info{0x57, 0x3, 0x4E, 0x7E}>(),
         register_function<vector::vmul_vv, inst_info{0x57, 0x2, 0x4A, 0x7E}>(),
         register_function<vector::vmul_vx, inst_info{0x57, 0x6, 0x4A, 0x7E}>(),
         register_function<vector::vmulh_vv, inst_info{0x57, 0x2, 0x4E, 0x7E}>(),
