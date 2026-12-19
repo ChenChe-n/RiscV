@@ -2403,6 +2403,66 @@ CVMT_CASE(supm_sv39_indexed_segment_field_fault_reports_masked_mtval_and_restart
           "indexed segment restart completes both fields");
 }
 
+CVMT_CASE(supm_sv39_ordered_indexed_segment_field_fault_mtval_and_restart) {
+    vm64_supm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().upm.set_pmlen(7);
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+          "MPRV with MPP=U enables Supm for ordered indexed segment accesses");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "Supm ordered indexed segment user page-table leaf is stored");
+        m.mem().bump_version();
+    };
+    map_user_page(8, sv39_data0);
+    m.regs().v.csr.vtype = 0; // e8,m1
+    m.regs().v.csr.vl = 1;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0xFE00'0000'0000'8FFFull);
+    set_vector_element(m.regs().v.reg, 16, 0, 8, 0); // fields address VA 0x8FFF and 0x9000.
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0xA1);
+    set_vector_element(m.regs().v.reg, 9, 0, 8, 0xA2);
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x41});
+    const auto inst = indexed_segment(8, 2, false, true, 8, 3, 16);
+    check(!m.mem().template store_phys<std::uint32_t>(code, inst),
+          "ordered indexed segment instruction is installed physically while MPRV is active");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "ordered indexed segment field page fault is delivered to M mode");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+                      "ordered indexed segment fault redirects PC to mtvec");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+                      "ordered indexed segment field fault records the failing segment in vstart");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 13 && mtval == sv39_va1 && mepc == code,
+          "ordered indexed segment field page fault reports exact masked VA in mtval");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0x41 &&
+              get_byte(m.regs().v.reg, 9, 0) == 0xA2,
+          "mapped field commits while the faulting field remains untouched");
+
+    map_user_page(9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0x52});
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "ordered indexed segment load restarts after mapping the missing field page");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+                      "ordered indexed segment restart clears vstart");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+                      "ordered indexed segment restart retires the instruction");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0x41 &&
+              get_byte(m.regs().v.reg, 9, 0) == 0x52,
+          "ordered indexed segment restart completes both fields");
+}
+
 CVMT_CASE(supm_sv39_fault_only_first_suppression_mtval_and_restart) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
