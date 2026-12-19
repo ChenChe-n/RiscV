@@ -2475,3 +2475,85 @@ CVMT_CASE(supm_sv39_strided_segment_load_field_fault_and_restart) {
               get_vector_element(m.regs().v.reg, 9, 2, 8) == 0xD6,
           "restart replays the faulting segment, preserves completed segment, and skips masked lane");
 }
+
+CVMT_CASE(supm_sv39_strided_segment_store_field_fault_and_restart) {
+    vm64_supm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false);
+    m.regs().upm.set_pmlen(7);
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+          "MPRV with MPP=U enables Supm for strided segment stores");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "Supm strided-segment-store page-table leaf is stored");
+        m.mem().bump_version();
+    };
+    map_user_page(8, sv39_data0);
+
+    // Lane 1 field 0 stores at 0x8FFF; field 1 at 0x9000 faults.
+    m.regs().v.csr.vtype = 0; // e8,m1
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0xFE00'0000'0000'8FFFull - 2); // 0x8FFD
+    m.regs().x.st(4, 2);
+    set_vector_element(m.regs().v.reg, 0, 0, 8, 0x03); // lanes 0 and 1 active; lane 2 masked off
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0xA1);
+    set_vector_element(m.regs().v.reg, 9, 0, 8, 0xA2);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0xB1);
+    set_vector_element(m.regs().v.reg, 9, 1, 8, 0xB2);
+    set_vector_element(m.regs().v.reg, 8, 2, 8, 0xC1);
+    set_vector_element(m.regs().v.reg, 9, 2, 8, 0xC2);
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint8_t{0xD1});
+    store_sv39_pa(m, sv39_data0 + 0xFFE, std::uint8_t{0xD2});
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xD3});
+    const auto inst = strided_segment(8, 2, true, 8, 3, 4, false);
+    check(!m.mem().template store_phys<std::uint32_t>(code, inst),
+          "strided-segment store instruction is installed physically while MPRV is active");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "strided-segment store field fault is delivered to M mode");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+                      "strided-segment store fault redirects PC to mtvec");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+                      "strided-segment store records the failing segment in vstart");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 15 && mtval == sv39_va1 && mepc == code,
+          "strided-segment store fault reports cause 15 and exact faulting-field VA in mtval");
+    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFD).value,
+                      std::uint8_t{0xA1}, "strided-segment store commits lane 0 field 0");
+    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value,
+                      std::uint8_t{0xA2}, "strided-segment store commits lane 0 field 1");
+    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+                      std::uint8_t{0xB1}, "strided-segment store commits lane 1 field 0 before field 1 faults");
+
+    map_user_page(9, sv39_data1);
+    store_sv39_pa(m, sv39_data1 + 1, std::uint8_t{0xE1});
+    store_sv39_pa(m, sv39_data1 + 2, std::uint8_t{0xE2});
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0xC1);
+    set_vector_element(m.regs().v.reg, 9, 0, 8, 0xC2);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0xB3);
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "strided-segment store restarts after mapping the missing page");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+                      "strided-segment store restart clears vstart");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+                      "strided-segment store restart retires the instruction");
+    check(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFD).value == 0xA1 &&
+              load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value == 0xA2 &&
+              load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value == 0xB3 &&
+              load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value == 0xB2,
+          "restart preserves completed lane, replays faulting segment, and stores its second field");
+    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1 + 1).value,
+                      std::uint8_t{0xE1}, "masked lane skips its first field after restart");
+    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1 + 2).value,
+                      std::uint8_t{0xE2}, "masked lane skips its second field after restart");
+}
