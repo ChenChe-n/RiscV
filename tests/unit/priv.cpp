@@ -261,6 +261,25 @@ CVMT_CASE(basics) {
         check(((status >> 13) & 3) == 0, "没有 F 时 FS 应为 0");
         check(((status >> 9) & 3) == 0, "没有 V 时 VS 应为 0");
         check((status >> 63) == 0, "没有 F / V 时 SD 不该置起");
+
+        // 有 V 时 VS 恒报脏，SD 随之置起；sstatus 也必须暴露这两个状态位。
+        cvm::vm<isa::rv64i, isa::v, isa::zicsr, isa::mode_s, isa::mode_u> mv{mem_size};
+        const std::uint64_t vst = get_csr(mv, csr_mstatus);
+        check(((vst >> 9) & 3) == 3, "有 V 时 mstatus.VS 恒为 Dirty");
+        check((vst >> 63) != 0, "VS 脏则 mstatus.SD 应置起");
+        const std::uint64_t svst = get_csr(mv, csr_sstatus);
+        check(((svst >> 9) & 3) == 3, "sstatus 也要看得见 VS 脏");
+        check((svst >> 63) != 0, "sstatus 的 SD 应随 VS 置起");
+
+        // 无 V 的监督配置中，VS / SD 在两个 CSR 视图里都应为零。
+        cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u> mnv{mem_size};
+        const std::uint64_t nvst = get_csr(mnv, csr_mstatus);
+        check(((nvst >> 9) & 3) == 0, "没有 V 时 mstatus.VS 应为 0");
+        check((nvst >> 63) == 0, "没有 V / F 时 mstatus.SD 应为 0");
+        const std::uint64_t snvst = get_csr(mnv, csr_sstatus);
+        check(((snvst >> 9) & 3) == 0, "没有 V 时 sstatus.VS 应为 0");
+        check((snvst >> 63) == 0, "没有 V / F 时 sstatus.SD 应为 0");
+
         check(m.regs().csr.level() == mode_m, "复位后应为机器模式");
         check(((status >> 11) & 3) == 0, "复位时 MPP 是最低权限级");
 
