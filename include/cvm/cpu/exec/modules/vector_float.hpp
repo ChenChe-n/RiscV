@@ -892,6 +892,256 @@ namespace cvm::detail::exec {
             }
         };
 
+        template <int Bits>
+        struct vf_estimate_format;
+
+        template <>
+        struct vf_estimate_format<32> {
+            static constexpr unsigned fraction_bits = 23;
+            static constexpr unsigned exponent_bits = 8;
+            static constexpr int bias = 127;
+            static constexpr std::uint32_t exponent_mask = 0xFFu;
+            static constexpr std::uint32_t fraction_mask = 0x7FFFFFu;
+            static constexpr std::uint32_t sign_mask = 0x80000000u;
+            static constexpr std::uint32_t canonical_nan = 0x7FC00000u;
+            static constexpr std::array<std::uint8_t, 128> reciprocal = {
+                127,125,123,121,119,117,116,114,112,110,109,107,105,104,102,100,
+                99,97,96,94,93,91,90,88,87,85,84,83,81,80,79,77,
+                76,75,74,72,71,70,69,68,66,65,64,63,62,61,60,59,
+                58,57,56,55,54,53,52,51,50,49,48,47,46,45,44,43,
+                42,41,40,40,39,38,37,36,35,35,34,33,32,31,31,30,
+                29,28,28,27,26,25,25,24,23,23,22,21,21,20,19,19,
+                18,17,17,16,15,15,14,14,13,12,12,11,11,10,9,9,
+                8,8,7,7,6,5,5,4,4,3,3,2,2,1,1,0
+            };
+            static constexpr std::array<std::uint8_t, 128> reciprocal_sqrt = {
+                52,51,50,48,47,46,44,43,42,41,40,39,38,36,35,34,
+                33,32,31,30,30,29,28,27,26,25,24,23,23,22,21,20,
+                19,19,18,17,16,16,15,14,14,13,12,12,11,10,10,9,
+                9,8,7,7,6,6,5,4,4,3,3,2,2,1,1,0,
+                127,125,123,121,119,118,116,114,113,111,109,108,106,105,103,102,
+                100,99,97,96,95,93,92,91,90,88,87,86,85,84,83,82,
+                80,79,78,77,76,75,74,73,72,71,70,70,69,68,67,66,
+                65,64,63,63,62,61,60,59,59,58,57,56,56,55,54,53
+            };
+        };
+
+        template <>
+        struct vf_estimate_format<64> {
+            static constexpr unsigned fraction_bits = 52;
+            static constexpr unsigned exponent_bits = 11;
+            static constexpr int bias = 1023;
+            static constexpr std::uint64_t exponent_mask = 0x7FFull;
+            static constexpr std::uint64_t fraction_mask = 0xFFFFFFFFFFFFFull;
+            static constexpr std::uint64_t sign_mask = 0x8000000000000000ull;
+            static constexpr std::uint64_t canonical_nan = 0x7FF8000000000000ull;
+            static constexpr auto reciprocal = vf_estimate_format<32>::reciprocal;
+            static constexpr auto reciprocal_sqrt = vf_estimate_format<32>::reciprocal_sqrt;
+        };
+
+        enum class vfunary1_op : std::uint8_t { reciprocal_sqrt, reciprocal, classify };
+
+        template <int Bits>
+        struct vf_unary_estimate_math {
+            using format = vf_estimate_format<Bits>;
+            using word = std::conditional_t<Bits == 32, std::uint32_t, std::uint64_t>;
+
+            static constexpr unsigned exponent_max = (1u << format::exponent_bits) - 1u;
+
+            static unsigned leading_zeroes(word fraction) noexcept {
+                unsigned count = 0;
+                const word leading = word{1} << (format::fraction_bits - 1u);
+                while ((fraction & leading) == 0) {
+                    fraction <<= 1;
+                    ++count;
+                }
+                return count;
+            }
+
+            static std::uint16_t classify(word value) noexcept {
+                const bool negative = (value & format::sign_mask) != 0;
+                const word exponent = (value >> format::fraction_bits) & format::exponent_mask;
+                const word fraction = value & format::fraction_mask;
+                if (exponent == format::exponent_mask) {
+                    if (fraction == 0)
+                        return static_cast<std::uint16_t>(1u << (negative ? 0u : 7u));
+                    const bool signaling = (fraction & (word{1} << (format::fraction_bits - 1u))) == 0;
+                    return static_cast<std::uint16_t>(1u << (signaling ? 8u : 9u));
+                }
+                if (exponent == 0) {
+                    if (fraction == 0)
+                        return static_cast<std::uint16_t>(1u << (negative ? 3u : 4u));
+                    return static_cast<std::uint16_t>(1u << (negative ? 2u : 5u));
+                }
+                return static_cast<std::uint16_t>(1u << (negative ? 1u : 6u));
+            }
+
+            template <vfunary1_op Op>
+            static word apply(word value, unsigned frm, std::uint32_t& flags) noexcept {
+                const bool negative = (value & format::sign_mask) != 0;
+                const word exponent = (value >> format::fraction_bits) & format::exponent_mask;
+                const word fraction = value & format::fraction_mask;
+                const word inf_exponent = format::exponent_mask;
+                const word sign = negative ? format::sign_mask : 0;
+
+                if constexpr (Op == vfunary1_op::classify) {
+                    return static_cast<word>(classify(value));
+                }
+
+                if (exponent == inf_exponent && fraction != 0) {
+                    if ((fraction & (word{1} << (format::fraction_bits - 1u))) == 0)
+                        flags |= 0x10u;
+                    return format::canonical_nan;
+                }
+
+                if constexpr (Op == vfunary1_op::reciprocal_sqrt) {
+                    if (negative && (exponent != 0 || fraction != 0)) {
+                        flags |= 0x10u;
+                        return format::canonical_nan;
+                    }
+                    if (exponent == inf_exponent)
+                        return 0; // +infinity -> +0
+                    if (exponent == 0 && fraction == 0) {
+                        flags |= 0x08u;
+                        return sign | (inf_exponent << format::fraction_bits);
+                    }
+                } else {
+                    if (exponent == inf_exponent)
+                        return sign; // signed infinity -> signed zero
+                    if (exponent == 0 && fraction == 0) {
+                        flags |= 0x08u;
+                        return sign | (inf_exponent << format::fraction_bits);
+                    }
+                }
+
+                int normalized_exponent;
+                word normalized_fraction;
+                if (exponent == 0) {
+                    const unsigned zeros = leading_zeroes(fraction);
+                    normalized_exponent = -static_cast<int>(zeros);
+                    normalized_fraction = (fraction << (zeros + 1u)) & format::fraction_mask;
+                } else {
+                    normalized_exponent = static_cast<int>(exponent);
+                    normalized_fraction = fraction;
+                }
+
+                if constexpr (Op == vfunary1_op::reciprocal) {
+                    const int output_exponent = 2 * format::bias - 1 - normalized_exponent;
+                    if (output_exponent > static_cast<int>(2 * format::bias)) {
+                        flags |= 0x05u; // OF | NX
+                        const bool to_infinity = frm == 0u || frm == 4u ||
+                            (frm == 3u && !negative) || (frm == 2u && negative);
+                        if (to_infinity)
+                            return sign | (inf_exponent << format::fraction_bits);
+                        return sign | ((inf_exponent - 1u) << format::fraction_bits) |
+                            format::fraction_mask;
+                    }
+
+                    const unsigned index = static_cast<unsigned>(normalized_fraction >>
+                        (format::fraction_bits - 7u));
+                    const word output_fraction = static_cast<word>(format::reciprocal[index]) <<
+                        (format::fraction_bits - 7u);
+                    if (output_exponent <= 0) {
+                        const unsigned shift = static_cast<unsigned>(1 - output_exponent);
+                        const word significand = (word{1} << format::fraction_bits) | output_fraction;
+                        return sign | (significand >> shift);
+                    }
+                    return sign | (static_cast<word>(output_exponent) << format::fraction_bits) |
+                        output_fraction;
+                } else {
+                    const unsigned parity = static_cast<unsigned>((normalized_exponent % 2 + 2) % 2);
+                    const unsigned index = (parity << 6) | static_cast<unsigned>(normalized_fraction >>
+                        (format::fraction_bits - 6u));
+                    const int output_exponent = (3 * format::bias - 1 - normalized_exponent) / 2;
+                    const word output_fraction = static_cast<word>(format::reciprocal_sqrt[index]) <<
+                        (format::fraction_bits - 7u);
+                    return (static_cast<word>(output_exponent) << format::fraction_bits) |
+                        output_fraction;
+                }
+            }
+        };
+
+        template <vfunary1_op Op, unsigned Subop>
+        struct vf_unary1_estimate {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                if (((raw >> 26) & 0x3Fu) != 0x13u ||
+                    ((raw >> 12) & 7u) != 1u || ((raw >> 15) & 0x1Fu) != Subop)
+                    return make_trap(illegal_instruction{raw});
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 32u && type.sew != 64u))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
+                    (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
+                if (frm > 4u)
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                const auto sources = c.v;
+                std::uint32_t flags = 0;
+                if (vstart < vl) {
+                    softfp::with_round(frm, [&] {
+                        for (std::uint64_t i = vstart; i < vl; ++i) {
+                            const bool active = vm ||
+                                ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                            if (active) {
+                                const std::uint64_t value = vector::element(sources, vs2, i, type.sew);
+                                const std::uint64_t result = type.sew == 32u
+                                    ? vf_unary_estimate_math<32>::template apply<Op>(
+                                          static_cast<std::uint32_t>(value), frm, flags)
+                                    : vf_unary_estimate_math<64>::template apply<Op>(value, frm, flags);
+                                vector::set_element(c.v, vd, i, type.sew, result);
+                            } else if (vma) {
+                                vector::set_element(c.v, vd, i, type.sew,
+                                                    vector::element_mask(type.sew));
+                            }
+                        }
+                    });
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            vector::set_element(c.v, vd, i, type.sew,
+                                                vector::element_mask(type.sew));
+                    }
+                }
+                c.f.fcsr |= flags;
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+        using vfrec7 = vf_unary1_estimate<vfunary1_op::reciprocal, 5>;
+        using vfrsqrt7 = vf_unary1_estimate<vfunary1_op::reciprocal_sqrt, 4>;
+        using vfclass = vf_unary1_estimate<vfunary1_op::classify, 16>;
+
+        struct vfunary1_dispatch {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+                switch ((raw >> 15) & 0x1Fu) {
+                case 0: return vfsqrt::exec(c, mem, io, raw);
+                case 4: return vfrsqrt7::exec(c, mem, io, raw);
+                case 5: return vfrec7::exec(c, mem, io, raw);
+                case 16: return vfclass::exec(c, mem, io, raw);
+                default: return make_trap(illegal_instruction{raw});
+                }
+            }
+        };
+
         template <bool Max, arith_form Form>
         struct vf_minmax {
             template <class Regs, class Mem, class Io>
@@ -1479,7 +1729,7 @@ namespace cvm::detail::exec {
                           inst_info{0x57, 0x1, 0x0C, 0x7E}>(),
         register_function<vector_float::vf_minmax<true, vector_float::arith_form::vf>,
                           inst_info{0x57, 0x5, 0x0C, 0x7E}>(),
-        register_function<vector_float::vfsqrt,
+        register_function<vector_float::vfunary1_dispatch,
                           inst_info{0x57, 0x1, 0x26, 0x7E}>(),
         register_function<vector_float::compare<vector_float::compare_op::equal, vector_float::arith_form::vv>,
                           inst_info{0x57, 0x1, 0x30, 0x7E}>(),

@@ -1,5 +1,6 @@
 // Focused Zvfhmin vector half/single conversion tests.
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <variant>
@@ -738,6 +739,171 @@ CVMT_CASE(vfsqrt_softfloat_semantics_masking_and_gating) {
     check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
               no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
           "vfsqrt is illegal when F or V is disabled");
+}
+
+CVMT_CASE(vfunary1_reciprocal_estimates_match_rvv_tables_and_boundaries) {
+    vm_vf m{0x4000};
+    constexpr unsigned d = 8, s = 16;
+    for (const unsigned sew_code : {2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t one = sew == 32u ? 0x3F800000u : 0x3FF0000000000000ull;
+        const std::uint64_t two = sew == 32u ? 0x40000000u : 0x4000000000000000ull;
+        const std::uint64_t max_finite = sew == 32u ? 0x7F7FFFFFu : 0x7FEFFFFFFFFFFFFFull;
+        const std::uint64_t min_subnormal = 1;
+        const std::uint64_t rec_one = sew == 32u ? 0x3F7F0000u : 0x3FEFE00000000000ull;
+        const std::uint64_t rec_two = sew == 32u ? 0x3EFF0000u : 0x3FDFE00000000000ull;
+        const std::uint64_t rec_max = sew == 32u ? 0x00200000u : 0x0004000000000000ull;
+        const std::uint64_t rsqrt_one = rec_one;
+        const std::uint64_t rsqrt_two = sew == 32u ? 0x3F340000u : 0x3FE6800000000000ull;
+        const std::uint64_t rsqrt_max = sew == 32u ? 0x1F800000u : 0x1FF0000000000000ull;
+
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        put(m, s, 0, sew, one);
+        check(!execute(m, vfsqrt_inst(d, s, true, 5)) && get(m, d, 0, sew) == rec_one,
+              "vfrec7 uses the spec table entry for 1.0 at SEW=32/64");
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        put(m, s, 0, sew, two);
+        check(!execute(m, vfsqrt_inst(d, s, true, 5)) && get(m, d, 0, sew) == rec_two,
+              "vfrec7 uses the spec table entry for 2.0 at SEW=32/64");
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        put(m, s, 0, sew, max_finite);
+        check(!execute(m, vfsqrt_inst(d, s, true, 5)) && get(m, d, 0, sew) == rec_max &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0,
+              "vfrec7 denormalizes the max-finite reciprocal without spurious flags");
+
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        put(m, s, 0, sew, one);
+        check(!execute(m, vfsqrt_inst(d, s, true, 4)) && get(m, d, 0, sew) == rsqrt_one,
+              "vfrsqrt7 uses the spec table entry for 1.0 at SEW=32/64");
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        put(m, s, 0, sew, two);
+        check(!execute(m, vfsqrt_inst(d, s, true, 4)) && get(m, d, 0, sew) == rsqrt_two,
+              "vfrsqrt7 uses the spec table entry for 2.0 at SEW=32/64");
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        put(m, s, 0, sew, max_finite);
+        check(!execute(m, vfsqrt_inst(d, s, true, 4)) && get(m, d, 0, sew) == rsqrt_max &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0,
+              "vfrsqrt7 handles max finite with no ordinary arithmetic flags");
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        put(m, s, 0, sew, min_subnormal);
+        const std::uint64_t rsqrt_min = sew == 32u ? 0x64B40000u : 0x617FE00000000000ull;
+        check(!execute(m, vfsqrt_inst(d, s, true, 4)) && get(m, d, 0, sew) == rsqrt_min &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0,
+              "vfrsqrt7 normalizes minimum subnormal without ordinary arithmetic flags");
+
+        // The minimum positive subnormal is below 2^-(B+1), so reciprocal
+        // overflows. RNE selects infinity; RDN selects the greatest finite value.
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = 0x08u;
+        put(m, s, 0, sew, min_subnormal);
+        check(!execute(m, vfsqrt_inst(d, s, true, 5)) &&
+                  get(m, d, 0, sew) == (sew == 32u ? 0x7F800000u : 0x7FF0000000000000ull) &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x0Du,
+              "vfrec7 minimum subnormal raises only spec-defined OF|NX and preserves DZ");
+        configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = 2u << 5; // RDN
+        put(m, s, 0, sew, min_subnormal);
+        check(!execute(m, vfsqrt_inst(d, s, true, 5)) && get(m, d, 0, sew) == max_finite &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x05u,
+              "vfrec7 overflow result follows frm and raises OF|NX only");
+
+        const std::uint64_t plus_zero = 0;
+        const std::uint64_t minus_zero = sew == 32u ? 0x80000000u : 0x8000000000000000ull;
+        const std::uint64_t plus_inf = sew == 32u ? 0x7F800000u : 0x7FF0000000000000ull;
+        const std::uint64_t minus_inf = sew == 32u ? 0xFF800000u : 0xFFF0000000000000ull;
+        const std::uint64_t snan = sew == 32u ? 0x7F800001u : 0x7FF0000000000001ull;
+        const std::uint64_t qnan = sew == 32u ? 0x7FC12345u : 0x7FF8123456789ABCull;
+        const std::uint64_t canonical_nan = sew == 32u ? 0x7FC00000u : 0x7FF8000000000000ull;
+        const std::uint64_t inf = plus_inf;
+        const std::uint64_t neg_inf = minus_inf;
+
+        auto unary_case = [&](unsigned subop, std::uint64_t input, std::uint64_t expected,
+                              std::uint32_t expected_flags, const char* label) {
+            configure_add(m, sew_code); m.regs().v.csr.vl = 1;
+            put(m, s, 0, sew, input);
+            check(!execute(m, vfsqrt_inst(d, s, true, subop)), label);
+            check(get(m, d, 0, sew) == expected && (m.regs().f.fcsr & 0x1Fu) == expected_flags,
+                  "VFUNARY1 special value result and flags match RVV");
+        };
+        unary_case(5, plus_zero, inf, 0x08u, "vfrec7 +0 executes");
+        unary_case(5, minus_zero, neg_inf, 0x08u, "vfrec7 -0 executes");
+        unary_case(5, plus_inf, plus_zero, 0, "vfrec7 +infinity executes");
+        unary_case(5, minus_inf, minus_zero, 0, "vfrec7 -infinity executes");
+        unary_case(5, snan, canonical_nan, 0x10u, "vfrec7 sNaN executes");
+        unary_case(5, qnan, canonical_nan, 0, "vfrec7 qNaN executes");
+        unary_case(4, plus_zero, inf, 0x08u, "vfrsqrt7 +0 executes");
+        unary_case(4, minus_zero, neg_inf, 0x08u, "vfrsqrt7 -0 executes");
+        unary_case(4, plus_inf, plus_zero, 0, "vfrsqrt7 +infinity executes");
+        unary_case(4, minus_inf, canonical_nan, 0x10u, "vfrsqrt7 -infinity executes");
+        unary_case(4, sew == 32u ? 0xBF800000u : 0xBFF0000000000000ull,
+                   canonical_nan, 0x10u, "vfrsqrt7 negative finite executes");
+        unary_case(4, snan, canonical_nan, 0x10u, "vfrsqrt7 sNaN executes");
+        unary_case(4, qnan, canonical_nan, 0, "vfrsqrt7 qNaN executes");
+    }
+}
+
+CVMT_CASE(vfclass_vector_categories_mask_vstart_and_flags) {
+    vm_vf m{0x4000};
+    constexpr unsigned d = 8, s = 16;
+    for (const unsigned sew_code : {2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::array<std::uint64_t, 10> values = sew == 32u
+            ? std::array<std::uint64_t, 10>{0xFF800000u, 0xBF800000u, 0x80000001u,
+                0x80000000u, 0u, 1u, 0x3F800000u, 0x7F800000u, 0x7F800001u, 0x7FC12345u}
+            : std::array<std::uint64_t, 10>{0xFFF0000000000000ull, 0xBFF0000000000000ull,
+                0x8000000000000001ull, 0x8000000000000000ull, 0ull, 1ull,
+                0x3FF0000000000000ull, 0x7FF0000000000000ull,
+                0x7FF0000000000001ull, 0x7FF8123456789ABCull};
+        configure_add(m, sew_code); m.regs().v.csr.vl = values.size();
+        m.regs().f.fcsr = (3u << 5) | 0x1Bu;
+        for (unsigned i = 0; i < values.size(); ++i) put(m, s, i, sew, values[i]);
+        check(!execute(m, vfsqrt_inst(d, s, true, 16)), "vfclass.v accepts SEW=32/64");
+        for (unsigned i = 0; i < values.size(); ++i)
+            check(get(m, d, i, sew) == (std::uint64_t{1} << i),
+                  "vfclass returns exactly one of the ten IEEE class bits");
+        check(m.regs().f.fcsr == ((3u << 5) | 0x1Bu),
+              "vfclass ignores frm and preserves all fflags, including for sNaN");
+    }
+
+    configure_add(m, 2u, 1u, 1u, 1u); // e32,m2, agnostic policies.
+    m.regs().v.csr.vl = 3; m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0010u, 0};
+    put(m, d, 0, 32, 0xBF800000u); // prestart, also source/destination overlap
+    put(m, d, 1, 32, 0x7FC12345u); // active qNaN
+    put(m, d, 2, 32, 0x7F800001u); // masked sNaN must not raise NV
+    check(!execute(m, vfsqrt_inst(d, d, false, 16)),
+          "vfclass supports source overlap, masking, and nonzero vstart");
+    check(get(m, d, 0, 32) == 0xBF800000u && get(m, d, 1, 32) == 1u << 9 &&
+              get(m, d, 2, 32) == 0xFFFFFFFFu && get(m, d, 3, 32) == 0xFFFFFFFFu &&
+              (m.regs().f.fcsr & 0x1Fu) == 0 && m.regs().v.csr.vstart == 0,
+          "vfclass obeys vstart/mask/tail policies without raising FP flags");
+}
+
+CVMT_CASE(vfunary1_dispatch_encoding_frm_and_static_gating) {
+    vm_vf m{0x4000};
+    configure_add(m, 2u); m.regs().v.csr.vl = 1;
+    put(m, vs2, 0, 32, 0x3F800000u);
+    const auto bad_subop = execute(m, vfsqrt_inst(vd, vs2, true, 1));
+    const auto bad_funct6 = execute(m, vfsqrt_inst(vd, vs2, true, 16, 0x12));
+    const auto bad_funct3 = execute(m, vfsqrt_inst(vd, vs2, true, 16, 0x13, 5));
+    m.regs().f.fcsr = 5u << 5;
+    const auto reserved_frm_class = execute(m, vfsqrt_inst(vd, vs2, true, 16));
+    const auto reserved_frm_rsqrt = execute(m, vfsqrt_inst(vd, vs2, true, 4));
+    check(bad_subop && std::holds_alternative<cvm::illegal_instruction>(*bad_subop) &&
+              bad_funct6 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct6) &&
+              bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3) &&
+              reserved_frm_class && std::holds_alternative<cvm::illegal_instruction>(*reserved_frm_class) &&
+              reserved_frm_rsqrt && std::holds_alternative<cvm::illegal_instruction>(*reserved_frm_rsqrt),
+          "VFUNARY1 rejects unallocated encodings and uses the implementation's reserved-frm trap policy");
+
+    vm_v_only no_f{0x4000}; vm_without_v no_vector{0x4000}; vm_vf_without_d no_d{0x4000};
+    const auto no_f_trap = execute(no_f, vfsqrt_inst(vd, vs2, true, 16));
+    const auto no_v_trap = execute(no_vector, vfsqrt_inst(vd, vs2, true, 5));
+    const auto no_d_trap = execute(no_d, vfsqrt_inst(vd, vs2, true, 4));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap) &&
+              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap),
+          "VFUNARY1 family remains statically gated by V+F+D");
 }
 
 CVMT_CASE(vfdiv_vv_vf_vfrdiv_softfloat_semantics_and_gating) {
