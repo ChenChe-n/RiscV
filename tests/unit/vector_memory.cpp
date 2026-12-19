@@ -1587,6 +1587,26 @@ CVMT_CASE(vector_segment_fractional_emul_tail_covers_physical_register) {
     check(!execute(m, segment_ff(32, 2, 8, 3)),
           "fault-only-first fractional-EMUL segment load executes");
     check_tail("fault-only-first segment load");
+
+    configure(m, (2u << 3) | 7u | (1u << 6), 3); // e32,mf2,vl=3,vta=1
+    m.regs().x.st(3, 0x3FF8);
+    m.mem().template store<std::uint32_t>(0x3FF8, 0x11223344u);
+    m.mem().template store<std::uint32_t>(0x3FFC, 0x55667788u);
+    for (unsigned field = 0; field < 2; ++field)
+        for (unsigned lane = 0; lane < 4; ++lane)
+            set_vector_element(m.regs().v.reg, 8 + field, lane, 32,
+                               0xA0000000u + field * 0x100u + lane);
+    check(!execute(m, segment_ff(32, 2, 8, 3)),
+          "fractional-EMUL segment FOF suppresses a later out-of-range segment");
+    check(m.regs().v.csr.vl == 1 && m.regs().v.csr.vstart == 0,
+          "fractional-EMUL segment FOF shortens vl at the faulting segment");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 32) == 0x11223344u &&
+              get_vector_element(m.regs().v.reg, 9, 0, 32) == 0x55667788u,
+          "fractional-EMUL segment FOF retains the completed segment");
+    for (unsigned field = 0; field < 2; ++field)
+        for (unsigned lane = 1; lane < 4; ++lane)
+            check(get_vector_element(m.regs().v.reg, 8 + field, lane, 32) == 0xFFFFFFFFu,
+                  "fractional-EMUL segment FOF agnostic-fills physical tail after shortening vl");
 }
 
 CVMT_CASE(vector_unit_stride_segment_fault_only_first_all_nf_eew_and_tail) {
