@@ -975,7 +975,7 @@ CVMT_CASE(vfsub_vv_vf_and_vfrsub_softfloat_semantics) {
     const auto masked_v0 = execute(m, vfsub_inst(2, 1, 0, vs1, vs2, false));
     check(masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0),
           "vfsub rejects the reserved masked destination v0 encoding");
-    const auto reserved_rounding = execute(m, vfsub_inst(2, 1, vd, vs1, vs2) | (1u << 26));
+    const auto reserved_rounding = execute(m, vfsub_inst(0x3Fu, 1, vd, vs1, vs2));
     check(reserved_rounding && std::holds_alternative<cvm::illegal_instruction>(*reserved_rounding),
           "reserved vector floating encoding does not alias vfsub");
 
@@ -1710,6 +1710,117 @@ CVMT_CASE(vector_float_scalar_moves_encoding_and_static_gating) {
     static_assert(sizeof(vm_without_v::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map));
 }
 
+constexpr std::uint32_t vfredosum_inst(unsigned d, unsigned s1, unsigned s2, bool vm = true,
+                                       unsigned funct6 = 0x03u, unsigned funct3 = 1u) {
+    return ((funct6 & 0x3Fu) << 26) | ((s2 & 31u) << 20) | ((s1 & 31u) << 15) |
+           ((funct3 & 7u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+           ((d & 31u) << 7) | 0x57u;
+}
+
+CVMT_CASE(vector_float_vfredosum_ordered_softfloat_and_overlap) {
+    vm_vf m{code};
+    const unsigned d = 8, seed = 9, src = 16;
+    for (const auto [sew_code, sew, seed_bits, a, b, c, expected] : {
+             std::array<std::uint64_t, 7>{2, 32, 0x00000000u, 0x60AD78ECu,
+                                          0xE0AD78ECu, 0x3F800000u, 0x3F800000u},
+             std::array<std::uint64_t, 7>{3, 64, 0x0000000000000000ull,
+                                          0x4415AF1D78B58C40ull, 0xC415AF1D78B58C40ull,
+                                          0x3FF0000000000000ull, 0x3FF0000000000000ull}}) {
+        configure_add(m, static_cast<unsigned>(sew_code));
+        m.regs().v.csr.vl = 3;
+        put(m, seed, 0, static_cast<unsigned>(sew), seed_bits);
+        put(m, src, 0, static_cast<unsigned>(sew), a);
+        put(m, src, 1, static_cast<unsigned>(sew), b);
+        put(m, src, 2, static_cast<unsigned>(sew), c);
+        check(!execute(m, vfredosum_inst(d, seed, src)), "vfredosum executes for SEW=32/64");
+        check(get(m, d, 0, static_cast<unsigned>(sew)) == expected,
+              "vfredosum performs seed-first sequential lane-order additions");
+    }
+
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = (3u << 5) | 0x08u; // RUP and pre-existing DZ.
+    put(m, d, 0, 32, 0x3F800000u); // Seed is 1.0.
+    put(m, d, 1, 32, 0x3F800000u);
+    put(m, d, 2, 32, 0x3F800000u);
+    put(m, src, 0, 32, 0x33800000u); // Half ULP at 1.0.
+    check(!execute(m, vfredosum_inst(d, d, src)), "vfredosum permits vd=vs1 overlap");
+    check(get(m, d, 0, 32) == 0x3F800001u && (m.regs().f.fcsr & 0x1Fu) == 0x09u,
+          "vfredosum uses dynamic frm and accrues flags while preserving prior flags");
+}
+
+CVMT_CASE(vector_float_vfredosum_mask_seed_tail_and_vl_zero) {
+    vm_vf m{code};
+    constexpr unsigned d = 8, seed = 10, src = 16;
+    configure_add(m, 2, 2, 1); // e32,m4, vta=1
+    m.regs().v.csr.vl = 4;
+    m.regs().f.fcsr = (0x13u) | (2u << 5); // Sticky flags plus RDN.
+    const std::uint32_t payload_snan = 0x7F812345u;
+    put(m, seed, 0, 32, payload_snan);
+    m.regs().v.reg[0] = {0, 0}; // Every lane masked off.
+    for (unsigned lane = 0; lane < 4; ++lane) put(m, src, lane, 32, 0x3F800000u);
+    put(m, d, 1, 32, 0x12345678u);
+    put(m, d, 4, 32, 0x87654321u); // Next register in LMUL=m4 must be untouched.
+    check(!execute(m, vfredosum_inst(d, seed, src, false)), "masked vfredosum executes");
+    check(get(m, d, 0, 32) == payload_snan && (m.regs().f.fcsr & 0x1Fu) == 0x13u,
+          "empty active set bit-copies seed and leaves fflags unchanged");
+    check(get(m, d, 1, 32) == 0xFFFFFFFFu && get(m, d, 3, 32) == 0xFFFFFFFFu &&
+              get(m, d, 4, 32) == 0x87654321u,
+          "vta fills only physical register lanes 1..VLEN/SEW-1 regardless of LMUL");
+
+    configure_add(m, 2, 2, 1);
+    m.regs().v.csr.vl = 0;
+    m.regs().f.fcsr = (0x09u) | (1u << 5);
+    for (unsigned lane = 0; lane < 4; ++lane) put(m, d, lane, 32, 0xA5000000u + lane);
+    const auto before = m.regs().v;
+    check(!execute(m, vfredosum_inst(d, seed, src)), "vfredosum vl=0 executes as a no-op");
+    check(m.regs().v.reg == before.reg && m.regs().f.fcsr == ((0x09u) | (1u << 5)),
+          "vl=0 preserves the complete vector register file and fflags");
+}
+
+CVMT_CASE(vector_float_vfredosum_overlap_vstart_legality_and_gating) {
+    vm_vf m{code};
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.reg[0] = {0b0101u, 0}; // Also destination v0: lanes 0 and 2 active.
+    put(m, 4, 0, 32, 0x3F800000u);
+    put(m, 12, 0, 32, 0x3F800000u);
+    put(m, 12, 1, 32, 0x40000000u);
+    put(m, 12, 2, 32, 0x40400000u);
+    put(m, 12, 3, 32, 0x40800000u);
+    check(!execute(m, vfredosum_inst(0, 4, 12, false)), "vfredosum permits vd=v0 overlap");
+    check(get(m, 0, 0, 32) == 0x40A00000u,
+          "vfredosum consumes snapshotted mask before writing overlapping vd");
+
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 1;
+    const auto bad_vstart = execute(m, vfredosum_inst(8, 9, 16));
+    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart) &&
+              m.regs().pc == code,
+          "vfredosum traps when vstart is nonzero");
+
+    configure_add(m, 2);
+    m.regs().v.csr.vtype = 0; // Unsupported SEW=8 for FP reduction.
+    const auto bad_sew = execute(m, vfredosum_inst(8, 9, 16));
+    configure_add(m, 2);
+    const auto bad_funct = execute(m, vfredosum_inst(8, 9, 16, true, 0x3F, 1));
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+          "vfredosum rejects unsupported SEW");
+    check(bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct),
+          "vfredosum rejects unallocated funct6");
+
+    vm_v_only no_f{code};
+    vm_vf_without_d no_d{code};
+    vm_without_v no_v{code};
+    const auto no_f_trap = execute(no_f, vfredosum_inst(8, 9, 16));
+    const auto no_d_trap = execute(no_d, vfredosum_inst(8, 9, 16));
+    const auto no_v_trap = execute(no_v, vfredosum_inst(8, 9, 16));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "vfredosum dispatch is statically gated on V+F+D");
+}
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }
