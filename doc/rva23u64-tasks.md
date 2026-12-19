@@ -5,7 +5,7 @@ Target: fill the mandatory `RVA23U64` profile incrementally. Keep extensions sta
 ## Open tasks
 
 - [ ] **Zkt / Zvkt platform guarantees**: complete compiler, source, and generated-code review; document what timing guarantees can actually be verified. Existing audits are not a constant-time proof.
-- [ ] **RVV memory conformance**: finish ordered indexed-segment field-fault/restart coverage, cross-page multi-byte element `mtval`/atomicity checks; audit remaining mask and restart combinations.
+- [ ] **RVV memory conformance**: audit remaining mask and restart combinations across memory forms; ordered indexed-segment field faults and cross-page multi-byte faults now have focused restart coverage.
 - [ ] **RVV overlap and EEW audit**: check each instruction's register-group overlap, masked `v0` restrictions, and agnostic behavior.
 - [ ] **Remaining RVV functionality**: continue remaining floating widening/status interactions and memory exception semantics. Ordered/unordered single-width sum, min/max, and widening sum reductions are implemented for SEW=32/64 or SEW=32→64, as applicable.
 - [ ] **Profile and zero-overhead acceptance**: verify the complete `RVA23U64` instruction/state/ISA matrix, then compare enabled/disabled register sizes, dispatch tables, and Release code for static removal of extension-specific checks.
