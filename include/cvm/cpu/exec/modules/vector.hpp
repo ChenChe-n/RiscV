@@ -3251,8 +3251,8 @@ namespace cvm::detail::exec {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 constexpr unsigned funct6 = Arithmetic ? 0x2Du : 0x2Cu;
-                constexpr unsigned funct3 = Form == narrowing_shift_form::wv ? 2u :
-                                            Form == narrowing_shift_form::wx ? 6u : 3u;
+                constexpr unsigned funct3 = Form == narrowing_shift_form::wv ? 0u :
+                                            Form == narrowing_shift_form::wx ? 4u : 3u;
                 if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != funct3)
                     return make_trap(illegal_instruction{raw});
 
@@ -3345,8 +3345,8 @@ namespace cvm::detail::exec {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 constexpr unsigned funct6 = Unsigned ? 0x2Eu : 0x2Fu;
-                constexpr unsigned funct3 = Form == narrowing_clip_form::wv ? 2u :
-                                            Form == narrowing_clip_form::wx ? 6u : 3u;
+                constexpr unsigned funct3 = Form == narrowing_clip_form::wv ? 0u :
+                                            Form == narrowing_clip_form::wx ? 4u : 3u;
                 if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != funct3)
                     return make_trap(illegal_instruction{raw});
 
@@ -3479,6 +3479,94 @@ namespace cvm::detail::exec {
         using vnclip_wv = narrowing_clip<false, narrowing_clip_form::wv>;
         using vnclip_wx = narrowing_clip<false, narrowing_clip_form::wx>;
         using vnclip_wi = narrowing_clip<false, narrowing_clip_form::wi>;
+
+        enum class integer_mac_kind : std::uint8_t { accumulate, negative_accumulate, add, subtract };
+        enum class integer_mac_form : std::uint8_t { vv, vx };
+
+        template <integer_mac_kind Kind, integer_mac_form Form>
+        struct integer_mac {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned funct6 = Kind == integer_mac_kind::accumulate ? 0x2Du :
+                                            Kind == integer_mac_kind::negative_accumulate ? 0x2Fu :
+                                            Kind == integer_mac_kind::add ? 0x29u : 0x2Bu;
+                constexpr unsigned funct3 = Form == integer_mac_form::vv ? 2u : 6u;
+                if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != funct3)
+                    return make_trap(illegal_instruction{raw});
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type))
+                    return make_trap(illegal_instruction{raw});
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned operand = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!valid_group(vd, type) || !valid_group(vs2, type) ||
+                    (Form == integer_mac_form::vv && !valid_group(operand, type)) || (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+                const std::uint64_t scalar = [&]() {
+                    if constexpr (Form == integer_mac_form::vx) {
+                        constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8u;
+                        std::uint64_t value = static_cast<std::uint64_t>(c.x.ld(operand));
+                        if constexpr (xlen < 64u) {
+                            const std::uint64_t xmask = element_mask(xlen);
+                            if ((value & (std::uint64_t{1} << (xlen - 1u))) != 0)
+                                value |= ~xmask;
+                        }
+                        return value & element_mask(type.sew);
+                    } else return std::uint64_t{0};
+                }();
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                const auto sources = c.v;
+                const std::uint64_t mask = element_mask(type.sew);
+                if (vstart < vl) {
+                    for (std::uint64_t i = vstart; i < vl; ++i) {
+                        const bool active = vm ||
+                            ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                        if (!active) {
+                            if (vma) set_element(c.v, vd, i, type.sew, mask);
+                            continue;
+                        }
+                        const std::uint64_t lhs = [&]() {
+                            if constexpr (Kind == integer_mac_kind::add || Kind == integer_mac_kind::subtract)
+                                return element(sources, vd, i, type.sew);
+                            else return element(sources, vs2, i, type.sew);
+                        }();
+                        const std::uint64_t rhs = [&]() {
+                            if constexpr (Form == integer_mac_form::vv) return element(sources, operand, i, type.sew);
+                            else return scalar;
+                        }();
+                        const std::uint64_t addend = [&]() {
+                            if constexpr (Kind == integer_mac_kind::add || Kind == integer_mac_kind::subtract)
+                                return element(sources, vs2, i, type.sew);
+                            else return element(sources, vd, i, type.sew);
+                        }();
+                        std::uint64_t result = 0;
+                        if constexpr (Kind == integer_mac_kind::accumulate) result = addend + lhs * rhs;
+                        else if constexpr (Kind == integer_mac_kind::negative_accumulate) result = addend - lhs * rhs;
+                        else if constexpr (Kind == integer_mac_kind::add) result = lhs * rhs + addend;
+                        else result = addend - lhs * rhs;
+                        set_element(c.v, vd, i, type.sew, result & mask);
+                    }
+                    if (vta)
+                        for (std::uint64_t i = vl; i < type.vlmax; ++i)
+                            set_element(c.v, vd, i, type.sew, mask);
+                }
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+        using vmacc_vv = integer_mac<integer_mac_kind::accumulate, integer_mac_form::vv>;
+        using vmacc_vx = integer_mac<integer_mac_kind::accumulate, integer_mac_form::vx>;
+        using vnmsac_vv = integer_mac<integer_mac_kind::negative_accumulate, integer_mac_form::vv>;
+        using vnmsac_vx = integer_mac<integer_mac_kind::negative_accumulate, integer_mac_form::vx>;
+        using vmadd_vv = integer_mac<integer_mac_kind::add, integer_mac_form::vv>;
+        using vmadd_vx = integer_mac<integer_mac_kind::add, integer_mac_form::vx>;
+        using vnmsub_vv = integer_mac<integer_mac_kind::subtract, integer_mac_form::vv>;
+        using vnmsub_vx = integer_mac<integer_mac_kind::subtract, integer_mac_form::vx>;
 
         enum class widening_mac_kind : std::uint8_t { unsigned_, signed_, signed_unsigned, unsigned_signed };
         enum class widening_mac_form : std::uint8_t { vv, vx };
@@ -4152,17 +4240,17 @@ namespace cvm::detail::exec {
         register_function<vector::vssubu_vx, inst_info{0x57, 0x6, 0x44, 0x7E}>(),
         register_function<vector::vssub_vv, inst_info{0x57, 0x2, 0x46, 0x7E}>(),
         register_function<vector::vssub_vx, inst_info{0x57, 0x6, 0x46, 0x7E}>(),
-        register_function<vector::vnclipu_wv, inst_info{0x57, 0x2, 0x5C, 0x7E}>(),
-        register_function<vector::vnclipu_wx, inst_info{0x57, 0x6, 0x5C, 0x7E}>(),
+        register_function<vector::vnclipu_wv, inst_info{0x57, 0x0, 0x5C, 0x7E}>(),
+        register_function<vector::vnclipu_wx, inst_info{0x57, 0x4, 0x5C, 0x7E}>(),
         register_function<vector::vnclipu_wi, inst_info{0x57, 0x3, 0x5C, 0x7E}>(),
-        register_function<vector::vnclip_wv, inst_info{0x57, 0x2, 0x5E, 0x7E}>(),
-        register_function<vector::vnclip_wx, inst_info{0x57, 0x6, 0x5E, 0x7E}>(),
+        register_function<vector::vnclip_wv, inst_info{0x57, 0x0, 0x5E, 0x7E}>(),
+        register_function<vector::vnclip_wx, inst_info{0x57, 0x4, 0x5E, 0x7E}>(),
         register_function<vector::vnclip_wi, inst_info{0x57, 0x3, 0x5E, 0x7E}>(),
-        register_function<vector::vnsrl_wv, inst_info{0x57, 0x2, 0x58, 0x7E}>(),
-        register_function<vector::vnsrl_wx, inst_info{0x57, 0x6, 0x58, 0x7E}>(),
+        register_function<vector::vnsrl_wv, inst_info{0x57, 0x0, 0x58, 0x7E}>(),
+        register_function<vector::vnsrl_wx, inst_info{0x57, 0x4, 0x58, 0x7E}>(),
         register_function<vector::vnsrl_wi, inst_info{0x57, 0x3, 0x58, 0x7E}>(),
-        register_function<vector::vnsra_wv, inst_info{0x57, 0x2, 0x5A, 0x7E}>(),
-        register_function<vector::vnsra_wx, inst_info{0x57, 0x6, 0x5A, 0x7E}>(),
+        register_function<vector::vnsra_wv, inst_info{0x57, 0x0, 0x5A, 0x7E}>(),
+        register_function<vector::vnsra_wx, inst_info{0x57, 0x4, 0x5A, 0x7E}>(),
         register_function<vector::vnsra_wi, inst_info{0x57, 0x3, 0x5A, 0x7E}>(),
         register_function<vector::vsmul_vv, inst_info{0x57, 0x0, 0x4E, 0x7E}>(),
         register_function<vector::vsmul_vx, inst_info{0x57, 0x4, 0x4E, 0x7E}>(),
@@ -4181,6 +4269,14 @@ namespace cvm::detail::exec {
         register_function<vector::vwmulsu_vx, inst_info{0x57, 0x6, 0x74, 0x7E}>(),
         register_function<vector::vwmul_vv, inst_info{0x57, 0x2, 0x76, 0x7E}>(),
         register_function<vector::vwmul_vx, inst_info{0x57, 0x6, 0x76, 0x7E}>(),
+        register_function<vector::vmacc_vv, inst_info{0x57, 0x2, 0x5A, 0x7E}>(),
+        register_function<vector::vmacc_vx, inst_info{0x57, 0x6, 0x5A, 0x7E}>(),
+        register_function<vector::vnmsac_vv, inst_info{0x57, 0x2, 0x5E, 0x7E}>(),
+        register_function<vector::vnmsac_vx, inst_info{0x57, 0x6, 0x5E, 0x7E}>(),
+        register_function<vector::vmadd_vv, inst_info{0x57, 0x2, 0x52, 0x7E}>(),
+        register_function<vector::vmadd_vx, inst_info{0x57, 0x6, 0x52, 0x7E}>(),
+        register_function<vector::vnmsub_vv, inst_info{0x57, 0x2, 0x56, 0x7E}>(),
+        register_function<vector::vnmsub_vx, inst_info{0x57, 0x6, 0x56, 0x7E}>(),
         register_function<vector::vwmaccu_vv, inst_info{0x57, 0x2, 0x78, 0x7E}>(),
         register_function<vector::vwmaccu_vx, inst_info{0x57, 0x6, 0x78, 0x7E}>(),
         register_function<vector::vwmacc_vv, inst_info{0x57, 0x2, 0x7A, 0x7E}>(),

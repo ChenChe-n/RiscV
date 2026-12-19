@@ -1,0 +1,156 @@
+#include <array>
+#include <cstdint>
+#include <variant>
+
+#include "cvm/cvm.hpp"
+#include "../framework/framework.hpp"
+
+namespace {
+    using cvmtest::check;
+    namespace isa = cvm::isa;
+    using vm64 = cvm::vm<isa::rv64i, isa::v>;
+    using vm32 = cvm::vm<isa::rv32i, isa::v>;
+    using vm_plain = cvm::vm<isa::rv64i>;
+    constexpr std::uint64_t code = 0x1000;
+
+    constexpr std::uint32_t vsetvli(unsigned rd, unsigned rs1, unsigned vtype) {
+        return ((vtype & 0x7FFu) << 20) | ((rs1 & 31u) << 15) | (7u << 12) |
+               ((rd & 31u) << 7) | 0x57u;
+    }
+    constexpr std::uint32_t mac_inst(unsigned funct6, bool vx, unsigned vd,
+                                     unsigned operand, unsigned vs2, bool vm = true) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+               ((operand & 31u) << 15) | ((vx ? 6u : 2u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
+    }
+    template <class VM>
+    auto execute(VM& m, std::uint32_t inst) {
+        m.mem().template store<std::uint32_t>(code, inst);
+        m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
+        return m.step();
+    }
+    constexpr std::uint64_t mask_for(unsigned sew) {
+        return sew == 64 ? ~std::uint64_t{0} : ((std::uint64_t{1} << sew) - 1);
+    }
+    void put(auto& regs, unsigned base, std::uint64_t i, unsigned sew, std::uint64_t value) {
+        const std::uint64_t bit = i * sew;
+        const unsigned r = base + static_cast<unsigned>(bit / 128);
+        const unsigned within = static_cast<unsigned>(bit % 128);
+        const auto mask = mask_for(sew) << (within % 64);
+        regs[r][within / 64] = (regs[r][within / 64] & ~mask) |
+                               ((value << (within % 64)) & mask);
+    }
+    std::uint64_t get(const auto& regs, unsigned base, std::uint64_t i, unsigned sew) {
+        const std::uint64_t bit = i * sew;
+        const unsigned r = base + static_cast<unsigned>(bit / 128);
+        const unsigned within = static_cast<unsigned>(bit % 128);
+        return (regs[r][within / 64] >> (within % 64)) & mask_for(sew);
+    }
+    void configure(auto& m, unsigned vtype) {
+        m.regs().x.st(1, static_cast<decltype(m.regs().x.ld(1))>(-1));
+        check(!execute(m, vsetvli(2, 1, vtype)), "vsetvli configures MAC test");
+    }
+    bool illegal(auto&& trap) {
+        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+    }
+}
+
+CVMT_CASE(vector_integer_mac_all_widths_and_forms) {
+    constexpr std::array<unsigned, 4> fun6{0x2D, 0x2F, 0x29, 0x2B};
+    for (unsigned sew_code = 0; sew_code < 4; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        vm64 m{0x4000};
+        configure(m, sew_code << 3); // e8/e16/e32/e64, m1
+        m.regs().v.csr.vl = 128 / sew;
+        constexpr unsigned vd = 8, operand = 10, vs2 = 12;
+        for (unsigned op = 0; op < 4; ++op) {
+            for (unsigned form = 0; form < 2; ++form) {
+                for (unsigned i = 0; i < 128 / sew; ++i) {
+                    put(m.regs().v.reg, vd, i, sew, (i + 5) & mask_for(sew));
+                    put(m.regs().v.reg, operand, i, sew, (i + 3) & mask_for(sew));
+                    put(m.regs().v.reg, vs2, i, sew, (i + 7) & mask_for(sew));
+                }
+                m.regs().x.st(3, 3);
+                const unsigned src1 = form ? 3 : operand;
+                const auto trap = execute(m, mac_inst(fun6[op], form != 0, vd, src1, vs2));
+                check(!trap, "all vmacc family widths/forms execute");
+                for (unsigned i = 0; i < 128 / sew; ++i) {
+                    const std::uint64_t a = op < 2 ? (i + 7) : (i + 5);
+                    const std::uint64_t b = form ? 3 : (i + 3);
+                    const std::uint64_t add = op < 2 ? (i + 5) : (i + 7);
+                    const auto expected = (op == 0 ? add + a * b : op == 1 ? add - a * b :
+                                           op == 2 ? a * b + add : add - a * b) & mask_for(sew);
+                    check(get(m.regs().v.reg, vd, i, sew) == expected,
+                          "MAC operation matches modulo-SEW result");
+                }
+            }
+        }
+    }
+}
+
+CVMT_CASE(vector_integer_mac_mask_vstart_tail_and_aliasing) {
+    vm64 m{0x4000};
+    configure(m, (1u << 7) | (1u << 6)); // e8,m1, vma/vta
+    m.regs().v.csr.vl = 5;
+    m.regs().v.csr.vstart = 2;
+    m.regs().v.reg[0][0] = 0b10101;
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, 8, i, 8, 3);
+        put(m.regs().v.reg, 10, i, 8, 4);
+        put(m.regs().v.reg, 12, i, 8, 5);
+    }
+    check(!execute(m, mac_inst(0x2D, false, 8, 10, 12, false)), "masked vmacc.vv executes");
+    check(get(m.regs().v.reg, 8, 0, 8) == 3 && get(m.regs().v.reg, 8, 1, 8) == 3,
+          "prestart elements stay unchanged");
+    check(get(m.regs().v.reg, 8, 2, 8) == 23 && get(m.regs().v.reg, 8, 3, 8) == 0xFF &&
+          get(m.regs().v.reg, 8, 4, 8) == 23,
+          "mask controls execution and vma agnostic value");
+    check(get(m.regs().v.reg, 8, 5, 8) == 0xFF && m.regs().v.csr.vstart == 0,
+          "vta tail and vstart reset are applied");
+
+    // vd aliases both multiplicand source and accumulator for vmacc, legal for equal EEW/EMUL.
+    configure(m, 2u << 3); // e32,m1
+    m.regs().v.csr.vl = 4;
+    for (unsigned i = 0; i < 4; ++i) {
+        put(m.regs().v.reg, 8, i, 32, i + 2);
+        put(m.regs().v.reg, 10, i, 32, i + 3);
+    }
+    check(!execute(m, mac_inst(0x2D, false, 8, 10, 8)), "vmacc permits vd=vs2 alias");
+    for (unsigned i = 0; i < 4; ++i)
+        check(get(m.regs().v.reg, 8, i, 32) == (i + 2) * (i + 3) + (i + 2),
+              "aliased source uses original lane value");
+
+    check(illegal(execute(m, mac_inst(0x2D, false, 0, 10, 8, false))),
+          "masked MAC rejects destination overlap with v0");
+}
+
+CVMT_CASE(vector_integer_mac_vd_source_alias_rv32_and_static_gating) {
+    vm64 m{0x4000};
+    configure(m, 1u << 3); // e16,m1
+    m.regs().v.csr.vl = 4;
+    for (unsigned i = 0; i < 4; ++i) {
+        put(m.regs().v.reg, 8, i, 16, i + 2); // vd is multiplicand
+        put(m.regs().v.reg, 10, i, 16, i + 3);
+        put(m.regs().v.reg, 12, i, 16, i + 7); // addend
+    }
+    check(!execute(m, mac_inst(0x29, false, 8, 10, 12)), "vmadd.vv executes with vd source");
+    for (unsigned i = 0; i < 4; ++i)
+        check(get(m.regs().v.reg, 8, i, 16) == (i + 2) * (i + 3) + (i + 7),
+              "vmadd uses old vd multiplicand and vs2 addend");
+
+    vm32 m32{0x4000};
+    configure(m32, 3u << 3); // e64,m1, scalar sign-extends from XLEN then truncates to SEW
+    m32.regs().v.csr.vl = 1;
+    m32.regs().x.st(3, 0xFFFFFFFFu);
+    put(m32.regs().v.reg, 8, 0, 64, 2);
+    put(m32.regs().v.reg, 12, 0, 64, 9);
+    check(!execute(m32, mac_inst(0x29, true, 8, 3, 12)), "RV32 vmadd.vx e64 executes");
+    check(get(m32.regs().v.reg, 8, 0, 64) == 7,
+          "RV32 scalar is sign-extended before e64 arithmetic");
+
+    vm_plain plain{0x4000};
+    check(illegal(execute(plain, mac_inst(0x2D, false, 8, 10, 12))),
+          "integer MAC instructions stay unavailable when V is disabled");
+}
+
+int main(int argc, char** argv) { return cvmtest::main_all(argc, argv); }

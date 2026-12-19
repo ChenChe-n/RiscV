@@ -39,7 +39,7 @@ function(cvm_test name dir label)
 endfunction()
 
 # ---- 部件级：自包含，无需外部工具 ----
-foreach(t gating dtb_isa software_float m zba zbb zbs zicond zcb zcmop zimop zihintpause zihintntl zfa zfhmin zawrs zicclsm zicbop cmo ziccif vector_state vector_config vector_integer vector_carry vector_float zvbb vector_memory supm_config supm rva23_profile amo vram envtrap priv window mtime uart plic combo virtio_net nat debug)
+foreach(t gating dtb_isa software_float m zba zbb zbs zicond zcb zcmop zimop zihintpause zihintntl zfa zfhmin zawrs zicclsm zicbop cmo ziccif vector_state vector_config vector_integer vector_carry vector_mac vector_float zvbb vector_memory supm_config supm rva23_profile amo vram envtrap priv window mtime uart plic combo virtio_net nat debug)
     cvm_test(${t} unit unit)
 endforeach()
 # MinGW's default COFF object format caps the number of sections in a large

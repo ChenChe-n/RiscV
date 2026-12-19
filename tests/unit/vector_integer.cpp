@@ -884,7 +884,7 @@ CVMT_CASE(vector_scaling_right_shifts_rounding_forms_and_gating) {
     // Unsupported funct3 values are rejected for both operations; the six
     // legal forms are absent entirely when V is not selected.
     for (const auto op : operations) {
-        const auto invalid_form = execute(m, shift_inst(op.funct6, 2, vd, 1, vs2));
+        const auto invalid_form = execute(m, shift_inst(op.funct6, 1, vd, 1, vs2));
         check(invalid_form && std::holds_alternative<cvm::illegal_instruction>(*invalid_form),
               "scaling shift rejects reserved funct3 encoding");
     }
@@ -1717,7 +1717,7 @@ CVMT_CASE(vector_integer_narrowing_clip_rounding_and_saturation) {
 
         for (const auto op : operations) {
             for (unsigned form = 0; form < 3; ++form) {
-                const unsigned funct3 = form == 0 ? 2u : form == 1 ? 6u : 3u;
+                const unsigned funct3 = form == 0 ? 0u : form == 1 ? 4u : 3u;
                 const unsigned shift_operand = form == 0 ? shift_vector : form == 1 ? 1u : 1u;
                 const std::uint64_t scalar_shift = wide_sew + 1u;
                 m.regs().x.st(1, scalar_shift);
@@ -1827,7 +1827,7 @@ CVMT_CASE(vector_integer_narrowing_clip_rounding_and_saturation) {
               std::holds_alternative<cvm::illegal_instruction>(*partial_overlap),
           "vnclip rejects partial wide-source overlap");
     const auto invalid_vv_zero = execute(
-        m, widening_addsub_inst(0x2E, 2, vd, 0, vd, false));
+        m, widening_addsub_inst(0x2E, 0, vd, 0, vd, false));
     check(invalid_vv_zero &&
               std::holds_alternative<cvm::illegal_instruction>(*invalid_vv_zero),
           "vnclip rejects v0 shift source when masked");
@@ -1837,14 +1837,14 @@ CVMT_CASE(vector_integer_narrowing_clip_rounding_and_saturation) {
               std::holds_alternative<cvm::illegal_instruction>(*invalid_wide_v0),
           "vnclip rejects v0 wide source when masked");
     const auto conflicting_sources = execute(
-        m, widening_addsub_inst(0x2E, 2, vd, vd, vd));
+        m, widening_addsub_inst(0x2E, 0, vd, vd, vd));
     check(conflicting_sources &&
               std::holds_alternative<cvm::illegal_instruction>(*conflicting_sources),
           "vnclip.wv rejects overlapping sources read at different EEWs");
 
     vm_plain plain{0x4000};
     for (const auto op : operations) {
-        for (const unsigned funct3 : {2u, 3u, 6u}) {
+        for (const unsigned funct3 : {0u, 3u, 4u}) {
             const auto disabled = execute(
                 plain, widening_addsub_inst(op.funct6, funct3, vd, 1, wide_source));
             check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
@@ -1874,7 +1874,7 @@ CVMT_CASE(vector_integer_narrowing_shift_forms_and_overlap) {
                     put(m.regs().v.reg, shift_vector, i, sew, i == 0 ? 0 : wide_sew + 1u);
                 }
                 m.regs().x.st(1, wide_sew + 1u);
-                const unsigned funct3 = form == 0 ? 2u : form == 1 ? 6u : 3u;
+                const unsigned funct3 = form == 0 ? 0u : form == 1 ? 4u : 3u;
                 const unsigned operand = form == 2 ? 1u : form == 0 ? shift_vector : 1u;
                 check(!execute(m, widening_addsub_inst(op.funct6, funct3, vd, operand, wide_source)),
                       std::format("narrowing shift funct6={} form={} SEW={}", op.funct6,
@@ -1932,7 +1932,7 @@ CVMT_CASE(vector_integer_narrowing_shift_forms_and_overlap) {
     const auto partial_overlap = execute(m, widening_addsub_inst(0x2C, 3, vd + 1, 0, vd));
     check(partial_overlap && std::holds_alternative<cvm::illegal_instruction>(*partial_overlap),
           "narrowing shift rejects partial overlap");
-    const auto conflicting_sources = execute(m, widening_addsub_inst(0x2C, 2, vd, vd, vd));
+    const auto conflicting_sources = execute(m, widening_addsub_inst(0x2C, 0, vd, vd, vd));
     check(conflicting_sources &&
               std::holds_alternative<cvm::illegal_instruction>(*conflicting_sources),
           "narrowing shift rejects mixed-EEW source overlap");
