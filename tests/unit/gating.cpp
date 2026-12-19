@@ -33,6 +33,7 @@ namespace {
     using cpu32m   = cvm::vcpu<rv32, isa::m>;
     using cpu32zif = cvm::vcpu<rv32, isa::zifencei>;
     using cpu32f   = cvm::vcpu<rv32, isa::f>;
+    using cpu32fd  = cvm::vcpu<rv32, isa::f, isa::d>;
     using cpu32fc  = cvm::vcpu<rv32, isa::f, isa::c>;
     using cpu32fdc = cvm::vcpu<rv32, isa::f, isa::d, isa::c>;
     using cpu64fdc = cvm::vcpu<rv64, isa::f, isa::d, isa::c>;
@@ -46,6 +47,7 @@ namespace {
     // S 依赖 U（特权规范卷 II），监督级那半寄存器用 M+U+S 全集量
     using cpu32s  = cvm::vcpu<rv32, isa::zicsr, isa::mode_s, isa::mode_u>;
     using cpu32u  = cvm::vcpu<rv32, isa::zicsr, isa::mode_u>;
+    using cpu32usupm = cvm::vcpu<rv32, isa::zicsr, isa::mode_u, isa::supm>;
     /// 设备标签依赖 zicsr；一台设备对应一个窗口槽位
     using cpu32dev = cvm::vcpu<rv32, isa::zicsr, isa::vio_virtio_blk>;
     using regs32    = cpu32::regs_t;
@@ -82,6 +84,18 @@ namespace {
     struct has_freg : std::false_type {};
     template <class R>
     struct has_freg<R, std::void_t<decltype(std::declval<R&>().f)>> : std::true_type {};
+
+    static_assert(!has_freg<regs32>::value,
+                  "F disabled must omit floating-point register and CSR state");
+    static_assert(has_freg<cpu32f::regs_t>::value && has_freg<cpu32fd::regs_t>::value,
+                  "F and F+D configurations must both contain the shared FP state");
+    static_assert(!cvm::detail::reg::reg_groups_of<isa::d, rv32, isa::f, isa::d>::present,
+                  "D must reuse F state instead of contributing another register group");
+
+    static_assert(!cvm::detail::reg::has_upm_state<cpu32u::regs_t>::value,
+                  "Supm disabled must omit pointer-masking state");
+    static_assert(cvm::detail::reg::has_upm_state<cpu32usupm::regs_t>::value,
+                  "Supm enabled must contribute pointer-masking state");
 
     template <class R, class = void>
     struct has_ctr : std::false_type {};
