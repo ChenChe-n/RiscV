@@ -1923,7 +1923,7 @@ CVMT_CASE(vector_integer_saturating_add_sub_and_vxsat) {
     constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
     vm64 m{0x4000};
 
-    for (const unsigned sew_code : {0u, 3u}) {
+    for (const unsigned sew_code : {0u, 1u, 2u, 3u}) {
         const unsigned sew = 8u << sew_code;
         const std::uint64_t mask = mask_for(sew);
         const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
