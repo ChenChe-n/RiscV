@@ -1917,6 +1917,71 @@ CVMT_CASE(supm_sv39_unit_segment_fault_reports_masked_mtval_and_restarts) {
           "segment restart loads every field in the previously faulting segment");
 }
 
+CVMT_CASE(supm_sv39_unit_segment_store_field_fault_mtval_vstart_and_restart) {
+    vm64_supm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().upm.set_pmlen(7);
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+          "MPRV with MPP=U enables Supm for unit-segment stores");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "Supm unit-segment store user page-table leaf is stored");
+        m.mem().bump_version();
+    };
+    map_user_page(8, sv39_data0);
+    m.regs().v.csr.vtype = 0; // e8,m1
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0xFE00'0000'0000'8FFDu);
+    for (unsigned lane = 0; lane < 3; ++lane) {
+        set_vector_element(m.regs().v.reg, 8, lane, 8, 0xA0 + lane);
+        set_vector_element(m.regs().v.reg, 9, lane, 8, 0xB0 + lane);
+    }
+    m.regs().v.reg[0] = {0b011, 0}; // lane 2 masked
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint8_t{0x41});
+    const auto inst = segment(8, 2, true, 8, 3, false);
+    check(!m.mem().template store_phys<std::uint32_t>(code, inst),
+          "unit-segment store instruction is installed physically");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "unit-segment store field page fault is delivered to M mode");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 15 && mtval == sv39_va1 && mepc == code &&
+              m.regs().v.csr.vstart == 1,
+          "unit-segment store reports exact field VA, store-page-fault cause, and failing lane");
+    check(m.mem().template load_phys<std::uint8_t>(sv39_data0 + 0xFFD).value == 0xA0 &&
+              m.mem().template load_phys<std::uint8_t>(sv39_data0 + 0xFFE).value == 0xB0 &&
+              m.mem().template load_phys<std::uint8_t>(sv39_data0 + 0xFFF).value == 0xA1,
+          "unit-segment store commits earlier fields and the first field before the fault");
+
+    map_user_page(9, sv39_data1);
+    store_sv39_pa(m, sv39_data1 + 1, std::uint8_t{0x61});
+    store_sv39_pa(m, sv39_data1 + 2, std::uint8_t{0x62});
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "unit-segment store restarts after mapping the missing field page");
+    check(m.regs().v.csr.vstart == 0 &&
+              static_cast<std::uint64_t>(m.regs().pc) == code + 4,
+          "unit-segment store restart clears vstart and retires");
+    check(m.mem().template load_phys<std::uint8_t>(sv39_data0 + 0xFFD).value == 0xA0 &&
+              m.mem().template load_phys<std::uint8_t>(sv39_data0 + 0xFFE).value == 0xB0 &&
+              m.mem().template load_phys<std::uint8_t>(sv39_data0 + 0xFFF).value == 0xA1 &&
+              m.mem().template load_phys<std::uint8_t>(sv39_data1).value == 0xB1,
+          "unit-segment store restart replays the faulting lane and preserves earlier writes");
+    check(m.mem().template load_phys<std::uint8_t>(sv39_data1 + 1).value == 0x61 &&
+              m.mem().template load_phys<std::uint8_t>(sv39_data1 + 2).value == 0x62,
+          "unit-segment store skips the masked lane after restart");
+}
+
 CVMT_CASE(supm_sv39_indexed_load_fault_reports_masked_mtval_and_restarts) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
