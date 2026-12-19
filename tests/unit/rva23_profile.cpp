@@ -28,6 +28,10 @@ namespace {
     constexpr std::uint64_t user_code = 0x2000;
     constexpr std::uint32_t mret = 0x30200073u;
     constexpr std::uint32_t addi_x3_5 = 0x00500193u;
+    constexpr std::uint32_t vector_convert(unsigned subop, unsigned vd, unsigned vs2) {
+        return (0x12u << 26) | (1u << 25) | ((vs2 & 31u) << 20) |
+               ((subop & 31u) << 15) | (1u << 12) | ((vd & 31u) << 7) | 0x57u;
+    }
 }
 
 CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
@@ -52,6 +56,37 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check(!vector_trap, "profile dispatch executes a V configuration instruction");
     cvmtest::check(c.v.csr.vtype == 0 && c.v.csr.vl == 0,
                    "profile vector state is present and configured");
+
+    // Exercise base f32/f64 vector conversions through instruction fetch and
+    // the complete RVA23 profile dispatch table (including Zvfhmin).
+    c.v.csr.vtype = 2u << 3; // SEW=32, LMUL=1
+    c.v.csr.vl = 2;
+    c.v.csr.vstart = 0;
+    cvm::detail::exec::vector::set_element(c.v, 16, 0, 32, 0x3FC00000u); // 1.5f
+    cvm::detail::exec::vector::set_element(c.v, 16, 1, 32, 0x7F800001u); // sNaN
+    c.f.fcsr = 0;
+    m.mem().template store<std::uint32_t>(machine_code + 4,
+                                           vector_convert(0x0C, 8, 16));
+    c.pc = machine_code + 4;
+    cvmtest::check(!m.step(), "profile dispatch executes base vfwcvt.f.f.v");
+    cvmtest::check(cvm::detail::exec::vector::element(c.v, 8, 0, 64) ==
+                       0x3FF8000000000000ull,
+                   "profile widening returns exact binary64 1.5");
+    cvmtest::check((c.f.fcsr & 0x1Fu) == 0x10u,
+                   "profile widening raises NV for signaling NaN only");
+
+    // The exact binary64 midpoint between 1.0f and its successor rounds to
+    // 1.0f under RNE and must accrue NX.
+    cvm::detail::exec::vector::set_element(c.v, 16, 0, 64, 0x3FF0000010000000ull);
+    c.f.fcsr = 0;
+    m.mem().template store<std::uint32_t>(machine_code + 8,
+                                           vector_convert(0x14, 8, 16));
+    c.pc = machine_code + 8;
+    cvmtest::check(!m.step(), "profile dispatch executes base vfncvt.f.f.w");
+    cvmtest::check(cvm::detail::exec::vector::element(c.v, 8, 0, 32) == 0x3F800000u,
+                   "profile narrowing rounds the exact midpoint to binary32 1.0");
+    cvmtest::check((c.f.fcsr & 0x1Fu) == 0x01u,
+                   "profile narrowing raises NX for an inexact result");
 
     // Enter U mode and execute an ordinary user instruction with the full
     // RVA23U64 extension bundle enabled.
