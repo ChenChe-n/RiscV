@@ -1429,6 +1429,17 @@ CVMT_CASE(vector_strided_segment_mask_vstart_fault_and_validation) {
     trap = execute(m, strided_segment(16, 2, false, 8, 3, 4) | (1u << 28));
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "strided segment rejects reserved mew encoding");
+
+    configure(m, 0, 1); // e8,m1; EEW=16 gives EMUL=2 and a multi-register destination.
+    m.regs().x.st(3, 0x2200);
+    m.regs().x.st(4, 2);
+    trap = execute(m, strided_segment(16, 2, false, 0, 3, 4, false));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "masked strided segment load rejects a destination group overlapping v0");
+    check(!execute(m, strided_segment(16, 2, false, 0, 3, 4, true)),
+          "unmasked strided segment load accepts a destination group starting at v0");
+    check(!execute(m, strided_segment(16, 2, true, 0, 3, 4, false)),
+          "masked strided segment store accepts vs3 group starting at v0");
     vm64_no_v no_v{0x4000};
     no_v.mem().template store<std::uint32_t>(code, strided_segment(16, 2, false, 8, 3, 4));
     no_v.regs().pc = code;
@@ -1519,6 +1530,16 @@ CVMT_CASE(vector_unit_stride_segment_mask_vstart_tail_and_validation) {
     trap = execute(m, segment(16, 2, false, 8, 3) | (1u << 28));
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "segment rejects reserved mew encoding");
+
+    configure(m, 0, 1); // e8,m1; EEW=16 gives EMUL=2 and a multi-register destination.
+    m.regs().x.st(3, 0x2200);
+    trap = execute(m, segment(16, 2, false, 0, 3, false));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "masked unit-stride segment load rejects a destination group overlapping v0");
+    check(!execute(m, segment(16, 2, false, 0, 3, true)),
+          "unmasked unit-stride segment load accepts a destination group starting at v0");
+    check(!execute(m, segment(16, 2, true, 0, 3, false)),
+          "masked unit-stride segment store accepts vs3 group starting at v0");
 
     vm64_no_v no_v{0x4000};
     no_v.mem().template store<std::uint32_t>(code, segment(16, 2, false, 8, 3));

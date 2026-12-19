@@ -301,8 +301,10 @@ namespace cvm::detail::exec {
                 const unsigned emul_den = type.lmul_den * type.sew;
                 const bool fractional = emul_num < emul_den;
                 const unsigned field_reg_span = fractional ? 1u : emul_num / emul_den;
-                if (emul_num * nf > emul_den * 8u ||
-                    base_reg + field_reg_span * nf > 32u)
+                const unsigned dest_end = base_reg + field_reg_span * nf;
+                const bool dest_overlaps_v0 = base_reg < 1u && 0u < dest_end;
+                if (emul_num * nf > emul_den * 8u || dest_end > 32u ||
+                    (!Store && !vm && dest_overlaps_v0))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t base = static_cast<std::uint64_t>(
@@ -389,7 +391,10 @@ namespace cvm::detail::exec {
                 const unsigned emul_num = type.lmul_num * Eew;
                 const unsigned emul_den = type.lmul_den * type.sew;
                 const unsigned reg_span = emul_num < emul_den ? 1u : emul_num / emul_den;
-                if (emul_num * nf > emul_den * 8u || vd_vs3 + reg_span * nf > 32u)
+                const unsigned dest_end = vd_vs3 + reg_span * nf;
+                const bool dest_overlaps_v0 = vd_vs3 < 1u && 0u < dest_end;
+                if (emul_num * nf > emul_den * 8u || dest_end > 32u ||
+                    (!Store && !vm && dest_overlaps_v0))
                     return make_trap(illegal_instruction{raw});
 
                 using xreg_type = xreg_t<Regs>;
