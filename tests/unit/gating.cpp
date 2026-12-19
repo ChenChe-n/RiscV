@@ -29,6 +29,7 @@ namespace {
     using cpu32    = cvm::vcpu<rv32>;
     using cpu32c   = cvm::vcpu<rv32, isa::c>;
     using cpu32z   = cvm::vcpu<rv32, isa::zicsr>;
+    using cpu32zv  = cvm::vcpu<rv32, isa::zicsr, isa::v>;
     using cpu32m   = cvm::vcpu<rv32, isa::m>;
     using cpu32zif = cvm::vcpu<rv32, isa::zifencei>;
     using cpu32f   = cvm::vcpu<rv32, isa::f>;
@@ -50,6 +51,7 @@ namespace {
     using regs32    = cpu32::regs_t;
     using regs32c   = cpu32c::regs_t;
     using regs32z   = cpu32z::regs_t;
+    using regs32zv  = cpu32zv::regs_t;
     using regs32m   = cpu32m::regs_t;
     using regs32zif = cpu32zif::regs_t;
     using regs32ctr = cpu32ctr::regs_t;
@@ -62,6 +64,12 @@ namespace {
                   "enabling Zihpm must not add runtime register storage");
     static_assert(sizeof(cpu32ctr::inst_map) == sizeof(cpu32ctrhpm::inst_map),
                   "Zihpm must not add dispatch entries or table storage");
+    static_assert(!cvm::detail::reg::has_vreg<regs32z>::value,
+                  "V disabled must omit vector register and CSR state");
+    static_assert(cvm::detail::reg::has_vreg<regs32zv>::value,
+                  "V enabled must contribute vector register and CSR state");
+    static_assert(sizeof(cpu32zv::inst_map) > sizeof(cpu32z::inst_map),
+                  "V disabled must omit vector dispatch table entries");
 
 
     /// 检测寄存器组里是否存在某成员
@@ -125,6 +133,14 @@ CVMT_CASE(struct_checks) {
         check(!has_csr<regs32>::value, "未启用 Zicsr 时不应有 csr 成员");
         check(has_csr<regs32z>::value, "启用 Zicsr 后应有 csr 成员");
         check(sizeof(regs32z) > sizeof(regs32), "启用 Zicsr 后寄存器组应变大");
+        check(!cvm::detail::reg::has_vreg<regs32z>::value &&
+                  cvm::detail::reg::has_vreg<regs32zv>::value,
+              "关闭 V 时没有向量状态，启用后才有向量状态");
+        check(sizeof(regs32zv) > sizeof(regs32z), "启用 V 后寄存器组增加向量状态");
+        check(!has_handler(cpu32z::inst_map, 0x0000F157u),
+              "关闭 V 时不注册 vsetvli");
+        check(has_handler(cpu32zv::inst_map, 0x0000F157u),
+              "启用 V 后注册 vsetvli");
 
         // M 与 C 一样不带架构状态，寄存器组一个字节都不该长
         check(sizeof(regs32m) == sizeof(regs32), "isa::m 不应增加寄存器组大小");
