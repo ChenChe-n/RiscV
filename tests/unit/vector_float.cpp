@@ -1586,6 +1586,31 @@ CVMT_CASE(base_vector_float_width_conversions_require_d_and_handle_flags) {
           "half narrowing remains illegal without Zvfhmin at SEW=16");
 }
 
+CVMT_CASE(base_vfncvt_fp64_to_fp32_obeys_every_frm_mode) {
+    vm_vf m{0x4000};
+    constexpr std::array<std::uint32_t, 5> expected{{
+        0x3F800000u, // RNE: ties to even
+        0x3F800000u, // RTZ
+        0x3F800000u, // RDN for a positive value
+        0x3F800001u, // RUP
+        0x3F800001u  // RMM: ties away from zero
+    }};
+    for (unsigned frm = 0; frm < expected.size(); ++frm) {
+        m.regs().v.csr.vtype = 2u << 3; // SEW=32
+        m.regs().v.csr.vl = 1;
+        m.regs().v.csr.vstart = 0;
+        m.regs().f.fcsr = frm << 5;
+        put(m, vs2, 0, 64, 0x3FF0000010000000ull); // exact midpoint above 1.0f
+        check(!execute(m, convert_inst(0x14)),
+              "base vfncvt.f.f.w executes under each static rounding mode");
+        check(get(m, vd, 0, 32) == expected[frm],
+              "base vfncvt.f.f.w rounds the binary32 midpoint as requested by frm");
+        check((m.regs().f.fcsr & 0x1Fu) == 1u &&
+                  ((m.regs().f.fcsr >> 5) & 7u) == frm,
+              "inexact base narrowing raises NX and preserves frm");
+    }
+}
+
 CVMT_CASE(zvfhmin_vfwcvt_nan_subnormal_and_active_lane_flags) {
     vm m{0x4000};
     configure(m);
