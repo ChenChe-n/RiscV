@@ -2108,3 +2108,70 @@ CVMT_CASE(supm_sv39_strided_store_fault_mtval_vstart_mask_and_restart) {
                       std::uint64_t{0},
                       "masked-off strided lane remains unmapped and does not fault");
 }
+
+
+CVMT_CASE(supm_sv39_unit_stride_store_fault_mtval_vstart_mask_and_restart) {
+    vm64_supm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().upm.set_pmlen(7);
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+          "MPRV with MPP=U enables Supm for unit-stride store accesses");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "Supm unit-stride-store user page-table leaf is stored");
+        m.mem().bump_version();
+    };
+    map_user_page(8, sv39_data0);
+
+    // Lane 0 is mapped, masked lane 1 targets missing VPN 9, and lane 2 faults there.
+    m.regs().v.csr.vtype = 0; // e8,m1
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0xFE00'0000'0000'8FFFull);
+    set_vector_element(m.regs().v.reg, 0, 0, 8, 0x05); // lanes 0 and 2 active; lane 1 masked off
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0xA1);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0xB2);
+    set_vector_element(m.regs().v.reg, 8, 2, 8, 0xC3);
+    check(!m.mem().template store_phys<std::uint32_t>(code, vse8(8, 3, false)),
+          "unit-stride store instruction is installed physically while MPRV is active");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "unit-stride store page fault is delivered to M mode");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+                      "unit-stride store fault redirects PC to mtvec");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{2},
+                      "unit-stride store fault records lane 2 in vstart after skipping masked lane 1");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 15 && mtval == sv39_va1 + 1 && mepc == code,
+          "unit-stride store page fault reports cause 15 and exact masked VA 0x9001 in mtval");
+    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+                      std::uint8_t{0xA1},
+                      "unit-stride store preserves the element committed before the fault");
+
+    map_user_page(9, sv39_data1);
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "unit-stride store restarts after mapping the missing page");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+                      "unit-stride store restart clears vstart");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+                      "unit-stride store restart retires the instruction");
+    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1 + 1).value,
+                      std::uint8_t{0xC3},
+                      "unit-stride store restart writes the previously faulting lane");
+    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+                          sv39_l0 + 9 * sizeof(std::uint64_t)).value != 0,
+                      true, "faulting unit-stride lane is mapped for restart");
+    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
+                      std::uint8_t{0},
+                      "masked-off unit-stride lane left its mapped byte unchanged on restart");
+}
