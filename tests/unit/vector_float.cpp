@@ -123,6 +123,108 @@ CVMT_CASE(vector_float_dispatch_requires_f_and_d) {
     const auto trap = execute(m, vfadd_inst(1, vd, vs2, vs2));
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "vector floating-point arithmetic is illegal without D");
+    const auto widening_trap = execute(m, vfsub_inst(0x30, 1, vd, vs2, vs2));
+    check(widening_trap && std::holds_alternative<cvm::illegal_instruction>(*widening_trap),
+          "widening vector floating-point arithmetic is illegal without D");
+
+    vm_v_only no_f{0x4000};
+    vm_without_v no_vector{0x4000};
+    check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map) &&
+              sizeof(vm_without_v::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
+          "widening vector floating dispatch is absent without F or V");
+    const auto no_f_trap = execute(no_f, vfsub_inst(0x30, 1, vd, vs2, vs2));
+    const auto no_v_trap = execute(no_vector, vfsub_inst(0x30, 1, vd, vs2, vs2));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "widening vector floating arithmetic is illegal without F or V");
+}
+
+CVMT_CASE(vector_float_widening_add_sub_vv_vf_softfloat) {
+    vm_vf m{0x4000};
+    constexpr unsigned d = 8, s2 = 12, s1 = 16, fs1 = 3;
+    const auto inst = [](unsigned funct6, unsigned funct3, unsigned vd,
+                         unsigned operand, unsigned vs2, bool vm = true) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+               ((operand & 31u) << 15) | ((funct3 & 7u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) |
+               ((vd & 31u) << 7) | 0x57u;
+    };
+
+    for (const unsigned op : {0u, 1u}) {
+        const unsigned funct6 = op == 0 ? 0x30u : 0x32u;
+        for (const unsigned form : {0u, 1u}) {
+            configure_add(m, 2u);
+            m.regs().v.csr.vl = 1;
+            m.regs().f.fcsr = 0x08u; // Existing DZ flag.
+            if (form == 1u)
+                m.regs().f.f[fs1] = 0xFFFFFFFF3FC00000ull; // NaN-boxed 1.5f.
+            put(m, s2, 0, 32, 0x40100000u); // 2.25f.
+            if (form == 0u) put(m, s1, 0, 32, 0x3FC00000u);
+            check(!execute(m, inst(funct6, form == 0u ? 1u : 5u, d,
+                                   form == 0u ? s1 : fs1, s2)),
+                  "vfwadd/vfwsub vv/vf execute from raw binary32 operands");
+            const std::uint64_t expected = op == 0u ? 0x400E000000000000ull
+                                                    : 0x3FE8000000000000ull;
+            check(get(m, d, 0, 64) == expected,
+                  "widening arithmetic returns exact binary64 result bits");
+            check((m.regs().f.fcsr & 0x1Fu) == 0x08u,
+                  "exact widening arithmetic preserves flags without adding exceptions");
+        }
+    }
+
+    // A large exponent gap makes the binary64 result inexact; SoftFloat honors frm.
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 3u << 5; // RUP.
+    put(m, s2, 0, 32, 0x3F800000u); // 1.0f
+    put(m, s1, 0, 32, 0x00000001u); // Minimum positive binary32 subnormal.
+    check(!execute(m, inst(0x30, 1, d, s1, s2)), "vfwadd.vv rounds in binary64");
+    check(get(m, d, 0, 64) == 0x3FF0000000000001ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 1u,
+          "RUP produces next binary64 value and accrues NX through SoftFloat");
+
+    // Mask, vstart and tail policy apply to the widened destination group.
+    configure_add(m, 2u, 0u, 1u, 1u); // e32,m1 -> e64,m2
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0010u, 0};
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m, d, lane, 64, 0x4000000000000000ull);
+        put(m, s2, lane, 32, 0x3F800000u);
+        put(m, s1, lane, 32, 0x40000000u);
+    }
+    check(!execute(m, inst(0x30, 1, d, s1, s2, false)),
+          "masked widening add honors vstart and mask");
+    check(get(m, d, 0, 64) == 0x4000000000000000ull &&
+              get(m, d, 1, 64) == 0x4008000000000000ull &&
+              get(m, d, 2, 64) == 0xFFFFFFFFFFFFFFFFull &&
+              get(m, d, 3, 64) == 0xFFFFFFFFFFFFFFFFull &&
+              m.regs().v.csr.vstart == 0,
+          "widening add preserves prestart, applies vma at lane 2 and vta from lane 3, then clears vstart");
+
+    // For e32,m1 -> e64,m2, source overlap is legal only in vd's high register.
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    put(m, 9, 0, 32, 0x40000000u);
+    put(m, 12, 0, 32, 0x3F800000u);
+    check(!execute(m, inst(0x30, 1, 8, 12, 9)),
+          "widening destination may overlap the high part of a source group");
+    const auto bad_overlap = execute(m, inst(0x30, 1, 8, 12, 8));
+    check(bad_overlap && std::holds_alternative<cvm::illegal_instruction>(*bad_overlap),
+          "widening destination rejects overlap outside its high part");
+    configure_add(m, 2u, 3u); // e32,m8 would require an illegal e64,m16 destination.
+    const auto bad_emul = execute(m, inst(0x30, 1, 8, 12, 9));
+    check(bad_emul && std::holds_alternative<cvm::illegal_instruction>(*bad_emul),
+          "widening floating arithmetic rejects destination EMUL greater than eight");
+
+    configure_add(m, 3u);
+    const auto bad_sew = execute(m, inst(0x30, 1, 8, 12, 9));
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+          "widening floating add rejects configured SEW=64");
+    configure_add(m, 2u);
+    const auto bad_encoding = execute(m, inst(0x30, 3, 8, 12, 9));
+    check(bad_encoding && std::holds_alternative<cvm::illegal_instruction>(*bad_encoding),
+          "widening floating arithmetic rejects reserved funct3 encoding");
 }
 
 CVMT_CASE(vector_float_fused_multiply_add_family) {
