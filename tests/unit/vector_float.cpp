@@ -227,6 +227,146 @@ CVMT_CASE(vector_float_widening_add_sub_vv_vf_softfloat) {
           "widening floating arithmetic rejects reserved funct3 encoding");
 }
 
+
+CVMT_CASE(vector_float_widening_add_sub_wide_source_forms) {
+    vm_vf m{0x4000};
+    constexpr unsigned d = 8, wide = 8, narrow = 9, fs1 = 3;
+    const auto inst = [](unsigned funct6, unsigned funct3, unsigned vd,
+                         unsigned operand, unsigned vs2, bool vm = true) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+               ((operand & 31u) << 15) | ((funct3 & 7u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) |
+               ((vd & 31u) << 7) | 0x57u;
+    };
+
+    // .wv/.wf use the binary64 vs2 value as the wide operand; the other
+    // vector/scalar input is binary32 and is widened exactly before SoftFloat.
+    for (unsigned op = 0; op < 2; ++op) {
+        for (unsigned form = 0; form < 2; ++form) {
+            configure_add(m, 2u);
+            m.regs().v.csr.vl = 1;
+            put(m, wide, 0, 64, 0x4014000000000000ull); // 5.0
+            if (form == 0) put(m, narrow + 1, 0, 32, 0x40000000u); // 2.0
+            else m.regs().f.f[fs1] = 0xFFFFFFFF40000000ull;
+            check(!execute(m, inst(op == 0 ? 0x34u : 0x36u, form == 0 ? 1u : 5u,
+                                   d, form == 0 ? narrow + 1 : fs1, wide)),
+                  ".wv/.wf widening add/sub encoding executes");
+            const std::uint64_t expected = op == 0
+                ? 0x401C000000000000ull : 0x4008000000000000ull; // 7.0 / 3.0
+            check(get(m, d, 0, 64) == expected,
+                  "wide vs2 and narrow vector/scalar produce expected raw binary64 bits");
+            check((m.regs().f.fcsr & 0x1Fu) == 0,
+                  "exact wide-source operation leaves accrued flags clear");
+        }
+    }
+
+    // The narrow binary32 subnormal is rounded in the binary64 operation.
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 3u << 5; // RUP.
+    put(m, 12, 0, 64, 0x3FF0000000000000ull); // wide 1.0
+    put(m, 16, 0, 32, 0x00000001u); // narrow min subnormal
+    check(!execute(m, inst(0x34, 1, d, 16, 12)), "rounded vfwadd.wv executes");
+    check(get(m, d, 0, 64) == 0x3FF0000000000001ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 1u,
+          "wide-source addition honors RUP and accrues NX through SoftFloat");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 2u << 5; // RDN.
+    put(m, 12, 0, 64, 0x3FF0000000000000ull);
+    m.regs().f.f[fs1] = 0xFFFFFFFF00000001ull;
+    check(!execute(m, inst(0x36, 5, d, fs1, 12)), "rounded vfwsub.wf executes");
+    check(get(m, d, 0, 64) == 0x3FEFFFFFFFFFFFFFull &&
+              (m.regs().f.fcsr & 0x1Fu) == 1u,
+          "wide-source subtraction honors RDN and accrues NX through SoftFloat");
+
+    // Mask, vstart and tail policy on the e32,m1 -> e64,m2 destination.
+    configure_add(m, 2u, 0u, 1u, 1u);
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0010u, 0};
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m, d, lane, 64, 0x4000000000000000ull);
+        put(m, 12, lane, 64, 0x4000000000000000ull);
+        put(m, 16, lane, 32, 0x3F800000u);
+    }
+    check(!execute(m, inst(0x34, 1, d, 16, 12, false)),
+          "masked vfwadd.wv honors vstart");
+    check(get(m, d, 0, 64) == 0x4000000000000000ull &&
+              get(m, d, 1, 64) == 0x4008000000000000ull &&
+              get(m, d, 2, 64) == 0xFFFFFFFFFFFFFFFFull &&
+              get(m, d, 3, 64) == 0xFFFFFFFFFFFFFFFFull && m.regs().v.csr.vstart == 0,
+          "wide-source vector form preserves prestart and applies mask/tail agnostic values");
+
+    configure_add(m, 2u, 0u, 1u, 1u);
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0010u, 0};
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m, 12, lane, 64, 0x4000000000000000ull);
+        put(m, d, lane, 64, 0x4000000000000000ull);
+    }
+    m.regs().f.f[fs1] = 0xFFFFFFFF3F800000ull;
+    check(!execute(m, inst(0x36, 5, d, fs1, 12, false)),
+          "masked vfwsub.wf honors vstart");
+    check(get(m, d, 0, 64) == 0x4000000000000000ull &&
+              get(m, d, 1, 64) == 0x3FF0000000000000ull &&
+              get(m, d, 2, 64) == 0xFFFFFFFFFFFFFFFFull &&
+              get(m, d, 3, 64) == 0xFFFFFFFFFFFFFFFFull && m.regs().v.csr.vstart == 0,
+          "wide-source scalar form preserves prestart and applies mask/tail policy");
+
+    // The wide vs2 group may exactly overlap vd. A narrow vs1 overlap is
+    // separately legal only in vd's high register, and may not alias vs2.
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    put(m, d, 0, 64, 0x4000000000000000ull);
+    put(m, 12, 0, 64, 0x4000000000000000ull);
+    put(m, d + 1, 0, 32, 0x3F800000u);
+    check(!execute(m, inst(0x34, 1, d, 16, d)),
+          "wide vs2 may alias vd when the narrow source is separate");
+    check(!execute(m, inst(0x34, 1, d, d + 1, 12)),
+          "narrow source may overlap only vd's high part when separate from wide vs2");
+    const auto bad_overlap = execute(m, inst(0x34, 1, d, d + 1, d));
+    check(bad_overlap && std::holds_alternative<cvm::illegal_instruction>(*bad_overlap),
+          "wide vs2 and narrow vs1 cannot overlap at different EEWs");
+    const auto bad_low_overlap = execute(m, inst(0x34, 1, d, d, 12));
+    check(bad_low_overlap && std::holds_alternative<cvm::illegal_instruction>(*bad_low_overlap),
+          "wide-source form rejects narrow source overlap outside destination high part");
+
+    configure_add(m, 2u);
+    const auto bad_encoding = execute(m, inst(0x34, 3, d, 16, 12));
+    check(bad_encoding && std::holds_alternative<cvm::illegal_instruction>(*bad_encoding),
+          "wide-source form rejects reserved funct3");
+    configure_add(m, 2u, 3u); // e32,m8 -> e64,m16 is reserved.
+    const auto bad_emul = execute(m, inst(0x34, 1, d, 16, 12));
+    check(bad_emul && std::holds_alternative<cvm::illegal_instruction>(*bad_emul),
+          "wide-source form rejects destination/source EMUL greater than eight");
+    configure_add(m, 3u);
+    const auto bad_sew = execute(m, inst(0x34, 1, d, 16, 12));
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+          "wide-source form rejects configured SEW=64");
+}
+
+CVMT_CASE(vector_float_widening_narrow_overlap_is_mask_tail_agnostic) {
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 8, high_source = 9, other_source = 12;
+    configure_add(m, 2u); // e32,m1 -> e64,m2; vma=vta=0
+    m.regs().v.csr.vl = 3;
+    m.regs().v.reg[0] = {0b0101u, 0}; // Lanes 0 and 2 active.
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m, high_source, lane, 32, 0x40000000u); // 2.0; legal high-half overlap.
+        put(m, other_source, lane, 32, 0x3F800000u); // 1.0
+    }
+    const auto inst = vf_fused_inst(0x30, 1, vd, high_source, other_source, false);
+    check(!execute(m, inst), "narrow widening add with legal high-half source overlap executes");
+    check(get(m, vd, 0, 64) == 0x4008000000000000ull &&
+              get(m, vd, 1, 64) == 0xFFFFFFFFFFFFFFFFull &&
+              get(m, vd, 2, 64) == 0x4008000000000000ull &&
+              get(m, vd, 3, 64) == 0xFFFFFFFFFFFFFFFFull,
+          "legal narrow-source overlap forces masked-off and tail elements agnostic despite vma=vta=0");
+}
+
 CVMT_CASE(vector_float_fused_multiply_add_family) {
     vm_vf m{0x4000};
     constexpr unsigned vd = 8, vs2 = 12, vs1 = 16, fs1 = 3;

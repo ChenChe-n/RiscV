@@ -17,7 +17,7 @@ namespace cvm::detail::exec {
 
     namespace vector_float {
 
-        enum class arith_form : std::uint8_t { vv, vf };
+        enum class arith_form : std::uint8_t { vv, vf, wv, wf };
         enum class arith_op : std::uint8_t { add, sub, rsub, mul, div, rdiv };
 
         enum class fused_op : std::uint8_t { macc, nmacc, msac, nmsac, madd, nmadd, msub, nmsub };
@@ -244,8 +244,12 @@ namespace cvm::detail::exec {
         struct vf_widening_arithmetic {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                constexpr unsigned expected_funct6 = Op == arith_op::add ? 0x30u : 0x32u;
-                constexpr unsigned expected_funct3 = Form == arith_form::vv ? 1u : 5u;
+                constexpr bool wide_form = Form == arith_form::wv || Form == arith_form::wf;
+                constexpr bool vector_form = Form == arith_form::vv || Form == arith_form::wv;
+                constexpr unsigned expected_funct6 = Op == arith_op::add
+                    ? (wide_form ? 0x34u : 0x30u)
+                    : (wide_form ? 0x36u : 0x32u);
+                constexpr unsigned expected_funct3 = vector_form ? 1u : 5u;
                 if (((raw >> 26) & 0x3Fu) != expected_funct6 ||
                     ((raw >> 12) & 7u) != expected_funct3)
                     return make_trap(illegal_instruction{raw});
@@ -258,40 +262,64 @@ namespace cvm::detail::exec {
                 const unsigned operand = (raw >> 15) & 0x1Fu;
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
-                if (!vector::valid_group(vs2, type) ||
-                    !vector::valid_memory_emul(vd, type, 64u) ||
+                if (!vector::valid_memory_emul(vd, type, 64u) ||
+                    (wide_form ? !vector::valid_memory_emul(vs2, type, 64u)
+                               : !vector::valid_group(vs2, type)) ||
                     (Form == arith_form::vv && !vector::valid_group(operand, type)) ||
+                    (Form == arith_form::wv && !vector::valid_group(operand, type)) ||
                     (!vm && vd == 0))
                     return make_trap(illegal_instruction{raw});
 
-                const unsigned source_regs = type.lmul_num >= type.lmul_den
+                const unsigned narrow_source_regs = type.lmul_num >= type.lmul_den
                     ? type.lmul_num / type.lmul_den : 1u;
                 const unsigned dest_num = type.lmul_num * 2u;
                 const unsigned dest_regs = dest_num >= type.lmul_den
                     ? dest_num / type.lmul_den : 1u;
-                const auto overlap_is_legal = [&](unsigned source) {
-                    const bool overlap = vd < source + source_regs && source < vd + dest_regs;
+                const auto narrow_overlap_is_legal = [&](unsigned source) {
+                    const bool overlap = vd < source + narrow_source_regs &&
+                                         source < vd + dest_regs;
                     return !overlap || (type.lmul_num >= type.lmul_den &&
-                                        vd + dest_regs == source + source_regs);
+                                        vd + dest_regs == source + narrow_source_regs);
                 };
-                if (!overlap_is_legal(vs2) ||
-                    (Form == arith_form::vv && !overlap_is_legal(operand)))
-                    return make_trap(illegal_instruction{raw});
+                const auto overlaps_destination = [&](unsigned source) {
+                    return vd < source + narrow_source_regs &&
+                           source < vd + dest_regs;
+                };
+                bool narrow_source_overlap = false;
+                if constexpr (Form == arith_form::vv || Form == arith_form::vf) {
+                    if (!narrow_overlap_is_legal(vs2))
+                        return make_trap(illegal_instruction{raw});
+                    narrow_source_overlap = overlaps_destination(vs2);
+                    if constexpr (Form == arith_form::vv) {
+                        if (!narrow_overlap_is_legal(operand))
+                            return make_trap(illegal_instruction{raw});
+                        narrow_source_overlap = narrow_source_overlap ||
+                                                overlaps_destination(operand);
+                    }
+                } else if constexpr (Form == arith_form::wv) {
+                    if (!narrow_overlap_is_legal(operand))
+                        return make_trap(illegal_instruction{raw});
+                    narrow_source_overlap = overlaps_destination(operand);
+                    const bool wide_narrow_source_overlap =
+                        vs2 < operand + narrow_source_regs && operand < vs2 + dest_regs;
+                    if (wide_narrow_source_overlap)
+                        return make_trap(illegal_instruction{raw});
+                }
 
                 const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
                 if (frm > 4u)
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t scalar = [&] {
-                    if constexpr (Form == arith_form::vf)
+                    if constexpr (Form == arith_form::vf || Form == arith_form::wf)
                         return static_cast<std::uint64_t>(f::fp::value<32>::load(
                             c.f, static_cast<std::uint8_t>(operand)));
                     return std::uint64_t{0};
                 }();
                 const std::uint64_t vl = c.v.csr.vl;
                 const std::uint64_t vstart = c.v.csr.vstart;
-                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
-                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0 || narrow_source_overlap;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0 || narrow_source_overlap;
                 const auto sources = c.v;
                 std::uint32_t flags = 0;
                 if (vstart < vl) {
@@ -300,10 +328,12 @@ namespace cvm::detail::exec {
                             const bool active = vm ||
                                 ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
                             if (active) {
-                                const auto a = softfp::convert<32, 64>(static_cast<std::uint32_t>(
-                                    vector::element(sources, vs2, i, 32u)));
+                                const auto a = wide_form
+                                    ? vector::element(sources, vs2, i, 64u)
+                                    : softfp::convert<32, 64>(static_cast<std::uint32_t>(
+                                          vector::element(sources, vs2, i, 32u)));
                                 const auto b = [&] {
-                                    if constexpr (Form == arith_form::vv)
+                                    if constexpr (Form == arith_form::vv || Form == arith_form::wv)
                                         return softfp::convert<32, 64>(static_cast<std::uint32_t>(
                                             vector::element(sources, operand, i, 32u)));
                                     return softfp::convert<32, 64>(static_cast<std::uint32_t>(scalar));
@@ -970,6 +1000,18 @@ namespace cvm::detail::exec {
         register_function<vector_float::vf_widening_arithmetic<vector_float::arith_op::sub,
                                                                       vector_float::arith_form::vf>,
                           inst_info{0x57, 0x5, 0x64, 0x7E}>(),
+        register_function<vector_float::vf_widening_arithmetic<vector_float::arith_op::add,
+                                                                      vector_float::arith_form::wv>,
+                          inst_info{0x57, 0x1, 0x68, 0x7E}>(),
+        register_function<vector_float::vf_widening_arithmetic<vector_float::arith_op::add,
+                                                                      vector_float::arith_form::wf>,
+                          inst_info{0x57, 0x5, 0x68, 0x7E}>(),
+        register_function<vector_float::vf_widening_arithmetic<vector_float::arith_op::sub,
+                                                                      vector_float::arith_form::wv>,
+                          inst_info{0x57, 0x1, 0x6C, 0x7E}>(),
+        register_function<vector_float::vf_widening_arithmetic<vector_float::arith_op::sub,
+                                                                      vector_float::arith_form::wf>,
+                          inst_info{0x57, 0x5, 0x6C, 0x7E}>(),
         register_function<vector_float::vf_arithmetic<vector_float::arith_op::add,
                                                             vector_float::arith_form::vv>,
                           inst_info{0x57, 0x1, 0x00, 0x7E}>(),
