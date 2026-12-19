@@ -2,6 +2,8 @@
 
 // Zvbb: vector bit manipulation instructions. Included after vector.hpp so the
 // handlers share its vtype and element helpers.
+#include <bit>
+
 #include "cvm/cpu/exec/modules/vector.hpp"
 #include "cvm/cpu/isa.hpp"
 
@@ -25,19 +27,15 @@ namespace cvm::detail::exec {
             return r;
         }
         constexpr unsigned popcount(std::uint64_t x) noexcept {
-            unsigned n = 0;
-            while (x != 0) { n += static_cast<unsigned>(x & 1u); x >>= 1; }
-            return n;
+            return static_cast<unsigned>(std::popcount(x));
         }
         constexpr unsigned clz_element(std::uint64_t x, unsigned sew) noexcept {
-            unsigned n = 0;
-            for (unsigned i = sew; i != 0 && ((x >> (i - 1)) & 1u) == 0; --i) ++n;
-            return n;
+            const unsigned padding = 64u - sew;
+            return static_cast<unsigned>(std::countl_zero(x)) - padding;
         }
         constexpr unsigned ctz_element(std::uint64_t x, unsigned sew) noexcept {
-            unsigned n = 0;
-            for (; n < sew && ((x >> n) & 1u) == 0; ++n) {}
-            return n;
+            const auto high_bits = ~::cvm::detail::exec::vector::element_mask(sew);
+            return static_cast<unsigned>(std::countr_zero(x | high_bits));
         }
 
         template <operation Op, form Form>
@@ -142,10 +140,11 @@ namespace cvm::detail::exec {
                         else if constexpr (Op == count_trailing) value = ctz_element(a, type.sew);
                         else if constexpr (Op == rotate_left || Op == rotate_right) {
                             const unsigned sh = static_cast<unsigned>(b) & (type.sew - 1);
+                            const unsigned reverse_shift = (type.sew - sh) & (type.sew - 1u);
                             if constexpr (Op == rotate_left)
-                                value = sh == 0 ? a : ((a << sh) | (a >> (type.sew - sh)));
+                                value = (a << sh) | (a >> reverse_shift);
                             else
-                                value = sh == 0 ? a : ((a >> sh) | (a << (type.sew - sh)));
+                                value = (a >> sh) | (a << reverse_shift);
                         } else if constexpr (Op == widen_shift_left) {
                             const unsigned sh = static_cast<unsigned>(b) & shift_mask;
                             value = a << sh;

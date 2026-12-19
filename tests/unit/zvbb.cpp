@@ -1,4 +1,5 @@
 // Zvbb vector bitmanip: encoding gates, element semantics, and vector policies.
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <format>
@@ -82,6 +83,33 @@ CVMT_CASE(zvbb_logic_rotate_and_unary) {
     const auto trap = invalid.step();
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "reserved unary selector traps even when VL=0");
+}
+
+
+CVMT_CASE(zvbb_count_operations_cover_zero_and_element_boundaries) {
+    for (const unsigned sew : {8u, 16u, 32u, 64u}) {
+        const unsigned sew_code = sew == 8 ? 0u : sew == 16 ? 1u : sew == 32 ? 2u : 3u;
+        const std::uint64_t mask = sew == 64 ? ~std::uint64_t{0}
+                                               : (std::uint64_t{1} << sew) - 1u;
+        for (const std::uint64_t source : {std::uint64_t{0}, std::uint64_t{1},
+                                           std::uint64_t{1} << (sew - 1u), mask}) {
+            auto run = [&](unsigned selector) {
+                auto m = start<isa::rv64i, isa::v, isa::zvbb>(
+                    opv(5, selector, 6, 2, 0x12), sew_code, 0, 1);
+                cvm::detail::exec::vector::set_element(m.regs().v, 6, 0, sew, source);
+                check(step_ok(m), "Zvbb count operation executes on zero and boundary values");
+                return cvm::detail::exec::vector::element(m.regs().v, 5, 0, sew);
+            };
+            const unsigned expected_clz = source == 0 ? sew :
+                static_cast<unsigned>(std::countl_zero(source) - (64u - sew));
+            const unsigned expected_ctz = source == 0 ? sew :
+                static_cast<unsigned>(std::countr_zero(source));
+            check(run(12) == expected_clz, "vclz matches width-limited leading-zero count");
+            check(run(13) == expected_ctz, "vctz matches width-limited trailing-zero count");
+            check(run(14) == static_cast<std::uint64_t>(std::popcount(source)),
+                  "vcpop matches population count");
+        }
+    }
 }
 
 CVMT_CASE(zvbb_all_instruction_forms) {
