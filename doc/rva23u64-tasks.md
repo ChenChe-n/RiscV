@@ -22,6 +22,6 @@ Target: fill the mandatory `RVA23U64` profile incrementally. Keep extensions sta
 
 ## Latest validation
 
-G++ `vector_memory` build and focused CTest passed (**1/1**, 2026-12-20) after ordered indexed, ordered indexed-segment, segment-store, and cross-page element coverage. A full build was attempted; MinGW G++ failed compiling the unrelated `vector_float` test object (`too many sections`), so the full suite was not rerun for this change. The prior full unit suite passed **41/41** before this change.
+G++ `vector_memory` build and focused CTest passed (**1/1**, 2026-12-20) after ordered indexed, ordered indexed-segment, segment-store, and cross-page element coverage. A full build was attempted; MinGW G++ failed compiling the unrelated `vector_float` test object (`too many sections`), so the full suite was not rerun for this change. G++ gating and `rva23_profile` CTests also passed (**2/2**, 2026-12-20); current gate checks cover compile-time register and dispatch-table sizing for selected extensions. The prior full unit suite passed **41/41** before this change.
 
 Platform notes: [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md), [zkt-audit.md](zkt-audit.md).
