@@ -2081,6 +2081,144 @@ CVMT_CASE(vector_float_vfredminmax_legality_and_static_gating) {
               no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
           "vfredmin/max dispatch is statically gated on V+F+D");
 }
+constexpr std::uint32_t vfwredsum_inst(unsigned funct6, unsigned d, unsigned seed, unsigned src,
+                                       bool vm = true, unsigned funct3 = 1u) {
+    return ((funct6 & 0x3Fu) << 26) | ((src & 31u) << 20) | ((seed & 31u) << 15) |
+           ((funct3 & 7u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+           ((d & 31u) << 7) | 0x57u;
+}
+
+CVMT_CASE(vector_float_vfwredsum_widens_then_accumulates_in_e64) {
+    constexpr unsigned d = 8, seed = 9, src = 16;
+    for (const unsigned funct6 : {0x33u, 0x31u}) {
+        for (unsigned rm = 0; rm <= 4; ++rm) {
+            vm_vf m{code};
+            configure_add(m, 2);
+            m.regs().v.csr.vl = 3;
+            m.regs().f.fcsr = (rm << 5) | 0x08u;
+            put(m, seed, 0, 64, 0x3FF0000000000000ull);
+            put(m, src, 0, 32, 0x2B800000u); // +2^-40
+            put(m, src, 1, 32, 0xAB800000u); // -2^-40
+            put(m, src, 2, 32, 0x3F800000u);
+            check(!execute(m, vfwredsum_inst(funct6, d, seed, src)),
+                  "widening reduction executes for either funct6 and dynamic frm");
+            check(get(m, d, 0, 64) == 0x4000000000000000ull &&
+                      (m.regs().f.fcsr & 0x1Fu) == 0x08u,
+                  "e32 operands widen exactly before ordered e64 additions");
+        }
+    }
+    for (const auto [rm, expected] : {std::array<std::uint64_t, 2>{0, 0x3FF0000000000000ull},
+                                      std::array<std::uint64_t, 2>{1, 0x3FF0000000000000ull},
+                                      std::array<std::uint64_t, 2>{2, 0x3FF0000000000000ull},
+                                      std::array<std::uint64_t, 2>{3, 0x3FF0000000000001ull},
+                                      std::array<std::uint64_t, 2>{4, 0x3FF0000000000001ull}}) {
+        vm_vf m{code};
+        configure_add(m, 2);
+        m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = rm << 5;
+        put(m, seed, 0, 64, 0x3FF0000000000000ull);
+        put(m, src, 0, 32, 0x25000000u); // 2^-53, half an e64 ULP at 1.0
+        check(!execute(m, vfwredsum_inst(0x33, d, seed, src)), "vfwredosum executes for each frm");
+        check(get(m, d, 0, 64) == expected, "e64 addition observes the dynamic rounding mode");
+    }
+}
+
+CVMT_CASE(vector_float_vfwredsum_mask_nan_tail_and_overlap) {
+    constexpr unsigned d = 8, seed = 9, src = 16;
+    for (const unsigned funct6 : {0x33u, 0x31u}) {
+        vm_vf m{code};
+        configure_add(m, 2, 1, 1); // e32,m2,vta=1
+        m.regs().v.csr.vl = 5;
+        m.regs().v.reg[0] = {0b10001u, 0};
+        put(m, seed, 0, 64, 0x3FF0000000000000ull);
+        put(m, src, 0, 32, 0x40000000u); // active lane 0 = 2
+        put(m, src, 1, 32, 0x41200000u); // masked lane 1 = 10
+        put(m, src, 4, 32, 0x40400000u); // active lane 4 = 3, in next register
+        m.regs().f.fcsr = 0x08u | (3u << 5);
+        check(!execute(m, vfwredsum_inst(funct6, d, seed, src, false)),
+              "masked reduction reads cross-register LMUL source lanes");
+        check(get(m, d, 0, 64) == 0x4018000000000000ull &&
+                  get(m, d, 1, 64) == ~std::uint64_t{0} &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x08u,
+              "mask, e64 tail policy, and sticky flags are respected");
+    }
+
+    vm_vf m{code};
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 1;
+    put(m, seed, 0, 64, 0x3FF0000000000000ull);
+    put(m, src, 0, 32, 0x7F812345u); // sNaN conversion raises NV
+    check(!execute(m, vfwredsum_inst(0x33, d, seed, src)) &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x10u &&
+              (get(m, d, 0, 64) & 0x7FF8000000000000ull) == 0x7FF8000000000000ull,
+          "sNaN widens to quiet NaN and accrues NV");
+
+    configure_add(m, 2, 1, 1);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.reg[0] = {0, 0};
+    const std::uint64_t seed_snan = 0x7FF0000000000123ull;
+    put(m, seed, 0, 64, seed_snan);
+    m.regs().f.fcsr = 0x13u | (2u << 5);
+    check(!execute(m, vfwredsum_inst(0x31, 0, seed, src, false)) &&
+              get(m, 0, 0, 64) == seed_snan && (m.regs().f.fcsr & 0x1Fu) == 0x13u,
+          "empty active set preserves seed bits and permits vd=v0");
+
+    vm_vf overlap{code};
+    configure_add(overlap, 2, 1);
+    overlap.regs().v.csr.vl = 2;
+    put(overlap, 9, 0, 64, 0x3FF0000000000000ull);
+    put(overlap, 12, 0, 32, 0x3F800000u);
+    put(overlap, 12, 1, 32, 0x40000000u);
+    check(!execute(overlap, vfwredsum_inst(0x33, 12, 9, 12)) &&
+              get(overlap, 12, 0, 64) == 0x4010000000000000ull,
+          "vd may overlap vs2 because source lanes are snapshotted");
+    configure_add(overlap, 2);
+    overlap.regs().v.csr.vl = 1;
+    put(overlap, 12, 0, 64, 0);
+    check(!execute(overlap, vfwredsum_inst(0x31, 8, 12, 12)) &&
+              get(overlap, 8, 0, 64) == 0,
+          "read-only seed and vector source may share a register");
+
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 0;
+    put(m, d, 0, 64, 0x123456789ABCDEF0ull);
+    const auto before = m.regs().v.reg;
+    check(!execute(m, vfwredsum_inst(0x33, d, seed, src)) && m.regs().v.reg == before,
+          "vl=0 leaves the vector register file unchanged");
+}
+
+CVMT_CASE(vector_float_vfwredsum_legality_and_static_gating) {
+    vm_vf m{code};
+    configure_add(m, 3);
+    const auto bad_sew = execute(m, vfwredsum_inst(0x33, 8, 9, 16));
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 1;
+    const auto bad_vstart = execute(m, vfwredsum_inst(0x33, 8, 9, 16));
+    configure_add(m, 2);
+    m.regs().v.csr.vl = 1;
+    const auto bad_funct = execute(m, vfwredsum_inst(0x3F, 8, 9, 16));
+    const auto bad_funct3 = execute(m, vfwredsum_inst(0x33, 8, 9, 16, true, 0));
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+          "widening reductions reject SEW=64");
+    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart),
+          "widening reductions require vstart=0");
+    check(bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct),
+          "widening reductions reject unallocated funct6");
+    check(bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+          "widening reductions reject unregistered funct3");
+
+    vm_v_only no_f{code};
+    vm_vf_without_d no_d{code};
+    vm_without_v no_v{code};
+    const auto no_f_trap = execute(no_f, vfwredsum_inst(0x33, 8, 9, 16));
+    const auto no_d_trap = execute(no_d, vfwredsum_inst(0x31, 8, 9, 16));
+    const auto no_v_trap = execute(no_v, vfwredsum_inst(0x33, 8, 9, 16));
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "widening reduction is statically gated on V+F+D");
+}
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

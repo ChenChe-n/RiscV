@@ -250,6 +250,61 @@ namespace cvm::detail::exec {
                 return nullptr;
             }
         };
+        template <unsigned Funct6>
+        struct vfwredsum {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                if (((raw >> 26) & 0x3Fu) != Funct6 || ((raw >> 12) & 7u) != 1u)
+                    return make_trap(illegal_instruction{raw});
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) || type.sew != 32u)
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned vs1 = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!vector::valid_group(vs2, type) || c.v.csr.vstart != 0)
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint64_t vl = c.v.csr.vl;
+                if (vl == 0) {
+                    c.v.csr.vstart = 0;
+                    c.pc += 4;
+                    return nullptr;
+                }
+
+                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
+                if (frm > 4u) return make_trap(illegal_instruction{raw});
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const auto sources = c.v; // vd may overlap the seed, vs2, or v0 mask.
+                std::uint64_t result = vector::element(sources, vs1, 0, 64);
+                const std::uint32_t flags = softfp::with_round(frm, [&] {
+                    for (std::uint64_t i = 0; i < vl; ++i) {
+                        const bool active = vm ||
+                            ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                        if (!active) continue;
+                        const auto operand32 = static_cast<std::uint32_t>(
+                            vector::element(sources, vs2, i, 32));
+                        const auto operand64 = softfp::convert<32, 64>(operand32);
+                        result = softfp::api<64>::add(result, operand64);
+                    }
+                });
+
+                vector::set_element(c.v, vd, 0, 64, result);
+                if (vta) {
+                    const std::uint64_t tail_lanes =
+                        ::cvm::detail::reg::vector_vlen_bits / 64u;
+                    for (std::uint64_t i = 1; i < tail_lanes; ++i)
+                        vector::set_element(c.v, vd, i, 64, vector::element_mask(64));
+                }
+                c.f.fcsr |= flags;
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
         enum class slide1_kind : std::uint8_t { up, down };
 
         template <slide1_kind Kind>
@@ -1218,6 +1273,10 @@ namespace cvm::detail::exec {
                           inst_info{0x57, 0x1, 0x06, 0x7E}>(),
         register_function<vector_float::vfredsum<0x01>,
                           inst_info{0x57, 0x1, 0x02, 0x7E}>(),
+        register_function<vector_float::vfwredsum<0x33>,
+                          inst_info{0x57, 0x1, 0x66, 0x7E}>(),
+        register_function<vector_float::vfwredsum<0x31>,
+                          inst_info{0x57, 0x1, 0x62, 0x7E}>(),
         register_function<vector_float::vfredminmax<false>,
                           inst_info{0x57, 0x1, 0x0A, 0x7E}>(),
         register_function<vector_float::vfredminmax<true>,
