@@ -24,6 +24,6 @@ Target: incrementally complete mandatory `RVA23U64` support. Keep extensions sta
 
 ## Latest validation
 
-Full G++ build and unit CTest passed **41/41** on 2026-12-20. The run includes whole-register memory and `vstart` cases, masked source/EEW overlap checks, Zvbb count boundaries, fractional-EMUL segment tails and FOF restart, all-frm narrowing, profile conversion, RVV memory restart, and static-gating coverage. MinGW GCC uses `-Wa,-mbig-obj` for the large `vector_float` test translation unit.
+Incremental G++ builds for `zvbb`, `vector_integer`, and `vector_memory` succeeded; the full unit CTest passed **41/41** on 2026-12-20. The run includes masked Zvbb `v0` source legality, `vcompress.vm` destination overlap, indexed segment partial overlap, and unit-stride `vstart >= vl` no-access cases, alongside the previously listed coverage. MinGW GCC uses `-Wa,-mbig-obj` for the large `vector_float` test translation unit.
 
 Platform notes: [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md), [zkt-audit.md](zkt-audit.md).
