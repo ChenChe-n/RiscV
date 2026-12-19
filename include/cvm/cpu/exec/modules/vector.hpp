@@ -2940,6 +2940,126 @@ namespace cvm::detail::exec {
             return a_high * b_high + (cross_a >> 32) + (cross_b >> 32) + (middle >> 32);
         }
 
+        enum class fractional_multiply_form : std::uint8_t { vv, vx };
+
+        template <fractional_multiply_form Form>
+        struct fractional_multiply {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned funct3 = Form == fractional_multiply_form::vv ? 0u : 4u;
+                if (((raw >> 26) & 0x3Fu) != 0x27u || ((raw >> 12) & 7u) != funct3)
+                    return make_trap(illegal_instruction{raw});
+
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned operand = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!valid_group(vd, type) || !valid_group(vs2, type) ||
+                    (Form == fractional_multiply_form::vv && !valid_group(operand, type)) ||
+                    (!vm && (vd == 0 || vs2 == 0 ||
+                             (Form == fractional_multiply_form::vv && operand == 0))))
+                    return make_trap(illegal_instruction{raw});
+
+                std::uint64_t scalar = 0;
+                if constexpr (Form == fractional_multiply_form::vx) {
+                    constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
+                    scalar = static_cast<std::uint64_t>(c.x.ld(operand));
+                    if constexpr (xlen < 64) {
+                        if (type.sew > xlen && ((scalar >> (xlen - 1u)) & 1u) != 0)
+                            scalar |= ~element_mask(xlen);
+                    }
+                    scalar &= element_mask(type.sew);
+                }
+
+                const auto sources = c.v;
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                const unsigned sew = type.sew;
+                const std::uint64_t mask = element_mask(sew);
+                const unsigned shift = sew - 1u;
+                const unsigned vxrm = c.v.csr.vxrm & 3u;
+                bool saturated = false;
+
+                if (vstart < vl) {
+                    for (std::uint64_t i = vstart; i < vl; ++i) {
+                        const bool active = vm ||
+                            ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                        if (!active) {
+                            if (vma)
+                                set_element(c.v, vd, i, sew, mask);
+                            continue;
+                        }
+
+                        const std::uint64_t a_bits = element(sources, vs2, i, sew) & mask;
+                        const std::uint64_t b_bits = [&]() {
+                            if constexpr (Form == fractional_multiply_form::vv)
+                                return element(sources, operand, i, sew) & mask;
+                            else
+                                return scalar;
+                        }();
+                        const std::uint64_t sign_bit = std::uint64_t{1} << (sew - 1u);
+                        const std::uint64_t a = (a_bits & sign_bit) != 0
+                            ? (a_bits | ~mask) : a_bits;
+                        const std::uint64_t b = (b_bits & sign_bit) != 0
+                            ? (b_bits | ~mask) : b_bits;
+                        const std::uint64_t low = a * b;
+                        std::uint64_t high = multiply_high_unsigned(a, b);
+                        if ((a & sign_bit) != 0)
+                            high -= b;
+                        if ((b & sign_bit) != 0)
+                            high -= a;
+
+                        std::uint64_t quotient = low >> shift;
+                        if (sew == 64)
+                            quotient |= high << (64u - shift);
+                        else
+                            quotient |= (high << (64u - shift)) & mask;
+                        quotient &= mask;
+
+                        const bool guard = ((low >> (shift - 1u)) & 1u) != 0;
+                        const std::uint64_t discarded_mask = (std::uint64_t{1} << shift) - 1u;
+                        const bool discarded = (low & discarded_mask) != 0;
+                        const bool lower = shift > 1u &&
+                            (low & ((std::uint64_t{1} << (shift - 1u)) - 1u)) != 0;
+                        const bool lsb = (quotient & 1u) != 0;
+                        bool increment = false;
+                        switch (vxrm) {
+                            case 0: increment = guard; break; // RNU
+                            case 1: increment = guard && (lower || lsb); break; // RNE
+                            case 2: increment = false; break; // RDN
+                            default: increment = !lsb && discarded; break; // ROD
+                        }
+                        quotient = (quotient + (increment ? 1u : 0u)) & mask;
+
+                        // min * min is the sole signed fractional overflow.
+                        if (quotient == sign_bit) {
+                            quotient = sign_bit - 1u;
+                            saturated = true;
+                        }
+                        set_element(c.v, vd, i, sew, quotient);
+                    }
+                    if (vta)
+                        for (std::uint64_t i = vl; i < type.vlmax; ++i)
+                            set_element(c.v, vd, i, sew, mask);
+                }
+
+                if (saturated)
+                    c.v.csr.vxsat = 1;
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+        using vsmul_vv = fractional_multiply<fractional_multiply_form::vv>;
+        using vsmul_vx = fractional_multiply<fractional_multiply_form::vx>;
+
         template <multiply_kind Kind, multiply_form Form>
         struct multiply {
             template <class Regs, class Mem, class Io>
@@ -3293,6 +3413,8 @@ namespace cvm::detail::exec {
         register_function<vector::vnsra_wv, inst_info{0x57, 0x2, 0x5A, 0x7E}>(),
         register_function<vector::vnsra_wx, inst_info{0x57, 0x6, 0x5A, 0x7E}>(),
         register_function<vector::vnsra_wi, inst_info{0x57, 0x3, 0x5A, 0x7E}>(),
+        register_function<vector::vsmul_vv, inst_info{0x57, 0x0, 0x4E, 0x7E}>(),
+        register_function<vector::vsmul_vx, inst_info{0x57, 0x4, 0x4E, 0x7E}>(),
         register_function<vector::vmul_vv, inst_info{0x57, 0x2, 0x4A, 0x7E}>(),
         register_function<vector::vmul_vx, inst_info{0x57, 0x6, 0x4A, 0x7E}>(),
         register_function<vector::vmulh_vv, inst_info{0x57, 0x2, 0x4E, 0x7E}>(),

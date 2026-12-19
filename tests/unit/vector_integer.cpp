@@ -39,6 +39,13 @@ namespace {
                ((vd & 31u) << 7) | 0x57u;
     }
 
+    constexpr std::uint32_t vsmul_inst(bool vx, unsigned vd, unsigned operand,
+                                       unsigned vs2, bool vm = true) {
+        return (0x27u << 26) | ((vs2 & 31u) << 20) | ((operand & 31u) << 15) |
+               ((vx ? 4u : 0u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
+    }
+
     constexpr std::uint32_t vsub_vx(unsigned vd, unsigned rs1, unsigned vs2, bool vm = true) {
         return (0x02u << 26) | ((vs2 & 31u) << 20) | ((rs1 & 31u) << 15) | (4u << 12) |
                (static_cast<std::uint32_t>(vm) << 25) |
@@ -1896,6 +1903,95 @@ CVMT_CASE(vector_integer_reductions_seed_mask_and_overlap) {
         check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
               "integer reduction remains illegal when isa::v is disabled");
     }
+}
+
+CVMT_CASE(vsmul_vv_vx_rounding_saturation_and_policies) {
+    constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
+    vm64 m{0x4000};
+
+    for (unsigned sew_code = 0; sew_code <= 3; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        configure_full(m, sew_code << 3);
+        m.regs().v.csr.vl = 4;
+        const std::uint64_t half = std::uint64_t{1} << (sew - 2u);
+        for (unsigned vxrm = 0; vxrm < 4; ++vxrm) {
+            m.regs().v.csr.vxrm = static_cast<std::uint8_t>(vxrm);
+            m.regs().v.csr.vxsat = 0;
+            for (unsigned i = 0; i < 4; ++i) {
+                put(m.regs().v.reg, vs2, i, sew, i == 0 ? 5u : i == 1 ? mask_for(sew) - 4u :
+                    i == 2 ? 3u : (std::uint64_t{1} << (sew - 1u)));
+                put(m.regs().v.reg, vs1, i, sew, i == 3 ?
+                    (std::uint64_t{1} << (sew - 1u)) : half);
+            }
+            check(!execute(m, vsmul_inst(false, vd, vs1, vs2)),
+                  "vsmul.vv executes at each supported SEW");
+            const std::array<std::uint64_t, 4> positive_half{{3, 2, 2, 3}};
+            const std::array<std::uint64_t, 4> negative_half{{0xFE, 0xFE, 0xFD, 0xFD}};
+            cvmtest::check_eq(get(m.regs().v.reg, vd, 0, sew), positive_half[vxrm],
+                              "vsmul.vv positive halfway follows vxrm");
+            cvmtest::check_eq(get(m.regs().v.reg, vd, 1, sew), negative_half[vxrm] | (mask_for(sew) & ~std::uint64_t{0xFF}),
+                              "vsmul.vv negative halfway follows vxrm");
+            const std::array<std::uint64_t, 4> positive_one_half{{2, 2, 1, 1}};
+            cvmtest::check_eq(get(m.regs().v.reg, vd, 2, sew), positive_one_half[vxrm],
+                              "vsmul.vv rounds a small signed product");
+            check(get(m.regs().v.reg, vd, 3, sew) == ((std::uint64_t{1} << (sew - 1u)) - 1u),
+                  "vsmul.vv saturates min times min to signed max");
+            check(m.regs().v.csr.vxsat == 1, "vsmul sets sticky vxsat for min times min");
+
+            m.regs().x.st(1, 5);
+            for (unsigned i = 0; i < 4; ++i)
+                put(m.regs().v.reg, vs2, i, sew, half);
+            m.regs().v.csr.vxsat = 1;
+            check(!execute(m, vsmul_inst(true, vd, 1, vs2)), "vsmul.vx executes at each supported SEW");
+            cvmtest::check_eq(get(m.regs().v.reg, vd, 0, sew), positive_half[vxrm],
+                              "vsmul.vx follows vxrm");
+            check(m.regs().v.csr.vxsat == 1, "vsmul preserves an already-set vxsat");
+        }
+    }
+
+    configure_full(m, 1u << 6); // e8,m1, vma=0, vta=1
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.csr.vxrm = 1; // RNE: 5 * 64 / 128 is 2.5, rounded to 2.
+    m.regs().v.reg[0] = {0b0100, 0};
+    for (unsigned i = 0; i < 16; ++i) {
+        put(m.regs().v.reg, vd, i, 8, 0x55);
+        put(m.regs().v.reg, vs2, i, 8, 5);
+        put(m.regs().v.reg, vs1, i, 8, 64);
+    }
+    m.regs().v.csr.vxsat = 0;
+    check(!execute(m, vsmul_inst(false, vd, vs1, vs2, false)),
+          "masked vsmul.vv resumes at vstart");
+    check(get(m.regs().v.reg, vd, 0, 8) == 0x55 && get(m.regs().v.reg, vd, 1, 8) == 0x55,
+          "vsmul preserves prestart and masked-off lanes");
+    check(get(m.regs().v.reg, vd, 1, 8) == 0x55,
+          "vsmul preserves masked-off lanes when vma=0");
+    check(get(m.regs().v.reg, vd, 2, 8) == 2 && get(m.regs().v.reg, vd, 4, 8) == 0xFF,
+          "vsmul computes active lanes and applies tail agnostic policy");
+    check(m.regs().v.csr.vstart == 0, "vsmul clears vstart after completion");
+    const auto masked_v0_destination = execute(m, vsmul_inst(false, 0, vs1, vs2, false));
+    check(masked_v0_destination && std::holds_alternative<cvm::illegal_instruction>(*masked_v0_destination),
+          "masked vsmul rejects destination v0");
+    const auto invalid_form = execute(m, vsmul_inst(false, vd, vs1, vs2) | (1u << 12));
+    check(invalid_form && std::holds_alternative<cvm::illegal_instruction>(*invalid_form),
+          "vsmul rejects invalid funct3 encoding");
+
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 2;
+    put(m.regs().v.reg, vd, 0, 8, 5);
+    put(m.regs().v.reg, vd, 1, 8, 5);
+    put(m.regs().v.reg, vs1, 0, 8, 64);
+    put(m.regs().v.reg, vs1, 1, 8, 64);
+    check(!execute(m, vsmul_inst(false, vd, vs1, vd)), "vsmul permits vd==vs2 overlap");
+    check(get(m.regs().v.reg, vd, 0, 8) == 2 && get(m.regs().v.reg, vd, 1, 8) == 2,
+          "vsmul overlap reads original source lanes");
+
+    vm_plain plain{0x4000};
+    const auto disabled_vv = execute(plain, vsmul_inst(false, vd, vs1, vs2));
+    const auto disabled_vx = execute(plain, vsmul_inst(true, vd, 1, vs2));
+    check(disabled_vv && std::holds_alternative<cvm::illegal_instruction>(*disabled_vv) &&
+              disabled_vx && std::holds_alternative<cvm::illegal_instruction>(*disabled_vx),
+          "vsmul remains illegal when isa::v is disabled");
 }
 
 int main(int argc, char** argv) {
