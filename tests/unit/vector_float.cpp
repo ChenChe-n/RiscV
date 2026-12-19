@@ -1249,6 +1249,80 @@ CVMT_CASE(rv_vfcvt_single_width_rounding_saturation_and_flags) {
           "numeric conversion requires V+F+D even when Zvfhmin has a dispatcher");
 }
 
+constexpr std::uint32_t vfslide1_inst(unsigned funct6, unsigned funct3, unsigned d,
+                                        unsigned fs1, unsigned s, bool vm = true) {
+    return ((funct6 & 0x3Fu) << 26) | ((s & 31u) << 20) | ((fs1 & 31u) << 15) |
+           ((funct3 & 7u) << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+           ((d & 31u) << 7) | 0x57u;
+}
+
+CVMT_CASE(vector_float_slide1_vf_bit_moves_and_sew) {
+    vm_vf m{0x4000};
+    constexpr unsigned d = 8, s = 16, fs1 = 3;
+    for (unsigned sew_code : {2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t scalar = sew == 32u ? 0x7FC12345u : 0x7FF8123456789ABCull;
+        const std::uint64_t a = sew == 32u ? 0x80000000u : 0x8000000000000000ull;
+        const std::uint64_t b = sew == 32u ? 0x7F800001u : 0x7FF0000000000001ull;
+        const std::uint64_t c = sew == 32u ? 0x01234567u : 0x0123456789ABCDEFull;
+        configure_add(m, sew_code); m.regs().v.csr.vl = 4;
+        m.regs().f.f[fs1] = sew == 32u ? (0xFFFFFFFF00000000ull | scalar) : scalar;
+        put(m, s, 0, sew, a); put(m, s, 1, sew, b); put(m, s, 2, sew, c);
+        check(!execute(m, vfslide1_inst(0x0E, 5, d, fs1, s)), "vfslide1up.vf executes");
+        check(get(m, d, 0, sew) == scalar && get(m, d, 1, sew) == a &&
+                  get(m, d, 2, sew) == b && get(m, d, 3, sew) == c,
+              "vfslide1up moves raw bits and inserts the scalar at lane zero");
+
+        configure_add(m, sew_code); m.regs().v.csr.vl = 4;
+        m.regs().f.f[fs1] = sew == 32u ? (0xFFFFFFFF00000000ull | scalar) : scalar;
+        put(m, s, 0, sew, a); put(m, s, 1, sew, b); put(m, s, 2, sew, c);
+        check(!execute(m, vfslide1_inst(0x0F, 5, d, fs1, s)), "vfslide1down.vf executes");
+        check(get(m, d, 0, sew) == b && get(m, d, 1, sew) == c &&
+                  get(m, d, 2, sew) == 0 && get(m, d, 3, sew) == scalar,
+              "vfslide1down moves raw bits and inserts the scalar at vl minus one");
+    }
+}
+
+CVMT_CASE(vector_float_slide1_vf_mask_vstart_overlap_and_legality) {
+    vm_vf m{0x4000};
+    constexpr unsigned d = 8, s = 16, fs1 = 2;
+    configure_add(m, 2u, 0, 1u, 1u); m.regs().v.csr.vl = 3; m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0][0] = 0b1011u;
+    m.regs().f.f[fs1] = 0xFFFFFFFF3F800000ull;
+    for (unsigned i=0; i<4; ++i) { put(m, d, i, 32, 0xA5A5A5A5u); put(m, s, i, 32, 0x3F800000u+i); }
+    check(!execute(m, vfslide1_inst(0x0E, 5, d, fs1, s, false)), "masked vfslide1up honors vstart");
+    check(get(m,d,0,32)==0xA5A5A5A5u && get(m,d,1,32)==0x3F800000u &&
+              get(m,d,2,32)==0xFFFFFFFFu && get(m,d,3,32)==0xFFFFFFFFu &&
+              m.regs().v.csr.vstart==0,
+          "slide-up preserves prestart, applies vma/vta, and clears vstart");
+
+    configure_add(m, 2u); m.regs().v.csr.vl = 4;
+    m.regs().f.f[fs1] = 0xFFFFFFFF41200000ull;
+    for(unsigned i=0;i<4;++i) put(m, 8, i, 32, 0x3F800000u+i);
+    check(!execute(m, vfslide1_inst(0x0F, 5, 8, fs1, 8)), "slide-down permits overlapping groups");
+    check(get(m,8,0,32)==0x3F800001u && get(m,8,1,32)==0x3F800002u &&
+              get(m,8,2,32)==0x3F800003u && get(m,8,3,32)==0x41200000u,
+          "overlapping slide-down reads each higher source lane before overwrite");
+
+    configure_add(m, 2u); m.regs().v.csr.vl = 2;
+    const auto up_overlap = execute(m, vfslide1_inst(0x0E, 5, 8, fs1, 8));
+    m.regs().v.csr.vtype = 1u << 3;
+    const auto bad_sew = execute(m, vfslide1_inst(0x0F, 5, 8, fs1, 16));
+    const auto bad_form = execute(m, vfslide1_inst(0x0F, 1, 8, fs1, 16));
+    const auto masked_v0 = execute(m, vfslide1_inst(0x0F, 5, 0, fs1, 16, false));
+    vm_vf_without_d no_d{0x4000};
+    const auto no_d_trap = execute(no_d, vfslide1_inst(0x0F, 5, 8, fs1, 16));
+    vm_v_only no_f{0x4000};
+    const auto no_f_trap = execute(no_f, vfslide1_inst(0x0F, 5, 8, fs1, 16));
+    check(up_overlap && std::holds_alternative<cvm::illegal_instruction>(*up_overlap) &&
+              bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
+              bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form) &&
+              masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0) &&
+              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
+              no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap),
+          "slide-one rejects illegal overlap, encoding, SEW, masked v0, and missing F/D gating");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

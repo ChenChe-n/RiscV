@@ -113,6 +113,78 @@ namespace cvm::detail::exec {
                 return nullptr;
             }
         };
+        enum class slide1_kind : std::uint8_t { up, down };
+
+        template <slide1_kind Kind>
+        struct vf_slide1 {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned funct6 = Kind == slide1_kind::up ? 0x0Eu : 0x0Fu;
+                if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != 5u)
+                    return make_trap(illegal_instruction{raw});
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 32u && type.sew != 64u))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned fs1 = (raw >> 15) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
+                    (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned group_regs = type.lmul_den == 1 ? type.lmul_num : 1u;
+                const bool groups_overlap = vd < vs2 + group_regs && vs2 < vd + group_regs;
+                if constexpr (Kind == slide1_kind::up) {
+                    if (groups_overlap)
+                        return make_trap(illegal_instruction{raw});
+                }
+
+                const std::uint64_t scalar = type.sew == 32u
+                    ? f::fp::value<32>::load(c.f, static_cast<std::uint8_t>(fs1))
+                    : f::fp::value<64>::load(c.f, static_cast<std::uint8_t>(fs1));
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                auto& v = c.v;
+                if (vstart < vl) {
+                    for (std::uint64_t i = vstart; i < vl; ++i) {
+                        const bool active = vm ||
+                            ((v.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                        if (!active) {
+                            if (vma)
+                                vector::set_element(v, vd, i, type.sew, vector::element_mask(type.sew));
+                            continue;
+                        }
+
+                        if constexpr (Kind == slide1_kind::up) {
+                            vector::set_element(v, vd, i, type.sew,
+                                i == 0 ? scalar : vector::element(v, vs2, i - 1, type.sew));
+                        } else {
+                            vector::set_element(v, vd, i, type.sew,
+                                i + 1 == vl ? scalar : vector::element(v, vs2, i + 1, type.sew));
+                        }
+                    }
+
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            vector::set_element(v, vd, i, type.sew, vector::element_mask(type.sew));
+                    }
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         template <arith_op Op, arith_form Form>
         struct vf_arithmetic {
             template <class Regs, class Mem, class Io>
@@ -808,6 +880,10 @@ namespace cvm::detail::exec {
         register_function<vector_float::dispatcher,
                           inst_info{0x57, 0x1, 0x24},
                           inst_info{0x57, 0x1, 0x25}>(),
+        register_function<vector_float::vf_slide1<vector_float::slide1_kind::up>,
+                          inst_info{0x57, 0x5, 0x1C, 0x7E}>(),
+        register_function<vector_float::vf_slide1<vector_float::slide1_kind::down>,
+                          inst_info{0x57, 0x5, 0x1E, 0x7E}>(),
         register_function<vector_float::vf_minmax<false, vector_float::arith_form::vv>,
                           inst_info{0x57, 0x1, 0x08, 0x7E}>(),
         register_function<vector_float::vf_minmax<false, vector_float::arith_form::vf>,
