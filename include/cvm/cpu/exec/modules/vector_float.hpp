@@ -46,7 +46,8 @@ namespace cvm::detail::exec {
                 const bool     vm  = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
                     (Form == arith_form::vv && !vector::valid_group(vs1, type)) ||
-                    (!vm && vd == 0))
+                    (!vm && (vd == 0 || vs2 == 0 ||
+                             (Form == arith_form::vv && vs1 == 0))))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t scalar = [&] {
@@ -131,7 +132,8 @@ namespace cvm::detail::exec {
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
                     (Form == arith_form::vv && !vector::valid_group(vs1, type)) ||
-                    (!vm && vd == 0))
+                    (!vm && (vd == 0 || vs2 == 0 ||
+                             (Form == arith_form::vv && vs1 == 0))))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
@@ -212,7 +214,8 @@ namespace cvm::detail::exec {
                 const unsigned vs1 = (raw >> 15) & 0x1Fu;
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
-                if (!vector::valid_group(vs2, type) || c.v.csr.vstart != 0)
+                if (!vector::valid_group(vs2, type) ||
+                    (!vm && (vs1 == 0 || vs2 == 0)) || c.v.csr.vstart != 0)
                     return make_trap(illegal_instruction{raw});
                 const std::uint64_t vl = c.v.csr.vl;
                 if (vl == 0) {
@@ -287,7 +290,8 @@ namespace cvm::detail::exec {
                 const unsigned vs1 = (raw >> 15) & 0x1Fu;
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
-                if (!vector::valid_group(vs2, type) || c.v.csr.vstart != 0)
+                if (!vector::valid_group(vs2, type) ||
+                    (!vm && (vs1 == 0 || vs2 == 0)) || c.v.csr.vstart != 0)
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t vl = c.v.csr.vl;
@@ -349,7 +353,8 @@ namespace cvm::detail::exec {
                 const unsigned vs1 = (raw >> 15) & 0x1Fu;
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
-                if (!vector::valid_group(vs2, type) || c.v.csr.vstart != 0)
+                if (!vector::valid_group(vs2, type) ||
+                    (!vm && (vs1 == 0 || vs2 == 0)) || c.v.csr.vstart != 0)
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t vl = c.v.csr.vl;
@@ -409,7 +414,7 @@ namespace cvm::detail::exec {
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
-                    (!vm && vd == 0))
+                    (!vm && (vd == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
 
                 const unsigned group_regs = type.lmul_den == 1 ? type.lmul_num : 1u;
@@ -543,7 +548,9 @@ namespace cvm::detail::exec {
                                : !vector::valid_group(vs2, type)) ||
                     (Form == arith_form::vv && !vector::valid_group(operand, type)) ||
                     (Form == arith_form::wv && !vector::valid_group(operand, type)) ||
-                    (!vm && vd == 0))
+                    (!vm && (vd == 0 || vs2 == 0 ||
+                             (Form == arith_form::vv && operand == 0) ||
+                             (Form == arith_form::wv && operand == 0))))
                     return make_trap(illegal_instruction{raw});
 
                 const unsigned narrow_source_regs = type.lmul_num >= type.lmul_den
@@ -650,7 +657,9 @@ namespace cvm::detail::exec {
                 const unsigned vd = (raw >> 7) & 31u, vs1 = (raw >> 15) & 31u, vs2 = (raw >> 20) & 31u;
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_memory_emul(vd, type, 64u) || !vector::valid_group(vs2, type) ||
-                    (Form == arith_form::vv && !vector::valid_group(vs1, type)) || (!vm && vd == 0))
+                    (Form == arith_form::vv && !vector::valid_group(vs1, type)) ||
+                    (!vm && (vd == 0 || vs2 == 0 ||
+                             (Form == arith_form::vv && vs1 == 0))))
                     return make_trap(illegal_instruction{raw});
                 const unsigned src_regs = type.lmul_num >= type.lmul_den ? type.lmul_num / type.lmul_den : 1u;
                 const unsigned dest_num = type.lmul_num * 2u;
@@ -732,7 +741,8 @@ namespace cvm::detail::exec {
                 if (!vector::valid_memory_emul(vd, type, 64u) ||
                     !vector::valid_group(vs2, type) ||
                     (Form == arith_form::vv && !vector::valid_group(vs1, type)) ||
-                    (!vm && vd == 0))
+                    (!vm && (vd == 0 || vs2 == 0 ||
+                             (Form == arith_form::vv && vs1 == 0))))
                     return make_trap(illegal_instruction{raw});
 
                 const unsigned narrow_source_regs = type.lmul_num >= type.lmul_den
@@ -830,7 +840,8 @@ namespace cvm::detail::exec {
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
                     (Form == arith_form::vv && !vector::valid_group(operand, type)) ||
-                    (!vm && vd == 0))
+                    (!vm && (vd == 0 || vs2 == 0 ||
+                             (Form == arith_form::vv && operand == 0))))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
@@ -930,7 +941,7 @@ namespace cvm::detail::exec {
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
-                    (!vm && vd == 0))
+                    (!vm && (vd == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
@@ -1162,7 +1173,7 @@ namespace cvm::detail::exec {
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
-                    (!vm && vd == 0))
+                    (!vm && (vd == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
@@ -1247,7 +1258,8 @@ namespace cvm::detail::exec {
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
                     (Form == arith_form::vv && !vector::valid_group(operand, type)) ||
-                    (!vm && vd == 0))
+                    (!vm && (vd == 0 || vs2 == 0 ||
+                             (Form == arith_form::vv && operand == 0))))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t scalar = [&] {
@@ -1361,7 +1373,9 @@ namespace cvm::detail::exec {
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vs2, type) ||
-                    (Form == arith_form::vv && !vector::valid_group(operand, type)))
+                    (Form == arith_form::vv && !vector::valid_group(operand, type)) ||
+                    (!vm && (vs2 == 0 ||
+                             (Form == arith_form::vv && operand == 0))))
                     return make_trap(illegal_instruction{raw});
 
                 // A mask destination may overlap the low-numbered register of a
@@ -1492,7 +1506,7 @@ namespace cvm::detail::exec {
                 const unsigned dest_eew = Widen ? type.sew * 2u : type.sew;
                 if (!vector::valid_memory_emul(vs2, type, source_eew) ||
                     !vector::valid_memory_emul(vd, type, dest_eew) ||
-                    (!vm && vd == 0))
+                    (!vm && (vd == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
 
                 const unsigned source_num = type.lmul_num * source_eew;
@@ -1598,7 +1612,7 @@ namespace cvm::detail::exec {
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
-                    (!vm && vd == 0))
+                    (!vm && (vd == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;

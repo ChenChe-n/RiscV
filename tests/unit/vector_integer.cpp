@@ -258,15 +258,26 @@ CVMT_CASE(vstart_mask_and_agnostic_policies) {
         put(m.regs().v.reg, 6, i, sew, 10);
         put(m.regs().v.reg, 5, i, sew, 0xEE);
     }
-    const auto masked_v0_source = execute(m, vadd(5, 0, 6, false));
-    check(masked_v0_source &&
-              std::holds_alternative<cvm::illegal_instruction>(*masked_v0_source),
-          "masked vadd.vv rejects v0 as a data source with conflicting EEW");
+    const auto masked_vs1_v0_source = execute(m, vadd(5, 0, 6, false));
+    check(masked_vs1_v0_source &&
+              std::holds_alternative<cvm::illegal_instruction>(*masked_vs1_v0_source),
+          "masked vadd.vv rejects vs1=v0 because its EEW conflicts with the mask");
+    const auto masked_vs2_v0_source = execute(m, vadd(5, 6, 0, false));
+    check(masked_vs2_v0_source &&
+              std::holds_alternative<cvm::illegal_instruction>(*masked_vs2_v0_source),
+          "masked vadd.vv rejects vs2=v0 because its EEW conflicts with the mask");
     check(get(m.regs().v.reg, 5, 0, sew) == 0xEE,
           "illegal masked v0-source instruction leaves its destination unchanged");
+
+    // Reusing a non-mask source at the same EEW is legal, as is using v0 as
+    // an ordinary source when vm=1 (so v0 is not also read as the mask).
+    m.regs().v.reg[0] = {0b0101, 0};
+    for (unsigned i = 0; i < 4; ++i) put(m.regs().v.reg, 6, i, sew, i + 2);
+    check(!execute(m, vadd(5, 6, 6, false)),
+          "masked vadd.vv permits both same-EEW sources to name the same register");
     check(!execute(m, vadd(5, 0, 6)), "unmasked vadd.vv may use v0 as a data source");
     for (unsigned i = 0; i < 4; ++i)
-        check(get(m.regs().v.reg, 5, i, sew) == get(m.regs().v.reg, 0, i, sew) + 10,
+        check(get(m.regs().v.reg, 5, i, sew) == get(m.regs().v.reg, 0, i, sew) + i + 2,
               "unmasked vadd.vv reads v0 source elements at SEW");
 
     // vstart >= vl suppresses all body and tail writes, even with vta=1.
@@ -1292,6 +1303,14 @@ CVMT_CASE(vector_integer_widening_addsub_wide_source_forms) {
 
     configure_full(m, 0); // e8,m1 narrow source; e16,m2 wide source and destination.
     m.regs().v.csr.vl = 4;
+    check(!execute(m, widening_addsub_inst(0x34, 2, vd, 18, 16)),
+          "wide-source widening permits disjoint narrow and wide source groups");
+    const auto source_eew_overlap =
+        execute(m, widening_addsub_inst(0x34, 2, vd, 16, 16));
+    check(source_eew_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*source_eew_overlap),
+          "wide-source widening rejects overlapping source groups with different EEWs");
+    m.regs().v.csr.vstart = 0;
     m.regs().v.reg[0] = {0b0101, 0};
     for (unsigned i = 0; i < 16; ++i)
         put(m.regs().v.reg, vd, i, 16, 0x1234);
@@ -2134,6 +2153,11 @@ CVMT_CASE(vector_integer_reductions_seed_mask_and_overlap) {
     put(m.regs().v.reg, seed_reg, 0, 8, 5);
     put(m.regs().v.reg, source_reg, 0, 8, 1);
     put(m.regs().v.reg, source_reg, 1, 8, 2);
+    const auto masked_v0_reduction_source =
+        execute(m, widening_addsub_inst(0, 2, vd, seed_reg, 0, false));
+    check(masked_v0_reduction_source &&
+              std::holds_alternative<cvm::illegal_instruction>(*masked_v0_reduction_source),
+          "masked integer reduction rejects v0 as its data source with conflicting EEW");
     check(!execute(m, widening_addsub_inst(0, 2, 0, seed_reg, source_reg, false)),
           "masked reduction permits scalar destination v0");
     cvmtest::check_eq(get(m.regs().v.reg, 0, 0, 8), std::uint64_t{8},
@@ -2475,6 +2499,11 @@ CVMT_CASE(vector_integer_gather_forms_indices_mask_and_vstart) {
     const auto overlap = execute(m, permute_inst(0x0C, 0, 6, 4, 6));
     check(overlap && std::holds_alternative<cvm::illegal_instruction>(*overlap),
           "vrgather.vv rejects destination overlap with source");
+
+    const auto masked_v0_data_source = execute(m, permute_inst(0x0C, 0, 8, 4, 0, false));
+    check(masked_v0_data_source &&
+              std::holds_alternative<cvm::illegal_instruction>(*masked_v0_data_source),
+          "masked vrgather.vv rejects v0 as a data source with conflicting EEW");
 }
 
 CVMT_CASE(vector_integer_vrgatherei16_indices_mask_vstart_overlap_and_gating) {
@@ -2536,6 +2565,32 @@ CVMT_CASE(vector_integer_vrgatherei16_indices_mask_vstart_overlap_and_gating) {
     check(misaligned_index_group &&
           std::holds_alternative<cvm::illegal_instruction>(*misaligned_index_group),
           "vrgatherei16 rejects misaligned index EMUL group");
+
+    // With SEW=32 the index group has EMUL=mf2 and the data group EMUL=m1.
+    // Disjoint groups are legal, while using one register for both sources
+    // would read it at EEW=16 and EEW=32 in the same instruction.
+    configure_full(m, 2u << 3); // e32,m1
+    m.regs().v.csr.vl = 2;
+    put(m.regs().v.reg, 4, 0, 16, 1);
+    put(m.regs().v.reg, 4, 1, 16, 0);
+    put(m.regs().v.reg, 12, 0, 32, 0x1234);
+    put(m.regs().v.reg, 12, 1, 32, 0x5678);
+    check(!execute(m, permute_inst(0x0E, 0, 8, 4, 12)),
+          "vrgatherei16 permits disjoint index and data groups at SEW=32");
+    const auto mixed_eew_source_overlap =
+        execute(m, permute_inst(0x0E, 0, 8, 12, 12));
+    check(mixed_eew_source_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*mixed_eew_source_overlap),
+          "vrgatherei16 rejects vs1/vs2 overlap at SEW=32 when their EEWs differ");
+
+    configure_full(m, 1u << 3); // e16,m1; data and index EEW are both 16.
+    m.regs().v.csr.vl = 2;
+    put(m.regs().v.reg, 12, 0, 16, 1);
+    put(m.regs().v.reg, 12, 1, 16, 0);
+    check(!execute(m, permute_inst(0x0E, 0, 8, 12, 12)),
+          "vrgatherei16 permits overlapping same-EEW data and index sources");
+    check(get(m.regs().v.reg, 8, 0, 16) == 0 && get(m.regs().v.reg, 8, 1, 16) == 1,
+          "vrgatherei16 reads same-EEW overlapping sources correctly");
 
     vm_plain plain{0x4000};
     const auto disabled = execute(plain, permute_inst(0x0E, 0, 8, 4, 12));

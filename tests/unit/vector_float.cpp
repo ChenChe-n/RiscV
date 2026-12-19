@@ -583,6 +583,15 @@ CVMT_CASE(vector_float_widening_add_sub_wide_source_forms) {
     check(bad_low_overlap && std::holds_alternative<cvm::illegal_instruction>(*bad_low_overlap),
           "wide-source form rejects narrow source overlap outside destination high part");
 
+    // Equal-EEW vv sources may alias; unlike .wv, the sources have identical
+    // group sizes, so there is no cross-EEW source overlap restriction.
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    put(m, 12, 0, 32, 0x40000000u); // 2.0
+    check(!execute(m, inst(0x30, 1, d, 12, 12)) &&
+              get(m, d, 0, 64) == 0x4010000000000000ull,
+          "widening vv accepts identical overlapping source groups at equal EEW");
+
     configure_add(m, 2u);
     const auto bad_encoding = execute(m, inst(0x34, 3, d, 16, 12));
     check(bad_encoding && std::holds_alternative<cvm::illegal_instruction>(*bad_encoding),
@@ -1630,16 +1639,16 @@ CVMT_CASE(zvfhmin_vfwcvt_nan_subnormal_and_active_lane_flags) {
 
     configure(m);
     m.regs().v.csr.vl = 2;
-    // v0 supplies both mask bits and the source data. Lane 0's half LSB sets
-    // its mask bit; lane 1 is a masked-off signaling NaN.
-    m.regs().v.reg[0] = {0x7C013C01u, 0};
+    // v0 is only the mask; source data remains in a distinct vector register.
+    m.regs().v.reg[0] = {0b01u, 0}; // lane 0 active, lane 1 masked off.
+    put(m, vs2, 0, 16, 0x3C01);
     put(m, vs2, 1, 16, 0x7C01);
-    check(!execute(m, convert_inst(0x0C, vd, 0, false)),
-          "masked widening conversion accepts v0 as the data source");
+    check(!execute(m, convert_inst(0x0C, vd, vs2, false)),
+          "masked widening conversion uses v0 as its mask");
     check((m.regs().f.fcsr & 0x10u) == 0,
           "masked signaling NaN does not contribute NV");
     check(get(m, vd, 0, 32) == 0x3F802000u,
-          "active v0 source lane is converted while the signaling NaN lane is masked");
+          "active vector source lane is converted while the signaling NaN lane is masked");
 }
 
 CVMT_CASE(zvfhmin_vfncvt_rounding_and_flag_accumulation) {
@@ -2893,6 +2902,72 @@ CVMT_CASE(vector_float_generated_overflow_underflow_flags_preserve_frm) {
     check(get(m, d, 0, 32) == 0 && (m.regs().f.fcsr & 0x1Fu) == 0x13u &&
               ((m.regs().f.fcsr >> 5) & 7u) == 0u,
           "tiny inexact result raises UF|NX, preserves old NV, and leaves frm unchanged");
+}
+
+
+CVMT_CASE(vector_float_masked_v0_source_conflicts) {
+    vm_vf m{code};
+    auto illegal = [](const auto& trap) {
+        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+    };
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().v.reg[0] = {0, 0}; // Real v0 mask with the lane turned off.
+    check(!execute(m, vfadd_inst(1, 8, 12, 16, false)),
+          "masked arithmetic accepts a separate source when the v0 lane is off");
+    check(illegal(execute(m, vfadd_inst(1, 8, 12, 0, false))) &&
+              illegal(execute(m, vfadd_inst(1, 8, 0, 16, false))),
+          "masked vv arithmetic rejects either vector source in v0 even when masked off");
+    check(!execute(m, vfadd_inst(1, 8, 12, 0, true)),
+          "unmasked arithmetic permits v0 as a vector source");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().v.reg[0] = {0, 0};
+    check(illegal(execute(m, vf_fused_inst(0x2C, 1, 8, 12, 0, false))) &&
+              !execute(m, vf_fused_inst(0x2C, 1, 8, 12, 0, true)),
+          "fused operations reject masked v0 data and accept the same unmasked source");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().v.reg[0] = {0, 0};
+    check(illegal(execute(m, vfwmul_inst(1, 8, 12, 0, false))) &&
+              !execute(m, vfwmul_inst(1, 8, 12, 0, true)),
+          "widening multiply rejects a masked v0 source and accepts it with vm=1");
+    const auto wide_add = [](unsigned operand, unsigned vs2, bool vm) {
+        return (0x30u << 26) | ((vs2 & 31u) << 20) | ((operand & 31u) << 15) |
+               (1u << 12) | (static_cast<std::uint32_t>(vm) << 25) | (8u << 7) | 0x57u;
+    };
+    check(illegal(execute(m, wide_add(12, 0, false))) &&
+              illegal(execute(m, wide_add(0, 16, false))) &&
+              !execute(m, wide_add(0, 16, true)),
+          "widening arithmetic checks both vector sources while scalar wide forms remain distinct");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().v.reg[0] = {0, 0};
+    check(illegal(execute(m, vfredosum_inst(8, 9, 0, false))) &&
+              illegal(execute(m, vfredosum_inst(8, 0, 12, false))) &&
+              !execute(m, vfredosum_inst(8, 9, 0, true)),
+          "masked reductions reject v0 as either vector source and unmasked reductions allow it");
+
+    vm half{code};
+    configure(half);
+    half.regs().v.csr.vl = 1;
+    half.regs().v.reg[0] = {0, 0};
+    put(half, 12, 0, 16, 0x3C00);
+    check(illegal(execute(half, convert_inst(0x0C, 8, 0, false))) &&
+              !execute(half, convert_inst(0x0C, 8, 0, true)),
+          "Zvfhmin widening conversion rejects masked v0 data and permits vm=1");
+
+    configure(half);
+    half.regs().v.csr.vtype = (2u << 3); // SEW=32 for narrowing conversion.
+    half.regs().v.csr.vl = 1;
+    half.regs().v.reg[0] = {0, 0};
+    check(illegal(execute(half, convert_inst(0x14, 8, 0, false))) &&
+              !execute(half, convert_inst(0x14, 8, 0, true)),
+          "narrowing conversion rejects masked v0 source and permits vm=1");
 }
 
 int main(int argc, char** argv) {

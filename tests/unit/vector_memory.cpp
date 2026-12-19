@@ -239,6 +239,14 @@ CVMT_CASE(vector_whole_register_alignment_encoding_and_fault_restart) {
     trap = execute(m, whole_register(32, 1, false, 8, 3, true, 9));
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "whole-register load rejects reserved lumop");
+    m.regs().v.csr.vstart = 4; // EVL=4; no elements execute when vstart >= EVL.
+    m.regs().x.st(3, 0x4000); // Invalid address proves the body is skipped.
+    set_vector_element(m.regs().v.reg, 8, 0, 32, 0xCAFEBABEu);
+    check(!execute(m, whole_register(32, 1, false, 8, 3)),
+          "whole-register load with vstart at EVL completes as a no-op");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              get_vector_element(m.regs().v.reg, 8, 0, 32) == 0xCAFEBABEu,
+          "whole-register no-op resets vstart without touching the register group");
 
     m.regs().x.st(3, 0x3FF8);
     m.mem().template store<std::uint32_t>(0x3FF8, 0x11223344u);
