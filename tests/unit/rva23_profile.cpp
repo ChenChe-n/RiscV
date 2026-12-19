@@ -33,7 +33,11 @@ namespace {
 CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     profile_vm m{0x4000};
     auto& c = m.regs();
-    c.upm.set_pmlen(7);
+    cvmtest::check(c.upm.pmlen() == 0, "profile Supm defaults to PMLEN=0");
+    cvmtest::check(c.upm.set_pmlen(7) && c.upm.pmlen() == 7,
+                   "profile execution environment can select PMLEN=7");
+    cvmtest::check(c.upm.set_pmlen(0) && c.upm.pmlen() == 0,
+                   "profile execution environment can select PMLEN=0");
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
     m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
                                 cvm::detail::vram::pmp_file::w |

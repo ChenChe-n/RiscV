@@ -22,7 +22,7 @@
 
 ### 最终验收
 
-- [ ] **Profile 组合验收**：扩展 smoke test 当前覆盖完整 dispatch 组合、V 配置、MRET/U-mode 与 RV64I；待功能补齐后逐标签核对指令、状态、ISA 声明、U-mode、浮点状态、端序和平台承诺。
+- [ ] **Profile 组合验收**：扩展 smoke test 当前覆盖完整 dispatch 组合、V 配置、MRET/U-mode、RV64I，以及 Supm 的 PMLEN=0/7 选择；它仍不是 profile 符合性证明。待功能补齐后逐标签核对指令、状态、ISA 声明、U-mode、浮点状态、端序和平台承诺。
 - [ ] **扩展关闭零开销**：扩充 enabled/disabled 指令、CSR/状态、寄存器大小和分发表矩阵，并检查 Release 机器码中扩展专属运行时检测已静态消除。
 
 ## 已完成范围摘要
