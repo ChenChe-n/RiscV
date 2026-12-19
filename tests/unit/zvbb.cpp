@@ -221,6 +221,15 @@ CVMT_CASE(zvbb_mask_vstart_tail_and_widen) {
           "vwsll shifts in 2*SEW result width");
 }
 
+CVMT_CASE(zvbb_rv32_sew64_scalar_sign_extension) {
+    auto m = start<isa::rv32i, isa::v, isa::zvbb>(opv(5, 9, 6, 4, 0x01), 3, 0, 1);
+    m.regs().x.st(9, 0x80000000u);
+    cvm::detail::exec::vector::set_element(m.regs().v, 6, 0, 64, ~std::uint64_t{0});
+    check(step_ok(m), "RV32 Zvbb scalar form sign-extends to SEW=64");
+    check(cvm::detail::exec::vector::element(m.regs().v, 5, 0, 64) == 0x000000007FFFFFFFull,
+          "vandn.vx uses the scalar sign bit without data-dependent control flow");
+}
+
 CVMT_CASE(zvbb_dispatch_preserves_rvv_integer_extension) {
     auto m = start<isa::rv64i, isa::v, isa::zvbb>(opv(8, 6, 4, 2, 0x12), 1, 0, 4);
     m.regs().v.reg[4][0] = 0x0000000000000080ull;

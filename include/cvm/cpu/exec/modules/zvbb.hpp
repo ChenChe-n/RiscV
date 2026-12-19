@@ -111,7 +111,11 @@ namespace cvm::detail::exec {
                             b = static_cast<std::uint64_t>(c.x.ld(rs1));
                             if constexpr (Op != rotate_left && Op != rotate_right && Op != widen_shift_left) {
                                 constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
-                                if (type.sew > xlen && ((b >> (xlen - 1)) & 1u)) b |= ~element_mask(xlen);
+                                if (type.sew > xlen) {
+                                    const std::uint64_t sign_mask =
+                                        std::uint64_t{0} - ((b >> (xlen - 1)) & 1u);
+                                    b |= sign_mask & ~element_mask(xlen);
+                                }
                             }
                         } else if constexpr (Form == vi) {
                             b = rs1;
