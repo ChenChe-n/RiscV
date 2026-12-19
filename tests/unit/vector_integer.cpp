@@ -2614,6 +2614,16 @@ CVMT_CASE(vector_integer_compress_iota_vid_and_v_gating) {
           "vcompress rejects nonzero vstart");
 
     configure_full(m, 0);
+    const auto compress_data_overlap = execute(m, permute_inst(0x17, 2, 6, 4, 6));
+    check(compress_data_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*compress_data_overlap),
+          "vcompress rejects destination overlap with its data source");
+    const auto compress_mask_overlap = execute(m, permute_inst(0x17, 2, 4, 4, 6));
+    check(compress_mask_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*compress_mask_overlap),
+          "vcompress rejects destination overlap with its selection mask");
+
+    configure_full(m, 0);
     m.regs().v.csr.vl = 6;
     for (unsigned i = 0; i < 6; ++i) put(m.regs().v.reg, 4, i, 1, (i == 1 || i == 2 || i == 5));
     check(!execute(m, permute_inst(0x14, 2, 8, 0x10, 4)), "viota.m executes");
