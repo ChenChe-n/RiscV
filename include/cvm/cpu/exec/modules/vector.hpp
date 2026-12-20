@@ -2267,17 +2267,31 @@ namespace cvm::detail::exec {
                         const bool a = (lhs[word] & bit) != 0;
                         const bool b = (rhs[word] & bit) != 0;
                         bool value = false;
-                        if constexpr (Funct6 == 0x19)      value = a & b;
-                        else if constexpr (Funct6 == 0x1D) value = !(a & b);
-                        else if constexpr (Funct6 == 0x18) value = b & !a;
-                        else if constexpr (Funct6 == 0x1B) value = a ^ b;
-                        else if constexpr (Funct6 == 0x1A) value = a | b;
-                        else if constexpr (Funct6 == 0x1E) value = !(a | b);
-                        else if constexpr (Funct6 == 0x1C) value = b | !a;
-                        else if constexpr (Funct6 == 0x1F) value = !(a ^ b);
-                        const std::uint64_t value_mask = std::uint64_t{0} -
-                                                         static_cast<std::uint64_t>(value);
-                        result[word] = (result[word] & ~bit) | (value_mask & bit);
+                        if constexpr (std::is_base_of_v<
+                                          ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
+                            if constexpr (Funct6 == 0x19)      value = a & b;
+                            else if constexpr (Funct6 == 0x1D) value = !(a & b);
+                            else if constexpr (Funct6 == 0x18) value = b & !a;
+                            else if constexpr (Funct6 == 0x1B) value = a ^ b;
+                            else if constexpr (Funct6 == 0x1A) value = a | b;
+                            else if constexpr (Funct6 == 0x1E) value = !(a | b);
+                            else if constexpr (Funct6 == 0x1C) value = b | !a;
+                            else if constexpr (Funct6 == 0x1F) value = !(a ^ b);
+                            const std::uint64_t value_mask = std::uint64_t{0} -
+                                                             static_cast<std::uint64_t>(value);
+                            result[word] = (result[word] & ~bit) | (value_mask & bit);
+                        } else {
+                            if constexpr (Funct6 == 0x19)      value = a && b;
+                            else if constexpr (Funct6 == 0x1D) value = !(a && b);
+                            else if constexpr (Funct6 == 0x18) value = b && !a;
+                            else if constexpr (Funct6 == 0x1B) value = a != b;
+                            else if constexpr (Funct6 == 0x1A) value = a || b;
+                            else if constexpr (Funct6 == 0x1E) value = !(a || b);
+                            else if constexpr (Funct6 == 0x1C) value = b || !a;
+                            else if constexpr (Funct6 == 0x1F) value = a == b;
+                            if (value) result[word] |= bit;
+                            else result[word] &= ~bit;
+                        }
                     }
                     // Mask destination tails are always agnostic; vm=1 means
                     // vma/predicate masking does not apply to this instruction.
