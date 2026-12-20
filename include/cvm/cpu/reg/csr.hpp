@@ -6,10 +6,9 @@
 /// 未启用时连字段都不存在，读那些地址就是非法指令。当前特权级也在这里——
 /// 它既是 CSR 权限的判据（地址高位编码了可见级），也是陷入层与地址翻译的唯一来源。
 ///
-/// 状态按「可写位」存：写入口就把不合法的取值收敛掉，读路径不再掩码。
-/// 有几处是平台的取舍，不是遗漏：启用浮点或向量时状态恒报脏（本机不做惰性
-/// 上下文保存，软件本来就该按「总是脏」处理），UXL 恒为 2，只读标识寄存器
-/// 一律读作零。这三个字段各自跟着扩展清单出现——没启用就没有，不是硬连成脏。
+/// 状态按「可写位」存：写入口就把不合法的取值收敛掉，读路径再合成只读字段。
+/// FS / VS 支持 Off；其余非零状态按 Dirty 报告（本机不做惰性上下文保存）。
+/// UXL 恒为 2，只读标识寄存器一律读作零；未实现的扩展状态字段读作零。
 ///
 /// 状态使能与安全配置寄存器按「没有可选状态」实现：地址存在、读写合法、
 /// 每一位恒零。menvcfg 保留 STCE；CMO 控制位仅在对应扩展存在时接线。
@@ -81,7 +80,7 @@ namespace cvm::detail::reg {
         inline constexpr std::uint16_t mconfigptr = 0xF15;
     } // namespace csr_addr
 
-    /// mstatus 的位。可写的只有前十二个，其余按平台取舍硬连
+    /// mstatus 的位。基础控制位由平台可写掩码限制，FS / VS 随扩展动态存在。
     namespace status_bits {
         inline constexpr std::uint64_t sie  = 1ull << 1;
         inline constexpr std::uint64_t mie  = 1ull << 3;
@@ -96,7 +95,7 @@ namespace cvm::detail::reg {
         inline constexpr std::uint64_t tw   = 1ull << 21;
         inline constexpr std::uint64_t tsr  = 1ull << 22;
 
-        /// 浮点与向量恒脏：本机不做惰性上下文保存。这两个字段只在对应扩展存在时存在
+        /// FS / VS 状态字段；本机将可用的非 Off 状态归一化为 Dirty。
         inline constexpr std::uint64_t fs = 3ull << 13;
         inline constexpr std::uint64_t vs = 3ull << 9;
         /// UXL 只出现在 RV64 上，值 2 表示用户态也是 64 位
@@ -172,11 +171,32 @@ namespace cvm::detail::reg {
                 return cause;
         }
 
-        /// 可写的位随有没有监督模式而不同
+        static constexpr bool has_f = ((Misa >> 5) & 1u) != 0;
+        static constexpr bool has_v = ((Misa >> 21) & 1u) != 0;
+        static constexpr std::uint64_t state_wmask =
+            (has_f ? status_bits::fs : 0) | (has_v ? status_bits::vs : 0);
+        static constexpr std::uint64_t supervisor_wmask = status_bits::s_wmask | state_wmask;
+        static constexpr std::uint64_t initial_status = state_wmask;
+
+        /// 可写的位随特权级和已实现的扩展状态而不同。
         static constexpr std::uint64_t wmask =
-            HasS ? status_bits::m_wmask : status_bits::m_wmask_nos;
+            (HasS ? status_bits::m_wmask : status_bits::m_wmask_nos) | state_wmask;
 
         // ---------------------------------------------------------- 特权级
+
+        bool floating_state_enabled() const noexcept {
+            if constexpr (!has_f)
+                return true;
+            else
+                return (status_ & status_bits::fs) != 0;
+        }
+
+        bool vector_state_enabled() const noexcept {
+            if constexpr (!has_v)
+                return true;
+            else
+                return (status_ & status_bits::vs) != 0;
+        }
 
         mode level() const noexcept {
             return static_cast<mode>(level_);
@@ -400,8 +420,8 @@ namespace cvm::detail::reg {
 
             if constexpr (HasS) {
                 switch (addr) {
-                // UXL 与 FS / VS / SD 都是 sstatus 这个切片里的只读汇总位，
-                // 读视图必须透出，写掩码不含它们
+                // UXL 与 SD 是 sstatus 切片里的只读字段；FS / VS 在对应扩展
+                // 存在时可由 S 模式读写。
                 case csr_addr::sstatus:
                     out = status_value() & s_status_view();
                     return true;
@@ -492,7 +512,7 @@ namespace cvm::detail::reg {
             if constexpr (HasS) {
                 switch (addr) {
                 case csr_addr::sstatus:
-                    status_ = normalize((status_ & ~status_bits::s_wmask) | (v & status_bits::s_wmask));
+                    status_ = normalize((status_ & ~supervisor_wmask) | (v & supervisor_wmask));
                     return true;
                 case csr_addr::sie: {
                     const std::uint64_t bits = v & irq_bits::s_mask;
@@ -565,15 +585,12 @@ namespace cvm::detail::reg {
                 return 0;
         }
 
-        /// sstatus 的读视图 = 可写位 + 几个只读汇总位。FS / VS / SD 必须在这里，
-        /// 它们是内核判断「浮点寄存器里有没有活值」的唯一依据：switch_to.h 的
-        /// fstate_save 只在 FS == DIRTY 时保存，fstate_restore 只在 FS != OFF
-        /// 时恢复。本机把 FS / VS 硬连成恒脏，切片里漏掉它们就等于对内核宣称
-        /// 「浮点没在用」——上下文切换不再保存与恢复，换出去的任务回来时
-        /// 浮点寄存器里是别的任务留下的值
+        /// sstatus 的读视图 = 可写位 + 几个只读汇总位。FS / VS 状态与 SD 都在这里，
+        /// 它们是内核判断「浮点寄存器里有没有活值」的依据：FS / VS 为 Off
+        /// 时对应状态不可访问；其余状态本机按 Dirty 报告，确保上下文切换会保存。
         constexpr std::uint64_t s_status_view() const noexcept {
-            return status_bits::s_wmask | status_bits::fs | status_bits::vs |
-                   (Xlen == 64 ? status_bits::sd64 : status_bits::sd32) | s_uxl_shadow();
+            return supervisor_wmask | (Xlen == 64 ? status_bits::sd64 : status_bits::sd32) |
+                   s_uxl_shadow();
         }
 
         /// mideleg 的有效值。规范允许把低级中断位硬连为一，但 qemu 与上游
@@ -783,21 +800,34 @@ namespace cvm::detail::reg {
 
         /// MPP 的保留编码在写入口一次收敛完
         static constexpr std::uint64_t normalize(std::uint64_t s) noexcept {
-            return (s & ~status_bits::mpp) | (mpp_of(s) << 11);
+            s = (s & ~status_bits::mpp) | (mpp_of(s) << 11);
+            if constexpr (has_f) {
+                if ((s & status_bits::fs) != 0)
+                    s = (s & ~status_bits::fs) | status_bits::fs;
+            } else {
+                s &= ~status_bits::fs;
+            }
+            if constexpr (has_v) {
+                if ((s & status_bits::vs) != 0)
+                    s = (s & ~status_bits::vs) | status_bits::vs;
+            } else {
+                s &= ~status_bits::vs;
+            }
+            return s & ~(status_bits::sd64 | status_bits::sd32 | status_bits::uxl);
         }
 
-        /// mstatus 的读值：可写位加上按平台硬连的那几段。
-        /// 硬连段的取值由扩展清单定：没有浮点就没有 FS，没有向量就没有 VS，
-        /// 没有用户模式就没有 UXL——不是「一律报脏」，那会把不存在的字段报成脏
+        /// mstatus 的读值：已实现的 FS / VS 状态加上 UXL 与 SD 汇总字段。
+        /// 未实现的扩展状态字段读作零；RV64 用户模式的 UXL 固定为 2。
         std::uint64_t status_value() const noexcept {
-            constexpr bool has_f = ((Misa >> 5) & 1) != 0;
-            constexpr bool has_v = ((Misa >> 21) & 1) != 0;
-            constexpr bool has_u = ((Misa >> 20) & 1) != 0;
-            constexpr std::uint64_t dirty =
-                (has_f ? status_bits::fs : 0) | (has_v ? status_bits::vs : 0) |
-                ((has_f || has_v) ? (Xlen == 64 ? status_bits::sd64 : status_bits::sd32) : 0) |
-                ((Xlen == 64 && has_u) ? status_bits::uxl : 0);
-            return status_ | dirty;
+            constexpr bool has_u = ((Misa >> 20) & 1u) != 0;
+            const std::uint64_t sd =
+                ((status_ & status_bits::fs) == status_bits::fs ||
+                 (status_ & status_bits::vs) == status_bits::vs)
+                    ? (Xlen == 64 ? status_bits::sd64 : status_bits::sd32)
+                    : 0;
+            const std::uint64_t uxl = (Xlen == 64 && has_u) ? status_bits::uxl : 0;
+            return (status_ & ~(status_bits::sd64 | status_bits::sd32 | status_bits::uxl)) |
+                   sd | uxl;
         }
 
         /// 第 11 位是机器模式自己发起的环境调用，不能委派
@@ -825,7 +855,7 @@ namespace cvm::detail::reg {
         bool          waiting_    = false;
         /// 宿主一次性唤醒标志，跟着特权级一起被裁掉
         bool          wake_       = false;
-        std::uint64_t status_     = 0;
+        std::uint64_t status_     = initial_status;
         std::uint64_t medeleg_    = 0;
         std::uint64_t mideleg_    = 0;
         std::uint64_t mie_        = 0;

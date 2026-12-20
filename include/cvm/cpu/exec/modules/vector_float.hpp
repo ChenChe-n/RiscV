@@ -2151,12 +2151,12 @@ namespace cvm::detail::exec {
 
     template <>
     struct vector_float_set_holder<true> {
-        static constexpr auto value = vector_float_set;
+        static constexpr auto value = with_fp_state_guard(with_vector_state_guard(vector_float_set));
     };
 
     template <>
     struct zvfhmin_vector_set_holder<true, false> {
-        static constexpr auto value = zvfhmin_vector_set;
+        static constexpr auto value = with_fp_state_guard(with_vector_state_guard(zvfhmin_vector_set));
     };
 
     template <>

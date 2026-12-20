@@ -95,7 +95,7 @@ namespace cvm::detail::exec {
 
     template <>
     struct zvbc_set_holder<true> {
-        static constexpr auto value = zvbc_set;
+        static constexpr auto value = with_vector_state_guard(zvbc_set);
     };
 
     template <>

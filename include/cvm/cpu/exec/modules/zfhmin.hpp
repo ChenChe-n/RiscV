@@ -73,11 +73,11 @@ namespace cvm::detail::exec {
         }
     } // namespace zfhmin
 
-    inline constexpr auto zfhmin_set = merge(
+    inline constexpr auto zfhmin_set = with_fp_state_guard(merge(
         register_function<zfhmin::flh, inst_info{0x07, 0x1, any}>(),
         register_function<zfhmin::fsh, inst_info{0x27, 0x1, any}>(),
         register_function<zfhmin::move_x_h, inst_info{0x53, 0x0, 0x72}>(),
-        register_function<zfhmin::move_h_x, inst_info{0x53, 0x0, 0x7A}>());
+        register_function<zfhmin::move_h_x, inst_info{0x53, 0x0, 0x7A}>()));
 
     template <>
     struct inst_set_of<::cvm::isa::zfhmin> {

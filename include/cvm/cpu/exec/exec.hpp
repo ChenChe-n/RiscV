@@ -108,6 +108,59 @@ namespace cvm::detail::exec {
         };
     } // namespace zfhmin
 
+    /// Scalar floating-point instructions require the floating-state enable bit
+    /// when the register set exposes it. Register sets without a CSR file keep
+    /// the original direct handler call after compile-time branch elimination.
+    template <class Handler>
+    struct fp_state_guard {
+        template <class Regs, class Mem, class Io>
+        static trap_ptr exec(Regs& regs, Mem& mem, Io& io, std::uint32_t inst) {
+            if constexpr (requires { regs.csr.floating_state_enabled(); }) {
+                if (!regs.csr.floating_state_enabled())
+                    return make_trap(illegal_instruction{inst});
+            }
+            return Handler::template exec<Regs, Mem, Io>(regs, mem, io, inst);
+        }
+    };
+
+    template <class E>
+    struct fp_state_guarded_entry;
+
+    template <class Handler, inst_info... Infos>
+    struct fp_state_guarded_entry<entry<Handler, Infos...>> {
+        using type = entry<fp_state_guard<Handler>, Infos...>;
+    };
+
+    template <class... Es>
+    constexpr auto with_fp_state_guard(bundle<Es...>) noexcept {
+        return bundle<typename fp_state_guarded_entry<Es>::type...>{};
+    }
+
+    template <class Handler>
+    struct vector_state_guard {
+        template <class Regs, class Mem, class Io>
+        static trap_ptr exec(Regs& regs, Mem& mem, Io& io, std::uint32_t inst) {
+            if constexpr (requires { regs.csr.vector_state_enabled(); }) {
+                if (!regs.csr.vector_state_enabled())
+                    return make_trap(illegal_instruction{inst});
+            }
+            return Handler::template exec<Regs, Mem, Io>(regs, mem, io, inst);
+        }
+    };
+
+    template <class E>
+    struct vector_state_guarded_entry;
+
+    template <class Handler, inst_info... Infos>
+    struct vector_state_guarded_entry<entry<Handler, Infos...>> {
+        using type = entry<vector_state_guard<Handler>, Infos...>;
+    };
+
+    template <class... Es>
+    constexpr auto with_vector_state_guard(bundle<Es...>) noexcept {
+        return bundle<typename vector_state_guarded_entry<Es>::type...>{};
+    }
+
     namespace zawrs {
         constexpr bool is_encoding(std::uint32_t inst) noexcept;
         struct dispatcher {
@@ -200,7 +253,7 @@ namespace cvm::detail::exec {
                 if ((funct7 == 0x20u && rs2 == 2u) ||
                     (funct7 == 0x21u && rs2 == 2u && HasD) ||
                     (funct7 == 0x22u && (rs2 == 0u || (rs2 == 1u && HasD))))
-                    return &zfhmin::conversion_dispatcher<HasD>::template exec<Regs, Mem, Io>;
+                    return &fp_state_guard<zfhmin::conversion_dispatcher<HasD>>::template exec<Regs, Mem, Io>;
             }
         }
         if constexpr (HasZawrs) {
@@ -212,10 +265,10 @@ namespace cvm::detail::exec {
             if ((inst & 0x7Fu) == 0x53u) {
                 // FLI.S aliases FMV.W.X's decode key in the primary table.
                 if (funct7_of(inst) == 0x78u && funct3_of(inst) == 0u && rs2 == 1u)
-                    return &zfa::fli_dispatcher<32>::template exec<Regs, Mem, Io>;
+                    return &fp_state_guard<zfa::fli_dispatcher<32>>::template exec<Regs, Mem, Io>;
                 // FROUND.S/NX shares the FCVT.S.D key when D is present.
                 if (funct7_of(inst) == 0x20u && (rs2 == 4u || rs2 == 5u))
-                    return &zfa::round_dispatcher<32>::template exec<Regs, Mem, Io>;
+                    return &fp_state_guard<zfa::round_dispatcher<32>>::template exec<Regs, Mem, Io>;
             }
         }
         if constexpr (HasZfaD) {
@@ -224,11 +277,11 @@ namespace cvm::detail::exec {
                 // FLI.D aliases FMV.D.X; FCVTMOD aliases FCVT.W.D;
                 // D rounding shares FCVT.D.S's decode key.
                 if (funct7_of(inst) == 0x79u && funct3_of(inst) == 0u && rs2 == 1u)
-                    return &zfa::fli_dispatcher<64>::template exec<Regs, Mem, Io>;
+                    return &fp_state_guard<zfa::fli_dispatcher<64>>::template exec<Regs, Mem, Io>;
                 if (funct7_of(inst) == 0x21u && (rs2 == 4u || rs2 == 5u))
-                    return &zfa::round_dispatcher<64>::template exec<Regs, Mem, Io>;
+                    return &fp_state_guard<zfa::round_dispatcher<64>>::template exec<Regs, Mem, Io>;
                 if (funct7_of(inst) == 0x61u && funct3_of(inst) == 1u && rs2 == 8u)
-                    return &zfa::convert_mod_dispatcher::template exec<Regs, Mem, Io>;
+                    return &fp_state_guard<zfa::convert_mod_dispatcher>::template exec<Regs, Mem, Io>;
             }
         }
         if constexpr (HasZihintpause) {

@@ -44,7 +44,7 @@ namespace cvm::detail::exec {
     } // namespace d
 
     /// D：与 F 同构，只把 fmt 位放进 funct7 的低两位（S=00，D=01）
-    inline constexpr auto d_set = merge(
+    inline constexpr auto d_set = with_fp_state_guard(merge(
         register_function<d::fld, inst_info{0x07, 0x3, any}>(),
         register_function<d::fsd, inst_info{0x27, 0x3, any}>(),
 
@@ -70,7 +70,7 @@ namespace cvm::detail::exec {
         register_function<d::fcvt_to_int_d, inst_info{0x53, any, 0x61}>(),
         register_function<d::fcvt_from_int_d, inst_info{0x53, any, 0x69}>(),
         register_function<d::fcvt_s_d, inst_info{0x53, any, 0x20}>(),
-        register_function<d::fcvt_d_s, inst_info{0x53, any, 0x21}>());
+        register_function<d::fcvt_d_s, inst_info{0x53, any, 0x21}>()));
 
     template <>
     struct inst_set_of<::cvm::isa::d> {
@@ -89,11 +89,11 @@ namespace cvm::detail::exec {
     } // namespace d_c
 
     /// Q0 funct3=1/5 与 Q2 funct3=1/5 在 RV32、RV64 上都是双精度压缩访存
-    inline constexpr auto d_c_set = merge(
+    inline constexpr auto d_c_set = with_fp_state_guard(merge(
         register_function<d_c::fld, inst_info{0x00, 0x1, any}>(),
         register_function<d_c::fsd, inst_info{0x00, 0x5, any}>(),
         register_function<d_c::fldsp, inst_info{0x02, 0x1, any}>(),
-        register_function<d_c::fsdsp, inst_info{0x02, 0x5, any}>());
+        register_function<d_c::fsdsp, inst_info{0x02, 0x5, any}>()));
 
     template <>
     struct compressed_d_set<32> {

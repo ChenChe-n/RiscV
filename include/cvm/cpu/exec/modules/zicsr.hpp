@@ -120,9 +120,51 @@ namespace cvm::detail::exec {
                 }
             }
 
+            constexpr bool is_fp_csr(std::uint16_t addr) noexcept {
+                return addr == ::cvm::detail::reg::csr_fflags ||
+                       addr == ::cvm::detail::reg::csr_frm ||
+                       addr == ::cvm::detail::reg::csr_fcsr;
+            }
+
+            constexpr bool is_vector_csr(std::uint16_t addr) noexcept {
+                return addr == ::cvm::detail::reg::csr_vstart ||
+                       addr == ::cvm::detail::reg::csr_vxsat ||
+                       addr == ::cvm::detail::reg::csr_vxrm ||
+                       addr == ::cvm::detail::reg::csr_vcsr ||
+                       addr == ::cvm::detail::reg::csr_vl ||
+                       addr == ::cvm::detail::reg::csr_vtype ||
+                       addr == ::cvm::detail::reg::csr_vlenb;
+            }
+
+            template <class Regs>
+            bool vector_csr_access_enabled(const Regs& c, std::uint16_t addr) {
+                if (!is_vector_csr(addr))
+                    return true;
+                if constexpr (requires { c.csr.vector_state_enabled(); })
+                    return c.csr.vector_state_enabled();
+                return true;
+            }
+
+            template <class Regs>
+            bool fp_csr_access_enabled(const Regs& c, std::uint16_t addr) {
+                if (!is_fp_csr(addr))
+                    return true;
+                if constexpr (requires { c.csr.floating_state_enabled(); })
+                    return c.csr.floating_state_enabled();
+                return true;
+            }
+
             /// 读：特权文件 → 物理内存保护 → 只读计数器 → 浮点
             template <class Regs, class Mem, class Io>
             bool csr_read(Regs& c, Mem& mem, Io& io, std::uint16_t addr, std::uint64_t& out) {
+                if constexpr (::cvm::detail::reg::has_freg<Regs>::value) {
+                    if (!fp_csr_access_enabled(c, addr))
+                        return false;
+                }
+                if constexpr (::cvm::detail::reg::has_vreg<Regs>::value) {
+                    if (!vector_csr_access_enabled(c, addr))
+                        return false;
+                }
                 if (!c.csr.accessible(addr))
                     return false;
                 if (c.csr.read(addr, out))
@@ -175,6 +217,14 @@ namespace cvm::detail::exec {
 
             template <class Regs, class Mem>
             bool csr_write(Regs& c, Mem& mem, std::uint16_t addr, std::uint64_t v) {
+                if constexpr (::cvm::detail::reg::has_freg<Regs>::value) {
+                    if (!fp_csr_access_enabled(c, addr))
+                        return false;
+                }
+                if constexpr (::cvm::detail::reg::has_vreg<Regs>::value) {
+                    if (!vector_csr_access_enabled(c, addr))
+                        return false;
+                }
                 if (!c.csr.accessible(addr) || !::cvm::detail::reg::csr_writable(addr))
                     return false;
                 if (c.csr.write(addr, v))

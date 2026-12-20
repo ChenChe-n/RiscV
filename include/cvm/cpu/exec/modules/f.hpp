@@ -660,7 +660,7 @@ namespace cvm::detail::exec {
 
     /// F：funct3 是 rm 字段，故算术/转换类一律 funct3 = any，组内再校验。
     /// 融合乘加的 funct7 高位是 rs3，只有 fmt[1:0] 属于指令本身（掩码 0x03）
-    inline constexpr auto f_set = merge(
+    inline constexpr auto f_set = with_fp_state_guard(merge(
         register_function<f::flw, inst_info{0x07, 0x2, any}>(),
         register_function<f::fsw, inst_info{0x27, 0x2, any}>(),
 
@@ -684,7 +684,7 @@ namespace cvm::detail::exec {
         register_function<f::fmv_x_w, inst_info{0x53, 0x0, 0x70}>(),
         register_function<f::fmv_w_x, inst_info{0x53, 0x0, 0x78}>(),
         register_function<f::fcvt_to_int_s, inst_info{0x53, any, 0x60}>(),
-        register_function<f::fcvt_from_int_s, inst_info{0x53, any, 0x68}>());
+        register_function<f::fcvt_from_int_s, inst_info{0x53, any, 0x68}>()));
 
     template <>
     struct inst_set_of<::cvm::isa::f> {
@@ -704,11 +704,11 @@ namespace cvm::detail::exec {
 
     /// Q0 funct3=3/7 与 Q2 funct3=3/7 在 RV32 是浮点压缩访存；
     /// RV64 的这四个格子是 C.LD / C.SD / C.LDSP / C.SDSP，故 RV64 不贡献 F 压缩指令
-    inline constexpr auto f_c_set = merge(
+    inline constexpr auto f_c_set = with_fp_state_guard(merge(
         register_function<f_c::flw, inst_info{0x00, 0x3, any}>(),
         register_function<f_c::fsw, inst_info{0x00, 0x7, any}>(),
         register_function<f_c::flwsp, inst_info{0x02, 0x3, any}>(),
-        register_function<f_c::fswsp, inst_info{0x02, 0x7, any}>());
+        register_function<f_c::fswsp, inst_info{0x02, 0x7, any}>()));
 
     template <>
     struct compressed_f_set<32> {

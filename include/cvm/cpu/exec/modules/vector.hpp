@@ -4643,7 +4643,7 @@ namespace cvm::detail::exec {
 
     template <>
     struct inst_set_of<::cvm::isa::v> {
-        static constexpr auto value = vector_set;
+        static constexpr auto value = with_vector_state_guard(vector_set);
     };
 
 } // namespace cvm::detail::exec

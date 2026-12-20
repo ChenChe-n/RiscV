@@ -316,19 +316,19 @@ namespace cvm::detail::exec {
 
     template <>
     struct zvbb_set_holder<true> {
-        static constexpr auto value = zvbb_set;
+        static constexpr auto value = with_vector_state_guard(zvbb_set);
     };
 
     template <>
     struct vector_integer_unary_set_holder<true, false> {
-        static constexpr auto value = merge(register_function<
-            vector::integer_extend, inst_info{0x57, 0x2, 0x24, 0x7E}>());
+        static constexpr auto value = with_vector_state_guard(merge(register_function<
+            vector::integer_extend, inst_info{0x57, 0x2, 0x24, 0x7E}>()));
     };
 
     template <>
     struct vector_integer_unary_set_holder<true, true> {
-        static constexpr auto value = merge(register_function<
-            integer_unary_dispatch, inst_info{0x57, 0x2, 0x24, 0x7E}>());
+        static constexpr auto value = with_vector_state_guard(merge(register_function<
+            integer_unary_dispatch, inst_info{0x57, 0x2, 0x24, 0x7E}>()));
     };
 
     // Zvbb is merged only by zvbb_of when both V and Zvbb are selected.

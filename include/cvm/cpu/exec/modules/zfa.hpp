@@ -208,17 +208,17 @@ namespace cvm::detail::exec {
 
     } // namespace zfa
 
-    inline constexpr auto zfa_s_set = merge(
+    inline constexpr auto zfa_s_set = with_fp_state_guard(merge(
         register_function<zfa::min_max<32, false>, inst_info{0x53, 0x2, 0x14}>(),
         register_function<zfa::min_max<32, true>, inst_info{0x53, 0x3, 0x14}>(),
         register_function<zfa::quiet_compare<32, true>, inst_info{0x53, 0x4, 0x50}>(),
-        register_function<zfa::quiet_compare<32, false>, inst_info{0x53, 0x5, 0x50}>());
+        register_function<zfa::quiet_compare<32, false>, inst_info{0x53, 0x5, 0x50}>()));
 
-    inline constexpr auto zfa_d_set = merge(
+    inline constexpr auto zfa_d_set = with_fp_state_guard(merge(
         register_function<zfa::min_max<64, false>, inst_info{0x53, 0x2, 0x15}>(),
         register_function<zfa::min_max<64, true>, inst_info{0x53, 0x3, 0x15}>(),
         register_function<zfa::quiet_compare<64, true>, inst_info{0x53, 0x4, 0x51}>(),
-        register_function<zfa::quiet_compare<64, false>, inst_info{0x53, 0x5, 0x51}>());
+        register_function<zfa::quiet_compare<64, false>, inst_info{0x53, 0x5, 0x51}>()));
 
     template <int Bits>
     template <class Regs, class Mem, class Io>
