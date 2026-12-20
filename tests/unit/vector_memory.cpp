@@ -1293,6 +1293,43 @@ CVMT_CASE(vector_indexed_segment_mask_vstart_fault_restart_and_validation) {
               m.regs().v.csr.vstart == 0,
           "restart loads every field of the segment and clears vstart");
 
+    configure(m, (1u << 6) | (1u << 7), 3); // e8,m1; vta/vma; vl=3.
+    m.regs().x.st(3, 0x3FF7);
+    set_vector_element(m.regs().v.reg, 16, 0, 64, 0);
+    set_vector_element(m.regs().v.reg, 16, 1, 64, 8);
+    set_vector_element(m.regs().v.reg, 16, 2, 64, ~std::uint64_t{0});
+    m.regs().v.reg[0] = {0b011, 0}; // lanes 0/1 active; lane 2 masked.
+    for (unsigned field = 0; field < 2; ++field)
+        for (unsigned lane = 0; lane < 3; ++lane)
+            set_vector_element(m.regs().v.reg, 8 + field, lane, 8,
+                               0xA0u + field * 0x10u + lane);
+    m.mem().template store<std::uint8_t>(0x3FF7, 0x51);
+    m.mem().template store<std::uint8_t>(0x3FF8, 0x61);
+    m.mem().template store<std::uint8_t>(0x3FFF, 0x71); // lane 1 field 0.
+    const auto ei64_segment = indexed_segment(64, 2, false, false, 8, 3, 16, false);
+    trap = execute(m, ei64_segment);
+    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+              m.regs().v.csr.vstart == 1 && m.regs().pc == code,
+          "EI64 indexed segment records vstart when its second field faults");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0x51 &&
+              get_vector_element(m.regs().v.reg, 9, 0, 8) == 0x61 &&
+              get_vector_element(m.regs().v.reg, 8, 1, 8) == 0x71 &&
+              get_vector_element(m.regs().v.reg, 9, 1, 8) == 0xB1 &&
+              get_vector_element(m.regs().v.reg, 8, 2, 8) == 0xA2 &&
+              get_vector_element(m.regs().v.reg, 9, 2, 8) == 0xB2,
+          "EI64 segment fault preserves committed fields and untouched later lane");
+
+    m.regs().x.st(3, 0x3FF0);
+    m.mem().template store<std::uint8_t>(0x3FF8, 0x72);
+    m.mem().template store<std::uint8_t>(0x3FF9, 0x73);
+    check(!execute(m, ei64_segment),
+          "EI64 indexed segment restarts after repairing the second-field address");
+    check(get_vector_element(m.regs().v.reg, 8, 1, 8) == 0x72 &&
+              get_vector_element(m.regs().v.reg, 9, 1, 8) == 0x73 &&
+              get_vector_element(m.regs().v.reg, 8, 2, 8) == 0xFF &&
+              get_vector_element(m.regs().v.reg, 9, 2, 8) == 0xFF &&
+              m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "EI64 restart reloads both fields, skips masked address, and retires");
     configure(m, 2u, 1); // e8,m2; NF=5 makes NF*data EMUL exceed eight.
     trap = execute(m, indexed_segment(8, 5, false, false, 8, 3, 16));
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),

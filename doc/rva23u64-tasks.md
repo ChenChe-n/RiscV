@@ -17,6 +17,6 @@ Berkeley SoftFloat 已集成；标量 F/D 和向量浮点使用软件浮点位�
 
 - 2026-12-20：G++ 14.2 Windows x86-64 Release 全目标构建成功，`ctest -L unit` 45/45 通过。
 - 同日 Zvkt `vsll.vv`/`vsra.vv` e64 固定移位 helper 代码审查：使用立即数移位、固定符号扩展和 amount-bit 选择；仅是单个 GCC/宿主局部证据，不构成通用 DIEL 或恒定时延证明。
-- 同日新增 RVV memory `vstart > vl` 空 body 与 widening add/sub EMUL=8 高半部 overlap 测试；新增 U-only `mcounteren` 和 Zihpm 3–31 号 CSR 验收（硬连零、写入无效、U-mode 门控）。全量 unit 45/45 通过。
+- 同日新增 RVV memory `vstart > vl` 空 body、EI64 indexed-segment 第二 field fault/restart 与 widening add/sub EMUL=8 高半部 overlap 测试；新增 U-only `mcounteren` 和 Zihpm 3–31 号 CSR 验收。全量 unit 45/45 通过。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查见 [zkt-audit.md](zkt-audit.md) 和 [zvkt-audit.md](zvkt-audit.md)。
