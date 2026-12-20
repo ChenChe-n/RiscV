@@ -2245,6 +2245,34 @@ CVMT_CASE(vector_integer_narrowing_clip_wv_same_base_overlap) {
                       "vnclipu.wv overlap clears vstart");
 }
 
+CVMT_CASE(vector_integer_narrowing_clip_wv_multi_register_low_overlap) {
+    vm64 m{0x4000};
+    constexpr unsigned vd_vs2 = 8, shift_vector = 12;
+    configure_full(m, 1u); // e8,m2; destination EMUL=m2, wide source EMUL=m4.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().v.reg[0] = {0b0101, 0}; // lanes 0 and 2 active.
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m.regs().v.reg, vd_vs2, lane, 16,
+            lane == 0 ? 0x0034 : lane == 1 ? 0x0056 : lane == 2 ? 0x0078 : 0x009A);
+        put(m.regs().v.reg, shift_vector, lane, 8, 0);
+    }
+
+    check(!execute(m, widening_addsub_inst(0x2E, 0, vd_vs2, shift_vector, vd_vs2, false)),
+          "vnclipu.wv permits low-end overlap with an m4 wide source group");
+    cvmtest::check_eq(get(m.regs().v.reg, vd_vs2, 0, 8), std::uint64_t{0x34},
+                      "m4 clip overlap reads original wide source lane 0");
+    cvmtest::check_eq(get(m.regs().v.reg, vd_vs2, 2, 8), std::uint64_t{0x78},
+                      "m4 clip overlap reads original wide source lane 2");
+    cvmtest::check_eq(get(m.regs().v.reg, vd_vs2, 1, 8), std::uint64_t{0xFF},
+                      "m4 clip overlap applies masked agnostic policy");
+    for (unsigned lane = 3; lane < 32; ++lane)
+        cvmtest::check_eq(get(m.regs().v.reg, vd_vs2, lane, 8), std::uint64_t{0xFF},
+                          "m4 clip overlap applies tail agnostic policy");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+                      "m4 clip overlap clears vstart");
+}
+
 CVMT_CASE(vector_integer_zvkt_narrowing_shift_boundaries) {
     constexpr std::array<unsigned, 2> funct6s{{0x2C, 0x2D}};
     constexpr unsigned vd = 8, shift_vector = 12, wide_source = 16;
