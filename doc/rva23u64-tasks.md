@@ -4,7 +4,7 @@
 
 ## 待完成
 
-- [ ] **Zvkt**：已对 count（含 Zvkt `vctz.v`/`vcpop.v` 边界）、rotate、RVV shift、比较、carry/borrow（含 `vmadc.vi` 边界）、`vslide1up/down.vx` 插入标量边界和部分乘法路径做定点代码审查与功能测试。继续覆盖规范要求的全部指令和数据操作数；补齐逐 handler 代码生成与时延证据。当前不宣称完整 Zvkt DIEL。Zvbc 为 RVA23U64 可选扩展，尚未实现。
+- [ ] **Zvkt**：已对 count（含 Zvkt `vctz.v`/`vcpop.v` 边界与一组 G++ 目标码路径审查）、rotate、RVV shift、比较、carry/borrow（含 `vmadc.vi` 边界）、`vslide1up/down.vx` 插入标量边界和部分乘法路径做定点代码审查与功能测试。继续覆盖规范要求的全部指令和数据操作数；补齐逐 handler 代码生成与时延证据。当前不宣称完整 Zvkt DIEL。Zvbc 为 RVA23U64 可选扩展，尚未实现。
 - [ ] **RVV memory/restart**：继续覆盖缺页重启、跨页和不同访存模式的边界组合；whole-register 的 trap CSR 与 restart 路径已补测。
 - [ ] **RVV overlap/EEW**：继续按指令族核对融合运算、mixed-EEW、`v0` 和 agnostic 写回规则；widening/narrowing 高端 overlap 与 `vnclipu.wi/.wv` 同基址合法组合已补测。新增 `vwmaccus.vx` 专项测试，覆盖其 signed-vs2/unsigned-scalar 方向、合法高端 overlap、重叠源快照及 `vma=vta=0` 时 overlap 强制的 mask/tail agnostic 写回。
 - [ ] **Profile acceptance**：继续核对剩余状态、CSR、权限和扩展组合；U-only 计数器权限、Zihpm 最低实现、Zicond U-mode 执行及 U-mode V 指令与 `vl`/`vtype`/`vlenb`/`vstart` CSR 访问已覆盖。
