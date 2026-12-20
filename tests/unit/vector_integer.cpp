@@ -1127,6 +1127,48 @@ CVMT_CASE(vector_integer_scalar_moves_element_zero_sign_extension_and_legality) 
     }
 }
 
+CVMT_CASE(vector_integer_zvkt_mask_boolean_truth_tables_and_tail) {
+    vm64_zvkt m{0x4000};
+    constexpr std::array<unsigned, 8> funct6s{{0x19, 0x1D, 0x18, 0x1B,
+                                               0x1A, 0x1E, 0x1C, 0x1F}};
+    // For input pairs 00, 01, 10, 11, encode the four output bits low-to-high.
+    constexpr std::array<unsigned, 8> truth_tables{{0x8, 0x7, 0x2, 0x6,
+                                                    0xE, 0x1, 0xB, 0x9}};
+    constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
+    configure_full(m, 0); // e8,m1; mask Boolean results use one bit per lane.
+    m.regs().v.csr.vl = 5;
+    m.regs().v.csr.vstart = 1;
+
+    for (unsigned op = 0; op < funct6s.size(); ++op) {
+        m.regs().v.csr.vstart = 1;
+        m.regs().v.reg[vd] = {};
+        m.regs().v.reg[vs1] = {};
+        m.regs().v.reg[vs2] = {};
+        for (unsigned pair = 0; pair < 4; ++pair) {
+            const bool a = (pair & 2u) != 0;
+            const bool b = (pair & 1u) != 0;
+            put(m.regs().v.reg, vs1, pair + 1u, 1, a);
+            put(m.regs().v.reg, vs2, pair + 1u, 1, b);
+        }
+        const auto inst = ((funct6s[op] & 0x3Fu) << 26) | (1u << 25) |
+                          (vs2 << 20) | (vs1 << 15) | (2u << 12) |
+                          (vd << 7) | 0x57u;
+        check(!execute(m, inst), "Zvkt mask Boolean instruction executes");
+        check(get(m.regs().v.reg, vd, 0, 1) == 0,
+              "mask Boolean preserves the prestart destination bit");
+        for (unsigned pair = 0; pair < 4; ++pair) {
+            const bool expected = ((truth_tables[op] >> pair) & 1u) != 0;
+            check(get(m.regs().v.reg, vd, pair + 1u, 1) == expected,
+                  std::format("Zvkt mask Boolean funct6={:#x} inputs={}{}", funct6s[op],
+                              (pair >> 1) & 1u, pair & 1u));
+        }
+        for (unsigned lane = 5; lane < 128; ++lane)
+            check(get(m.regs().v.reg, vd, lane, 1) == 1,
+                  "mask Boolean sets all tail bits to agnostic one");
+        check(m.regs().v.csr.vstart == 0, "mask Boolean clears vstart after completion");
+    }
+}
+
 CVMT_CASE(vector_integer_merge_all_forms_selector_overlap_and_policies) {
     constexpr std::array<unsigned, 3> funct3s{{0, 4, 3}}; // vvm, vxm, vim
     constexpr std::array<unsigned, 3> sew_codes{{0, 2, 3}}; // e8, e32, e64
