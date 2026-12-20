@@ -262,14 +262,20 @@ CVMT_CASE(basics) {
         check(((status >> 9) & 3) == 0, "没有 V 时 VS 应为 0");
         check((status >> 63) == 0, "没有 F / V 时 SD 不该置起");
 
-        // 有 V 时 VS 恒报脏，SD 随之置起；sstatus 也必须暴露这两个状态位。
+        // 有 V 时初始 VS 报脏，SD 随之置起；sstatus 也必须暴露状态位。
         cvm::vm<isa::rv64i, isa::v, isa::zicsr, isa::mode_s, isa::mode_u> mv{mem_size};
         const std::uint64_t vst = get_csr(mv, csr_mstatus);
-        check(((vst >> 9) & 3) == 3, "有 V 时 mstatus.VS 恒为 Dirty");
+        check(((vst >> 9) & 3) == 3, "有 V 时 mstatus.VS 初始为 Dirty");
         check((vst >> 63) != 0, "VS 脏则 mstatus.SD 应置起");
         const std::uint64_t svst = get_csr(mv, csr_sstatus);
         check(((svst >> 9) & 3) == 3, "sstatus 也要看得见 VS 脏");
         check((svst >> 63) != 0, "sstatus 的 SD 应随 VS 置起");
+        check(mv.regs().csr.write(csr_mstatus, 0), "mstatus 可将 VS 写为 Off");
+        const std::uint64_t vs_off = get_csr(mv, csr_mstatus);
+        check(((vs_off >> 9) & 3) == 0 && (vs_off >> 63) == 0,
+              "VS=Off 后 mstatus 清除 VS 与 SD");
+        check(((get_csr(mv, csr_sstatus) >> 9) & 3) == 0,
+              "sstatus 反映 VS=Off");
 
         // 无 V 的监督配置中，VS / SD 在两个 CSR 视图里都应为零。
         cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u> mnv{mem_size};
@@ -283,11 +289,15 @@ CVMT_CASE(basics) {
         check(m.regs().csr.level() == mode_m, "复位后应为机器模式");
         check(((status >> 11) & 3) == 0, "复位时 MPP 是最低权限级");
 
-        // 有 F 时浮点状态恒报脏，SD 随之置起；RV32 的 SD 落在 bit 31
+        // 有 F 时初始浮点状态报脏，SD 随之置起；RV32 的 SD 落在 bit 31
         cvm::vm<isa::rv64i, isa::f, isa::zicsr> mf{mem_size};
         const std::uint64_t fst = get_csr(mf, csr_mstatus);
-        check(((fst >> 13) & 3) == 3, "有 F 时浮点状态恒报脏");
+        check(((fst >> 13) & 3) == 3, "有 F 时 FS 初始为 Dirty");
         check((fst >> 63) != 0, "FS 脏则 SD 应置起");
+        check(mf.regs().csr.write(csr_mstatus, 0), "mstatus 可将 FS 写为 Off");
+        const std::uint64_t fs_off = get_csr(mf, csr_mstatus);
+        check(((fs_off >> 13) & 3) == 0 && (fs_off >> 63) == 0,
+              "FS=Off 后 mstatus 清除 FS 与 SD");
 
         // sstatus 是 mstatus 的切片，FS / VS 与 SD 这几个只读汇总位也要透出来。
         // 内核拿 FS 决定要不要保存与恢复浮点寄存器：漏掉它，上下文切换就会
@@ -297,6 +307,9 @@ CVMT_CASE(basics) {
         check(((sst >> 13) & 3) == 3, "sstatus 也要看得见 FS 脏");
         check((sst >> 63) != 0, "sstatus 的 SD 应随 FS 置起");
         check(((sst >> 32) & 3) == 2, "sstatus 的 UXL 应为 2");
+        check(msf.regs().csr.write(csr_sstatus, 0), "sstatus 可将 FS 写为 Off");
+        check(((get_csr(msf, csr_mstatus) >> 13) & 3) == 0,
+              "sstatus 写 FS=Off 同步更新 mstatus");
 
         cvm::vm<isa::rv32i, isa::f, isa::zicsr> m32f{mem_size};
         const std::uint64_t st32 = get_csr(m32f, csr_mstatus);
