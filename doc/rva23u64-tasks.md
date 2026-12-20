@@ -8,7 +8,7 @@
 
 - [ ] **RVV memory/restart**：`vstart == vl` 的 unit-stride、strided、indexed load/store 及各类 segment load 空迭代测试已覆盖；继续审查 mask、fault、restart 与跨页矩阵。
 - [ ] **RVV overlap/EEW**：整数 widening MAC 的 `vs2` 高半合法/低半非法重叠及 masked `v0` 源冲突、浮点 widening fused MAC 的 `vs1` 高半合法/低半非法重叠均已有回归测试；继续逐族审查剩余重叠、EEW、`v0` 和 agnostic 规则。
-- [ ] **Profile acceptance**：完成指令、状态和 CSR 行为矩阵；Supm 的 MPRV/MXR tagged-load 指令路径现有对照与异常地址测试，其他 profile 验收仍开放。
+- [ ] **Profile acceptance**：完整 profile 测试已通过真实 CSR 指令验证 `misa` 的 RV64 与 A/B/C/D/F/I/M/U/V 位、S 位关闭；Supm 的 MPRV/MXR tagged-load 指令路径也有对照与异常地址测试。其余指令、状态和 CSR 组合矩阵仍开放。
 
 ## 已完成
 
@@ -31,6 +31,7 @@
 - 2026-12-20，公共标量扩展辅助函数改为掩码算术后，G++ Release `vector_integer`、`vector_mac` 均构建成功；对应 `ctest`：2/2 通过。
 - 2026-12-20，`vslide1up.vx` 复用公共掩码符号扩展；G++ Release `vector_integer` 构建成功，`ctest -R ^vector_integer$`：1/1 通过，含 RV32→e64 正负标量边界。
 - 2026-12-20，G++ Release 全目标重建成功；`ctest -L unit`：43/43 通过，覆盖当前 profile、Zvbb、Supm 与向量单元目标。
+- 2026-12-20，G++ Release `rva23_profile` 构建成功；`ctest -R ^rva23_profile$`：1/1 通过，新增完整 profile 下的 `misa` CSR 位图断言。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
