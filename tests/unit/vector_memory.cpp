@@ -903,7 +903,7 @@ CVMT_CASE(supm_vector_unit_stride_masks_tagged_pointer) {
     vm64_supm m{0x4000};
     m.regs().upm.set_pmlen(7);
     m.regs().csr.write(cvm::detail::reg::csr_addr::mstatus,
-                       cvm::detail::reg::status_bits::mprv);
+                       cvm::detail::reg::status_bits::mprv | cvm::detail::reg::status_bits::vs);
     m.regs().x.st(3, 0xFE00'0000'0000'2000ull);
     m.regs().v.csr.vtype = 0;
     m.regs().v.csr.vl = 2;
@@ -924,7 +924,7 @@ CVMT_CASE(supm_vector_indexed_segment_masks_each_tagged_field_address) {
     vm64_supm m{0x4000};
     m.regs().upm.set_pmlen(7);
     m.regs().csr.write(cvm::detail::reg::csr_addr::mstatus,
-                       cvm::detail::reg::status_bits::mprv);
+                       cvm::detail::reg::status_bits::mprv | cvm::detail::reg::status_bits::vs);
     configure(m, 0, 2); // e8,m1; two fields and two indexed segments.
     m.regs().x.st(3, 0xFE00'0000'0000'2000ull);
     set_vector_element(m.regs().v.reg, 16, 0, 8, 0);
@@ -1501,7 +1501,7 @@ CVMT_CASE(supm_vector_strided_masks_each_tagged_element_address) {
     vm64_supm m{0x4000};
     m.regs().upm.set_pmlen(7);
     m.regs().csr.write(cvm::detail::reg::csr_addr::mstatus,
-                       cvm::detail::reg::status_bits::mprv);
+                       cvm::detail::reg::status_bits::mprv | cvm::detail::reg::status_bits::vs);
     configure(m, 0, 3);
     m.regs().x.st(3, 0xFE00'0000'0000'2000ull);
     m.regs().x.st(4, 2);
@@ -1533,7 +1533,7 @@ CVMT_CASE(supm_vector_strided_masks_each_tagged_element_address) {
 CVMT_CASE(supm_vector_indexed_ei8_ei16_masks_tagged_element_addresses) {
     vm64_supm m{0x4000};
     m.regs().upm.set_pmlen(7);
-    constexpr std::uint64_t mstatus_mprv = 1ull << 17;
+    constexpr std::uint64_t mstatus_mprv = (1ull << 17) | (3ull << 9); // Keep VS enabled in vector cases.
     constexpr std::uint64_t mstatus_mpp_u = 0ull << 11;
     m.regs().csr.write(cvm::detail::reg::csr_addr::mstatus,
                        mstatus_mprv | mstatus_mpp_u);
@@ -1639,7 +1639,7 @@ CVMT_CASE(supm_vector_strided_segment_masks_each_tagged_field_address) {
     vm64_supm m{0x4000};
     m.regs().upm.set_pmlen(7);
     m.regs().csr.write(cvm::detail::reg::csr_addr::mstatus,
-                       cvm::detail::reg::status_bits::mprv);
+                       cvm::detail::reg::status_bits::mprv | cvm::detail::reg::status_bits::vs);
     configure(m, 0, 2);
     m.regs().x.st(3, 0xFE00'0000'0000'2000ull);
     m.regs().x.st(4, 8);
@@ -2336,7 +2336,7 @@ namespace {
     constexpr std::uint64_t sv39_va1 = 0x9000;
     constexpr std::uint64_t sv39_mstatus = 0x300;
     constexpr std::uint64_t sv39_satp = 0x180;
-    constexpr std::uint64_t mstatus_mprv = 1ull << 17;
+    constexpr std::uint64_t mstatus_mprv = (1ull << 17) | (3ull << 9); // Keep VS enabled in vector cases.
     constexpr std::uint64_t mstatus_mpp_s = 1ull << 11;
     constexpr std::uint64_t sv39_leaf_rw_ad = 0xC7;
 

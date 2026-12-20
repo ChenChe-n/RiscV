@@ -160,6 +160,24 @@ CVMT_CASE(vector_carry_chain_scalar_legality_gating_and_vx_forms) {
           "carry chain remains unavailable without isa::v");
 }
 
+CVMT_CASE(vector_carry_chain_vmadc_vi_in_place_v0_carry_and_tail) {
+    vm64_zvkt m{0x4000};
+    configure(m, 0); // e8,m1; vta=0. Mask-result tail is still agnostic.
+    m.regs().v.csr.vl = 4;
+    m.regs().v.reg[0][0] = 0b1010; // Carry-in on lanes 1 and 3.
+    put(m.regs().v.reg, 12, 0, 8, 0xFF);
+    put(m.regs().v.reg, 12, 1, 8, 0xFE);
+    put(m.regs().v.reg, 12, 2, 8, 0x00);
+    put(m.regs().v.reg, 12, 3, 8, 0x01);
+
+    check(!execute(m, carry_inst(0x11, 3, 0, 1, 12, false)),
+          "vmadc.vi writes to v0 while consuming old v0 carry-in bits");
+    check((m.regs().v.reg[0][0] & 0xFu) == 0b0011,
+          "in-place vmadc.vi computes carry-out from the pre-instruction v0 snapshot");
+    check((m.regs().v.reg[0][0] & 0xFFFFu) == 0xFFF3u,
+          "in-place vmadc.vi sets mask-result tail bits to agnostic ones when vta=0");
+}
+
 CVMT_CASE(vector_carry_chain_zvkt_mask_boundaries_all_widths_and_forms) {
     constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
     constexpr std::array<unsigned, 4> sew_bits{8, 16, 32, 64};

@@ -281,7 +281,7 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
     m.mem().template store<std::uint32_t>(machine_code + 0x100, csrrs_x8_mstatus_x0);
     c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
-    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, (3ull << 13) | (3ull << 9));
     m.mem().template store<std::uint32_t>(machine_code, mret);
     m.mem().template store<std::uint32_t>(user_code, ld_x5_0_x4);
     m.mem().template store<std::uint32_t>(user_code + 4, addi_x3_5);
@@ -324,7 +324,7 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check(mtval == csrrs_x7_mstatus_x0, "profile CSR access trap reports exact instruction in mtval");
 
     c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code + 32);
-    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, (3ull << 13) | (3ull << 9));
     c.pc = machine_code;
     cvmtest::check(!m.step(), "profile MRET re-enters U mode after the CSR access trap");
     m.mem().template store<std::uint32_t>(user_code + 32, sfence_vma_x0_x0);
@@ -341,7 +341,7 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check(((profile_mstatus >> 13) & 3u) == 3u &&
                        ((profile_mstatus >> 9) & 3u) == 3u,
                    "complete RVA23U64 profile exposes implemented FS and VS state");
-    c.x.st(9, 1ull << 32); // Attempt to change UXL from RV64 to RV32.
+    c.x.st(9, (1ull << 32) | (3ull << 13) | (3ull << 9)); // Keep FS/VS dirty; attempt UXL=RV32.
     m.mem().template store<std::uint32_t>(machine_code + 0x104, csrrw_x0_mstatus_x9);
     c.pc = machine_code + 0x104;
     cvmtest::check(!m.step(), "profile accepts the mstatus CSR write instruction");
@@ -350,7 +350,7 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check(!m.step(), "profile reads mstatus after the UXL write attempt");
     cvmtest::check(((c.x.ld(8) >> 32) & 3u) == 2u,
                    "profile keeps UXL fixed at RV64 after a CSR write attempt");
-    c.x.st(9, 0); // Attempt to clear the profile-hardwired FS, VS, and SD fields.
+    c.x.st(9, 0); // Put implemented FS and VS into Off; SD is read-only and derived.
     m.mem().template store<std::uint32_t>(machine_code + 0x10C, csrrw_x0_mstatus_x9);
     c.pc = machine_code + 0x10C;
     cvmtest::check(!m.step(), "profile accepts mstatus writes targeting FS, VS, and SD");
@@ -358,10 +358,10 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     c.pc = machine_code + 0x110;
     cvmtest::check(!m.step(), "profile reads status after FS, VS, and SD clear attempts");
     const std::uint64_t status_after_clear = c.x.ld(8);
-    cvmtest::check(((status_after_clear >> 13) & 3u) == 3u &&
-                       ((status_after_clear >> 9) & 3u) == 3u &&
-                       ((status_after_clear >> 63) & 1u) == 1u,
-                   "profile reports implemented FS, VS, and SD as dirty after writes");
+    cvmtest::check(((status_after_clear >> 13) & 3u) == 0 &&
+                       ((status_after_clear >> 9) & 3u) == 0 &&
+                       ((status_after_clear >> 63) & 1u) == 0,
+                   "profile allows FS/VS Off and clears SD when no state is dirty");
     cvmtest::check(mcause == 2 && mtval == sfence_vma_x0_x0,
                    "profile rejects absent SFENCE.VMA with precise illegal-instruction trap");
 }
@@ -449,6 +449,53 @@ CVMT_CASE(rva23u64_u_mode_ecall_traps_in_profile_configuration) {
                    "profile U-mode ECALL enters M mode with cause 8");
     cvmtest::check(mepc == user_code && mtval == 0 && c.pc == machine_code + 0x100,
                    "profile ECALL records precise trap CSRs and redirects to mtvec");
+}
+
+CVMT_CASE(rva23u64_u_mode_fs_off_traps_fp_and_fcsr_access) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    constexpr std::uint32_t fadd_d = fp_r(12, 0, 10, 11, 0x01); // FADD.D f12,f10,f11
+    constexpr std::uint32_t read_fflags = (0x001u << 20) | (2u << 12) | (5u << 7) | 0x73u;
+    c.f.st(10, 0x3FF8000000000000ull);
+    c.f.st(11, 0x4002000000000000ull);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 9); // VS Dirty, FS Off.
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, fadd_d);
+    m.mem().template store<std::uint32_t>(user_code + 4, read_fflags);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile enters U mode with scalar floating state Off");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100,
+                   "U-mode FADD.D traps while FS is Off");
+    std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(mcause == 2 && mepc == user_code && mtval == fadd_d,
+                   "FS-Off floating instruction records a precise illegal-instruction trap");
+
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code + 4);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 9); // Keep FS Off.
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile re-enters U mode with FS Off for the fcsr check");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100,
+                   "U-mode fflags access traps while FS is Off");
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(mcause == 2 && mepc == user_code + 4 && mtval == read_fflags,
+                   "FS-Off fcsr access records its exact illegal-instruction trap");
 }
 
 CVMT_CASE(rva23u64_u_mode_mret_traps_as_illegal_instruction) {
@@ -667,7 +714,7 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
     cvm::detail::exec::vector::set_element(c.v, 10, 1, 8, 23);
     c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
     c.csr.write(cvm::detail::reg::csr_addr::mepc, entry);
-    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 9); // Enable VS.
     m.mem().template store<std::uint32_t>(machine_code, mret);
     m.mem().template store<std::uint32_t>(entry, vsetvli_x2_x1_e8m1);
     m.mem().template store<std::uint32_t>(entry + 4, vadd_vv_x8_x9_x10);
@@ -718,7 +765,7 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
         m.mem().template store<std::uint32_t>(fault_pc, readonly_writes[index]);
         if (index != 0) {
             c.csr.write(cvm::detail::reg::csr_addr::mepc, fault_pc);
-            c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+            c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 9); // Enable VS.
             c.pc = machine_code;
             cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
                            "MRET resumes U mode for a read-only vector CSR write check");
@@ -735,6 +782,57 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
                        std::format("read-only vector CSR {:#x} reports precise illegal-instruction state",
                                    readonly_csrs[index]));
     }
+}
+
+CVMT_CASE(rva23u64_vs_off_traps_vector_instruction_and_csr_access) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    constexpr auto vadd_vv_x8_x9_x10 = (1u << 25) | (9u << 20) | (10u << 15) |
+                                       (8u << 7) | 0x57u;
+    constexpr auto csrrs_x5_vlenb = (0xC22u << 20) | (2u << 12) | (5u << 7) | 0x73u;
+    constexpr auto vfadd_vv_v8_v9_v10 = (1u << 25) | (10u << 20) | (9u << 15) |
+                                       (1u << 12) | (8u << 7) | 0x57u;
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 13); // FS Dirty, VS Off.
+    m.mem().template store<std::uint32_t>(user_code, vadd_vv_x8_x9_x10);
+    m.mem().template store<std::uint32_t>(user_code + 4, csrrs_x5_vlenb);
+
+    c.pc = user_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100,
+                   "vector arithmetic traps while VS is Off");
+    std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(mcause == 2 && mepc == user_code && mtval == vadd_vv_x8_x9_x10,
+                   "VS-Off vector instruction records a precise illegal-instruction trap");
+
+    c.pc = user_code + 4;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100,
+                   "vector CSR access traps while VS is Off");
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(mcause == 2 && mepc == user_code + 4 && mtval == csrrs_x5_vlenb,
+                   "VS-Off vector CSR access records a precise illegal-instruction trap");
+
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 9); // VS Dirty, FS Off.
+    m.mem().template store<std::uint32_t>(user_code + 8, vfadd_vv_v8_v9_v10);
+    c.pc = user_code + 8;
+    cvmtest::check(!m.step() && c.pc == machine_code + 0x100,
+                   "vector floating arithmetic traps while FS is Off");
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(mcause == 2 && mepc == user_code + 8 && mtval == vfadd_vv_v8_v9_v10,
+                   "FS-Off vector floating instruction records a precise illegal-instruction trap");
 }
 
 CVMT_CASE(rva23u64_u_mode_counters_follow_mcounteren_without_s_mode) {

@@ -81,7 +81,8 @@ CVMT_CASE(atomic_load_uses_masked_address) {
 CVMT_CASE(floating_load_uses_masked_address) {
     fp_vm m{0x4000};
     m.regs().upm.set_pmlen(7);
-    m.regs().csr.write(reg::csr_addr::mstatus, reg::status_bits::mprv);
+    m.regs().csr.write(reg::csr_addr::mstatus,
+                       reg::status_bits::mprv | reg::status_bits::fs);
     m.regs().x.st(1, tag | va);
     m.mem().template store<std::uint64_t>(va, data);
     m.mem().template store<std::uint32_t>(code, fld(2, 1));
