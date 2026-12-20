@@ -690,6 +690,11 @@ CVMT_CASE(vector_float_widening_fused_accumulate_family) {
     const auto low_vs1_overlap = execute(m, vf_fused_inst(0x3C, 1, overlap_d, overlap_d, other));
     check(low_vs1_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_vs1_overlap),
           "widening fused MAC rejects low-half vs1 overlap");
+    const auto vector_before_low_vs2_overlap = m.regs().v.reg;
+    const auto low_vs2_overlap = execute(m, vf_fused_inst(0x3C, 1, overlap_d, other, overlap_d));
+    check(low_vs2_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_vs2_overlap) &&
+              m.regs().v.reg == vector_before_low_vs2_overlap,
+          "widening fused MAC rejects low-half vs2 overlap without vector writeback");
 
     configure_add(m, 2u, 3u);
     const auto bad_emul = execute(m, vf_fused_inst(0x3C, 1, d, s1, s2));
