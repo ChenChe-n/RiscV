@@ -6,12 +6,12 @@
 
 - [ ] **Zvkt**：完成规范指令清单、全部数据操作数的 DIEL 审查，以及支持平台的逐 handler 生成码和时延证据。现有测试与抽查范围见 [zvkt-audit.md](zvkt-audit.md)，不构成通用证明。
 - [ ] **RVV memory/restart**：继续核验分段访存与其他未覆盖组合的跨页 fault/restart、`vstart` 和部分写回行为。
-- [ ] **RVV overlap/EEW**：核对融合运算、mixed-EEW、`v0` 与 agnostic 写回的规范边界。
+- [ ] **RVV overlap/EEW**：继续核对其余 widening/narrowing、`v0` 与 agnostic 写回边界；widening MAC 的累加器/窄乘数 mixed-EEW 重叠现已拒绝。
 - [ ] **Profile acceptance**：审查状态、CSR、权限和扩展组合，完成 RVA23U64 组合验收。
 
 ## 已实现与验证
 
 - Berkeley SoftFloat 已接入 CMake；标量 F/D 与向量浮点使用软件浮点。
 - 已实现 RVA23 标量扩展及主要 RVV 整数、浮点、掩码、归约和内存指令；可选 Zvbc 覆盖 e64 `vclmul` 家族。
-- FOF 跨页、Zvkt 运算与边界、向量多寄存器 overlap 等已有针对性测试；详见 [zvkt-audit.md](zvkt-audit.md) 和 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
+- FOF 跨页、Zvkt 运算与边界、向量多寄存器 overlap 等已有针对性测试；widening MAC mixed-EEW overlap 现在统一拒绝，整数/浮点覆盖均通过；详见 [zvkt-audit.md](zvkt-audit.md) 和 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
 - 2026-12-20：新增 `zicclsm_sv39_indexed_access_cross_page_fault_and_restart`，覆盖无序/有序 indexed load/store 跨 Sv39 页边界，以及无序 load 的 fault 与 `vstart` 恢复；G++ 14.2 Windows x86-64 `vector_memory` 与全量 unit **46/46 通过**。此前 G++ 14.2 Linux x86-64 `vector_memory` 有 **69 个内部用例通过**，全量 unit **46/46 通过**。
