@@ -395,8 +395,20 @@ CVMT_CASE(behavior_checks) {
         constexpr std::uint32_t csrr_timeh  = enc::I::encode(0x73, 9, 2, 0, 0xC81);
         constexpr std::uint32_t csrr_insth  = enc::I::encode(0x73, 10, 2, 0, 0xC82);
         constexpr std::uint32_t csrrw_cycle = enc::I::encode(0x73, 0, 1, 0, 0xC00);
+        constexpr std::uint32_t csrr_mcycle = enc::I::encode(0x73, 6, 2, 0, 0xB00);
+        constexpr std::uint32_t csrr_minstret = enc::I::encode(0x73, 7, 2, 0, 0xB02);
+        constexpr std::uint32_t csrrw_mcycle = enc::I::encode(0x73, 0, 1, 0, 0xB00);
+        constexpr std::uint32_t csrrw_minstret = enc::I::encode(0x73, 0, 1, 0, 0xB02);
         check(steps_to_trap<cvm::illegal_instruction, rv32, isa::zicsr>(base, csrr_cycle, 4),
               "未启用 Zicntr：读 cycle 应报非法指令");
+        check(steps_to_trap<cvm::illegal_instruction, rv32, isa::zicsr>(base, csrr_mcycle, 4),
+              "未启用 Zicntr：读 mcycle 应报非法指令");
+        check(steps_to_trap<cvm::illegal_instruction, rv32, isa::zicsr>(base, csrr_minstret, 4),
+              "未启用 Zicntr：读 minstret 应报非法指令");
+        check(steps_to_trap<cvm::illegal_instruction, rv32, isa::zicsr>(base, csrrw_mcycle, 4),
+              "未启用 Zicntr：写 mcycle 应报非法指令");
+        check(steps_to_trap<cvm::illegal_instruction, rv32, isa::zicsr>(base, csrrw_minstret, 4),
+              "未启用 Zicntr：写 minstret 应报非法指令");
         check(steps_to_trap<cvm::illegal_instruction, rv64, isa::zicsr, isa::zicntr>(
                   base, csrr_high, 4),
               "RV64 上 cycleh 是保留地址，应报非法指令");
