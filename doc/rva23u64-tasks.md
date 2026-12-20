@@ -5,7 +5,7 @@
 ## 待完成
 
 - [ ] **Zvkt DIEL**：补齐规范数据操作数（含 inactive lanes）审计、支持编译器的 handler 生成码检查和目标平台时延证据。新增 Clang `vmsbc.vv` handler spot check；完整指令/编译器覆盖与时延证据仍待补。范围与限制见 [zvkt-audit.md](zvkt-audit.md)。
-- [ ] **RVV overlap/EEW**：继续审查 widening、mask overlap、非法 EEW/EMUL 与 agnostic 写回。整数与浮点 narrowing 已覆盖超限 EMUL、EMUL=8 对齐及合法边界；carry mask 结果已覆盖多寄存器源组低端允许、中间寄存器拒绝；`vcompress.vm` 已覆盖 LMUL=m2 合法对齐、与目的组高位及数据组重叠、目的组越界。其他 widening、mask overlap 和 agnostic 写回组合仍待审查。
+- [ ] **RVV overlap/EEW**：继续审查 widening、mask overlap、非法 EEW/EMUL 与 agnostic 写回。整数与浮点 narrowing 已覆盖超限 EMUL、EMUL=8 对齐及合法边界；carry mask 结果已覆盖多寄存器源组低端允许、中间寄存器拒绝；`vcompress.vm` 已覆盖 LMUL=m2 合法对齐、与目的组高位及数据组重叠、目的组越界，以及 `vs2`/selector 源别名。其他 widening、mask overlap 和 agnostic 写回组合仍待审查。
 - [ ] **Profile acceptance**：继续验证 mandatory 扩展的指令、CSR 和特权组合。tag 集合已有编译期断言；现有权限、FS/VS、计数器及时序覆盖仍不构成完整 profile 验收。
 
 ## 已实现与验证
