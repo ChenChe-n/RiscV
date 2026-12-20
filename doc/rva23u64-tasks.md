@@ -15,8 +15,8 @@ Berkeley SoftFloat 已集成；标量 F/D 和向量浮点使用软件浮点位�
 
 ## 最近验证
 
-- 2026-12-20：G++ 14.2 Windows x86-64 Release 全目标构建成功；新增 Zvkt carry、`vnclipu.wv` overlap 与 whole-register trap/restart 用例后重跑 `ctest -L unit`，45/45 通过。
-- 同日 Zvkt `vsll.vv`/`vsra.vv` e64 固定移位 helper，以及 RV64 Zvkt `vwmul.vx` 实际 handler的局部反汇编审查；乘法数据路径未见按乘数位分支。均是单个 GCC/宿主证据，不构成通用 DIEL 或恒定时延证明。新增 Zvkt `vadc`/`vsbc` 四种 SEW 与 vv/vx/vi 数据结果测试，`vector_carry` 1/1 通过；其逐 handler 代码生成审查仍未完成。细节见 [zvkt-audit.md](zvkt-audit.md)。`vector_integer` 定向测试 1/1 通过。
+- 2026-12-20：G++ 14.2 Windows x86-64 Release 全目标构建成功；新增 Zvkt carry/extend、`vnclipu.wv` overlap 与 whole-register trap/restart 用例后重跑 `ctest -L unit`，45/45 通过。
+- 同日 Zvkt `vsll.vv`/`vsra.vv` e64 固定移位 helper、RV64 Zvkt `vwmul.vx` 和 `integer_extend` 实际 handler 的局部反汇编审查；所检数据路径未见按乘数或源符号位分支。均是单个 GCC/宿主证据，不构成通用 DIEL 或恒定时延证明。新增 Zvkt `vadc`/`vsbc` 与 sign/zero extend 边界测试，`vector_carry`/`vector_integer` 通过；carry 的逐 handler代码生成审查仍未完成。细节见 [zvkt-audit.md](zvkt-audit.md)。
 - 同日新增 RVV memory `vstart > vl` 空 body、EI64 indexed-segment 第二 field fault/restart、whole-register `m.step()` trap CSR/restart、widening add/sub EMUL=8 高半部 overlap、fractional-LMUL `vnclipu.wi` 和 `vnclipu.wv` 同基址 overlap 测试；U-only `mcounteren` 与 Zihpm CSR 验收已补。`vector_integer` 与 `vector_memory` 定向测试通过，全量 unit 45/45 通过。Clang 19.1.1 Release 下 `software_float`、标量差分 `fptest`、`vector_float` 均 1/1 通过；向量目标使用独立临时构建目录并设 `-fbracket-depth=512`，默认深度会因 `table.hpp` 391 项 fold 超限而编译失败，项目 CMake 未改。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查见 [zkt-audit.md](zkt-audit.md) 和 [zvkt-audit.md](zvkt-audit.md)。
