@@ -221,6 +221,34 @@ CVMT_CASE(vector_carry_chain_zvkt_mask_boundaries_all_widths_and_forms) {
 }
 
 
+CVMT_CASE(vector_carry_chain_zvkt_vmadc_vi_boundaries_all_widths) {
+    constexpr unsigned vd = 8, vs2 = 12;
+    constexpr std::array<unsigned, 4> sew_bits{8, 16, 32, 64};
+    constexpr std::array<unsigned, 4> vtype_sew{0, 1u << 3, 2u << 3, 3u << 3};
+    vm64_zvkt m{0x4000};
+
+    for (std::size_t width = 0; width < sew_bits.size(); ++width) {
+        const unsigned sew = sew_bits[width];
+        const std::uint64_t mask = mask_for(sew);
+        configure(m, vtype_sew[width]); // eSEW,m1; vta=0
+        m.regs().v.csr.vl = 4;
+        m.regs().v.reg[0][0] = 0b0101; // carry-in on lanes 0 and 2
+        const std::array<std::uint64_t, 4> source{{mask, mask, mask - 1u, mask - 1u}};
+        for (unsigned lane = 0; lane < source.size(); ++lane)
+            put(m.regs().v.reg, vs2, lane, sew, source[lane]);
+
+        check(!execute(m, carry_inst(0x11, 3, vd, 1, vs2, false)),
+              std::format("Zvkt vmadc.vi with carry-in executes at SEW={}", sew));
+        check((m.regs().v.reg[vd][0] & 0xFu) == 0b0111,
+              "vmadc.vi includes v0 carry-in at the exact-width overflow boundary");
+
+        check(!execute(m, carry_inst(0x11, 3, vd, 1, vs2, true)),
+              std::format("Zvkt vmadc.vi without carry-in executes at SEW={}", sew));
+        check((m.regs().v.reg[vd][0] & 0xFu) == 0b0011,
+              "vmadc.vi vm=1 omits carry-in at the exact-width boundary");
+    }
+}
+
 CVMT_CASE(vector_carry_chain_zvkt_data_results_all_widths_and_forms) {
     constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
     constexpr std::array<unsigned, 4> sew_bits{8, 16, 32, 64};
