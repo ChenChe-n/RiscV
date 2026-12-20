@@ -1672,6 +1672,30 @@ CVMT_CASE(vector_segment_stores_vstart_equal_vl_skip_invalid_addresses) {
           "empty indexed segment store clears vstart and retires");
 }
 
+CVMT_CASE(vlm_vsm_vstart_beyond_packed_length_skips_access) {
+    vm64 m{0x4000};
+    configure(m, 0u, 8u); // e8,m1: mask transfer EVL is one byte, VLMAX is 16.
+    m.regs().x.st(3, 0x5000); // Any attempted memory access must fault.
+    m.regs().v.csr.vstart = 2; // Above packed transfer EVL, within legal VLMAX range.
+    set_byte(m.regs().v.reg, 9, 0, 0xA1);
+    set_byte(m.regs().v.reg, 9, 1, 0xB2);
+    check(!execute(m, vlm(9, 3)),
+          "vlm with vstart beyond packed length skips memory access");
+    check(get_byte(m.regs().v.reg, 9, 0) == 0xA1 &&
+              get_byte(m.regs().v.reg, 9, 1) == 0xB2 &&
+              m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "empty vlm preserves prestart bytes, clears vstart, and retires");
+
+    configure(m, 0u, 8u);
+    m.regs().x.st(3, 0x5000);
+    m.regs().v.csr.vstart = 2;
+    m.regs().pc = code;
+    check(!execute(m, vsm(9, 3)),
+          "vsm with vstart beyond packed length skips memory access");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "empty vsm clears vstart and retires without touching memory");
+}
+
 CVMT_CASE(vector_loads_vstart_equal_vl_skip_invalid_addresses) {
     vm64 m{0x4000};
     configure(m, 0u, 2u); // e8,m1; vl=2.
