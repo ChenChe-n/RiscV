@@ -2613,6 +2613,62 @@ CVMT_CASE(sv39_whole_register_load_trap_csrs_and_restart) {
           "whole-register trap retry clears vstart and completes the remaining elements");
 }
 
+CVMT_CASE(zicclsm_sv39_fault_only_first_cross_page_element_restart) {
+    vm64_zicclsm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().v.csr.vtype = 1u << 3; // e16,m1, undisturbed tail.
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, sv39_va1 - 1); // element zero crosses into the missing page.
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0xA55A);
+    set_vector_element(m.regs().v.reg, 8, 1, 16, 0x5AA5);
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x34});
+    const auto inst = vleff(16, 8, 3);
+
+    const auto first_fault = execute_vector_handler(m, inst);
+    check(first_fault && std::holds_alternative<cvm::page_fault>(*first_fault),
+          "fault-only-first element-zero cross-page fault is not suppressed");
+    if (first_fault && std::holds_alternative<cvm::page_fault>(*first_fault)) {
+        const auto& fault = std::get<cvm::page_fault>(*first_fault);
+        check(fault.kind == cvm::page_fault::access::load && fault.vaddr == sv39_va1,
+              "fault-only-first reports the missing second byte of element zero");
+    }
+    check(m.regs().v.csr.vstart == 0 && m.regs().v.csr.vl == 2 && m.regs().pc == code &&
+              get_vector_element(m.regs().v.reg, 8, 0, 16) == 0xA55A,
+          "faulting FOF element remains wholly undisturbed and restartable");
+
+    set_sv39_page(m, 9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0x12});
+    store_sv39_pa(m, sv39_data1 + 1, std::uint16_t{0x5678});
+    check(!execute_vector_handler(m, inst),
+          "fault-only-first cross-page element restarts after mapping its second page");
+    check(m.regs().v.csr.vstart == 0 && m.regs().v.csr.vl == 2 && m.regs().pc == code + 4 &&
+              get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1234 &&
+              get_vector_element(m.regs().v.reg, 8, 1, 16) == 0x5678,
+          "FOF restart commits both complete elements and retires");
+
+    // Unmap VPN 9 again. Element zero is fully mapped; element one straddles
+    // the page boundary and its later fault must be suppressed by FOF.
+    check(!m.mem().template store_phys<std::uint64_t>(sv39_l0 + 9 * sizeof(std::uint64_t), 0),
+          "second FOF cross-page mapping is removed");
+    m.mem().bump_version();
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, sv39_va1 - 3);
+    for (unsigned lane = 0; lane < 3; ++lane)
+        set_vector_element(m.regs().v.reg, 12, lane, 16, 0xA5A5);
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint8_t{0x11});
+    store_sv39_pa(m, sv39_data0 + 0xFFE, std::uint8_t{0x22});
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x33});
+    m.regs().pc = code;
+    check(!execute_vector_handler(m, vleff(16, 12, 3)),
+          "later FOF cross-page element fault is suppressed");
+    check(m.regs().v.csr.vl == 1 && m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              get_vector_element(m.regs().v.reg, 12, 0, 16) == 0x2211 &&
+              get_vector_element(m.regs().v.reg, 12, 1, 16) == 0xA5A5,
+          "suppressed cross-page fault truncates vl without partially writing the faulting element");
+}
+
 CVMT_CASE(supm_sv39_cross_page_vector_element_fault_mtval_and_restart) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
