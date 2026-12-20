@@ -1481,10 +1481,11 @@ namespace cvm::detail::exec {
         struct convert_f_f {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                constexpr unsigned subop = Widen ? 0x0Cu : 0x14u;
+                const unsigned subop = (raw >> 15) & 0x1Fu;
+                const bool round_odd = !Widen && subop == 0x15u;
                 if (((raw >> 26) & 0x3Fu) != 0x12u ||
                     ((raw >> 12) & 7u) != 1u ||
-                    ((raw >> 15) & 0x1Fu) != subop)
+                    (Widen ? subop != 0x0Cu : (subop != 0x14u && subop != 0x15u)))
                     return make_trap(illegal_instruction{raw});
 
                 vector::decoded_vtype type{};
@@ -1531,7 +1532,7 @@ namespace cvm::detail::exec {
                 }
 
                 const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
-                if (frm > 4u)
+                if (!round_odd && frm > 4u)
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t vl = c.v.csr.vl;
@@ -1543,7 +1544,7 @@ namespace cvm::detail::exec {
                     source[static_cast<std::size_t>(i)] =
                         vector::element(c.v, vs2, i, source_eew);
 
-                const std::uint32_t flags = softfp::with_round(frm, [&] {
+                const auto convert_lanes = [&] {
                     for (std::uint64_t i = vstart; i < vl; ++i) {
                         const bool active = vm ||
                             ((c.v.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
@@ -1569,7 +1570,9 @@ namespace cvm::detail::exec {
                         }
                         vector::set_element(c.v, vd, i, dest_eew, result);
                     }
-                });
+                };
+                const std::uint32_t flags = round_odd ? softfp::with_round_odd(convert_lanes)
+                                                      : softfp::with_round(frm, convert_lanes);
                 c.f.fcsr |= flags;
 
                 if (vstart < vl && vta) {
@@ -1961,6 +1964,10 @@ namespace cvm::detail::exec {
                         return convert_f_f<true>::template exec<Regs, Mem, Io>(c, mem, io, raw);
                     break;
                 case 0x14:
+                    if constexpr (has_zvfhmin<Regs>::value || has_d<Regs>::value)
+                        return convert_f_f<false>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 0x15:
                     if constexpr (has_zvfhmin<Regs>::value || has_d<Regs>::value)
                         return convert_f_f<false>::template exec<Regs, Mem, Io>(c, mem, io, raw);
                     break;

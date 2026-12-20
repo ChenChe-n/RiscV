@@ -3031,6 +3031,26 @@ CVMT_CASE(vector_float_integer_fp_conversion_selectors_8_11_14_19_22_23) {
     }
 }
 
+CVMT_CASE(vector_float_vfncvt_round_to_odd_ignores_frm) {
+    vm_vf m{code};
+    configure_add(m, 2u); // e32 destination, e64 source
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = (2u << 5) | 0x08u; // RDN plus a sticky DZ flag
+    put(m, vs2, 0, 64, 0x3FF0000010000000ull); // exact midpoint above 1.0f
+    check(!execute(m, convert_inst(21)), "vfncvt.rod.f.f.w executes");
+    check(get(m, vd, 0, 32) == 0x3F800001u,
+          "round-to-odd sets the low bit for an inexact narrowed result");
+    check((m.regs().f.fcsr & 0x1Fu) == 0x09u && ((m.regs().f.fcsr >> 5) & 7u) == 2u,
+          "round-to-odd accrues NX while preserving frm and prior sticky flags");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 5u << 5; // reserved frm is ignored by ROD
+    put(m, vs2, 0, 64, 0x3FF0000010000000ull);
+    check(!execute(m, convert_inst(21)) && get(m, vd, 0, 32) == 0x3F800001u &&
+              ((m.regs().f.fcsr >> 5) & 7u) == 5u,
+          "round-to-odd ignores reserved frm and leaves the frm field unchanged");
+}
 CVMT_CASE(vector_float_integer_fp_rounding_mask_vstart_tail_and_frm) {
     vm_vf m{code};
     configure_add(m, 2u, 0u, 1u, 1u); // e32, vta=1, vma=1

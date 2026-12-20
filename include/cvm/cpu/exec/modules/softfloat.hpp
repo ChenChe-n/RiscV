@@ -60,6 +60,14 @@ namespace cvm::detail::exec::softfp {
         return env.flags();
     }
 
+    template <class Fn>
+    std::uint32_t with_round_odd(Fn&& fn) {
+        environment env{0};
+        softfloat_roundingMode = softfloat_round_odd;
+        fn();
+        return env.flags();
+    }
+
     template <int Bits>
     struct api;
 

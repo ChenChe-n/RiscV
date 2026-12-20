@@ -359,6 +359,7 @@ target_include_directories(berkeley_softfloat
 # ISA flags or GCC-only platform.h assumptions.
 target_compile_definitions(berkeley_softfloat PRIVATE
     SOFTFLOAT_FAST_INT64
+    SOFTFLOAT_ROUND_ODD
     INLINE_LEVEL=5
     SOFTFLOAT_FAST_DIV32TO16
     SOFTFLOAT_FAST_DIV64TO32)
