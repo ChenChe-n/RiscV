@@ -1587,6 +1587,55 @@ namespace cvm::detail::exec {
         using vmerge_vxm = vmerge<merge_form::vxm>;
         using vmerge_vim = vmerge<merge_form::vim>;
 
+        enum class mask_prefix_kind : std::uint8_t { before_first, including_first, only_first };
+
+        template <mask_prefix_kind Kind>
+        struct mask_prefix {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned selector = Kind == mask_prefix_kind::before_first ? 1u :
+                    Kind == mask_prefix_kind::including_first ? 2u : 3u;
+                if (((raw >> 26) & 0x3Fu) != 0x14u || ((raw >> 12) & 7u) != 2u ||
+                    ((raw >> 15) & 0x1Fu) != selector || ((raw >> 25) & 1u) == 0)
+                    return make_trap(illegal_instruction{raw});
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type))
+                    return make_trap(illegal_instruction{raw});
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const auto sources = c.v;
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                bool seen = false;
+                std::uint64_t first = vl;
+                for (std::uint64_t i = 0; i < vl; ++i) {
+                    const bool bit = ((sources.reg[vs2][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                    if (!seen && bit) first = i;
+                    seen = seen || bit;
+                }
+                if (vstart < vl) {
+                    for (std::uint64_t i = vstart; i < vl; ++i) {
+                        bool result = false;
+                        if constexpr (Kind == mask_prefix_kind::before_first)
+                            result = i < first;
+                        else if constexpr (Kind == mask_prefix_kind::including_first)
+                            result = i <= first;
+                        else
+                            result = i == first;
+                        const std::uint64_t bit = std::uint64_t{1} << (i % 64);
+                        auto& word = c.v.reg[vd][static_cast<unsigned>(i / 64)];
+                        word = result ? (word | bit) : (word & ~bit);
+                    }
+                    for (std::uint64_t i = vl; i < type.vlmax; ++i)
+                        c.v.reg[vd][static_cast<unsigned>(i / 64)] |=
+                            std::uint64_t{1} << (i % 64);
+                }
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         struct vmv_x_s {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
@@ -1607,6 +1656,32 @@ namespace cvm::detail::exec {
 
                 // Scalar moves access element zero regardless of vl/vstart.
                 c.x.st(rd, static_cast<xreg_t<Regs>>(value));
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+        struct mask_scalar_or_move_dispatch {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+                const unsigned selector = (raw >> 15) & 0x1Fu;
+                if (selector == 0)
+                    return vmv_x_s::exec(c, mem, io, raw);
+                if (((raw >> 26) & 0x3Fu) != 0x10u || ((raw >> 12) & 7u) != 2u ||
+                    ((raw >> 25) & 1u) == 0 || (selector != 16u && selector != 17u))
+                    return make_trap(illegal_instruction{raw});
+                const unsigned rd = (raw >> 7) & 0x1Fu;
+                const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                std::uint64_t result = selector == 16u ? 0u : ~std::uint64_t{0};
+                for (std::uint64_t i = vstart; i < vl; ++i) {
+                    const bool bit = ((c.v.reg[vs2][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                    if (selector == 16u) result += static_cast<std::uint64_t>(bit);
+                    else if (bit) { result = i; break; }
+                }
+                c.x.st(rd, static_cast<xreg_t<Regs>>(result));
                 c.v.csr.vstart = 0;
                 c.pc += 4;
                 return nullptr;
@@ -4159,6 +4234,22 @@ namespace cvm::detail::exec {
             }
         };
 
+        struct mask_unary_dispatch {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
+                const unsigned selector = (raw >> 15) & 0x1Fu;
+                if (selector == 16u || selector == 17u)
+                    return viota_vid::exec(c, mem, io, raw);
+                switch (selector) {
+                case 1: return mask_prefix<mask_prefix_kind::before_first>::exec(c, mem, io, raw);
+                case 2: return mask_prefix<mask_prefix_kind::including_first>::exec(c, mem, io, raw);
+                case 3: return mask_prefix<mask_prefix_kind::only_first>::exec(c, mem, io, raw);
+                default: return make_trap(illegal_instruction{raw});
+                }
+            }
+        };
+
+
     } // namespace vector
 
     // Configuration encodings are grouped by their funct7 prefix, so invalid
@@ -4285,7 +4376,7 @@ namespace cvm::detail::exec {
         register_function<vector::vwmaccsu_vv, inst_info{0x57, 0x2, 0x7E, 0x7E}>(),
         register_function<vector::vwmaccsu_vx, inst_info{0x57, 0x6, 0x7E, 0x7E}>(),
         register_function<vector::vcompress_vm, inst_info{0x57, 0x2, 0x2E, 0x7E}>(),
-        register_function<vector::viota_vid, inst_info{0x57, 0x2, 0x28, 0x7E}>(),
+        register_function<vector::mask_unary_dispatch, inst_info{0x57, 0x2, 0x28, 0x7E}>(),
         register_function<vector::vdivu_vv, inst_info{0x57, 0x0, 0x40, 0x7E}>(),
         register_function<vector::vdivu_vx, inst_info{0x57, 0x4, 0x40, 0x7E}>(),
         register_function<vector::vdiv_vv, inst_info{0x57, 0x0, 0x42, 0x7E}>(),
@@ -4294,7 +4385,7 @@ namespace cvm::detail::exec {
         register_function<vector::vremu_vx, inst_info{0x57, 0x4, 0x44, 0x7E}>(),
         register_function<vector::vrem_vv, inst_info{0x57, 0x0, 0x46, 0x7E}>(),
         register_function<vector::vrem_vx, inst_info{0x57, 0x4, 0x46, 0x7E}>(),
-        register_function<vector::vmv_x_s, inst_info{0x57, 0x2, 0x20, 0x7E}>(),
+        register_function<vector::mask_scalar_or_move_dispatch, inst_info{0x57, 0x2, 0x20, 0x7E}>(),
         register_function<vector::vmv_s_x, inst_info{0x57, 0x6, 0x20, 0x7E}>(),
         register_function<vector::vslideup_vx, inst_info{0x57, 0x4, 0x1C, 0x7E}>(),
         register_function<vector::vslideup_vi, inst_info{0x57, 0x3, 0x1C, 0x7E}>(),

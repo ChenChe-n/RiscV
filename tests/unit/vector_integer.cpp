@@ -97,6 +97,13 @@ namespace {
                ((vd & 31u) << 7) | 0x57u;
     }
 
+    constexpr std::uint32_t mask_unary_inst(unsigned selector, unsigned vd, unsigned vs2,
+                                            unsigned funct6, unsigned funct3 = 2, bool vm = true) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+               ((selector & 31u) << 15) | ((funct3 & 7u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
+    }
+
     constexpr std::uint32_t vmv_x_s(unsigned rd, unsigned vs2, bool vm = true,
                                     unsigned reserved_vs1 = 0) {
         return (0x10u << 26) | ((vs2 & 31u) << 20) | ((reserved_vs1 & 31u) << 15) |
@@ -2832,4 +2839,55 @@ CVMT_CASE(vector_integer_sign_and_zero_extend_forms) {
     const auto low_overlap = execute(m, integer_extend_inst(7, 8, 8));
     check(low_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_overlap),
           "integer extension rejects low-half destination overlap");
+}
+
+
+CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
+    vm64 m{0x4000};
+    configure_full(m, 0); // e8,m1, VLMAX=16
+    m.regs().v.csr.vl = 8;
+    m.regs().v.csr.vstart = 2;
+    m.regs().v.reg[4][0] = 0xB4; // set bits at 2,4,5,7
+    check(!execute(m, mask_unary_inst(16, 5, 4, 0x10)), "vcpop.m executes");
+    check(m.regs().x.ld(5) == 4 && m.regs().v.csr.vstart == 0,
+          "vcpop.m counts set mask elements from vstart to vl");
+    m.regs().v.csr.vstart = 3;
+    check(!execute(m, mask_unary_inst(17, 6, 4, 0x10)), "vfirst.m executes");
+    check(m.regs().x.ld(6) == 4, "vfirst.m returns first set index at or after vstart");
+    m.regs().v.reg[4][0] = 0;
+    check(!execute(m, mask_unary_inst(17, 6, 4, 0x10)), "vfirst.m executes with no set element");
+    check(m.regs().x.ld(6) == ~std::uint64_t{0}, "vfirst.m returns XLEN all-ones when no bit is set");
+    const auto bad_scalar_vm = execute(m, mask_unary_inst(16, 5, 4, 0x10, 2, false));
+    check(bad_scalar_vm && std::holds_alternative<cvm::illegal_instruction>(*bad_scalar_vm),
+          "vcpop.m requires vm=1");
+
+    configure_full(m, 0); // tail undisturbed policy; mask-result tail bits are still agnostic.
+    m.regs().v.csr.vl = 8;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[4][0] = (1u << 2) | (1u << 5);
+    m.regs().v.reg[8][0] = 1u; // prestart element must be preserved
+    check(!execute(m, mask_unary_inst(1, 8, 4, 0x14, 2, true)), "vmsbf.m resumes from vstart");
+    check((m.regs().v.reg[8][0] & 0xFFFFu) == 0xFF03u,
+          "vmsbf.m sets prefix before first one, preserves prestart, and agnostic-fills tail");
+    check(m.regs().v.csr.vstart == 0, "vmsbf.m clears vstart");
+
+    m.regs().v.csr.vstart = 0;
+    m.regs().v.reg[8][0] = 0;
+    check(!execute(m, mask_unary_inst(2, 8, 4, 0x14)), "vmsif.m executes");
+    check((m.regs().v.reg[8][0] & 0xFFFFu) == 0xFF07u,
+          "vmsif.m includes the first set bit");
+    m.regs().v.reg[8][0] = 0;
+    check(!execute(m, mask_unary_inst(3, 8, 4, 0x14)), "vmsof.m executes");
+    check((m.regs().v.reg[8][0] & 0xFFFFu) == 0xFF04u,
+          "vmsof.m sets only the first set bit");
+    m.regs().v.reg[4][0] = 0;
+    check(!execute(m, mask_unary_inst(1, 8, 4, 0x14)), "vmsbf.m executes with empty source mask");
+    check((m.regs().v.reg[8][0] & 0xFFFFu) == 0xFFFFu,
+          "vmsbf.m fills active and tail prefix bits when no bit is set");
+    const auto bad_prefix_vm = execute(m, mask_unary_inst(1, 8, 4, 0x14, 2, false));
+    check(bad_prefix_vm && std::holds_alternative<cvm::illegal_instruction>(*bad_prefix_vm),
+          "mask prefix instructions require vm=1");
+    const auto bad_selector = execute(m, mask_unary_inst(4, 8, 4, 0x14));
+    check(bad_selector && std::holds_alternative<cvm::illegal_instruction>(*bad_selector),
+          "mask prefix dispatcher rejects reserved selectors");
 }
