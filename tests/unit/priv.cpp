@@ -767,6 +767,24 @@ CVMT_CASE(privileged_instructions) {
             k.regs().pc = static_cast<decltype(k.regs().pc)>(m_code);
             check(!k.step() && k.pc() == m_code + 4, "机器模式执行 SFENCE.VMA 应正常前进");
         }
+        // U-only profiles do not register SFENCE.VMA and U execution traps if reached.
+        {
+            using u_only = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_u>;
+            check(cvm::detail::exec::lookup(vm_t::cpu_t::inst_map, sfence_vma) != nullptr,
+                  "configuration with S-mode registers SFENCE.VMA");
+            check(cvm::detail::exec::lookup(u_only::cpu_t::inst_map, sfence_vma) == nullptr,
+                  "U-only configuration omits SFENCE.VMA dispatch");
+
+            vm_t u = machine();
+            set_csr(u, csr_mtvec, m_trap);
+            put(u, u_code, {sfence_vma});
+            u.regs().pc = static_cast<decltype(u.regs().pc)>(u_code);
+            u.regs().csr.set_level(mode_u);
+            u.step();
+            check(get_csr(u, csr_mcause) == 2,
+                  "U-mode execution rejects SFENCE.VMA in an S/U configuration");
+        }
+
         // 机器模式执行 MRET 需要 MPP 合法；SRET 在机器模式也允许（返回到 SPP）
         {
             vm_t m = machine();

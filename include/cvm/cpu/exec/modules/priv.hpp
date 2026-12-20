@@ -91,6 +91,8 @@ namespace cvm::detail::exec {
             static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 if (enc::R::decode(raw).rd != 0)
                     return make_trap(illegal_instruction{raw});
+                if (c.csr.level() == ::cvm::mode_u)
+                    return make_trap(illegal_instruction{raw});
                 // 监督模式在 TVM 置起时不得执行，这是把翻页开关收归机器模式的手段
                 if (!detail::in_machine(c) && c.csr.tvm())
                     return make_trap(illegal_instruction{raw});
@@ -107,8 +109,15 @@ namespace cvm::detail::exec {
 
     inline constexpr auto privilege_set = merge(
         register_function<deliver::mret, inst_info{0x73, 0x0, 0x18}>(),
-        register_function<deliver::system, inst_info{0x73, 0x0, 0x08}>(),
+        register_function<deliver::system, inst_info{0x73, 0x0, 0x08}>());
+
+    inline constexpr auto sfence_vma_set = merge(
         register_function<deliver::sfence_vma, inst_info{0x73, 0x0, 0x09}>());
+
+    template <>
+    struct sfence_vma_set_holder<true> {
+        static constexpr auto value = sfence_vma_set;
+    };
 
     template <>
     struct priv_set<32> {

@@ -309,11 +309,14 @@ namespace cvm::detail::exec {
     template <std::uint32_t Xlen>
     struct compressed_d_set;
 
-    /// 特权指令：MRET / SRET / WFI / SFENCE.VMA。它们不挂在某个扩展标签上——
-    /// 监督与用户模式任一启用就该进表，两个都挂会重复注册同一条编码，
-    /// 因此由 modules/priv.hpp 按 XLEN 提供，在合并时按条件并入
+    /// MRET / SRET / WFI are available when S/U mode support is selected.
+    /// SFENCE.VMA additionally requires S-mode and has a separate compile-time set.
     template <std::uint32_t Xlen>
     struct priv_set;
+    template <bool Enabled>
+    struct sfence_vma_set_holder {
+        static constexpr auto value = bundle<>{};
+    };
 
     /// 扩展 → 指令集合；Xlen 只用于挑选与位宽相关的表
     template <class Isa, std::uint32_t Xlen>
@@ -367,7 +370,9 @@ namespace cvm::detail::exec {
     constexpr auto privilege_of() {
         if constexpr (set_has_isa<::cvm::isa::mode_s, Isa...> ||
                       set_has_isa<::cvm::isa::mode_u, Isa...>)
-            return priv_set<Xlen>::value;
+            return set_concat(priv_set<Xlen>::value,
+                              sfence_vma_set_holder<
+                                  set_has_isa<::cvm::isa::mode_s, Isa...>>::value);
         else
             return bundle<>{};
     }
