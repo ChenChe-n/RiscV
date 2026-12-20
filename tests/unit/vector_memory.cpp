@@ -2247,6 +2247,28 @@ CVMT_CASE(vector_unit_stride_segment_fault_only_first_all_nf_eew_and_tail) {
           "segment fault-only-first is illegal when V is disabled");
 }
 
+CVMT_CASE(vector_segment_fault_only_first_masked_before_first_active_fault) {
+    vm64 m{0x4000};
+    configure(m, 0, 2); // e8,m1; vma=0, vta=0.
+    m.regs().v.reg[0] = {0b10u, 0}; // lane 0 masked; lane 1 active.
+    m.regs().x.st(3, 0x4000); // First field of lane 1 is outside RAM.
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0x31);
+    set_vector_element(m.regs().v.reg, 9, 0, 8, 0x42);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0x53);
+    set_vector_element(m.regs().v.reg, 9, 1, 8, 0x64);
+
+    check(!execute(m, segment_ff(8, 2, 8, 3, false)),
+          "segment FOF suppresses a first-active-element fault after a masked element");
+    check(m.regs().v.csr.vl == 1 && m.regs().v.csr.vstart == 0 &&
+              m.regs().pc == code + 4,
+          "masked lane is skipped, later first field fault shortens vl and retires");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0x31 &&
+              get_vector_element(m.regs().v.reg, 9, 0, 8) == 0x42,
+          "vma=0 preserves both fields of the masked lane before the fault");
+    // Segment FOF permits implementation-dependent writeback among fields of
+    // the faulting element, so lane 1 is deliberately not checked here.
+}
+
 CVMT_CASE(vector_segment_fault_only_first_mask_vstart_and_fault_interaction) {
     vm64 m{0x4000};
     configure(m, 1u << 7, 4); // e8,m1; vma=1, vta=0.
