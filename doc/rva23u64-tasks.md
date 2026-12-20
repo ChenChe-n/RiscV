@@ -1,31 +1,29 @@
-# RVA23U64 implementation status
+# RVA23U64 progress
 
-Target: incrementally complete mandatory `RVA23U64` support. Keep extensions statically gated so disabled features add no state, dispatch entries, or runtime checks. `Zifencei` is optional, S-mode is not required, and Zihpm implements its legal minimum.
+目标：逐步补齐 `RVA23U64`。可选扩展保持静态门控；未启用时不增加状态或分派项，也不增加原有指令路径的运行时检查。`Zifencei` 可选，S-mode 不作为目标要求，Zihpm 实现其规范最低要求。
 
-## Open tasks
+## 待完成
 
-- [ ] **Zkt coverage**: extend the documented scalar source/code review beyond its representative GCC spot-check. No host-wide constant-time claim is made.
-- [ ] **Zvkt coverage**: map the normative instruction list to handlers and review generated code/data-dependent paths. Initial source audit found data-dependent sign-extension, multiply-correction, mask-Boolean, compare, and `vmerge` paths; generated-code review remains open. No universal timing guarantee is claimed.
-- [ ] **RVV FP conversions**: implement and test widening/narrowing integer↔FP conversions plus `vfncvt.rod.f.f.w`; the current unary conversion dispatcher lacks these selectors.
-- [ ] **RVV memory and restart semantics**: finish the mask, fault, `vstart`, segment, and cross-page interaction matrix.
-- [ ] **RVV overlap and EEW**: audit register-group overlap, `v0` restrictions, and tail/mask agnostic behavior across instruction families.
-- [ ] **Profile acceptance**: finish the instruction/state/CSR behavior matrix. The profile test now includes a U-mode tagged-pointer load, but is still partial acceptance evidence.
+- [ ] **Zkt**：扩展标量常数时间源码和生成码审查；不宣称跨主机恒定时间。
+- [ ] **Zvkt**：逐项核对规范指令范围和生成码数据相关路径；目前不提供通用时序保证。
+- [ ] **RVV FP**：补 `vfncvt.rod.f.f.w`。widening/narrowing 整数↔FP 转换 selectors 8–11、14–19、22–23 已实现并测试；当前未建模完整 `Zvfh`，因此不开放 FP16 整数转换。
+- [ ] **RVV memory/restart**：补齐 mask、fault、`vstart`、segment 与跨页交互矩阵。
+- [ ] **RVV overlap/EEW**：完成各指令族的寄存器组重叠、EEW、`v0` 和 agnostic 行为审查。
+- [ ] **Profile acceptance**：完成指令、状态和 CSR 行为矩阵；现有集成测试仍是部分验收证据。
 
-## Implemented and covered
+## 已完成
 
-- Integrated Berkeley SoftFloat through CMake and moved scalar F/D arithmetic to bit-pattern APIs.
-- Implemented broad RVA23 scalar support and RVV state, integer, floating-point, and memory functionality. See unit tests for per-instruction coverage.
-- RVV additions include whole-register moves, `vrgatherei16`, `vcpop.m`, `vfirst.m`, `vmsbf.m`, `vmsif.m`, `vmsof.m`, slide and scalar-move forms, `vsext.vf2/vf4/vf8`, `vzext.vf2/vf4/vf8`, carry-chain arithmetic and carry-out (`vadc`, `vmadc`, `vsbc`, `vmsbc`), integer multiply-accumulate (`vmacc`, `vnmsac`, `vmadd`, `vnmsub`), FP32↔FP64 and Zvfhmin FP16↔FP32 conversions, widening arithmetic and fused operations, reductions, unary approximation/classification, and bitwise sign injection. Integer extensions enforce source EEW/EMUL legality, masked `v0` restrictions, high-half widening overlap rules, and overlap agnostic policies; all six extension forms and overlap cases are covered in `vector_integer`; carry-chain vv/vx/vi encodings and `v0` carry/borrow behavior are covered in `vector_carry`; all integer multiply-accumulate forms are covered across SEW 8–64 in `vector_mac`. Corrected narrowing OPIV `.wv/.wx` dispatch formats to funct3 0/4.
-- Added ordered indexed loads/stores and segment memory handlers with ordering, legality, mask, overlap, fault/restart, and static-gating coverage. Added segment field-fault and cross-page multi-byte restart cases. Indexed segment store tests also cover partially overlapping, differently sized register groups and a disjoint legal case.
-- Masked integer/floating RVV handlers now reject wider source operands in `v0`, while same-EEW aliases and unmasked `v0` sources remain valid. Zvbb masked operations also reject `v0` as a data source when it is simultaneously read as the EEW=1 mask; unmasked `v0` data sources remain legal. Added `vrgatherei16` mixed-EEW source overlap checks, widening `.wv` overlap checks, and indexed-store source checks, with representative legal/illegal encoding tests. `vcompress.vm` tests also reject destination overlap with either the packed data group or selection mask.
-- Zvbb count helpers now use `<bit>` operations instead of input-terminated loops; rotate formulas avoid the data-dependent zero-shift branch. Boundary tests cover zero, single-bit, high-bit, and all-ones inputs for every SEW. The complete Zvkt source/compiler timing audit remains open.
-- Implemented `vl1re*`–`vl8re*` and `vs1r`–`vs8r` whole-register memory operations. Tests cover every supported EEW and register count, alignment/reserved encodings, independence from `vl`/`vtype`, `vstart >= EVL` no-op behavior, and load/store memory-fault restart. Ordinary unit-stride `vle8`/`vse8` tests now cover `vstart == vl` and `vstart > vl`, including no memory access and preservation of the entire load destination under `vta=1`. Masked vector stores and indexed memory operations reject source-group overlap with `v0`; indexed stores reject overlapping data/index groups with differing EEWs. `vlm`/`vsm` now have Sv39 page-fault and `vstart` restart coverage.
-- Fractional-EMUL unit-stride, strided, and fault-only-first segment loads now agnostic-fill the physical-register tail; indexed segment tails already covered this extent. Tests cover e32,mf2 across all three load forms, including fault-only-first `vl` shortening after a suppressed segment fault.
-- Base FP64→FP32 narrowing tests cover all five rounding modes and NX; the `RVA23U64` profile integration test exercises FP32→FP64 and FP64→FP32 through instruction dispatch and checks NV/NX.
-- U-only configurations now omit `SFENCE.VMA` from dispatch, and its handler rejects U-mode execution when S/U are both present. Tests cover both configuration gating and the privilege trap. `gating` verifies V-disabled state and dispatch absence plus enabled-state/table growth; selected scalar extensions have similar checks. Tests also cover mstatus/sstatus VS and SD behavior. A MinGW GCC 14.2 x86-64 `-O3 -DNDEBUG` assembly spot-check compared the ordinary RV64I dispatcher with RV64I+V: each wrapper had 54 instructions and normalized bodies matched except for the static `inst_map` address, showing no V-specific runtime dispatch check on the ordinary path. This only covers that dispatcher path and build.
+- 集成 Berkeley SoftFloat；标量 F/D 与向量浮点运算通过软件浮点位模式接口执行。
+- 实现 RVA23 标量扩展及主要 RVV 整数、浮点、掩码、归约和内存指令。测试覆盖 whole-register、slide/move、`vrgatherei16`、整数扩展、carry/borrow、整数 MAC、浮点宽度转换与融合操作等。
+- 补齐并测试有序索引和 segment 内存操作、whole-register 内存操作，以及代表性的 fault/restart、`vstart`、fractional-EMUL tail 和跨页场景。
+- 对 widening/narrowing、masked `v0` 和部分 mixed-EEW 重叠规则增加实现与测试；剩余指令族审查仍开放。
+- U-only 配置不注册 `SFENCE.VMA`；U-mode 执行时陷入非法指令，并有配置和权限测试。
+- 已审查普通 RV64I 分派路径的静态门控生成码：MinGW GCC 14.2 x86-64 `-O3 -DNDEBUG` 的代表性比较未发现 V 特定运行时检查。此结论仅适用于所审查的路径和构建。
 
-## Latest validation
+## 验证记录
 
-G++ Release build of all targets succeeded on 2026-12-20. Unit CTest passed **41/41**; targeted integer extension, carry-chain, multiply-accumulate, Zvbb dispatch, and profile tests passed. `vector_integer` covers all six integer extension forms, the five mask-unary operations, masking, and overlap; `vector_carry` covers carry/borrow forms and boundaries; `vector_mac` covers all four MAC operations in vv/vx forms, masking, aliasing, and RV32 scalar widening. The broader 54-test CTest run was stopped during the long `fpbench` benchmark after the preceding tests passed; benchmark completion is not validated. Earlier coverage includes masked Zvbb `v0` legality, `vcompress.vm` destination overlap, indexed segment partial overlap, `vstart >= vl` no-access behavior, and profile U-mode Supm pointer masking. MinGW GCC uses `-Wa,-mbig-obj` for the large `vector_float` test translation unit.
+- 2026-12-20，G++ Release 全目标构建成功；本批 `vector_float` 目标重新构建成功。
+- `ctest -L unit`：43/43 通过；`vector_float` 定向测试通过。新增转换测试覆盖 12 个 selector、数值与异常标志、越界累计、合法 widening overlap、mask、`vstart`、tail、`frm` 和扩展门控。
+- 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
-Platform notes: [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md), [zkt-audit.md](zkt-audit.md).
+平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
