@@ -16,6 +16,7 @@ namespace {
     using vm_without_v = cvm::vm<isa::rv64i, isa::f, isa::d, isa::zvfhmin>;
     using vm_without_f = cvm::vm<isa::rv64i, isa::v, isa::zvfhmin>;
     using vm_vf = cvm::vm<isa::rv64i, isa::v, isa::f, isa::d>;
+    using vm_vf_zvkt = cvm::vm<isa::rv64i, isa::v, isa::f, isa::d, isa::zvkt>;
     using vm_vf_csr = cvm::vm<isa::rv64i, isa::v, isa::f, isa::d, isa::zicsr>;
     using vm_vf_without_d = cvm::vm<isa::rv64i, isa::v, isa::f>;
     using vm_zvfh_without_d = cvm::vm<isa::rv64i, isa::v, isa::f, isa::zvfhmin>;
@@ -2195,6 +2196,57 @@ CVMT_CASE(vector_float_slide1_vf_bit_moves_and_sew) {
         check(get(m, d, 0, sew) == b && get(m, d, 1, sew) == c &&
                   get(m, d, 2, sew) == 0 && get(m, d, 3, sew) == scalar,
               "vfslide1down moves raw bits and inserts the scalar at vl minus one");
+    }
+}
+
+CVMT_CASE(vector_float_zvkt_slide1_vf_data_operands_all_widths) {
+    vm_vf_zvkt m{0x4000};
+    constexpr unsigned d = 8, s = 16, fs1 = 3;
+    for (unsigned sew_code : {2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned vlmax = 128u / sew;
+        const std::uint64_t mask = sew == 32u ? 0xFFFFFFFFull : ~std::uint64_t{0};
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        const std::array<std::uint64_t, 4> values{{0, sign, mask,
+                                                   0x123456789ABCDEF0ull & mask}};
+        const unsigned vl = vlmax < 4 ? vlmax : 4;
+        for (const std::uint64_t scalar : values) {
+            m.regs().v.csr.vtype = sew_code << 3;
+            m.regs().v.csr.vl = vl;
+            m.regs().v.csr.vstart = 0;
+            m.regs().f.fcsr = 0;
+            m.regs().pc = code;
+            m.regs().f.f[fs1] = sew == 32u
+                ? 0xFFFFFFFF00000000ull | scalar : scalar;
+            for (unsigned lane = 0; lane < vl; ++lane)
+                put(m, s, lane, sew, values[(lane + 1u) % values.size()]);
+
+            check(!execute(m, vfslide1_inst(0x0E, 5, d, fs1, s)),
+                  "Zvkt vfslide1up.vf executes at each supported SEW");
+            check(get(m, d, 0, sew) == scalar,
+                  "Zvkt vfslide1up.vf inserts the unmodified scalar data bits");
+            for (unsigned lane = 1; lane < vl; ++lane)
+                check(get(m, d, lane, sew) == values[lane % values.size()],
+                      "Zvkt vfslide1up.vf copies vector data bits independently of scalar bits");
+
+            m.regs().v.csr.vtype = sew_code << 3;
+            m.regs().v.csr.vl = vl;
+            m.regs().v.csr.vstart = 0;
+            m.regs().pc = code;
+            m.regs().f.f[fs1] = sew == 32u
+                ? 0xFFFFFFFF00000000ull | scalar : scalar;
+            for (unsigned lane = 0; lane < vl; ++lane)
+                put(m, s, lane, sew, values[(lane + 1u) % values.size()]);
+            check(!execute(m, vfslide1_inst(0x0F, 5, d, fs1, s)),
+                  "Zvkt vfslide1down.vf executes at each supported SEW");
+            for (unsigned lane = 0; lane + 1 < vl; ++lane)
+                check(get(m, d, lane, sew) == values[(lane + 2u) % values.size()],
+                      "Zvkt vfslide1down.vf copies vector data bits independently of scalar bits");
+            check(get(m, d, vl - 1, sew) == scalar,
+                  "Zvkt vfslide1down.vf inserts the unmodified scalar data bits");
+            check(m.regs().f.fcsr == 0,
+                  "Zvkt vfslide1 bit moves do not perform floating-point arithmetic");
+        }
     }
 }
 
