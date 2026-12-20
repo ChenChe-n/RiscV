@@ -4,10 +4,10 @@
 
 ## 待完成
 
-- [ ] **Zvkt**：继续审查规范指令范围及数据相关路径。公共 RVV 标量符号扩展现统一采用掩码算术，包含 `vslide1up/down.vx`；`vsext`、宽加减/乘/乘加、`vnsra` 的符号扩展/填充也已改用掩码。RV32→e64 的 `vmulh.vx`、`vmadd.vx` 和 `vslide1up.vx` 正负边界测试通过；G++ 14.2 `-O3` 对前两者抽查未见按标量符号位跳转。Zvbb 的 `clz/ctz/popcount` 已改用固定 SWAR 算术；G++ Release RV64 unary handler 抽查未见 `BSR/TZCNT/LZCNT/POPCNT` 指令。变量移位及其余 Zvkt 覆盖路径仍需继续审查。完整指令与掩码路径审查仍开放，不承诺通用恒定时间。
+- [ ] **Zvkt**：验收范围依官方 [Vector Crypto §32.1.2.15](https://docs.riscv.org/reference/isa/v20260120/unpriv/vector-crypto.html)：所有已实现 Zvbb/Zvbc 指令，以及列明的 RVV add/sub、carry、compare、copy、extend、logical、multiply、MAC、merge、permute、shift、slide。DIEL 覆盖数据操作数（包括 inactive lane）；`vl`、`vtype` 和用于控制屏蔽的 mask 除外，`vrgather` 索引及 `vslide*.vx` 移位量也有明确豁免。公共 RVV 标量符号扩展已统一为掩码算术；Zvbb `clz/ctz/popcount` 已改用固定 SWAR 算术，G++ Release RV64 unary handler 抽查未见 `BSR/TZCNT/LZCNT/POPCNT`。变量移位、乘法目标码及其余列明操作仍需逐族审查；当前不宣称 Zvkt DIEL 符合。
 
 - [ ] **RVV memory/restart**：`vstart == vl` 的 unit-stride、strided、indexed load/store 及各类 segment load 空迭代测试已覆盖；indexed segment load/store 另覆盖后续 lane 的 field 跨页 fault、部分字段提交、修复页表后 restart 和 masked lane 不访问未映射页。继续审查剩余 mask、fault、restart 与跨页矩阵。
-- [ ] **RVV overlap/EEW**：整数 widening MAC 的 `vs2` 高半合法/低半非法重叠及 masked `v0` 源冲突、浮点 widening fused MAC 的 `vs1` 高半合法/低半非法重叠均已有回归测试；浮点↔浮点及整数↔浮点 narrowing same-base overlap 均覆盖 masked/tail agnostic 写回；继续逐族审查剩余重叠、EEW、`v0` 和 agnostic 规则。
+- [ ] **RVV overlap/EEW**：整数 widening MAC 的 `vs2` 高半合法/低半非法重叠及 masked `v0` 源冲突、浮点 widening fused MAC 的 `vs1` 高半合法/低半非法重叠均已有回归测试；整数 narrowing same-base overlap 另覆盖 `vd=vs2=v0` 在 `vm=1` 合法、`vm=0` 非法；浮点↔浮点及整数↔浮点 narrowing same-base overlap 均覆盖 masked/tail agnostic 写回；继续逐族审查剩余重叠、EEW、`v0` 和 agnostic 规则。
 - [ ] **Profile acceptance**：完整 profile 测试已通过真实 CSR 指令验证 `misa` 的 RV64 与 A/B/C/D/F/I/M/U/V 位、S 位关闭；U 态访问 M-mode CSR 与缺失的 `SFENCE.VMA` 均验证非法指令陷阱和 `mtval`；完整 profile 的实指令 `mstatus` 读取验证 UXL、FS、VS；Supm 的 MPRV/MXR tagged-load 指令路径也有对照与异常地址测试。其余指令、状态和 CSR 组合矩阵仍开放。
 
 ## 已完成
@@ -40,6 +40,7 @@
 - 2026-12-20，G++ Release `rva23_profile` 重建成功；`ctest -R ^rva23_profile$`：1/1 通过，新增通过实 CSR 指令读取完整 profile 的 UXL、FS、VS 状态。
 - 2026-12-20，G++ Release `vector_float` 重建成功；`ctest -R ^vector_float$`：1/1 通过，新增整数↔浮点窄化 same-base overlap 的 mask/tail agnostic 检查。
 - 2026-12-20，G++ Release `vector_memory` 重建成功；`ctest -R ^vector_memory$`：1/1 通过，新增 ordered indexed segment store 后续 lane field fault、部分提交和 restart。
+- 2026-12-20，G++ Release `vector_integer` 重建成功；`ctest -R ^vector_integer$`：1/1 通过，验证 narrowing overlap at `v0` 的 `vm=1` 合法、`vm=0` 拒绝。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
