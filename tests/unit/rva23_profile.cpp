@@ -32,6 +32,7 @@ namespace {
     constexpr std::uint32_t ld_x5_0_x4 = 0x00023283u;
     constexpr std::uint32_t csrrs_x7_mstatus_x0 = (0x300u << 20) | (2u << 12) | (7u << 7) | 0x73u;
     constexpr std::uint32_t sfence_vma_x0_x0 = 0x12000073u;
+    constexpr std::uint32_t csrrs_x8_mstatus_x0 = (0x300u << 20) | (2u << 12) | (8u << 7) | 0x73u;
     constexpr std::uint32_t vector_convert(unsigned subop, unsigned vd, unsigned vs2) {
         return (0x12u << 26) | (1u << 25) | ((vs2 & 31u) << 20) |
                ((subop & 31u) << 15) | (1u << 12) | ((vd & 31u) << 7) | 0x57u;
@@ -111,6 +112,7 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     c.x.st(4, tagged_user_data);
     m.mem().template store<std::uint64_t>(user_data, user_data_value);
     c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    m.mem().template store<std::uint32_t>(machine_code + 0x100, csrrs_x8_mstatus_x0);
     c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
     c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
     m.mem().template store<std::uint32_t>(machine_code, mret);
@@ -148,7 +150,15 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check(c.csr.level() == cvm::mode_m, "profile SFENCE.VMA trap enters machine mode");
     cvmtest::check(static_cast<std::uint64_t>(c.pc) == machine_code + 0x100,
                    "profile SFENCE.VMA trap redirects to mtvec");
-    cvmtest::check(mcause == 2 && mtval == sfence_vma_x0_x0, "profile rejects absent SFENCE.VMA with precise illegal-instruction trap");
+    cvmtest::check(!m.step(), "profile M mode executes mstatus CSR read in the trap handler");
+    const std::uint64_t profile_mstatus = c.x.ld(8);
+    cvmtest::check(((profile_mstatus >> 32) & 3u) == 2u,
+                   "complete RVA23U64 profile reports RV64 UXL");
+    cvmtest::check(((profile_mstatus >> 13) & 3u) == 3u &&
+                       ((profile_mstatus >> 9) & 3u) == 3u,
+                   "complete RVA23U64 profile exposes implemented FS and VS state");
+    cvmtest::check(mcause == 2 && mtval == sfence_vma_x0_x0,
+                   "profile rejects absent SFENCE.VMA with precise illegal-instruction trap");
 }
 
 int main(int argc, char** argv) {
