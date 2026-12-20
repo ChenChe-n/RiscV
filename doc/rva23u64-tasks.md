@@ -5,7 +5,7 @@
 ## 待完成
 
 - [ ] **Zvkt DIEL**：逐条核验规范数据操作数（包括 inactive lanes）、各支持编译器的 handler 生成码及目标平台时延。现有 spot check 不是完整证明；范围与限制见 [zvkt-audit.md](zvkt-audit.md)。
-- [ ] **RVV memory/restart**：继续审查全部访存形式的 fault、`vstart`、部分写回和重启边界。已有 unit/strided/indexed/segment/FOF、跨页和非零 `vstart` 用例。
+- [ ] **RVV memory/restart**：继续审查全部访存形式的 fault、`vstart`、部分写回和重启边界。新增 NF=3 unit-segment load/store 在第三字段跨页 fault 时的部分写回与重启覆盖；字段先后写回仅记录 CVM 当前行为，不作为规范保证。
 - [ ] **RVV overlap/EEW**：继续核验各 widening/narrowing、mask overlap、非法 EEW/EMUL 和 agnostic 写回组合；已有多组合法/非法重叠及 `v0` 边界测试。
 - [ ] **Profile acceptance**：继续盘点 mandatory 扩展、CSR 状态和特权组合；本轮新增 FS/VS Off 与 U-mode WFI/TW 精确陷阱测试；其余 mandatory 扩展和权限组合仍待盘点。
 
