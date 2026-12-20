@@ -4010,6 +4010,35 @@ CVMT_CASE(zicclsm_sv39_segment_fof_e16_field_cross_page_fault_is_suppressed) {
     // Lane 1 field writeback is intentionally unspecified when its segment faults.
 }
 
+CVMT_CASE(zicclsm_sv39_segment_fof_e16_cross_page_fault_after_vstart) {
+    vm64_zicclsm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VA 0x8000 is mapped; VA 0x9000 is not.
+    m.regs().v.csr.vtype = 1u << 3; // e16,m1; vma=0, vta=0.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0010u, 0}; // Restarted lane 1 is active.
+    m.regs().x.st(3, 0x8FF9); // Lane 1 field 1 begins at 0x8FFF and crosses the page.
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint16_t{0x5566});
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0xA001);
+    set_vector_element(m.regs().v.reg, 9, 0, 16, 0xA002);
+    check(!m.mem().template store_phys<std::uint32_t>(
+              code, segment_ff(16, 2, 8, 3, false)),
+          "Sv39 restarted e16 segment FOF instruction is installed physically");
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv | mstatus_mpp_s),
+          "MPRV selects supervisor translation for restarted e16 segment FOF");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+
+    check(!m.step(), "cross-page field fault at restarted segment lane one is suppressed");
+    check(m.regs().v.csr.vl == 1 && m.regs().v.csr.vstart == 0 &&
+              static_cast<std::uint64_t>(m.regs().pc) == code + 4,
+          "restarted segment FOF trims vl to architectural lane one and retires");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 16) == 0xA001 &&
+              get_vector_element(m.regs().v.reg, 9, 0, 16) == 0xA002,
+          "restarted segment FOF preserves prestart lane fields");
+    // Lane 1 field writes are unspecified when the segment faults.
+}
+
 CVMT_CASE(supm_sv39_segment_fault_only_first_partial_fault_and_restart) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false);
