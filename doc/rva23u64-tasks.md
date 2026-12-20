@@ -4,10 +4,10 @@
 
 ## 待完成
 
-- [ ] **Zvkt**：完成规范指令清单、全部数据操作数的 DIEL 审查，以及支持平台的逐 handler 生成码和时延证据。当前证据与限制见 [zvkt-audit.md](zvkt-audit.md)；功能测试和局部反汇编不构成完整证明。
-- [ ] **RVV memory/restart**：继续核验跨页 fault/restart、`vstart` 和部分写回；segment FOF 已覆盖非零 `vstart` 的首个活动 lane 越界 fault 与 e16 跨页字段 fault suppression、masked lane 和 restart。
-- [ ] **RVV overlap/EEW**：继续核对 widening/narrowing、`v0` 与 agnostic 写回边界；已覆盖 `vnsrl.wv` 合法低端重叠、mixed-EEW 非法 overlap，以及 Zvkt `vmsbf.m` 的 `vd=vs2=v0`、非零 `vstart` 和 tail 写回。
-- [ ] **Profile acceptance**：审查其余 mandatory 扩展、状态、CSR 和权限组合；已有 U-mode `ECALL`/非法 `MRET`、Zicbop、Zawrs reservation 保留，以及 Zfhmin 动态舍入和 `fcsr` 访问用例，覆盖仍不完整。
+- [ ] **Zvkt DIEL**：逐条核验规范数据操作数（包括 inactive lanes）、各支持编译器的 handler 生成码及目标平台时延。现有 spot check 不是完整证明；范围与限制见 [zvkt-audit.md](zvkt-audit.md)。
+- [ ] **RVV memory/restart**：继续审查全部访存形式的 fault、`vstart`、部分写回和重启边界。已有 unit/strided/indexed/segment/FOF、跨页和非零 `vstart` 用例。
+- [ ] **RVV overlap/EEW**：继续核验各 widening/narrowing、mask overlap、非法 EEW/EMUL 和 agnostic 写回组合；已有多组合法/非法重叠及 `v0` 边界测试。
+- [ ] **Profile acceptance**：继续盘点 mandatory 扩展、CSR 状态和特权组合；本轮新增 FS/VS Off 精确陷阱测试。U-mode WFI/TW 组合等仍待补。
 
 ## 已实现与验证
 
@@ -16,3 +16,4 @@
 - 已有针对性覆盖 FOF/restart、分段访存、向量 overlap、Zvkt 运算与边界，以及 profile 扩展和 U-mode 权限；具体范围见 [zvkt-audit.md](zvkt-audit.md) 与 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
 - **2026-12-21**：G++ 14.2 Windows x86-64 全量 unit 46/46 通过；新增 segment FOF 越界及 e16 跨页 `vstart` fault、Zvkt `vmsbf.m` 原位重叠、U-mode Zfhmin 动态舍入/`fflags` 与非法 `MRET` 用例均通过。Clang 19.1.1 带 `-fbracket-depth=512` 的 profile 定向测试通过。功能测试不构成完整 Zvkt DIEL 结论。
 - **2026-12-21**：Clang 19.1.1 Windows x86-64 Release 的 `gating`、`software_float`、`vector_float`、`vector_integer`、`vector_memory`、`rva23_profile` 定向测试均通过；`-fbracket-depth=512` 与开放寻址 constexpr 重复键检查解决大 dispatch 表编译深度限制。全量 Clang 构建仍受该 MinGW 环境下 `mtime` 测试链接缺少 `nanosleep` 阻挡。
+- **2026-12-21**：FS/VS 可由 `mstatus` / `sstatus` 置 Off；标量 FP、FCSR、V/Zvbb/Zvbc、向量 FP 和 vector CSR 在对应状态 Off 时触发精确 illegal-instruction。无状态接口的 handler 通过 `if constexpr` 消除守卫。G++ 14.2 Windows x86-64 全量 unit 46/46 通过，包括 profile、vector memory、SUPM 和浮点测试。
