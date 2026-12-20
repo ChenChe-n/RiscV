@@ -171,6 +171,45 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
                    "profile rejects absent SFENCE.VMA with precise illegal-instruction trap");
 }
 
+CVMT_CASE(rva23u64_without_s_mode_rejects_umode_cbo_zero) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    constexpr std::uint32_t cbo_zero_x4 = 0x0040200Fu | (4u << 15);
+    constexpr std::uint64_t block = 0x3000;
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        m.mem().template store<std::uint8_t>(block + offset, 0xA5u);
+
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg, 1ull << 7),
+                   "profile permits M-mode to set menvcfg.CBZE");
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100),
+                   "profile sets the CBO.ZERO trap vector");
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code),
+                   "profile sets U-mode entry for the CBO.ZERO check");
+    c.x.st(4, block);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, cbo_zero_x4);
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile enters U mode before testing CBO.ZERO permission");
+    m.step();
+
+    std::uint64_t mcause = 0, mtval = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(c.csr.level() == cvm::mode_m && mcause == 2 && mtval == cbo_zero_x4,
+                   "CBO.ZERO remains illegal in U mode when S mode is not implemented");
+    bool block_unchanged = true;
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        block_unchanged &= m.mem().template load<std::uint8_t>(block + offset).value == 0xA5u;
+    cvmtest::check(block_unchanged,
+                   "trapped U-mode CBO.ZERO leaves the cache block unchanged");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }
