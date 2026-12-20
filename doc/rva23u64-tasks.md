@@ -36,7 +36,7 @@
 - 2026-12-20，G++ Release `vector_float` 与 `rva23_profile` 重建成功；对应 `ctest`：2/2 通过，覆盖浮点 narrowing overlap 的 masked/tail agnostic 写回，以及完整 profile 的 U 态 CSR/SFENCE.VMA 拒绝陷阱。
 - 2026-12-20，G++ Release `vector_memory` 重建成功；`ctest -R ^vector_memory$`：1/1 通过，覆盖 indexed segment load 跨页 field fault、部分提交与 restart。
 - 2026-12-20，G++ Release `zvbb` 重建成功；`ctest -R ^zvbb$`：1/1 通过。RV64 unary handler 对象反汇编中未见 `BSR/TZCNT/LZCNT/POPCNT`；此结果仅覆盖该 GCC 14.2 x86-64 Release 目标函数范围。
-- 2026-12-20，以上 profile、浮点 overlap、Zvbb SWAR count 与 ordered/indexed memory restart 用例全部加入后，最终 G++ Release `ctest -L unit`：43/43 通过。
+- 2026-12-20，以上 profile、浮点 overlap、Zvbb SWAR count、`v0` overlap 与 segment FOF interaction 用例全部加入后，最终 G++ Release `ctest -L unit`：43/43 通过。
 - 2026-12-20，G++ Release `rva23_profile` 重建成功；`ctest -R ^rva23_profile$`：1/1 通过，新增通过实 CSR 指令读取完整 profile 的 UXL、FS、VS 状态。
 - 2026-12-20，G++ Release `vector_float` 重建成功；`ctest -R ^vector_float$`：1/1 通过，新增整数↔浮点窄化 same-base overlap 的 mask/tail agnostic 检查。
 - 2026-12-20，G++ Release `vector_memory` 重建成功；`ctest -R ^vector_memory$`：1/1 通过，新增 ordered indexed segment store 后续 lane field fault、部分提交和 restart。
