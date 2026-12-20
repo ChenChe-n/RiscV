@@ -1267,6 +1267,41 @@ CVMT_CASE(vector_integer_merge_all_forms_selector_overlap_and_policies) {
     }
 }
 
+CVMT_CASE(vector_integer_zvkt_merge_forms_all_widths) {
+    constexpr std::array<unsigned, 3> funct3s{{0, 4, 3}}; // vvm, vxm, vim
+    constexpr std::array<unsigned, 4> sew_codes{{0, 1, 2, 3}};
+    vm64_zvkt m{0x4000};
+    for (const unsigned sew_code : sew_codes) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned lmul = sew == 64 ? 1u : 0u;
+        const std::uint64_t element_mask = mask_for(sew);
+        configure_full(m, (sew_code << 3) | lmul);
+        m.regs().v.csr.vl = 4;
+        m.regs().v.csr.vstart = 0;
+        m.regs().v.reg[0] = {0b1010, 0};
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            put(m.regs().v.reg, 8, lane, sew, (0x55u + lane) & element_mask);
+            put(m.regs().v.reg, 12, lane, sew, (0xA0u + lane) & element_mask);
+        }
+        const std::uint64_t scalar = ((std::uint64_t{1} << (sew - 1u)) | 0x23u) & element_mask;
+        m.regs().x.st(1, scalar);
+        for (unsigned form = 0; form < funct3s.size(); ++form) {
+            const unsigned operand = form == 0 ? 12u : form == 1 ? 1u : 0x1Fu;
+            check(!execute(m, merge_inst(funct3s[form], 10, operand, 8)),
+                  std::format("Zvkt vmerge form={} executes at SEW={}", form, sew));
+            for (unsigned lane = 0; lane < 4; ++lane) {
+                const std::uint64_t selected = form == 0 ? (0xA0u + lane) & element_mask
+                    : form == 1 ? scalar : element_mask;
+                const std::uint64_t fallback = (0x55u + lane) & element_mask;
+                const std::uint64_t expected = (lane & 1u) != 0 ? selected : fallback;
+                check(get(m.regs().v.reg, 10, lane, sew) == expected,
+                      std::format("Zvkt vmerge form={} lane={} SEW={}", form, lane, sew));
+            }
+            check(m.regs().v.csr.vstart == 0, "Zvkt vmerge clears vstart");
+            m.regs().v.reg[0] = {0b1010, 0};
+        }
+    }
+}
 CVMT_CASE(vector_integer_widening_addsub_raw_encodings_and_legality) {
     struct operation { unsigned funct6; bool is_signed; bool subtract; };
     constexpr std::array<operation, 4> operations{{
