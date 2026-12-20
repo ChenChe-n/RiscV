@@ -1812,6 +1812,26 @@ constexpr std::uint32_t vfcmp_inst(unsigned funct6, unsigned vd, unsigned vs1,
            (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
 }
 
+CVMT_CASE(vector_float_narrowing_wide_source_emul_boundaries) {
+    vm_vf m{code};
+    configure_add(m, 2u, 2u); // e32,m4 -> wide source EMUL=8.
+    const std::array<unsigned, 2> narrowing_ops{{0x14u, 16u}}; // vfncvt.f.f.w, vfncvt.xu.f.w
+    for (const unsigned op : narrowing_ops) {
+        const auto misaligned = execute(m, convert_inst(op, 8, 12));
+        check(misaligned && std::holds_alternative<cvm::illegal_instruction>(*misaligned),
+              "floating narrowing rejects misaligned wide-source EMUL=8");
+        check(!execute(m, convert_inst(op, 8, 16)),
+              "floating narrowing accepts aligned wide-source EMUL=8");
+    }
+
+    configure_add(m, 2u, 3u); // e32,m8 would make wide-source EMUL=16.
+    for (const unsigned op : narrowing_ops) {
+        const auto oversized = execute(m, convert_inst(op, 8, 16));
+        check(oversized && std::holds_alternative<cvm::illegal_instruction>(*oversized),
+              "floating narrowing rejects wide-source EMUL greater than eight");
+    }
+}
+
 CVMT_CASE(vector_float_narrowing_overlap_forces_masked_and_tail_agnostic) {
     vm m{0x4000};
     configure(m, 0, 0, 0); // e16,m1; source is e32,m2. Neither vma nor vta is set.
