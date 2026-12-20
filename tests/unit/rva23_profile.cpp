@@ -1,4 +1,5 @@
 // Compile-time and runtime integration smoke test for the RVA23U64 user profile.
+#include <array>
 #include <cstdint>
 #include <cstdio>
 
@@ -291,6 +292,12 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
     constexpr auto csrrs_x7_vlenb = (0xC22u << 20) | (2u << 12) | (7u << 7) | 0x73u;
     constexpr auto csrrw_x0_vstart_x11 = (0x008u << 20) | (11u << 15) | (1u << 12) | 0x73u;
     constexpr auto csrrs_x12_vstart = (0x008u << 20) | (2u << 12) | (12u << 7) | 0x73u;
+    constexpr auto csrrw_x0_vcsr_x13 = (0x00Fu << 20) | (13u << 15) | (1u << 12) | 0x73u;
+    constexpr auto csrrs_x14_vxrm = (0x00Au << 20) | (2u << 12) | (14u << 7) | 0x73u;
+    constexpr auto csrrs_x15_vxsat = (0x009u << 20) | (2u << 12) | (15u << 7) | 0x73u;
+    constexpr auto csrrw_x0_vl_x13 = (0xC20u << 20) | (13u << 15) | (1u << 12) | 0x73u;
+    constexpr auto csrrw_x0_vtype_x13 = (0xC21u << 20) | (13u << 15) | (1u << 12) | 0x73u;
+    constexpr auto csrrw_x0_vlenb_x13 = (0xC22u << 20) | (13u << 15) | (1u << 12) | 0x73u;
 
     c.x.st(1, 2);
     c.x.st(11, 1);
@@ -329,6 +336,45 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
                    "U mode writes the user-accessible vstart vector CSR");
     cvmtest::check(!m.step() && c.pc == entry + 28 && c.x.ld(12) == 1,
                    "U mode reads back vstart after writing it");
+
+    c.x.st(13, 5); // vxrm=2, vxsat=1 through the packed vcsr alias.
+    m.mem().template store<std::uint32_t>(entry + 28, csrrw_x0_vcsr_x13);
+    m.mem().template store<std::uint32_t>(entry + 32, csrrs_x14_vxrm);
+    m.mem().template store<std::uint32_t>(entry + 36, csrrs_x15_vxsat);
+    c.pc = entry + 28;
+    cvmtest::check(!m.step() && c.v.csr.vxrm == 2 && c.v.csr.vxsat == 1,
+                   "U mode writes the packed vcsr alias");
+    cvmtest::check(!m.step() && c.x.ld(14) == 2,
+                   "U mode reads vxrm through the vector CSR interface");
+    cvmtest::check(!m.step() && c.x.ld(15) == 1,
+                   "U mode reads vxsat through the vector CSR interface");
+
+    const std::array<std::uint32_t, 3> readonly_writes{
+        csrrw_x0_vl_x13, csrrw_x0_vtype_x13, csrrw_x0_vlenb_x13
+    };
+    const std::array<std::uint16_t, 3> readonly_csrs{0xC20u, 0xC21u, 0xC22u};
+    for (unsigned index = 0; index < readonly_writes.size(); ++index) {
+        const std::uint64_t fault_pc = entry + 40 + index * 4;
+        m.mem().template store<std::uint32_t>(fault_pc, readonly_writes[index]);
+        if (index != 0) {
+            c.csr.write(cvm::detail::reg::csr_addr::mepc, fault_pc);
+            c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+            c.pc = machine_code;
+            cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                           "MRET resumes U mode for a read-only vector CSR write check");
+        } else {
+            c.pc = fault_pc; // The previous vcsr access left the hart in U mode.
+        }
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m,
+                       std::format("U-mode write to read-only vector CSR {:#x} traps", readonly_csrs[index]));
+        std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+        c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+        c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+        c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        cvmtest::check(mcause == 2 && mtval == readonly_writes[index] && mepc == fault_pc,
+                       std::format("read-only vector CSR {:#x} reports precise illegal-instruction state",
+                                   readonly_csrs[index]));
+    }
 }
 
 CVMT_CASE(rva23u64_u_mode_counters_follow_mcounteren_without_s_mode) {
