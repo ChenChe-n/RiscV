@@ -1400,6 +1400,12 @@ CVMT_CASE(vector_indexed_segment_overlap_obeys_restart_and_eew_rules) {
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "indexed segment load rejects destination overlap with its index group");
 
+    configure(m, 1u, 2); // e8,m2; each field spans 2 regs, EI16 indices span 4.
+    trap = execute(m, indexed_segment(16, 2, false, false, 10, 3, 8));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "indexed segment load rejects a partial overlap between aligned multi-register groups");
+
+    configure(m, 0, 1); // Restore e8,m1 for the indexed-store cases below.
     set_vector_element(m.regs().v.reg, 8, 0, 8, 0); // same register is index and field 0.
     set_vector_element(m.regs().v.reg, 9, 0, 8, 0x5A);
     check(!execute(m, indexed_segment(8, 2, true, false, 8, 3, 8)),
