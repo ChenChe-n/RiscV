@@ -225,6 +225,72 @@ CVMT_CASE(rva23u64_u_mode_counters_follow_mcounteren_without_s_mode) {
                    "mcounteren.TM=1 permits U-mode time reads without S-mode");
     cvmtest::check(!m.step() && c.pc == user_code + 12,
                    "mcounteren.IR=1 permits U-mode instret reads without S-mode");
+
+    const auto read_hpm = [](unsigned index) {
+        return ((0xC00u + index) << 20) | (2u << 12) | (5u << 7) | 0x73u;
+    };
+    for (unsigned index = 3; index <= 31; ++index)
+        m.mem().template store<std::uint32_t>(user_code + 12 + (index - 3) * 4,
+                                               read_hpm(index));
+    m.step();
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(c.csr.level() == cvm::mode_m && mcause == 2 &&
+                       mtval == read_hpm(3),
+                   "mcounteren.HPM3=0 traps U-mode access to the first HPM counter");
+
+    c.csr.write(cvm::detail::reg::csr_addr::mcounteren, 0xFFFF'FFFFu);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "MRET resumes U mode after enabling all counter permissions");
+    for (unsigned index = 3; index <= 31; ++index) {
+        cvmtest::check(!m.step() && c.x.ld(5) == 0,
+                       std::format("Zihpm counter {} is U-readable and hardwired to zero", index));
+    }
+}
+
+CVMT_CASE(rva23u64_zihpm_minimum_machine_csrs_are_zero) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    c.x.st(8, ~std::uint64_t{0});
+    const auto read_csr = [&](std::uint16_t addr) {
+        return (static_cast<std::uint32_t>(addr) << 20) | (2u << 12) | (5u << 7) | 0x73u;
+    };
+    const auto write_csr = [](std::uint16_t addr, unsigned rs1) {
+        return (static_cast<std::uint32_t>(addr) << 20) | ((rs1 & 31u) << 15) |
+               (1u << 12) | 0x73u; // csrrw x0, csr, rs1
+    };
+    const auto execute = [&](std::uint32_t inst) {
+        m.mem().template store<std::uint32_t>(machine_code, inst);
+        c.pc = machine_code;
+        return m.step();
+    };
+
+    for (unsigned index = 3; index <= 31; ++index) {
+        const auto counter = static_cast<std::uint16_t>(0xB00u + index);
+        const auto event = static_cast<std::uint16_t>(0x320u + index);
+        cvmtest::check(!execute(read_csr(counter)) && c.x.ld(5) == 0,
+                       std::format("mhpmcounter{} is implemented as zero", index));
+        cvmtest::check(!execute(write_csr(counter, 8)),
+                       std::format("mhpmcounter{} ignores writes", index));
+        cvmtest::check(!execute(read_csr(counter)) && c.x.ld(5) == 0,
+                       std::format("mhpmcounter{} remains zero after a write", index));
+        cvmtest::check(!execute(read_csr(event)) && c.x.ld(5) == 0,
+                       std::format("mhpmevent{} is implemented as zero", index));
+        cvmtest::check(!execute(write_csr(event, 8)),
+                       std::format("mhpmevent{} ignores writes", index));
+        cvmtest::check(!execute(read_csr(event)) && c.x.ld(5) == 0,
+                       std::format("mhpmevent{} remains zero after a write", index));
+    }
+
+    using no_hpm_vm = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr>;
+    no_hpm_vm no_hpm{0x4000};
+    no_hpm.mem().template store<std::uint32_t>(machine_code, read_csr(0xB03));
+    no_hpm.regs().pc = machine_code;
+    const auto disabled = no_hpm.step();
+    cvmtest::check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+                   "HPM CSRs remain absent when Zihpm is disabled");
 }
 
 CVMT_CASE(rva23u64_without_s_mode_rejects_umode_cbo_zero) {
