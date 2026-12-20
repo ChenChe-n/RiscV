@@ -4,7 +4,7 @@
 
 ## 待完成
 
-- [ ] **Zvkt**：继续审查规范指令范围及数据相关路径。`vsext`、宽加减/乘/乘加、`vnsra`、普通乘法 `.vx` 和整数 MAC `.vx` 的符号扩展/填充已采用掩码算术；RV32→e64 的 `vmulh.vx` 与 `vmadd.vx` 正负边界测试通过。G++ 14.2 `-O3` 抽查未见按标量符号位跳转。完整指令与掩码路径审查仍开放，不承诺通用恒定时间。
+- [ ] **Zvkt**：继续审查规范指令范围及数据相关路径。公共 RVV 标量符号扩展现统一采用掩码算术；`vsext`、宽加减/乘/乘加、`vnsra` 的符号扩展/填充也已改用掩码。RV32→e64 的 `vmulh.vx` 与 `vmadd.vx` 正负边界测试通过；G++ 14.2 `-O3` 抽查未见按标量符号位跳转。完整指令与掩码路径审查仍开放，不承诺通用恒定时间。
 
 - [ ] **RVV memory/restart**：`vstart == vl` 的 unit-stride、strided、indexed load/store 及各类 segment load 空迭代测试已覆盖；继续审查 mask、fault、restart 与跨页矩阵。
 - [ ] **RVV overlap/EEW**：继续逐族审查寄存器组重叠、EEW、`v0` 和 agnostic 行为；新增整数 widening MAC 的 `vs2` 高半重叠与 masked `v0` 源冲突测试，以及浮点 widening fused MAC 的 `vs1` 高半合法/低半非法重叠测试。
@@ -28,6 +28,7 @@
 - 2026-12-20，G++ Release `vector_mac` 目标构建成功；`ctest -R ^vector_mac$`：1/1 通过。MinGW GCC 14.2 `-O3 -DNDEBUG` 的 RV32 `vmadd.vx` 生成码使用移位、取反和掩码扩展，未见由标量符号位控制的跳转。
 - 2026-12-20，G++ Release `vector_memory` 目标构建成功；`ctest -R ^vector_memory$`：1/1 通过，含新增 unit-stride segment store 在 `vstart == vl` 时不访存并退休的测试。
 - 2026-12-20，G++ Release `vector_integer` 目标构建成功；`ctest -R ^vector_integer$`：1/1 通过。MinGW GCC 14.2 `-O3 -DNDEBUG` 的 RV32 `vmulh.vx` 与 `vmadd.vx` 标量符号扩展片段均使用移位/取反/掩码运算，未见符号位条件跳转。
+- 2026-12-20，公共标量扩展辅助函数改为掩码算术后，G++ Release `vector_integer`、`vector_mac` 均构建成功；对应 `ctest`：2/2 通过。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
