@@ -5,7 +5,7 @@
 ## 待完成
 
 - [ ] **Zvkt**：完成规范指令清单与全部数据操作数的 DIEL 审查；补齐支持平台的逐 handler 代码生成分类和必要的时延证据。现有功能测试不构成 DIEL 证明，见 [zvkt-audit.md](zvkt-audit.md)。
-- [ ] **RVV memory/restart**：验证缺页恢复、跨页和访存模式组合，重点核对 fault 后 `vstart`、部分写回及重启行为。
+- [ ] **RVV memory/restart**：继续核验其余访存模式的跨页 fault/restart 组合，确认 fault 后 `vstart`、部分写回及重启行为。
 - [ ] **RVV overlap/EEW**：继续核对融合运算、mixed-EEW、`v0` 和 agnostic 写回的规范边界。
 - [ ] **Profile acceptance**：审查剩余状态、CSR、权限和扩展组合；完成 RVA23U64 组合验收。
 
@@ -15,7 +15,7 @@ Berkeley SoftFloat 已集成，标量 F/D 与向量浮点使用软件浮点。RV
 
 ## 最近验证
 
-- 2026-12-20：G++ 14.2 Linux x86-64 与 Windows x86-64 全量 unit 均 **46/46 通过**；Linux `vector_memory` **69 个内部用例通过**，包括 unit-stride XLEN 回绕重启和 indexed-segment overlap/EEW 边界。
+- 2026-12-20：G++ 14.2 Linux x86-64 与 Windows x86-64 全量 unit 均 **46/46 通过**；Linux `vector_memory` **69 个内部用例通过**。Windows `vector_memory` 定向套件也通过，新增 FOF 多字节 element 跨页首 fault 重启和后续 fault 抑制覆盖。
 - 2026-12-20：`build-zvkt-gcc` 全量 unit **46/46 通过**；`zvbb`、`zvbc`、`vector_integer`、`vector_float` 定向测试均通过。新增 `Zvkt` bit-reverse 全 SEW 边界、`vclmul` mask/tail undisturbed、e64 `vrgatherei16` fractional index EMUL，以及多寄存器 `vnclipu.wv` / `vfwmacc.vv` overlap 快照覆盖。功能测试不证明 DIEL。
 - Zvkt 与 Zvbc 的有限代码生成审查及其适用范围见 [zvkt-audit.md](zvkt-audit.md)；窄化证据不视为通用恒定时延证明。
 
