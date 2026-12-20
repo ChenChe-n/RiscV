@@ -7,7 +7,7 @@
 - [ ] **Zvkt**：继续审查规范指令范围及数据相关路径。本批将 `vsext`、宽加减/乘/乘加和 `vnsra` 的符号扩展/填充改为掩码算术；G++ 14.2 `-O3` 抽查未见按源符号位跳转。完整指令与掩码路径审查仍开放，不承诺通用恒定时间。
 
 - [ ] **RVV memory/restart**：继续补齐 mask、fault、`vstart`、segment 与跨页矩阵；新增 strided/indexed/indexed-segment load 在 `vstart == vl` 时无访存并退休的测试。
-- [ ] **RVV overlap/EEW**：完成各指令族的寄存器组重叠、EEW、`v0` 和 agnostic 行为审查。
+- [ ] **RVV overlap/EEW**：继续逐族审查寄存器组重叠、EEW、`v0` 和 agnostic 行为；新增整数 widening MAC 的 `vs2` 高半合法重叠，以及浮点 widening fused MAC 的 `vs1` 高半合法/低半非法重叠测试。
 - [ ] **Profile acceptance**：完成指令、状态和 CSR 行为矩阵；现有集成测试仍是部分验收证据。
 
 ## 已完成
@@ -24,7 +24,7 @@
 ## 验证记录
 
 - 2026-12-20，G++ Release 全目标构建成功；本批 `vector_float` 目标重新构建成功。
-- 2026-12-20，G++ Release 全目标构建成功；`ctest -L unit`：43/43 通过，包含 Zvkt 修正和新增的 vector memory 边界测试。
+- 2026-12-20，G++ Release 全目标及 vector integer/float/memory 目标构建成功；`ctest -L unit`：43/43 通过，包含新增 overlap 与 memory 边界测试。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
