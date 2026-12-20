@@ -994,13 +994,13 @@ CVMT_CASE(vfunary1_dispatch_encoding_frm_and_static_gating) {
     configure_add(m, 2u); m.regs().v.csr.vl = 1;
     put(m, vs2, 0, 32, 0x3F800000u);
     const auto bad_subop = execute(m, vfsqrt_inst(vd, vs2, true, 1));
-    const auto bad_funct6 = execute(m, vfsqrt_inst(vd, vs2, true, 16, 0x12));
+    const auto bad_conversion_selector = execute(m, vfsqrt_inst(vd, vs2, true, 13, 0x12));
     const auto bad_funct3 = execute(m, vfsqrt_inst(vd, vs2, true, 16, 0x13, 5));
     m.regs().f.fcsr = 5u << 5;
     const auto reserved_frm_class = execute(m, vfsqrt_inst(vd, vs2, true, 16));
     const auto reserved_frm_rsqrt = execute(m, vfsqrt_inst(vd, vs2, true, 4));
     check(bad_subop && std::holds_alternative<cvm::illegal_instruction>(*bad_subop) &&
-              bad_funct6 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct6) &&
+              bad_conversion_selector && std::holds_alternative<cvm::illegal_instruction>(*bad_conversion_selector) &&
               bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3) &&
               reserved_frm_class && std::holds_alternative<cvm::illegal_instruction>(*reserved_frm_class) &&
               reserved_frm_rsqrt && std::holds_alternative<cvm::illegal_instruction>(*reserved_frm_rsqrt),
@@ -2970,6 +2970,140 @@ CVMT_CASE(vector_float_masked_v0_source_conflicts) {
           "narrowing conversion rejects masked v0 source and permits vm=1");
 }
 
+// Covers the 12 integer<->FP widening/narrowing selectors: 8-11, 14-19, and 22-23.
+CVMT_CASE(vector_float_integer_fp_conversion_selectors_8_11_14_19_22_23) {
+    vm_vf m{code};
+
+    // Widening: e32 integer/FP source to e64 FP/integer destination.
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    put(m, vs2, 0, 32, 0x3FC00000u); // 1.5f
+    check(!execute(m, convert_inst(8)), "vfwcvt.xu.f.v executes");
+    check(get(m, vd, 0, 64) == 2 && (m.regs().f.fcsr & 0x1Fu) == 1u,
+          "unsigned widening FP-to-integer rounds by frm and raises NX");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    put(m, vs2, 0, 32, 0xC0200000u); // -2.5f
+    check(!execute(m, convert_inst(9)), "vfwcvt.x.f.v executes");
+    check(get(m, vd, 0, 64) == ~std::uint64_t{1} &&
+              (m.regs().f.fcsr & 0x1Fu) == 1u,
+          "signed widening FP-to-integer rounds -2.5 to -2 and raises NX");
+
+    for (const unsigned selector : {10u, 11u}) {
+        configure_add(m, 2u);
+        m.regs().v.csr.vl = 1;
+        put(m, vs2, 0, 32, 0x01000001u); // 16,777,217
+        check(!execute(m, convert_inst(selector)), "widening integer-to-FP conversion executes");
+        check(get(m, vd, 0, 64) == 0x4170000010000000ull &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0,
+              "signed and unsigned 32-to-64 conversion preserves the exact integer");
+    }
+    for (const unsigned selector : {14u, 15u}) {
+        configure_add(m, 2u);
+        m.regs().v.csr.vl = 1;
+        put(m, vs2, 0, 32, 0x40700000u); // 3.75f
+        check(!execute(m, convert_inst(selector)), "widening RTZ FP-to-integer conversion executes");
+        check(get(m, vd, 0, 64) == 3 && (m.regs().f.fcsr & 0x1Fu) == 1u,
+              "widening RTZ selectors truncate to 3 and accrue NX");
+    }
+
+    // Narrowing from e64 to e32, including the RTZ-only selectors.
+    for (const unsigned selector : {16u, 17u, 22u, 23u}) {
+        configure_add(m, 2u);
+        m.regs().v.csr.vl = 1;
+        put(m, vs2, 0, 64, 0x400E000000000000ull); // 3.75
+        check(!execute(m, convert_inst(selector)), "narrowing FP-to-integer conversion executes");
+        const auto expected = selector >= 22u ? 3u : 4u;
+        check(get(m, vd, 0, 32) == expected &&
+                  (m.regs().f.fcsr & 0x1Fu) == 1u,
+              "signed/unsigned narrowing and RTZ selectors produce correct result and NX");
+    }
+
+    for (const unsigned selector : {18u, 19u}) {
+        configure_add(m, 2u);
+        m.regs().v.csr.vl = 1;
+        put(m, vs2, 0, 64, 0x0000000100000001ull); // 2^32 + 1
+        check(!execute(m, convert_inst(selector)), "narrowing integer-to-FP conversion executes");
+        check(get(m, vd, 0, 32) == 0x4F800000u &&
+                  (m.regs().f.fcsr & 0x1Fu) == 1u,
+              "64-to-32 conversion uses the full integer source and rounds exactly");
+    }
+}
+
+CVMT_CASE(vector_float_integer_fp_rounding_mask_vstart_tail_and_frm) {
+    vm_vf m{code};
+    configure_add(m, 2u, 0u, 1u, 1u); // e32, vta=1, vma=1
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b0010u, 0}; // lane 1 active; lane 2 masked
+    put(m, vs2, 0, 32, 0x7F800001u); // prestart sNaN must not raise NV
+    put(m, vs2, 1, 32, 0x3FC00000u); // active 1.5 -> 2, NX
+    put(m, vs2, 2, 32, 0x7F800001u); // masked sNaN must not raise NV
+    put(m, vd, 0, 64, 0x1122334455667788ull);
+    check(!execute(m, convert_inst(8, vd, vs2, false)),
+          "widening integer conversion obeys mask and vstart");
+    check(get(m, vd, 0, 64) == 0x1122334455667788ull && get(m, vd, 1, 64) == 2 &&
+              get(m, vd, 2, 64) == ~std::uint64_t{0} && get(m, vd, 3, 64) == ~std::uint64_t{0},
+          "prestart is preserved, active lane converts, masked lane and tail are agnostic");
+    check((m.regs().f.fcsr & 0x1Fu) == 1u && m.regs().v.csr.vstart == 0,
+          "only the active inexact lane raises NX and successful execution clears vstart");
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 5u << 5;
+    put(m, vs2, 0, 32, 0x40700000u); // 3.75f
+    const auto bad_frm = execute(m, convert_inst(10));
+    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
+          "dynamic-rounding integer-to-FP conversion rejects reserved frm");
+    check(!execute(m, convert_inst(14)) && get(m, vd, 0, 64) == 3 &&
+              ((m.regs().f.fcsr >> 5) & 7u) == 5u,
+          "fixed-RTZ conversion ignores reserved frm and preserves it");
+}
+CVMT_CASE(vector_float_narrow_integer_invalid_flags_accumulate_across_lanes) {
+    vm_vf m{code};
+    configure_add(m, 1u); // SEW=16: f32 source narrows to a 16-bit integer.
+    m.regs().v.csr.vl = 2;
+    put(m, vs2, 0, 32, 0x3FC00000u); // 1.5 -> NX
+    put(m, vs2, 1, 32, 0x47C35000u); // 100,000 -> signed 16-bit overflow
+    check(!execute(m, convert_inst(17)), "vfncvt.x.f.w executes over multiple lanes");
+    check(get(m, vd, 0, 16) == 2 && get(m, vd, 1, 16) == 0x7FFFu,
+          "narrow signed conversion rounds then saturates out-of-range values");
+    check((m.regs().f.fcsr & 0x1Fu) == 0x11u,
+          "NV from an invalid lane preserves NX accrued by an earlier lane");
+}
+
+CVMT_CASE(vector_float_int_fp_widening_overlap_snapshots_source) {
+    vm_vf m{code};
+    configure_add(m, 2u, 1u); // e32,m2 -> e64,m4
+    m.regs().v.csr.vl = 5;
+    // Legal widening overlap: source group v10-v11 occupies the high part of v8-v11.
+    for (unsigned lane = 0; lane < 5; ++lane)
+        put(m, 10, lane, 32, 0x3F800000u + (lane << 23));
+    check(!execute(m, convert_inst(8, 8, 10)),
+          "widening conversion accepts overlap in the destination high registers");
+    check(get(m, 8, 0, 64) == 1 && get(m, 8, 1, 64) == 2 &&
+              get(m, 9, 0, 64) == 4 && get(m, 9, 1, 64) == 8 &&
+              get(m, 10, 0, 64) == 16,
+          "widening conversion reads the original source through legal overlap");
+}
+
+CVMT_CASE(vector_float_integer_fp_half_conversions_require_full_zvfh) {
+    vm m{code}; // V+F+D+Zvfhmin, without full Zvfh.
+    configure(m);
+    m.regs().v.csr.vl = 1;
+    put(m, vs2, 0, 16, 0x3C00u);
+    const auto half_to_int = execute(m, convert_inst(8));
+    check(half_to_int && std::holds_alternative<cvm::illegal_instruction>(*half_to_int),
+          "FP16-to-integer conversion is unavailable with Zvfhmin alone");
+
+    configure(m);
+    m.regs().v.csr.vtype = 1u << 3; // e16 integer source, e32 FP destination.
+    m.regs().v.csr.vl = 1;
+    put(m, vs2, 0, 16, 7);
+    check(!execute(m, convert_inst(10)) && get(m, vd, 0, 32) == 0x40E00000u,
+          "integer-to-FP32 widening remains available with Zvfhmin alone");
+}
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

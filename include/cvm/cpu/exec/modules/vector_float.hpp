@@ -1586,19 +1586,213 @@ namespace cvm::detail::exec {
             }
         };
 
+        template <unsigned Selector>
+        struct convert_int_fp {
+            static constexpr bool widen       = Selector >= 8 && Selector <= 15;
+            static constexpr bool to_int      = Selector == 8 || Selector == 9 || Selector == 14 || Selector == 15 || Selector == 16 || Selector == 17 || Selector == 22 || Selector == 23;
+            static constexpr bool unsigned_op = Selector == 8 || Selector == 10 || Selector == 14 || Selector == 16 || Selector == 18 || Selector == 22;
+            static constexpr bool rtz         = Selector == 14 || Selector == 15 || Selector == 22 || Selector == 23;
+            struct int_result {
+                std::uint64_t bits;
+                bool          narrow_invalid;
+            };
+
+            template <int FpBits, int IntBits, bool Unsigned>
+            static int_result float_to_int(std::uint64_t input, std::uint32_t rm) {
+                std::uint64_t result = 0;
+                if constexpr (FpBits == 32) {
+                    const auto f = static_cast<std::uint32_t>(input);
+                    if constexpr (IntBits == 16 || IntBits == 32) {
+                        if constexpr (Unsigned)
+                            result = softfp::api<32>::to_int<std::uint32_t>(f, rm);
+                        else
+                            result = static_cast<std::uint32_t>(softfp::api<32>::to_int<std::int32_t>(f, rm));
+                    } else {
+                        if constexpr (Unsigned)
+                            result = softfp::api<32>::to_int<std::uint64_t>(f, rm);
+                        else
+                            result = static_cast<std::uint64_t>(softfp::api<32>::to_int<std::int64_t>(f, rm));
+                    }
+                } else {
+                    if constexpr (IntBits == 32) {
+                        if constexpr (Unsigned)
+                            result = static_cast<std::uint32_t>(softfp::api<64>::to_int<std::uint32_t>(input, rm));
+                        else
+                            result = static_cast<std::uint32_t>(softfp::api<64>::to_int<std::int32_t>(input, rm));
+                    } else {
+                        if constexpr (Unsigned)
+                            result = softfp::api<64>::to_int<std::uint64_t>(input, rm);
+                        else
+                            result = static_cast<std::uint64_t>(softfp::api<64>::to_int<std::int64_t>(input, rm));
+                    }
+                }
+                if constexpr (IntBits == 16) {
+                    bool invalid;
+                    if constexpr (Unsigned) {
+                        invalid = result > 0xFFFFu;
+                        if (invalid)
+                            result = 0xFFFFu;
+                    } else {
+                        const auto x = std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(result));
+                        invalid      = x < -32768 || x > 32767;
+                        if (invalid)
+                            result = x < 0 ? 0xFFFF8000u : 0x7FFFu;
+                    }
+                    return {result, invalid};
+                }
+                return {result, false};
+            }
+
+            template <int IntBits, int FpBits, bool Unsigned>
+            static std::uint64_t int_to_float(std::uint64_t input) {
+                if constexpr (FpBits == 32) {
+                    if constexpr (IntBits == 16) {
+                        if constexpr (Unsigned)
+                            return softfp::api<32>::from_int(static_cast<std::uint16_t>(input));
+                        else
+                            return softfp::api<32>::from_int(static_cast<std::int16_t>(input));
+                    } else if constexpr (IntBits == 32) {
+                        if constexpr (Unsigned)
+                            return softfp::api<32>::from_int(static_cast<std::uint32_t>(input));
+                        else
+                            return softfp::api<32>::from_int(std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(input)));
+                    } else {
+                        if constexpr (Unsigned)
+                            return softfp::api<32>::from_int(input);
+                        else
+                            return softfp::api<32>::from_int(std::bit_cast<std::int64_t>(input));
+                    }
+                } else {
+                    if constexpr (IntBits == 16) {
+                        if constexpr (Unsigned)
+                            return softfp::api<64>::from_int(static_cast<std::uint16_t>(input));
+                        else
+                            return softfp::api<64>::from_int(static_cast<std::int16_t>(input));
+                    } else if constexpr (IntBits == 32) {
+                        if constexpr (Unsigned)
+                            return softfp::api<64>::from_int(static_cast<std::uint32_t>(input));
+                        else
+                            return softfp::api<64>::from_int(std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(input)));
+                    } else {
+                        if constexpr (Unsigned)
+                            return softfp::api<64>::from_int(input);
+                        else
+                            return softfp::api<64>::from_int(std::bit_cast<std::int64_t>(input));
+                    }
+                }
+                return 0;
+            }
+
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                if (((raw >> 26) & 0x3Fu) != 0x12u || ((raw >> 12) & 7u) != 1u || ((raw >> 15) & 0x1Fu) != Selector)
+                    return make_trap(illegal_instruction{raw});
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) || (type.sew != 16u && type.sew != 32u))
+                    return make_trap(illegal_instruction{raw});
+                const unsigned vd = (raw >> 7) & 31u, vs2 = (raw >> 20) & 31u;
+                const bool     vm      = ((raw >> 25) & 1u) != 0;
+                const unsigned src_eew = widen ? type.sew : type.sew * 2u, dst_eew = widen ? type.sew * 2u : type.sew;
+                if (!vector::valid_memory_emul(vs2, type, src_eew) || !vector::valid_memory_emul(vd, type, dst_eew) || (!vm && (vs2 == 0 || vd == 0)))
+                    return make_trap(illegal_instruction{raw});
+                const unsigned sn = type.lmul_num * src_eew, sd = type.lmul_den * type.sew, dn = type.lmul_num * dst_eew, dd = type.lmul_den * type.sew;
+                const unsigned sr = sn >= sd ? sn / sd : 1u, dr = dn >= dd ? dn / dd : 1u;
+                const bool     overlap = vd < vs2 + sr && vs2 < vd + dr;
+                if constexpr (widen) {
+                    if (overlap && !(sn >= sd && vd + dr == vs2 + sr))
+                        return make_trap(illegal_instruction{raw});
+                } else if (overlap && vd != vs2)
+                    return make_trap(illegal_instruction{raw});
+                // Zvfhmin does not add integer<->FP16 conversions; full Zvfh is not modeled.
+                const unsigned fp_eew = to_int ? src_eew : dst_eew;
+                if (fp_eew == 16u || (fp_eew == 64u && !has_d<Regs>::value))
+                    return make_trap(illegal_instruction{raw});
+                const auto frm = (c.f.fcsr >> 5) & 7u;
+                if (!rtz && frm > 4u)
+                    return make_trap(illegal_instruction{raw});
+                const auto    rm      = rtz ? 1u : frm;
+                const auto    sources = c.v;
+                const auto    vl = c.v.csr.vl, vstart = c.v.csr.vstart;
+                const bool    vta = (c.v.csr.vtype >> 6) & 1u, vma = (c.v.csr.vtype >> 7) & 1u;
+                std::uint32_t accrued_flags = 0;
+                if (vstart < vl)
+                    accrued_flags = softfp::with_round(rm, [&] {
+                        std::uint32_t lane_flags = 0;
+                        for (std::uint64_t i = vstart; i < vl; ++i) {
+                            const bool active = vm || ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                            if (!active) {
+                                if (vma)
+                                    vector::set_element(c.v, vd, i, dst_eew, vector::element_mask(dst_eew));
+                                continue;
+                            }
+                            softfloat_exceptionFlags     = 0;
+                            const auto    input          = vector::element(sources, vs2, i, src_eew);
+                            std::uint64_t result         = 0;
+                            bool          narrow_invalid = false;
+                            if constexpr (to_int) {
+                                int_result cv{};
+                                if constexpr (widen) {
+                                    if (type.sew == 16)
+                                        cv = float_to_int<32, 32, unsigned_op>(input, rm);
+                                    else
+                                        cv = float_to_int<32, 64, unsigned_op>(input, rm);
+                                } else {
+                                    if (type.sew == 16)
+                                        cv = float_to_int<32, 16, unsigned_op>(input, rm);
+                                    else
+                                        cv = float_to_int<64, 32, unsigned_op>(input, rm);
+                                }
+                                result         = cv.bits;
+                                narrow_invalid = cv.narrow_invalid;
+                            } else {
+                                if constexpr (widen) {
+                                    if (type.sew == 16)
+                                        result = int_to_float<16, 32, unsigned_op>(input);
+                                    else
+                                        result = int_to_float<32, 64, unsigned_op>(input);
+                                } else {
+                                    if (type.sew == 16)
+                                        result = int_to_float<32, 16, unsigned_op>(input);
+                                    else
+                                        result = int_to_float<64, 32, unsigned_op>(input);
+                                }
+                            }
+                            auto this_flags = static_cast<std::uint32_t>(softfloat_exceptionFlags) & softfp::flags_mask;
+                            if (narrow_invalid) {
+                                this_flags &= ~static_cast<std::uint32_t>(softfloat_flag_inexact);
+                                this_flags |= softfloat_flag_invalid;
+                            }
+                            lane_flags |= this_flags;
+                            softfloat_exceptionFlags = static_cast<std::uint_fast8_t>(lane_flags);
+                            vector::set_element(c.v, vd, i, dst_eew, result);
+                        }
+                    });
+                c.f.fcsr |= accrued_flags;
+                if (vstart < vl && vta) {
+                    const auto end = std::max(type.vlmax, static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / dst_eew));
+                    for (std::uint64_t i = vl; i < end; ++i)
+                        vector::set_element(c.v, vd, i, dst_eew, vector::element_mask(dst_eew));
+                }
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         enum class numeric_conversion : std::uint8_t {
-            xu_from_f, x_from_f, rtz_xu_from_f, rtz_x_from_f, f_from_xu, f_from_x
+            xu_from_f,
+            x_from_f,
+            rtz_xu_from_f,
+            rtz_x_from_f,
+            f_from_xu,
+            f_from_x
         };
 
         template <numeric_conversion Op>
         struct convert_numeric {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                constexpr unsigned subop = Op == numeric_conversion::xu_from_f ? 0u :
-                    (Op == numeric_conversion::x_from_f ? 1u :
-                     (Op == numeric_conversion::f_from_xu ? 2u :
-                      (Op == numeric_conversion::f_from_x ? 3u :
-                       (Op == numeric_conversion::rtz_xu_from_f ? 6u : 7u))));
+                constexpr unsigned subop = Op == numeric_conversion::xu_from_f ? 0u : (Op == numeric_conversion::x_from_f ? 1u : (Op == numeric_conversion::f_from_xu ? 2u : (Op == numeric_conversion::f_from_x ? 3u : (Op == numeric_conversion::rtz_xu_from_f ? 6u : 7u))));
                 if (((raw >> 26) & 0x3Fu) != 0x12u || ((raw >> 12) & 7u) != 1u ||
                     ((raw >> 15) & 0x1Fu) != subop)
                     return make_trap(illegal_instruction{raw});
@@ -1608,62 +1802,64 @@ namespace cvm::detail::exec {
                     (type.sew != 32u && type.sew != 64u))
                     return make_trap(illegal_instruction{raw});
 
-                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned vd  = (raw >> 7) & 0x1Fu;
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
-                const bool vm = ((raw >> 25) & 1u) != 0;
+                const bool     vm  = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vd, type) || !vector::valid_group(vs2, type) ||
                     (!vm && (vd == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
 
-                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
-                constexpr bool uses_frm = Op != numeric_conversion::rtz_xu_from_f &&
-                    Op != numeric_conversion::rtz_x_from_f;
+                const std::uint32_t frm      = (c.f.fcsr >> 5) & 7u;
+                constexpr bool      uses_frm = Op != numeric_conversion::rtz_xu_from_f &&
+                                          Op != numeric_conversion::rtz_x_from_f;
                 if constexpr (uses_frm) {
-                    if (frm > 4u) return make_trap(illegal_instruction{raw});
+                    if (frm > 4u)
+                        return make_trap(illegal_instruction{raw});
                 }
-                const std::uint32_t rm = uses_frm ? frm : 1u;
-                const std::uint64_t vl = c.v.csr.vl;
-                const std::uint64_t vstart = c.v.csr.vstart;
-                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
-                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
-                const auto sources = c.v;
-                std::uint32_t flags = 0;
+                const std::uint32_t rm      = uses_frm ? frm : 1u;
+                const std::uint64_t vl      = c.v.csr.vl;
+                const std::uint64_t vstart  = c.v.csr.vstart;
+                const bool          vta     = ((c.v.csr.vtype >> 6) & 1u) != 0;
+                const bool          vma     = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                const auto          sources = c.v;
+                std::uint32_t       flags   = 0;
 
                 if (vstart < vl) {
                     flags = softfp::with_round(rm, [&] {
                         for (std::uint64_t i = vstart; i < vl; ++i) {
                             const bool active = vm ||
-                                ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                                                ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
                             if (!active) {
                                 if (vma)
-                                    vector::set_element(c.v, vd, i, type.sew,
-                                                        vector::element_mask(type.sew));
+                                    vector::set_element(c.v, vd, i, type.sew, vector::element_mask(type.sew));
                                 continue;
                             }
-                            const std::uint64_t src = vector::element(sources, vs2, i, type.sew);
-                            std::uint64_t result = 0;
+                            const std::uint64_t src    = vector::element(sources, vs2, i, type.sew);
+                            std::uint64_t       result = 0;
                             if constexpr (Op == numeric_conversion::xu_from_f ||
                                           Op == numeric_conversion::rtz_xu_from_f) {
                                 result = type.sew == 32u
-                                    ? softfp::api<32>::to_int<std::uint32_t>(
-                                          static_cast<std::uint32_t>(src), rm)
-                                    : softfp::api<64>::to_int<std::uint64_t>(src, rm);
+                                             ? softfp::api<32>::to_int<std::uint32_t>(
+                                                   static_cast<std::uint32_t>(src),
+                                                   rm)
+                                             : softfp::api<64>::to_int<std::uint64_t>(src, rm);
                             } else if constexpr (Op == numeric_conversion::x_from_f ||
                                                  Op == numeric_conversion::rtz_x_from_f) {
                                 result = type.sew == 32u
-                                    ? static_cast<std::uint32_t>(softfp::api<32>::to_int<std::int32_t>(
-                                          static_cast<std::uint32_t>(src), rm))
-                                    : std::bit_cast<std::uint64_t>(
-                                          softfp::api<64>::to_int<std::int64_t>(src, rm));
+                                             ? static_cast<std::uint32_t>(softfp::api<32>::to_int<std::int32_t>(
+                                                   static_cast<std::uint32_t>(src),
+                                                   rm))
+                                             : std::bit_cast<std::uint64_t>(
+                                                   softfp::api<64>::to_int<std::int64_t>(src, rm));
                             } else if constexpr (Op == numeric_conversion::f_from_xu) {
                                 result = type.sew == 32u
-                                    ? softfp::api<32>::from_int(static_cast<std::uint32_t>(src))
-                                    : softfp::api<64>::from_int(src);
+                                             ? softfp::api<32>::from_int(static_cast<std::uint32_t>(src))
+                                             : softfp::api<64>::from_int(src);
                             } else {
                                 result = type.sew == 32u
-                                    ? softfp::api<32>::from_int(std::bit_cast<std::int32_t>(
-                                          static_cast<std::uint32_t>(src)))
-                                    : softfp::api<64>::from_int(std::bit_cast<std::int64_t>(src));
+                                             ? softfp::api<32>::from_int(std::bit_cast<std::int32_t>(
+                                                   static_cast<std::uint32_t>(src)))
+                                             : softfp::api<64>::from_int(std::bit_cast<std::int64_t>(src));
                             }
                             vector::set_element(c.v, vd, i, type.sew, result);
                         }
@@ -1673,8 +1869,7 @@ namespace cvm::detail::exec {
                             type.vlmax,
                             static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
                         for (std::uint64_t i = vl; i < tail_end; ++i)
-                            vector::set_element(c.v, vd, i, type.sew,
-                                                vector::element_mask(type.sew));
+                            vector::set_element(c.v, vd, i, type.sew, vector::element_mask(type.sew));
                     }
                 }
                 c.f.fcsr |= flags;
@@ -1689,12 +1884,78 @@ namespace cvm::detail::exec {
             static trap_ptr exec(Regs& c, Mem& mem, Io& io, std::uint32_t raw) {
                 const unsigned subop = (raw >> 15) & 0x1Fu;
                 switch (subop) {
-                case 0: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::xu_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
-                case 1: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::x_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
-                case 2: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::f_from_xu>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
-                case 3: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::f_from_x>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
-                case 6: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::rtz_xu_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
-                case 7: if constexpr (has_d<Regs>::value) return convert_numeric<numeric_conversion::rtz_x_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw); break;
+                case 0:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_numeric<numeric_conversion::xu_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 1:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_numeric<numeric_conversion::x_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 2:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_numeric<numeric_conversion::f_from_xu>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 3:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_numeric<numeric_conversion::f_from_x>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 6:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_numeric<numeric_conversion::rtz_xu_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 7:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_numeric<numeric_conversion::rtz_x_from_f>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 8:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_int_fp<8>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 9:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_int_fp<9>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 10:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_int_fp<10>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 11:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_int_fp<11>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 14:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_int_fp<14>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 15:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_int_fp<15>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 16:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_int_fp<16>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 17:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_int_fp<17>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 18:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_int_fp<18>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 19:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_int_fp<19>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 22:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_int_fp<22>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
+                case 23:
+                    if constexpr (has_d<Regs>::value)
+                        return convert_int_fp<23>::template exec<Regs, Mem, Io>(c, mem, io, raw);
+                    break;
                 case 0x0C:
                     if constexpr (has_zvfhmin<Regs>::value || has_d<Regs>::value)
                         return convert_f_f<true>::template exec<Regs, Mem, Io>(c, mem, io, raw);
