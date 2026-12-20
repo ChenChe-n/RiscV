@@ -450,6 +450,48 @@ CVMT_CASE(rva23u64_u_mode_zicbop_hints_ignore_inaccessible_addresses) {
                    "ordinary U-mode execution continues after profile Zicbop hints");
 }
 
+CVMT_CASE(rva23u64_u_mode_zawrs_preserves_lr_reservation) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    constexpr std::uint64_t data = 0x3000;
+    c.x.st(4, data);
+    m.mem().template store<std::uint64_t>(data, 0x1122334455667788ull);
+    m.mem().template store<std::uint32_t>(machine_code, amo(2, 5, 4, 0)); // LR.D
+    m.mem().template store<std::uint32_t>(machine_code + 4, mret);
+    m.mem().template store<std::uint32_t>(user_code,
+                                           cvm::detail::exec::zawrs::wrs_nto_encoding);
+    m.mem().template store<std::uint32_t>(user_code + 4,
+                                           cvm::detail::exec::zawrs::wrs_sto_encoding);
+    m.mem().template store<std::uint32_t>(user_code + 8, addi_x12_1);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0); // TW=0, MRET targets U mode.
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.x.ld(5) == 0x1122334455667788ull &&
+                       m.mem().resv().valid(),
+                   "profile M-mode LR.D arms a reservation before the U-mode transition");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "profile MRET enters U mode with the LR reservation active");
+    const auto reserved_block = m.mem().resv().block();
+    for (const auto inst : {cvm::detail::exec::zawrs::wrs_nto_encoding,
+                            cvm::detail::exec::zawrs::wrs_sto_encoding}) {
+        const auto pc = c.pc;
+        m.mem().template store<std::uint32_t>(pc, inst);
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == pc + 4 &&
+                           m.mem().resv().valid() && m.mem().resv().block() == reserved_block,
+                       "profile U-mode WRS completes and preserves the active LR reservation");
+    }
+    cvmtest::check(!m.step() && c.pc == user_code + 12 && c.x.ld(12) == 1 &&
+                       c.csr.level() == cvm::mode_u,
+                   "ordinary U-mode execution continues after both profile WRS forms");
+}
+
 CVMT_CASE(rva23u64_profile_fetches_unaligned_32bit_instruction) {
     profile_vm m{0x4000};
     auto& c = m.regs();
