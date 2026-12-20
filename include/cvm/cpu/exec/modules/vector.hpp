@@ -2367,10 +2367,26 @@ namespace cvm::detail::exec {
                                 ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
                             bool carry_out;
                             if constexpr (Kind == carry_kind::add_to_mask) {
-                                const std::uint64_t sum = a + b;
                                 const std::uint64_t mask = element_mask(type.sew);
-                                const bool first_carry = type.sew == 64 ? sum < a : sum > mask;
-                                carry_out = first_carry || (carry_in && sum == mask);
+                                const std::uint64_t sum = (a + b) & mask;
+                                if constexpr (std::is_base_of_v<
+                                                  ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
+                                    const std::uint64_t carry_without_input =
+                                        ((a & b) | ((a | b) & ~sum)) >> (type.sew - 1u);
+                                    const std::uint64_t carry_from_input =
+                                        (static_cast<std::uint64_t>(carry_in) & static_cast<std::uint64_t>(sum == mask));
+                                    carry_out = ((carry_without_input | carry_from_input) & 1u) != 0;
+                                } else {
+                                    const bool first_carry = type.sew == 64 ? (a + b) < a : (a + b) > mask;
+                                    carry_out = first_carry || (carry_in && sum == mask);
+                                }
+                            } else if constexpr (std::is_base_of_v<
+                                                     ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
+                                const std::uint64_t mask = element_mask(type.sew);
+                                const std::uint64_t difference = (b - a - static_cast<unsigned>(carry_in)) & mask;
+                                const std::uint64_t borrow =
+                                    ((~b & a) | (~(b ^ a) & difference)) >> (type.sew - 1u);
+                                carry_out = (borrow & 1u) != 0;
                             } else {
                                 carry_out = b < a || (carry_in && b == a);
                             }
