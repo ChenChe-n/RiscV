@@ -8,7 +8,7 @@
 
 - [ ] **RVV memory/restart**：继续补齐 mask、fault、`vstart`、segment 与跨页矩阵；新增 strided/indexed 与 unit-stride/strided/ordered/unordered indexed segment load 在 `vstart == vl` 时无访存并退休的测试。
 - [ ] **RVV overlap/EEW**：继续逐族审查寄存器组重叠、EEW、`v0` 和 agnostic 行为；新增整数 widening MAC 的 `vs2` 高半重叠与 masked `v0` 源冲突测试，以及浮点 widening fused MAC 的 `vs1` 高半合法/低半非法重叠测试。
-- [ ] **Profile acceptance**：完成指令、状态和 CSR 行为矩阵；现有集成测试仍是部分验收证据。
+- [ ] **Profile acceptance**：完成指令、状态和 CSR 行为矩阵；Supm 的 MPRV/MXR tagged-load 指令路径现有对照与异常地址测试，其他 profile 验收仍开放。
 
 ## 已完成
 
@@ -24,7 +24,7 @@
 ## 验证记录
 
 - 2026-12-20，G++ Release 全目标构建成功；本批 `vector_float` 目标重新构建成功。
-- 2026-12-20，G++ Release 全目标及 vector integer/float/memory 目标构建成功；`ctest -L unit`：43/43 通过，包含新增 overlap、masked `v0` 与 segment no-access 边界测试。
+- 2026-12-20，G++ Release 全目标及 vector integer/float/memory 目标构建成功；`ctest -L unit`：43/43 通过，包含新增 overlap、masked `v0`、segment no-access 和 Supm MXR 指令路径测试。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
