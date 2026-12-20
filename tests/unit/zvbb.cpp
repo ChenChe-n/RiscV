@@ -136,6 +136,24 @@ CVMT_CASE(zvbb_count_operations_cover_zero_and_element_boundaries) {
     }
 }
 
+CVMT_CASE(zvkt_zvbb_count_mask_vstart_inplace) {
+    auto m = start<isa::rv64i, isa::v, isa::zvbb, isa::zvkt>(
+        opv(6, 12, 6, 2, 0x12, false), 0, 0, 4);
+    auto& v = m.regs().v;
+    v.csr.vstart = 1;
+    v.reg[0][0] = 0b1100;
+    constexpr std::array<std::uint8_t, 4> initial{0xA5, 0xB6, 0x01, 0x80};
+    for (unsigned lane = 0; lane < initial.size(); ++lane)
+        cvm::detail::exec::vector::set_element(v, 6, lane, 8, initial[lane]);
+
+    check(step_ok(m), "Zvkt-enabled vclz.v resumes with a mask and in-place overlap");
+    check(cvm::detail::exec::vector::element(v, 6, 0, 8) == 0xA5 &&
+              cvm::detail::exec::vector::element(v, 6, 1, 8) == 0xB6 &&
+              cvm::detail::exec::vector::element(v, 6, 2, 8) == 7 &&
+              cvm::detail::exec::vector::element(v, 6, 3, 8) == 0 &&
+              v.csr.vstart == 0,
+          "vclz preserves prestart/masked lanes, counts active lanes from the snapshot, and clears vstart");
+}
 CVMT_CASE(zvbb_all_instruction_forms) {
     auto scalar_case = [](std::uint32_t inst, std::uint64_t src, std::uint64_t scalar,
                           std::uint64_t expected, unsigned sew_code = 0) {
