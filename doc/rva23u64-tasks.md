@@ -43,6 +43,7 @@
 - 2026-12-20，G++ Release `vector_integer` 重建成功；`ctest -R ^vector_integer$`：1/1 通过，验证 narrowing overlap at `v0` 的 `vm=1` 合法、`vm=0` 拒绝。
 - 2026-12-20，G++ Release `vector_memory` 重建成功；`ctest -R ^vector_memory$`：1/1 通过，新增 segment FOF 的 `vstart`、mask、后续 fault 和 agnostic policy 交互测试。
 - 2026-12-20，G++ Release `vector_integer` 构建成功；`ctest -R ^vector_integer$`：1/1 通过，新增单宽移位 SEW 8/16/32/64、vv/vx/vi 移位量截断与零/最大移位量、算术右移正负边界覆盖。MinGW GCC 14.2 x86-64 `-O3 -DNDEBUG` 的 RV64 `vsll.vv` 阶段抽查使用立即数移位与 `cmov`，未见阶段内可变移位；不构成跨宿主机 DIEL 时延证明。
+- 2026-12-20，G++ 14.2 Windows x86-64 Release 全目标构建成功；`ctest -L unit`：43/43 通过。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，标量时序审查见 [zkt-audit.md](zkt-audit.md)，向量 DIEL 审查见 [zvkt-audit.md](zvkt-audit.md)。
