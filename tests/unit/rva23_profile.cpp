@@ -225,6 +225,31 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check(!m.step() && c.x.ld(7) == 0 &&
                        m.mem().template load<std::uint64_t>(aligned_atomic_data).value == 9,
                    "profile Ziccrse makes uncontended SC.D progress");
+
+    // Cache-block management and prefetch are also mandatory profile entries.
+    c.x.st(4, 0x3000);
+    constexpr std::array<std::uint32_t, 3> cbo_ops{
+        0x0000200Fu, // CBO.INVAL
+        0x0010200Fu, // CBO.CLEAN
+        0x0020200Fu, // CBO.FLUSH
+    };
+    for (unsigned index = 0; index < cbo_ops.size(); ++index) {
+        m.mem().template store<std::uint32_t>(machine_code + 56 + index * 4,
+                                               cbo_ops[index] | (4u << 15));
+        c.pc = machine_code + 56 + index * 4;
+        cvmtest::check(!m.step(), "profile Zicbom cache-block operation dispatches in M mode");
+    }
+    constexpr std::array<std::uint32_t, 3> prefetch_ops{
+        0x00006013u, // PREFETCH.I
+        0x00106013u, // PREFETCH.R
+        0x00306013u, // PREFETCH.W
+    };
+    for (unsigned index = 0; index < prefetch_ops.size(); ++index) {
+        m.mem().template store<std::uint32_t>(machine_code + 68 + index * 4,
+                                               prefetch_ops[index]);
+        c.pc = machine_code + 68 + index * 4;
+        cvmtest::check(!m.step(), "profile Zicbop prefetch hint dispatches in M mode");
+    }
     // Enter U mode and execute a tagged-pointer load through the complete
     // RVA23U64 bundle. This integrates Supm with user privilege and dispatch.
     cvmtest::check(c.upm.set_pmlen(7), "profile selects mandatory PMLEN=7 before U mode");
