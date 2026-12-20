@@ -183,6 +183,50 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
                    "profile rejects absent SFENCE.VMA with precise illegal-instruction trap");
 }
 
+CVMT_CASE(rva23u64_u_mode_counters_follow_mcounteren_without_s_mode) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mcounteren, 0);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+
+    constexpr auto read_cycle = (0xC00u << 20) | (2u << 12) | (5u << 7) | 0x73u;
+    constexpr auto read_time = (0xC01u << 20) | (2u << 12) | (6u << 7) | 0x73u;
+    constexpr auto read_instret = (0xC02u << 20) | (2u << 12) | (7u << 7) | 0x73u;
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, read_cycle);
+    m.mem().template store<std::uint32_t>(user_code + 4, read_time);
+    m.mem().template store<std::uint32_t>(user_code + 8, read_instret);
+
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile enters U mode before counter permission checks");
+    m.step();
+    std::uint64_t mcause = 0, mtval = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(c.csr.level() == cvm::mode_m && mcause == 2 && mtval == read_cycle,
+                   "mcounteren.CY=0 traps U-mode cycle reads with the exact instruction");
+
+    c.csr.write(cvm::detail::reg::csr_addr::mcounteren, 0b111);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "MRET resumes U mode after enabling counter access");
+    cvmtest::check(!m.step() && c.pc == user_code + 4,
+                   "mcounteren.CY=1 permits U-mode cycle reads without S-mode");
+    cvmtest::check(!m.step() && c.pc == user_code + 8,
+                   "mcounteren.TM=1 permits U-mode time reads without S-mode");
+    cvmtest::check(!m.step() && c.pc == user_code + 12,
+                   "mcounteren.IR=1 permits U-mode instret reads without S-mode");
+}
+
 CVMT_CASE(rva23u64_without_s_mode_rejects_umode_cbo_zero) {
     profile_vm m{0x4000};
     auto& c = m.regs();

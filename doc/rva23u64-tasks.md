@@ -19,5 +19,6 @@ Berkeley SoftFloat 已集成；标量 F/D 和向量浮点使用软件浮点位�
 - 同日审查 `vector_integer.exe` 中 Zvkt `vsll.vv` 的 e64 固定移位 helper：阶段为立即数移位、amount-bit 选择和无条件阶段跳转；只代表该 GCC/宿主的局部代码观察，不构成通用 DIEL 或恒定时延证明。
 - 同日新增 RVV 常规 unit-stride 与 indexed segment load/store 的 `vstart > vl` 测试：确认跳过访存、保持全部目的字段（含 tail）或内存哨兵、清零 `vstart` 并退休；`vector_memory` 1/1 通过。
 - 同日新增 widening add/sub 的最大 EMUL=8 合法高半部 overlap 测试，验证全部 16 个 e64 lane 均读取原始窄源；`vector_integer` 1/1、全量 unit 45/45 通过。
+- 同日修复 U-only 的用户计数器 CSR 可见性：`mcounteren` 清零时非法指令陷阱，置位后 `cycle/time/instret` 在 U-mode 可读；profile 单项与全量 unit 45/45 通过。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查见 [zkt-audit.md](zkt-audit.md) 和 [zvkt-audit.md](zvkt-audit.md)。

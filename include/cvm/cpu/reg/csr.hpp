@@ -329,11 +329,18 @@ namespace cvm::detail::reg {
 
         /// 地址是否对当前级可见；不可见按非法指令处理
         bool accessible(std::uint16_t addr) const noexcept {
-            return ((addr >> 8) & 3u) <= level_;
+            if (((addr >> 8) & 3u) <= level_)
+                return true;
+            // 用户计数器 CSR 地址编码为只读机器级，但通过 counteren 开放给下一已实现特权级。
+            if constexpr (HasS || ((Misa & (std::uint64_t{1} << 20)) != 0)) {
+                return (addr >= 0xC00 && addr <= 0xC1F) ||
+                       (addr >= 0xC80 && addr <= 0xC9F);
+            }
+            return false;
         }
 
-        /// time 一族的可见性：读计数器与访问 stimecmp 共用这一道判定。
-        /// 先过 mcounteren，用户态再过分级时的 scounteren
+        /// 计数器可见性：mcounteren 控制 S/U；实现 S-mode 时，U 还要通过 scounteren。
+        /// U-only 配置直接由 mcounteren 控制 U-mode。
         bool counter_ok(unsigned idx) const noexcept {
             if (level_ == static_cast<std::uint8_t>(mode_m))
                 return true;
@@ -345,7 +352,8 @@ namespace cvm::detail::reg {
                     return true;
                 return (this->scounteren & bit) != 0;
             }
-            return false;
+            return level_ == static_cast<std::uint8_t>(mode_u) &&
+                   ((Misa & (std::uint64_t{1} << 20)) != 0);
         }
 
         bool read(std::uint16_t addr, std::uint64_t& out) const noexcept {
