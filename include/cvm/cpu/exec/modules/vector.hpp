@@ -1811,18 +1811,35 @@ namespace cvm::detail::exec {
                                 else
                                     return scalar & shift_mask;
                             }();
-                            // SEW is public configuration. Each specialization has a fixed
-                            // number of constant-distance stages; operand bits only select
-                            // candidates through bitwise masks.
-                            const std::uint64_t result = [&]() -> std::uint64_t {
-                                switch (type.sew) {
-                                case 8: return data_independent_shift<8>(value, amount, mask);
-                                case 16: return data_independent_shift<16>(value, amount, mask);
-                                case 32: return data_independent_shift<32>(value, amount, mask);
-                                default: return data_independent_shift<64>(value, amount, mask);
+                            if constexpr (std::is_base_of_v<
+                                              ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
+                                // SEW is public configuration. Zvkt-enabled instances use
+                                // fixed-distance stages selected only by operand bit masks.
+                                const std::uint64_t result = [&]() -> std::uint64_t {
+                                    switch (type.sew) {
+                                    case 8: return data_independent_shift<8>(value, amount, mask);
+                                    case 16: return data_independent_shift<16>(value, amount, mask);
+                                    case 32: return data_independent_shift<32>(value, amount, mask);
+                                    default: return data_independent_shift<64>(value, amount, mask);
+                                    }
+                                }();
+                                set_element(v, vd, i, type.sew, result & mask);
+                            } else {
+                                std::uint64_t result = 0;
+                                if constexpr (Kind == shift_kind::left_logical)
+                                    result = (value << amount) & mask;
+                                else {
+                                    result = value >> amount;
+                                    if constexpr (Kind == shift_kind::right_arithmetic) {
+                                        const std::uint64_t sign_bit =
+                                            std::uint64_t{1} << (type.sew - 1);
+                                        const std::uint64_t sign_mask = std::uint64_t{0} -
+                                            ((value & sign_bit) >> (type.sew - 1));
+                                        result |= sign_mask & (mask ^ (mask >> amount));
+                                    }
                                 }
-                            }();
-                            set_element(v, vd, i, type.sew, result & mask);
+                                set_element(v, vd, i, type.sew, result & mask);
+                            }
                         } else if (vma) {
                             set_element(v, vd, i, type.sew, mask);
                         }

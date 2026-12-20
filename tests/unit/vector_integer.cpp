@@ -14,6 +14,7 @@ namespace {
     using cvmtest::check;
     namespace isa = cvm::isa;
     using vm64 = cvm::vm<isa::rv64i, isa::v>;
+    using vm64_zvkt = cvm::vm<isa::rv64i, isa::v, isa::zvkt>;
     using vm32 = cvm::vm<isa::rv32i, isa::v>;
     using vm_plain = cvm::vm<isa::rv64i>;
 
@@ -174,7 +175,8 @@ namespace {
         return (regs[r][within / 64] >> (within % 64)) & mask_for(sew);
     }
 
-    void configure_full(vm64& m, unsigned vtype) {
+    template <class VM>
+    void configure_full(VM& m, unsigned vtype) {
         m.regs().x.st(1, ~std::uint64_t{0});
         check(!execute(m, vsetvli(2, 1, vtype)), "vsetvli configures vector type and full vl");
     }
@@ -789,7 +791,7 @@ CVMT_CASE(vector_single_width_shifts_all_forms_widths_and_policies) {
 CVMT_CASE(vector_single_width_shift_count_boundaries) {
     constexpr std::array<unsigned, 3> funct6s{{0x25, 0x28, 0x29}};
     constexpr unsigned vd = 16, vs1 = 12, vs2 = 8;
-    vm64 m{0x4000};
+    vm64_zvkt m{0x4000};
 
     for (unsigned sew_code = 0; sew_code < 4; ++sew_code) {
         const unsigned sew = 8u << sew_code;
