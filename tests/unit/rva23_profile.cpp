@@ -40,6 +40,18 @@ namespace {
     constexpr std::uint32_t sfence_vma_x0_x0 = 0x12000073u;
     constexpr std::uint32_t csrrs_x8_mstatus_x0 = (0x300u << 20) | (2u << 12) | (8u << 7) | 0x73u;
     constexpr std::uint32_t csrrw_x0_mstatus_x9 = (0x300u << 20) | (9u << 15) | (1u << 12) | 0x73u;
+    constexpr std::uint32_t load_x(unsigned rd, unsigned rs1, unsigned funct3) {
+        return ((rs1 & 31u) << 15) | ((funct3 & 7u) << 12) |
+               ((rd & 31u) << 7) | 0x03u;
+    }
+    constexpr std::uint32_t store_x(unsigned rs2, unsigned rs1, unsigned funct3) {
+        return ((rs2 & 31u) << 20) | ((rs1 & 31u) << 15) |
+               ((funct3 & 7u) << 12) | 0x23u;
+    }
+    constexpr std::uint32_t amo(unsigned funct5, unsigned rd, unsigned rs1, unsigned rs2) {
+        return ((funct5 & 0x1Fu) << 27) | ((rs2 & 31u) << 20) |
+               ((rs1 & 31u) << 15) | (3u << 12) | ((rd & 31u) << 7) | 0x2Fu;
+    }
     constexpr std::uint32_t fp_r(unsigned rd, unsigned rm, unsigned rs1,
                                  unsigned rs2, unsigned funct7) {
         return (funct7 << 25) | ((rs2 & 31u) << 20) | ((rs1 & 31u) << 15) |
@@ -177,6 +189,42 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
                    "profile M-mode executes Zcb C.NOT through compressed instruction fetch");
     cvmtest::check(c.x.ld(10) == ~std::uint64_t{0x1234},
                    "profile Zcb C.NOT complements the full RV64 register");
+
+    // Exercise mandatory RAM/atomic platform extensions through the same
+    // complete profile dispatch table.
+    constexpr std::uint64_t misaligned_data = 0x3001;
+    constexpr std::uint64_t aligned_atomic_data = 0x3100;
+    c.x.st(4, misaligned_data);
+    c.x.st(6, 0xA1B2C3D4E5F60718ull);
+    m.mem().template store<std::uint64_t>(misaligned_data, 0x1122334455667788ull);
+    m.mem().template store<std::uint32_t>(machine_code + 36, load_x(5, 4, 3)); // LD
+    c.pc = machine_code + 36;
+    cvmtest::check(!m.step() && c.x.ld(5) == 0x1122334455667788ull,
+                   "profile Zicclsm executes a misaligned LD from ordinary RAM");
+    m.mem().template store<std::uint32_t>(machine_code + 40, store_x(6, 4, 3)); // SD
+    c.pc = machine_code + 40;
+    cvmtest::check(!m.step() &&
+                       m.mem().template load<std::uint64_t>(misaligned_data).value ==
+                           0xA1B2C3D4E5F60718ull,
+                   "profile Zicclsm executes a misaligned SD to ordinary RAM");
+
+    c.x.st(4, aligned_atomic_data);
+    c.x.st(6, 9);
+    m.mem().template store<std::uint64_t>(aligned_atomic_data, 33);
+    m.mem().template store<std::uint32_t>(machine_code + 44, amo(0, 5, 4, 6)); // AMOADD.D
+    c.pc = machine_code + 44;
+    cvmtest::check(!m.step() && c.x.ld(5) == 33 &&
+                       m.mem().template load<std::uint64_t>(aligned_atomic_data).value == 42,
+                   "profile Ziccamoa executes AMOADD.D as an atomic read-modify-write");
+
+    m.mem().template store<std::uint32_t>(machine_code + 48, amo(2, 5, 4, 0)); // LR.D
+    m.mem().template store<std::uint32_t>(machine_code + 52, amo(3, 7, 4, 6)); // SC.D
+    c.pc = machine_code + 48;
+    cvmtest::check(!m.step() && c.x.ld(5) == 42,
+                   "profile Ziccrse LR.D reads the reservation-set value");
+    cvmtest::check(!m.step() && c.x.ld(7) == 0 &&
+                       m.mem().template load<std::uint64_t>(aligned_atomic_data).value == 9,
+                   "profile Ziccrse makes uncontended SC.D progress");
     // Enter U mode and execute a tagged-pointer load through the complete
     // RVA23U64 bundle. This integrates Supm with user privilege and dispatch.
     cvmtest::check(c.upm.set_pmlen(7), "profile selects mandatory PMLEN=7 before U mode");

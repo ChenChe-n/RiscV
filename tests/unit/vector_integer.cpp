@@ -2484,6 +2484,13 @@ CVMT_CASE(vector_integer_narrowing_overlap_at_v0_depends_on_vm) {
     cvmtest::check_eq(get(m.regs().v.reg, 0, 1, 8), std::uint64_t{0xC0},
                       "v0 narrowing overlap preserves the second wide source result");
 
+    for (unsigned lane = 2; lane < 16; ++lane) {
+        const std::uint64_t old_value = (lane & 1u) == 0 ? 0x80u : 0x01u;
+        const std::uint64_t result = get(m.regs().v.reg, 0, lane, 8);
+        check(result == old_value || result == 0xFFu,
+              "v0 narrowing overlap makes tail agnostic while permitting old or all-one data");
+    }
+
     const auto masked = execute(m, widening_addsub_inst(0x2C, 3, 0, 0, 0, false));
     check(masked && std::holds_alternative<cvm::illegal_instruction>(*masked),
           "masked vnsrl rejects vd=vs2=v0 because v0 also supplies the mask");
