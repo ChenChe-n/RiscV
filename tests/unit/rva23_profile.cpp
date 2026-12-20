@@ -461,6 +461,7 @@ CVMT_CASE(rva23u64_u_mode_fs_off_traps_fp_and_fcsr_access) {
                                 cvm::detail::vram::pmp_file::a_tor);
     constexpr std::uint32_t fadd_d = fp_r(12, 0, 10, 11, 0x01); // FADD.D f12,f10,f11
     constexpr std::uint32_t read_fflags = (0x001u << 20) | (2u << 12) | (5u << 7) | 0x73u;
+    constexpr std::uint32_t write_fcsr = csr(0x003u, 1u, 0u, 9u);
     c.f.st(10, 0x3FF8000000000000ull);
     c.f.st(11, 0x4002000000000000ull);
     c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
@@ -495,7 +496,23 @@ CVMT_CASE(rva23u64_u_mode_fs_off_traps_fp_and_fcsr_access) {
     c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
     c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
     cvmtest::check(mcause == 2 && mepc == user_code + 4 && mtval == read_fflags,
-                   "FS-Off fcsr access records its exact illegal-instruction trap");
+                   "FS-Off fflags read records its exact illegal-instruction trap");
+
+    c.x.st(9, 0xFF);
+    m.mem().template store<std::uint32_t>(user_code + 8, write_fcsr);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code + 8);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 9); // Keep FS Off.
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile re-enters U mode with FS Off for fcsr write");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100,
+                   "U-mode fcsr write traps while FS is Off");
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(mcause == 2 && mepc == user_code + 8 && mtval == write_fcsr,
+                   "FS-Off fcsr write records its exact illegal-instruction trap");
 }
 
 CVMT_CASE(rva23u64_u_mode_mret_traps_as_illegal_instruction) {
