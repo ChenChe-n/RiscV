@@ -1564,7 +1564,11 @@ namespace cvm::detail::exec {
                                 else
                                     return scalar;
                             }();
-                            set_element(v, vd, i, type.sew, select_second ? second : first);
+                            const std::uint64_t select_mask = std::uint64_t{0} -
+                                static_cast<std::uint64_t>(select_second);
+                            const std::uint64_t value = (second & select_mask) |
+                                (first & ~select_mask);
+                            set_element(v, vd, i, type.sew, value);
                         }
                     }
 
