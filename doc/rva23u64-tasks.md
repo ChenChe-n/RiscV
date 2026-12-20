@@ -4,7 +4,6 @@
 
 ## 待完成
 
-- [ ] **Zkt**：扩展标量常数时间源码和生成码审查；不宣称跨主机恒定时间。
 - [ ] **Zvkt**：继续审查规范指令范围及数据相关路径。本批将 `vsext`、宽加减/乘/乘加和 `vnsra` 的符号扩展/填充改为掩码算术；G++ 14.2 `-O3` 抽查未见按源符号位跳转。完整指令与掩码路径审查仍开放，不承诺通用恒定时间。
 
 - [ ] **RVV memory/restart**：继续补齐 mask、fault、`vstart`、segment 与跨页矩阵；新增 strided/indexed/indexed-segment load 在 `vstart == vl` 时无访存并退休的测试。
@@ -19,6 +18,7 @@
 - 对 widening/narrowing、masked `v0` 和部分 mixed-EEW 重叠规则增加实现与测试；剩余指令族审查仍开放。
 - `vmerge` 按 v0 selector 位通过算术掩码选择源值，避免由 selector 数据控制的条件选择；语义回归覆盖在 `vector_integer`。
 - U-only 配置不注册 `SFENCE.VMA`；U-mode 执行时陷入非法指令，并有配置和权限测试。
+- 审查已实现的 Zkt 标量指令清单、源码数据相关路径及 G++ 14.2 x86-64 `-O3` 代表性 handler 生成码；不作跨编译器或恒定时延承诺。
 - 已审查普通 RV64I 分派路径的静态门控生成码：MinGW GCC 14.2 x86-64 `-O3 -DNDEBUG` 的代表性比较未发现 V 特定运行时检查。此结论仅适用于所审查的路径和构建。
 
 ## 验证记录
