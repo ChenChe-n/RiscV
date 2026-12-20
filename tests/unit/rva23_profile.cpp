@@ -743,9 +743,8 @@ CVMT_CASE(rva23u64_u_mode_cbo_permissions_follow_menvcfg_without_s_mode) {
     constexpr std::uint64_t block = 0x3000;
     for (std::uint64_t offset = 0; offset < 64; ++offset)
         m.mem().template store<std::uint8_t>(block + offset, 0xA5u);
-    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg,
-                               (3ull << 4) | (1ull << 6) | (1ull << 7)),
-                   "M mode enables its CBO permissions and sets all menvcfg controls");
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg, 0),
+                   "M mode initially disables all lower-privilege CBO operations");
     c.x.st(5, block);
     c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
     m.mem().template store<std::uint32_t>(machine_code, mret);
@@ -759,11 +758,38 @@ CVMT_CASE(rva23u64_u_mode_cbo_permissions_follow_menvcfg_without_s_mode) {
         m.mem().template store<std::uint32_t>(user_code + index * 4,
                                                cbo_ops[index] | (5u << 15));
 
+    for (unsigned index = 0; index < cbo_ops.size(); ++index) {
+        const std::uint64_t op_pc = user_code + index * 4;
+        c.csr.write(cvm::detail::reg::csr_addr::mepc, op_pc);
+        c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+        c.pc = machine_code;
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                       "profile enters U mode for each disabled CBO permission check");
+        m.step();
+        std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+        c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+        c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+        c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        cvmtest::check(c.csr.level() == cvm::mode_m &&
+                           static_cast<std::uint64_t>(c.pc) == machine_code + 0x100 &&
+                           mcause == 2 && mtval == (cbo_ops[index] | (5u << 15)) &&
+                           mepc == op_pc,
+                       "U-mode CBO traps precisely while its menvcfg permission is disabled");
+    }
+    bool block_unchanged = true;
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        block_unchanged &= m.mem().template load<std::uint8_t>(block + offset).value == 0xA5u;
+    cvmtest::check(block_unchanged,
+                   "denied U-mode CBO operations leave the cache block unchanged");
+
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg,
+                               (3ull << 4) | (1ull << 6) | (1ull << 7)),
+                   "M mode enables its CBO permissions for U mode");
     c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
     c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
     c.pc = machine_code;
     cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
-                   "profile enters U mode before CBO permission checks");
+                   "profile re-enters U mode after M enables CBO permissions");
     for (unsigned index = 0; index < cbo_ops.size(); ++index) {
         const std::uint64_t op_pc = user_code + index * 4;
         cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == op_pc + 4,
