@@ -416,6 +416,40 @@ CVMT_CASE(rva23u64_u_mode_ecall_traps_in_profile_configuration) {
                    "profile ECALL records precise trap CSRs and redirects to mtvec");
 }
 
+CVMT_CASE(rva23u64_u_mode_zicbop_hints_ignore_inaccessible_addresses) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    constexpr auto prefetch = [](unsigned kind, unsigned rs1) {
+        return ((kind & 0x1Fu) << 20) | ((rs1 & 31u) << 15) | (6u << 12) | 0x13u;
+    };
+    constexpr std::array<std::uint32_t, 3> kinds{0, 1, 3};
+    c.x.st(3, 0x8000); // Outside RAM: a real access would fault.
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    for (unsigned index = 0; index < kinds.size(); ++index)
+        m.mem().template store<std::uint32_t>(user_code + index * 4,
+                                               prefetch(kinds[index], 3));
+    m.mem().template store<std::uint32_t>(user_code + 12, addi_x3_5);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile enters U mode before Zicbop hints");
+    for (unsigned index = 0; index < kinds.size(); ++index) {
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u &&
+                           c.pc == user_code + (index + 1) * 4,
+                       "U-mode PREFETCH.I/R/W ignores an inaccessible address and retires");
+    }
+    cvmtest::check(!m.step() && c.pc == user_code + 16 && c.x.ld(3) == 5,
+                   "ordinary U-mode execution continues after profile Zicbop hints");
+}
+
 CVMT_CASE(rva23u64_profile_fetches_unaligned_32bit_instruction) {
     profile_vm m{0x4000};
     auto& c = m.regs();
