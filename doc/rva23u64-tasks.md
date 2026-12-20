@@ -6,7 +6,7 @@
 
 - [ ] **Zvkt**：继续审查规范指令范围及数据相关路径。`vsext`、宽加减/乘/乘加、`vnsra` 和整数 MAC `.vx` 的符号扩展/填充已采用掩码算术；本批增加 RV32→e64 正负边界测试，G++ 14.2 `-O3` 对 `vmadd.vx` 抽查未见按标量符号位跳转。完整指令与掩码路径审查仍开放，不承诺通用恒定时间。
 
-- [ ] **RVV memory/restart**：继续补齐 mask、fault、`vstart`、segment 与跨页矩阵；新增 strided/indexed 与 unit-stride/strided/ordered/unordered indexed segment load 在 `vstart == vl` 时无访存并退休的测试。
+- [ ] **RVV memory/restart**：`vstart == vl` 的 unit-stride、strided、indexed load/store 及各类 segment load 空迭代测试已覆盖；继续审查 mask、fault、restart 与跨页矩阵。
 - [ ] **RVV overlap/EEW**：继续逐族审查寄存器组重叠、EEW、`v0` 和 agnostic 行为；新增整数 widening MAC 的 `vs2` 高半重叠与 masked `v0` 源冲突测试，以及浮点 widening fused MAC 的 `vs1` 高半合法/低半非法重叠测试。
 - [ ] **Profile acceptance**：完成指令、状态和 CSR 行为矩阵；Supm 的 MPRV/MXR tagged-load 指令路径现有对照与异常地址测试，其他 profile 验收仍开放。
 
@@ -26,6 +26,7 @@
 - 2026-12-20，G++ Release 全目标构建成功；本批 `vector_float` 目标重新构建成功。
 - 2026-12-20，G++ Release 全目标及 vector integer/float/memory 目标构建成功；`ctest -L unit`：43/43 通过，包含新增 overlap、masked `v0`、segment no-access 和 Supm MXR 指令路径测试。
 - 2026-12-20，G++ Release `vector_mac` 目标构建成功；`ctest -R ^vector_mac$`：1/1 通过。MinGW GCC 14.2 `-O3 -DNDEBUG` 的 RV32 `vmadd.vx` 生成码使用移位、取反和掩码扩展，未见由标量符号位控制的跳转。
+- 2026-12-20，G++ Release `vector_memory` 目标构建成功；`ctest -R ^vector_memory$`：1/1 通过，含新增 unit-stride segment store 在 `vstart == vl` 时不访存并退休的测试。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
