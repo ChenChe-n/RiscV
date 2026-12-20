@@ -5,7 +5,7 @@
 ## 待完成
 
 - [ ] **Zvkt**：完成规范指令清单、全部数据操作数的 DIEL 审查，以及支持平台的逐 handler 生成码和时延证据。当前证据与限制见 [zvkt-audit.md](zvkt-audit.md)；功能测试和局部反汇编不构成完整证明。
-- [ ] **RVV memory/restart**：继续核验分段访存及其他缺失组合的跨页 fault/restart、`vstart` 和部分写回行为。
+- [ ] **RVV memory/restart**：继续核验分段访存及其他缺失组合的跨页 fault/restart、`vstart` 和部分写回行为；已覆盖 unit-stride segment 非零 `vstart`、跨页字段 fault、masked lane 与 restart。
 - [ ] **RVV overlap/EEW**：继续核对 widening/narrowing、`v0` 与 agnostic 写回边界。widening MAC 累加器与窄乘数的 mixed-EEW 重叠已拒绝并覆盖测试。
 - [ ] **Profile acceptance**：审查其余 mandatory 扩展、状态、CSR 和权限组合。
 
@@ -14,5 +14,5 @@
 - Berkeley SoftFloat 已接入 CMake；标量 F/D 与向量浮点使用软件浮点。
 - 已实现 RVA23 标量扩展及主要 RVV 整数、浮点、掩码、归约和内存指令；可选 Zvbc 覆盖 e64 `vclmul` 家族。
 - 已有针对性覆盖 FOF/restart、分段访存、向量 overlap、Zvkt 运算与边界，以及 profile 扩展和 U-mode 权限；具体范围见 [zvkt-audit.md](zvkt-audit.md) 与 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
-- **2026-12-21**：G++ 14.2 Windows x86-64 全量 unit 46/46 通过。覆盖 CBO 权限、segment FOF fault/restart（含跨 Sv39 页）、向量 MAC 与 profile U-mode `ECALL` 精确陷入；Zvkt 生成码抽查已记入审计文档，但不代表完整 DIEL 结论。
+- **2026-12-21**：G++ 14.2 Windows x86-64 全量 unit 46/46 通过。覆盖 CBO 权限、segment fault/restart（含非零 `vstart`、跨 Sv39 页及 mask）、向量 MAC、Zvkt 普通 slide `.vi/.vx` 与 profile U-mode `ECALL` 精确陷入。功能测试不构成完整 Zvkt DIEL 结论。
 - **2026-12-21**：Clang 19.1.1 Windows x86-64 Release 通过 `software_float` 和 `vector_float`（2/2）；构建使用 `-fbracket-depth=512` 处理测试 dispatch 表的编译器表达式深度限制。
