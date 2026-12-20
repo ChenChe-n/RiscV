@@ -667,13 +667,11 @@ namespace cvm::detail::exec {
                 const auto overlaps = [&](unsigned source) {
                     return vd < source + src_regs && source < vd + dest_regs;
                 };
-                const auto legal_overlap = [&](unsigned source) {
-                    return !overlaps(source) || (type.lmul_num >= type.lmul_den &&
-                                                  vd + dest_regs == source + src_regs);
-                };
-                if (!legal_overlap(vs2) || (Form == arith_form::vv && !legal_overlap(vs1)))
+                // vd is a wide accumulator source. A narrow vector source may
+                // not share any of its registers because that would read one
+                // register at both EEW=32 and EEW=64.
+                if (overlaps(vs2) || (Form == arith_form::vv && overlaps(vs1)))
                     return make_trap(illegal_instruction{raw});
-                const bool src_overlap = overlaps(vs2) || (Form == arith_form::vv && overlaps(vs1));
                 const auto frm = static_cast<std::uint32_t>((c.f.fcsr >> 5) & 7u);
                 if (frm > 4u) return make_trap(illegal_instruction{raw});
                 const std::uint32_t scalar = [&] {
@@ -682,8 +680,8 @@ namespace cvm::detail::exec {
                     return std::uint32_t{0};
                 }();
                 const auto vl = c.v.csr.vl, vstart = c.v.csr.vstart;
-                const bool vta = ((c.v.csr.vtype >> 6) & 1u) || src_overlap;
-                const bool vma = ((c.v.csr.vtype >> 7) & 1u) || src_overlap;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u);
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u);
                 const auto sources = c.v;
                 std::uint32_t flags = 0;
                 if (vstart < vl) {

@@ -662,39 +662,29 @@ CVMT_CASE(vector_float_widening_fused_accumulate_family) {
               (m.regs().f.fcsr & 0x1Fu) == 0x10u,
           "widening fused path accrues SoftFloat invalid from sNaN input");
 
-    // Legal high-half overlap snapshots source data and forces agnostic masked/tail lanes.
     constexpr unsigned overlap_d = 8, high = 9, other = 12;
-    configure_add(m, 2u); m.regs().v.csr.vl = 3; m.regs().v.csr.vstart = 1; m.regs().v.reg[0] = {0b0010u, 0};
-    for (unsigned lane = 0; lane < 4; ++lane) {
-        put(m, high, lane, 32, 0x40000000u);
-        put(m, other, lane, 32, 0x40400000u);
-    }
-    put(m, overlap_d, 0, 64, 0x4014000000000000ull);
-    put(m, overlap_d, 1, 64, 0x4014000000000000ull);
-    check(!execute(m, vf_fused_inst(0x3C, 1, overlap_d, other, high, false)) &&
-              get(m, overlap_d, 0, 64) == 0x4014000000000000ull &&
-              get(m, overlap_d, 1, 64) == 0x4026000000000000ull &&
-              get(m, overlap_d, 2, 64) == 0xFFFFFFFFFFFFFFFFull &&
-              get(m, overlap_d, 3, 64) == 0xFFFFFFFFFFFFFFFFull && m.regs().v.csr.vstart == 0,
-          "legal high-half overlap snapshots inputs, resumes at vstart, and forces mask/tail agnostic override");
-
-    // Exercise the vv source field vs1 independently from the vs2 overlap above.
+    // The wide accumulator is itself read at EEW=64, so overlap with either
+    // EEW=32 multiplicand is reserved even when it is the high half of vd.
     configure_add(m, 2u);
     m.regs().v.csr.vl = 1;
-    put(m, overlap_d, 0, 64, 0x4014000000000000ull); // accumulator 5.0
-    put(m, high, 0, 32, 0x40400000u); // vs1 = 3.0, legal high-half overlap
-    put(m, other, 0, 32, 0x40000000u); // vs2 = 2.0
-    check(!execute(m, vf_fused_inst(0x3C, 1, overlap_d, high, other)) &&
-              get(m, overlap_d, 0, 64) == 0x4026000000000000ull,
-          "widening fused MAC permits legal high-half vs1 overlap and computes 2*3+5");
-    const auto low_vs1_overlap = execute(m, vf_fused_inst(0x3C, 1, overlap_d, overlap_d, other));
-    check(low_vs1_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_vs1_overlap),
-          "widening fused MAC rejects low-half vs1 overlap");
-    const auto vector_before_low_vs2_overlap = m.regs().v.reg;
-    const auto low_vs2_overlap = execute(m, vf_fused_inst(0x3C, 1, overlap_d, other, overlap_d));
-    check(low_vs2_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_vs2_overlap) &&
-              m.regs().v.reg == vector_before_low_vs2_overlap,
-          "widening fused MAC rejects low-half vs2 overlap without vector writeback");
+    put(m, overlap_d, 0, 64, 0x4014000000000000ull);
+    put(m, high, 0, 32, 0x40400000u);
+    put(m, other, 0, 32, 0x40000000u);
+    for (const unsigned funct6 : {0x3Cu, 0x3Du, 0x3Eu, 0x3Fu}) {
+        const auto before = m.regs().v.reg;
+        const auto vs2_overlap = execute(m, vf_fused_inst(funct6, 1, overlap_d, other, high));
+        check(vs2_overlap && std::holds_alternative<cvm::illegal_instruction>(*vs2_overlap) &&
+                  m.regs().v.reg == before,
+              std::format("widening fused funct6={} rejects narrow vs2 overlapping the accumulator", funct6));
+        const auto vs1_overlap = execute(m, vf_fused_inst(funct6, 1, overlap_d, high, other));
+        check(vs1_overlap && std::holds_alternative<cvm::illegal_instruction>(*vs1_overlap) &&
+                  m.regs().v.reg == before,
+              std::format("widening fused funct6={} rejects narrow vs1 overlapping the accumulator", funct6));
+        const auto scalar_form = execute(m, vf_fused_inst(funct6, 5, overlap_d, 3, high));
+        check(scalar_form && std::holds_alternative<cvm::illegal_instruction>(*scalar_form) &&
+                  m.regs().v.reg == before,
+              std::format("widening fused scalar funct6={} rejects narrow vs2 overlapping the accumulator", funct6));
+    }
 
     configure_add(m, 2u, 3u);
     const auto bad_emul = execute(m, vf_fused_inst(0x3C, 1, d, s1, s2));
@@ -713,124 +703,37 @@ CVMT_CASE(vector_float_widening_fused_accumulate_family) {
           "widening fused rejects reserved EMUL/SEW/encoding and requires D");
 }
 
-CVMT_CASE(vector_float_vfwmacc_vv_both_sources_high_overlap_snapshot) {
+CVMT_CASE(vector_float_vfwmacc_vv_rejects_mixed_eew_accumulator_overlap) {
     vm_vf m{0x4000};
     constexpr unsigned vd = 8, source = 9;
-    configure_add(m, 2u); // e32,m1; widening destination is e64,m2.
+    configure_add(m, 2u); // e32,m1; wide accumulator group is e64,m2.
     m.regs().v.csr.vl = 4;
-
-    // Initialize the full wide accumulator first. Writing the narrow source group
-    // below intentionally overwrites part of its physical v8-v9 register group.
-    constexpr std::array<std::uint64_t, 4> initial_accumulator = {
-        0x3FF0000000000000ull, //  1.0
-        0xC000000000000000ull, // -2.0
-        0x4008000000000000ull, //  3.0
-        0x4010000000000000ull  //  4.0
-    };
-    for (unsigned lane = 0; lane < 4; ++lane)
-        put(m, vd, lane, 64, initial_accumulator[lane]);
-
-    constexpr std::array<std::uint32_t, 4> narrow_source = {
-        0x40000000u, // 2.0
-        0x40400000u, // 3.0
-        0x40800000u, // 4.0
-        0x40A00000u  // 5.0
-    };
-    for (unsigned lane = 0; lane < 4; ++lane)
-        put(m, source, lane, 32, narrow_source[lane]);
-
-    // Snapshot both operands only after the overlapping physical layout is final.
-    std::array<std::uint32_t, 4> source_snapshot{};
-    std::array<std::uint64_t, 4> accumulator_snapshot{};
     for (unsigned lane = 0; lane < 4; ++lane) {
-        source_snapshot[lane] = static_cast<std::uint32_t>(get(m, source, lane, 32));
-        accumulator_snapshot[lane] = get(m, vd, lane, 64);
+        put(m, vd, lane, 64, 0x3FF0000000000000ull + lane);
+        put(m, source, lane, 32, 0x3F800000u + lane);
     }
-
-    std::array<std::uint64_t, 4> expected{};
-    const auto frm = static_cast<std::uint32_t>((m.regs().f.fcsr >> 5) & 7u);
-    cvm::detail::exec::softfp::with_round(frm, [&] {
-        for (unsigned lane = 0; lane < 4; ++lane) {
-            const auto multiplicand = cvm::detail::exec::softfp::convert<32, 64>(
-                source_snapshot[lane]);
-            expected[lane] = cvm::detail::exec::softfp::api<64>::mul_add(
-                multiplicand, multiplicand, accumulator_snapshot[lane]);
-        }
-    });
-
-    const auto inst = vf_fused_inst(0x3C, 1, vd, source, source);
-    check(!execute(m, inst), "vfwmacc.vv accepts simultaneous legal high-half source overlaps");
-    bool matches_snapshot = true;
-    for (unsigned lane = 0; lane < 4; ++lane)
-        matches_snapshot = matches_snapshot && get(m, vd, lane, 64) == expected[lane];
-    check(matches_snapshot,
-          "vfwmacc.vv computes every lane from pre-execution snapshots of the final overlap layout");
+    const auto before = m.regs().v.reg;
+    const auto trap = execute(m, vf_fused_inst(0x3C, 1, vd, source, source));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+              m.regs().v.reg == before,
+          "vfwmacc rejects narrow operands sharing registers with its wide accumulator source");
 }
 
-CVMT_CASE(vector_float_vfwmacc_vv_m2_high_overlap_snapshot_mask_tail) {
+CVMT_CASE(vector_float_vfwmacc_m2_rejects_mixed_eew_accumulator_overlap) {
     vm_vf m{0x4000};
     constexpr unsigned vd = 8, source = 10;
-    configure_add(m, 2u, 1u, 1u, 1u); // e32,m2, vta=vma=1; widening destination is e64,m4.
+    configure_add(m, 2u, 1u, 1u, 1u); // e32,m2; wide accumulator group is e64,m4.
     m.regs().v.csr.vl = 7;
-    m.regs().v.reg[0] = {0b11111011u, 0}; // Mask lane 2; lanes 0,1,3..6 are active.
-
-    constexpr std::array<std::uint64_t, 8> initial_accumulator = {
-        0x3FF0000000000000ull, //  1.0
-        0xC000000000000000ull, // -2.0
-        0x4008000000000000ull, //  3.0
-        0x4010000000000000ull, //  4.0
-        0x4014000000000000ull, //  5.0
-        0x4018000000000000ull, //  6.0
-        0x401C000000000000ull, //  7.0
-        0x4020000000000000ull  //  8.0
-    };
-    for (unsigned lane = 0; lane < initial_accumulator.size(); ++lane)
-        put(m, vd, lane, 64, initial_accumulator[lane]);
-
-    // v10-v11 is the high half of the e64,m4 destination group v8-v11.
-    constexpr std::array<std::uint32_t, 8> narrow_source = {
-        0x40000000u, // 2.0
-        0x40400000u, // 3.0
-        0x40800000u, // 4.0
-        0x40A00000u, // 5.0
-        0x40C00000u, // 6.0
-        0x40E00000u, // 7.0
-        0x41000000u, // 8.0
-        0x41100000u  // 9.0
-    };
-    for (unsigned lane = 0; lane < narrow_source.size(); ++lane)
-        put(m, source, lane, 32, narrow_source[lane]);
-
-    // Capture both operands from the final overlapping layout before any writeback.
-    std::array<std::uint32_t, 8> source_snapshot{};
-    std::array<std::uint64_t, 8> accumulator_snapshot{};
-    for (unsigned lane = 0; lane < source_snapshot.size(); ++lane) {
-        source_snapshot[lane] = static_cast<std::uint32_t>(get(m, source, lane, 32));
-        accumulator_snapshot[lane] = get(m, vd, lane, 64);
+    m.regs().v.reg[0] = {0b11111011u, 0};
+    for (unsigned lane = 0; lane < 8; ++lane) {
+        put(m, vd, lane, 64, 0x3FF0000000000000ull + lane);
+        put(m, source, lane, 32, 0x3F800000u + lane);
     }
-
-    constexpr std::uint64_t agnostic = 0xFFFFFFFFFFFFFFFFull;
-    std::array<std::uint64_t, 8> expected{};
-    expected.fill(agnostic);
-    const auto frm = static_cast<std::uint32_t>((m.regs().f.fcsr >> 5) & 7u);
-    cvm::detail::exec::softfp::with_round(frm, [&] {
-        for (unsigned lane = 0; lane < m.regs().v.csr.vl; ++lane) {
-            if (lane == 2) continue;
-            const auto multiplicand = cvm::detail::exec::softfp::convert<32, 64>(
-                source_snapshot[lane]);
-            expected[lane] = cvm::detail::exec::softfp::api<64>::mul_add(
-                multiplicand, multiplicand, accumulator_snapshot[lane]);
-        }
-    });
-
-    check(!execute(m, vf_fused_inst(0x3C, 1, vd, source, source, false)),
-          "e32,m2 vfwmacc.vv accepts both sources overlapping the high half of vd e64,m4");
-    bool matches_snapshot_and_policy = true;
-    for (unsigned lane = 0; lane < expected.size(); ++lane)
-        matches_snapshot_and_policy = matches_snapshot_and_policy &&
-                                      get(m, vd, lane, 64) == expected[lane];
-    check(matches_snapshot_and_policy,
-          "vfwmacc.vv uses pre-writeback snapshots on active lanes and applies mask/tail agnostic policy");
+    const auto before = m.regs().v.reg;
+    const auto trap = execute(m, vf_fused_inst(0x3C, 1, vd, source, source, false));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+              m.regs().v.reg == before,
+          "e32,m2 vfwmacc rejects both narrow sources overlapping its wide accumulator source");
 }
 
 CVMT_CASE(vector_float_fused_multiply_add_family) {
@@ -2026,6 +1929,22 @@ CVMT_CASE(vector_float_compare_vv_vf_semantics_and_masking) {
     check(bad_subop && std::holds_alternative<cvm::illegal_instruction>(*bad_subop), "reject bad comparison funct6");
     check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew), "reject comparison SEW=16");
     check(bad_overlap && std::holds_alternative<cvm::illegal_instruction>(*bad_overlap), "reject mask destination inside wide source group");
+
+    // A mask result has EEW=1, so it may overlap the lowest-numbered
+    // register of a wider source group. Stage the mask result while reading
+    // source lanes from both registers of the m2 group.
+    configure_add(m, 2u, 1u); // e32,m2
+    m.regs().v.csr.vl = 5;
+    m.regs().v.reg[8] = {};
+    m.regs().v.reg[9] = {};
+    put(m, 8, 0, 32, 1); put(m, 12, 0, 32, 2);
+    put(m, 8, 1, 32, 5); put(m, 12, 1, 32, 4);
+    put(m, 8, 2, 32, 2); put(m, 12, 2, 32, 3);
+    put(m, 8, 3, 32, 7); put(m, 12, 3, 32, 6);
+    put(m, 8, 4, 32, 3); put(m, 12, 4, 32, 4);
+    const auto legal_low_overlap = execute(m, vfcmp_inst(0x1B, 8, 12, 8));
+    check(!legal_low_overlap && (m.regs().v.reg[8][0] & 0x1Fu) == 0x15u,
+          "floating compare permits mask destination overlap at the low end of an m2 source and reads every lane before writeback");
     vm_v_only no_f{0x4000}; vm_without_v no_vector{0x4000};
     const auto no_f_trap = execute(no_f, vfcmp_inst(0x18, vd, vs1, vs2));
     const auto no_v_trap = execute(no_vector, vfcmp_inst(0x18, vd, vs1, vs2));

@@ -3834,24 +3834,13 @@ namespace cvm::detail::exec {
                                           unsigned b, const decoded_vtype& bt) {
                     return a < b + group_span(bt) && b < a + group_span(at);
                 };
-                const auto legal_widening_overlap = [&](unsigned source) {
-                    return type.lmul_den == 1 && dest_type.lmul_den == 1 &&
-                           type.lmul_num < dest_type.lmul_num &&
-                           source == vd + dest_type.lmul_num - type.lmul_num;
-                };
-                bool widening_overlap = false;
-                if (overlaps(vd, dest_type, vs2, type)) {
-                    if (!legal_widening_overlap(vs2))
-                        return make_trap(illegal_instruction{raw});
-                    widening_overlap = true;
-                }
-                if constexpr (Form == widening_mac_form::vv) {
-                    if (overlaps(vd, dest_type, operand, type)) {
-                        if (!legal_widening_overlap(operand))
-                            return make_trap(illegal_instruction{raw});
-                        widening_overlap = true;
-                    }
-                }
+                // vd is also read as a wide accumulator source. Any overlap
+                // with a narrow vector multiplicand would read the same vector
+                // register at two EEWs, which is a reserved encoding.
+                if (overlaps(vd, dest_type, vs2, type) ||
+                    (Form == widening_mac_form::vv &&
+                     overlaps(vd, dest_type, operand, type)))
+                    return make_trap(illegal_instruction{raw});
 
                 std::uint64_t scalar = 0;
                 if constexpr (Form == widening_mac_form::vx)
@@ -3882,7 +3871,7 @@ namespace cvm::detail::exec {
                         const bool active = vm ||
                             ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
                         if (!active) {
-                            if (vma || widening_overlap)
+                            if (vma)
                                 set_element(c.v, vd, i, wide_sew, wide_mask);
                             continue;
                         }
@@ -3905,7 +3894,7 @@ namespace cvm::detail::exec {
                         const std::uint64_t accumulator = element(sources, vd, i, wide_sew);
                         set_element(c.v, vd, i, wide_sew, (accumulator + product) & wide_mask);
                     }
-                    if (vta || widening_overlap)
+                    if (vta)
                         for (std::uint64_t i = vl; i < dest_type.vlmax; ++i)
                             set_element(c.v, vd, i, wide_sew, wide_mask);
                 }

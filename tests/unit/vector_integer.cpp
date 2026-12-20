@@ -1909,56 +1909,28 @@ CVMT_CASE(vector_integer_widening_multiply_accumulate) {
     check(reserved_vv && std::holds_alternative<cvm::illegal_instruction>(*reserved_vv),
           "vwmaccus.vv is reserved");
 
-    // A legal high-end overlap must snapshot both the wide accumulator and
-    // narrow source before writing the widening result.
-    configure_full(m, 0);
-    m.regs().v.csr.vl = 4;
-    m.regs().v.csr.vstart = 1;
-    m.regs().v.reg[0] = {0b1101, 0};
-    for (unsigned i = 0; i < 16; ++i)
-        put(m.regs().v.reg, vd, i, 16, 0x1234);
-    for (unsigned i = 0; i < 16; ++i) {
-        put(m.regs().v.reg, vs2, i, 8, i + 2);
-        put(m.regs().v.reg, vd + 1, i, 8, i + 3);
-    }
-    check(!execute(m, widening_addsub_inst(0x3C, 2, vd, vd + 1, vs2, false)),
-          "widening MAC permits legal high-end vs1 overlap");
-    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 16), std::uint64_t{0x1234},
-                      "widening MAC preserves prestart accumulator");
-    cvmtest::check_eq(get(m.regs().v.reg, vd, 1, 16), std::uint64_t{0xFFFF},
-                      "widening MAC overlap forces masked lanes agnostic");
-    cvmtest::check_eq(get(m.regs().v.reg, vd, 2, 16), std::uint64_t{0x1248},
-                      "widening MAC overlap uses old accumulator and source snapshot");
-    for (unsigned i = 4; i < 16; ++i)
-        check(get(m.regs().v.reg, vd, i, 16) == 0xFFFF,
-              "widening MAC overlap forces tail lanes agnostic");
-
-    // The other narrow source has the same legal high-end overlap rule.
-    // Keep the accumulator and non-overlapping source distinct to verify operand roles.
+    // A widening MAC reads vd as a wide accumulator source. Narrow source
+    // overlap would read the same register at two EEWs and is reserved.
     configure_full(m, 0);
     m.regs().v.csr.vl = 2;
-    put(m.regs().v.reg, vd, 0, 16, 100);
-    put(m.regs().v.reg, vd, 1, 16, 200);
-    put(m.regs().v.reg, vd + 1, 0, 8, 3);
-    put(m.regs().v.reg, vd + 1, 1, 8, 4);
-    put(m.regs().v.reg, vs1, 0, 8, 2);
-    put(m.regs().v.reg, vs1, 1, 8, 5);
-    check(!execute(m, widening_addsub_inst(0x3C, 2, vd, vs1, vd + 1)),
-          "widening MAC permits legal high-end vs2 overlap");
-    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 16), std::uint64_t{106},
-                      "widening MAC computes with high-overlap vs2 lane zero");
-    cvmtest::check_eq(get(m.regs().v.reg, vd, 1, 16), std::uint64_t{220},
-                      "widening MAC computes with high-overlap vs2 lane one");
-
-    const auto low_overlap = execute(m, widening_addsub_inst(0x3C, 2, vd, vs1, vd));
-    check(low_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_overlap),
-          "widening MAC rejects low-end destination/source overlap");
-    configure_full(m, 7u); // e8,mf2 -> e16,m1; fractional overlap is reserved.
-    const auto fractional_overlap = execute(
-        m, widening_addsub_inst(0x3C, 2, vd, vs1, vd));
-    check(fractional_overlap &&
-              std::holds_alternative<cvm::illegal_instruction>(*fractional_overlap),
-          "widening MAC rejects fractional-LMUL overlap");
+    for (unsigned lane = 0; lane < 2; ++lane) {
+        put(m.regs().v.reg, vd, lane, 16, 0x1234u + lane);
+        put(m.regs().v.reg, vd + 1, lane, 8, 3u + lane);
+        put(m.regs().v.reg, vs1, lane, 8, 2u + lane);
+    }
+    const auto before = m.regs().v.reg;
+    const auto high_vs1 = execute(m, widening_addsub_inst(0x3C, 2, vd, vd + 1, vs1));
+    check(high_vs1 && std::holds_alternative<cvm::illegal_instruction>(*high_vs1) &&
+              m.regs().v.reg == before,
+          "widening MAC rejects a narrow vs1 overlapping the wide accumulator source");
+    const auto high_vs2 = execute(m, widening_addsub_inst(0x3C, 2, vd, vs1, vd + 1));
+    check(high_vs2 && std::holds_alternative<cvm::illegal_instruction>(*high_vs2) &&
+              m.regs().v.reg == before,
+          "widening MAC rejects a narrow vs2 overlapping the wide accumulator source");
+    const auto high_vx = execute(m, widening_addsub_inst(0x3C, 6, vd, 1, vd + 1));
+    check(high_vx && std::holds_alternative<cvm::illegal_instruction>(*high_vx) &&
+              m.regs().v.reg == before,
+          "widening MAC rejects a narrow vector source overlapping the accumulator in vx form");
 
     configure_full(m, 0);
     m.regs().v.csr.vl = 1;
@@ -1980,97 +1952,39 @@ CVMT_CASE(vector_integer_widening_multiply_accumulate) {
     }
 }
 
-CVMT_CASE(vector_integer_widening_mac_both_sources_share_high_overlap) {
-    constexpr unsigned vd = 8, vs1 = 9, vs2 = 9;
-    constexpr unsigned lane_count = 16;
+CVMT_CASE(vector_integer_widening_mac_rejects_mixed_eew_accumulator_overlap) {
+    constexpr unsigned vd = 8, source = 9;
     vm64 m{0x4000};
-    configure_full(m, 0); // SEW=8, LMUL=1; widening destination is LMUL=2.
-    m.regs().v.csr.vl = lane_count;
-
-    const auto sign_extend_8 = [](std::uint8_t value) -> std::int64_t {
-        return value < 0x80 ? value : static_cast<std::int64_t>(value) - 0x100;
-    };
-    constexpr std::array<unsigned, 3> funct6_values{0x3C, 0x3D, 0x3F};
-
-    for (const unsigned funct6 : funct6_values) {
-        for (unsigned lane = 0; lane < lane_count; ++lane) {
-            put(m.regs().v.reg, vd, lane, 16, 0x3100u + 17u * lane);
-            put(m.regs().v.reg, vs1, lane, 8, (lane & 1u) == 0 ? 0x80u + lane : 0xF0u + lane);
-        }
-
-        // Snapshot the overlapping narrow operands and wide accumulators after
-        // setup, since both interpretations occupy bytes in v8-v9.
-        std::array<std::uint8_t, lane_count> source{};
-        std::array<std::uint16_t, lane_count> accumulator{};
-        for (unsigned lane = 0; lane < lane_count; ++lane) {
-            source[lane] = static_cast<std::uint8_t>(get(m.regs().v.reg, vs1, lane, 8));
-            accumulator[lane] = static_cast<std::uint16_t>(get(m.regs().v.reg, vd, lane, 16));
-        }
-
-        check(!execute(m, widening_addsub_inst(funct6, 2, vd, vs1, vs2)),
-              std::format("widening MAC permits vd=v8 and both sources=v9 funct6={}", funct6));
-        for (unsigned lane = 0; lane < lane_count; ++lane) {
-            std::int64_t lhs = source[lane];
-            std::int64_t rhs = source[lane];
-            if (funct6 == 0x3D) {
-                lhs = sign_extend_8(source[lane]);
-                rhs = sign_extend_8(source[lane]);
-            } else if (funct6 == 0x3F) {
-                rhs = sign_extend_8(source[lane]); // vwmaccsu signs vs1 only.
-            }
-            const auto expected = static_cast<std::uint16_t>(
-                static_cast<std::int64_t>(accumulator[lane]) + lhs * rhs);
-            cvmtest::check_eq(
-                get(m.regs().v.reg, vd, lane, 16), static_cast<std::uint64_t>(expected),
-                std::format("widening MAC uses prewrite accumulator and both v9 source snapshots funct6={} lane={}",
-                            funct6, lane));
-        }
+    configure_full(m, 0); // SEW=8, LMUL=1; widening accumulator group is LMUL=2.
+    m.regs().v.csr.vl = 4;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m.regs().v.reg, vd, lane, 16, 0x3100u + 17u * lane);
+        put(m.regs().v.reg, source, lane, 8, 0x80u + lane);
+    }
+    const auto before = m.regs().v.reg;
+    for (const unsigned funct6 : {0x3Cu, 0x3Du, 0x3Fu}) {
+        const auto trap = execute(m, widening_addsub_inst(funct6, 2, vd, source, source));
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+                  m.regs().v.reg == before,
+              std::format("widening MAC funct6={} rejects narrow sources overlapping its accumulator", funct6));
     }
 }
 
-CVMT_CASE(vector_integer_vwmaccus_vx_high_overlap_forces_agnostic_lanes) {
-    constexpr unsigned vd = 8;
-    constexpr unsigned vs2 = 9; // legal high end of the e16,m2 destination group
-    constexpr unsigned vl = 10;
+CVMT_CASE(vector_integer_vwmaccus_vx_rejects_mixed_eew_accumulator_overlap) {
+    constexpr unsigned vd = 8, vs2 = 9;
     vm64 m{0x4000};
-    configure_full(m, 0); // e8,m1; vma=vta=0 to check overlap-forced agnostic writes
-    m.regs().v.csr.vl = vl;
-    m.regs().v.csr.vstart = 0;
-
-    // Initialize the wide accumulator first, then the overlapping narrow source.
-    for (unsigned lane = 0; lane < 16; ++lane)
-        put(m.regs().v.reg, vd, lane, 16, 0x2100u + 13u * lane);
-    constexpr std::array<std::uint8_t, 16> narrow_source{{
-        0x80, 0x7f, 0x7f, 0x81, 0x01, 0xff, 0x40, 0xc0,
-        0xfe, 0x03, 0x55, 0xaa, 0x11, 0x22, 0x33, 0x44}};
-    for (unsigned lane = 0; lane < narrow_source.size(); ++lane)
-        put(m.regs().v.reg, vs2, lane, 8, narrow_source[lane]);
-
-    // Select lanes 0, 2, 8 and 9. The other body lanes are masked off.
-    m.regs().v.reg[0] = {0b11'0000'0101, 0};
-    m.regs().x.st(1, 3); // unsigned scalar, while vs2 is signed for vwmaccus.vx
-
-    std::array<std::uint16_t, vl> old_accumulator{};
-    for (unsigned lane = 0; lane < vl; ++lane)
-        old_accumulator[lane] = static_cast<std::uint16_t>(get(m.regs().v.reg, vd, lane, 16));
-
-    check(!execute(m, widening_addsub_inst(0x3E, 6, vd, 1, vs2, false)),
-          "vwmaccus.vx permits high-end narrow-source overlap");
-    for (const unsigned lane : {0u, 2u, 8u, 9u}) {
-        const auto signed_source = static_cast<std::int8_t>(narrow_source[lane]);
-        const auto expected = static_cast<std::uint16_t>(
-            old_accumulator[lane] + static_cast<std::int32_t>(signed_source) * 3);
-        cvmtest::check_eq(get(m.regs().v.reg, vd, lane, 16),
-                          static_cast<std::uint64_t>(expected),
-                          std::format("vwmaccus high overlap active lane={}", lane));
+    configure_full(m, 0); // e8,m1; vs2 overlaps the e16,m2 accumulator group.
+    m.regs().v.csr.vl = 4;
+    m.regs().x.st(1, 0xFF);
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m.regs().v.reg, vd, lane, 16, 0x1200u + lane);
+        put(m.regs().v.reg, vs2, lane, 8, 0x80u + lane);
     }
-    for (const unsigned lane : {1u, 3u, 4u, 5u, 6u, 7u})
-        cvmtest::check_eq(get(m.regs().v.reg, vd, lane, 16), std::uint64_t{0xFFFF},
-                          std::format("vwmaccus overlap makes masked lane {} agnostic", lane));
-    for (unsigned lane = vl; lane < 16; ++lane)
-        check(get(m.regs().v.reg, vd, lane, 16) == 0xFFFF,
-              "vwmaccus overlap makes tail lanes agnostic despite vta=0");
-    check(m.regs().v.csr.vstart == 0, "vwmaccus overlap clears vstart after completion");
+    const auto before = m.regs().v.reg;
+    const auto trap = execute(m, widening_addsub_inst(0x3E, 6, vd, 1, vs2));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+              m.regs().v.reg == before,
+          "vwmaccus.vx rejects a narrow source overlapping its wide accumulator source");
 }
 
 CVMT_CASE(vector_integer_narrowing_clip_rounding_and_saturation) {
