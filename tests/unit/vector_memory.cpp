@@ -3911,6 +3911,38 @@ CVMT_CASE(supm_sv39_segment_fault_only_first_later_lane_field_fault_is_suppresse
               get_vector_element(m.regs().v.reg, 9, 2, 8) == 0xC1,
           "masked lane 2 stays undisturbed and does not access the unmapped page");
 }
+CVMT_CASE(zicclsm_sv39_segment_fof_e16_field_cross_page_fault_is_suppressed) {
+    vm64_zicclsm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VA page 0x8000 is mapped; 0x9000 is not.
+    m.regs().v.csr.vtype = 1u << 3; // e16,m1; vma=0, vta=0.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0x8FF9);
+    store_sv39_pa(m, sv39_data0 + 0xFF9, std::uint16_t{0x1122}); // lane 0, field 0
+    store_sv39_pa(m, sv39_data0 + 0xFFB, std::uint16_t{0x3344}); // lane 0, field 1
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint16_t{0x5566}); // lane 1, field 0
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0xA001);
+    set_vector_element(m.regs().v.reg, 9, 0, 16, 0xA002);
+    set_vector_element(m.regs().v.reg, 8, 1, 16, 0xB001);
+    set_vector_element(m.regs().v.reg, 9, 1, 16, 0xB002);
+    check(!m.mem().template store_phys<std::uint32_t>(
+              code, segment_ff(16, 2, 8, 3)),
+          "Sv39 e16 segment FOF instruction is installed physically");
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv | mstatus_mpp_s),
+          "MPRV selects supervisor translation for the e16 segment FOF");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+
+    check(!m.step(), "Sv39 page fault in a later e16 segment is suppressed by FOF");
+    check(m.regs().v.csr.vl == 1 && m.regs().v.csr.vstart == 0 &&
+              static_cast<std::uint64_t>(m.regs().pc) == code + 4,
+          "cross-page field fault trims vl to its lane and retires the segment FOF");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1122 &&
+              get_vector_element(m.regs().v.reg, 9, 0, 16) == 0x3344,
+          "fields completed before the cross-page fault remain loaded");
+    // Lane 1 field writeback is intentionally unspecified when its segment faults.
+}
+
 CVMT_CASE(supm_sv39_segment_fault_only_first_partial_fault_and_restart) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false);
