@@ -3265,6 +3265,40 @@ CVMT_CASE(vector_integer_sign_and_zero_extend_forms) {
 }
 
 
+CVMT_CASE(vector_integer_zvkt_extend_signedness_boundaries) {
+    vm64_zvkt m{0x4000};
+    constexpr unsigned source = 4, dest = 12;
+    constexpr std::array<std::array<unsigned, 2>, 3> forms{{
+        {{6, 16}}, {{4, 32}}, {{2, 64}}
+    }};
+
+    for (const auto form : forms) {
+        const unsigned zero_selector = form[0];
+        const unsigned sew = form[1];
+        const unsigned lanes = 128u / sew;
+        const std::uint64_t source_mask = 0xFFu;
+        const std::array<std::uint64_t, 4> values{0x00, 0x7F, 0x80, 0xFF};
+        configure_full(m, (sew == 16 ? 1u : sew == 32 ? 2u : 3u) << 3);
+        m.regs().v.csr.vl = lanes;
+        for (unsigned lane = 0; lane < lanes; ++lane)
+            put(m.regs().v.reg, source, lane, 8, values[(lane + 4u - lanes) % 4u]);
+
+        for (const unsigned selector : {zero_selector, zero_selector + 1u}) {
+            check(!execute(m, integer_extend_inst(selector, dest, source)),
+                  "Zvkt zero/sign extension executes at each supported ratio");
+            for (unsigned lane = 0; lane < lanes; ++lane) {
+                const std::uint64_t input = values[(lane + 4u - lanes) % 4u];
+                const bool sign = (selector & 1u) != 0 && (input & 0x80u) != 0;
+                const std::uint64_t expected = sign
+                    ? input | (mask_for(sew) ^ source_mask)
+                    : input;
+                check(get(m.regs().v.reg, dest, lane, sew) == expected,
+                      "Zvkt extension preserves sign-bit boundary results");
+            }
+        }
+    }
+}
+
 CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
     vm64 m{0x4000};
     configure_full(m, 0); // e8,m1, VLMAX=16
