@@ -2335,6 +2335,60 @@ namespace {
     }
 }
 
+CVMT_CASE(zicclsm_sv39_indexed_access_cross_page_fault_and_restart) {
+    vm64_zicclsm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false);
+    m.regs().v.csr.vtype = 1u << 3; // e16,m1; index EEW=16.
+    m.regs().v.csr.vl = 2;
+    m.regs().x.st(3, sv39_va1 - 2); // Index 0 is mapped; index 1 crosses into VPN 9.
+    set_vector_element(m.regs().v.reg, 16, 0, 16, 0);
+    set_vector_element(m.regs().v.reg, 16, 1, 16, 1);
+    store_sv39_pa(m, sv39_data0 + 0xFFE, std::uint16_t{0x1234});
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0xAAAA);
+    set_vector_element(m.regs().v.reg, 8, 1, 16, 0xBBBB);
+
+    auto trap = execute_vector_handler(m, indexed(16, false, 8, 3, 16));
+    check(trap && std::holds_alternative<cvm::page_fault>(*trap),
+          "unordered indexed load reports a fault on the second byte across an unmapped page");
+    check(m.regs().v.csr.vstart == 1 && m.regs().pc == code &&
+              get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1234 &&
+              get_vector_element(m.regs().v.reg, 8, 1, 16) == 0xBBBB,
+          "indexed load commits the prior lane and preserves the faulting lane for restart");
+
+    set_sv39_page(m, 9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0x56});
+    check(!execute_vector_handler(m, indexed(16, false, 8, 3, 16)),
+          "unordered indexed load resumes at vstart after mapping the missing page");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              get_vector_element(m.regs().v.reg, 8, 1, 16) == 0x5612,
+          "indexed load restart assembles the cross-page element and retires");
+
+    // Ordered indexed operations use the same cross-page element translation
+    // while retaining their distinct instruction encoding and dispatch path.
+    set_vector_element(m.regs().v.reg, 18, 0, 16, 0);
+    set_vector_element(m.regs().v.reg, 18, 1, 16, 1);
+    check(!execute_vector_handler(m, ordered_indexed(16, false, 12, 3, 18)),
+          "ordered indexed load reads an element spanning two mapped pages");
+    check(get_vector_element(m.regs().v.reg, 12, 1, 16) == 0x5612,
+          "ordered indexed load assembles both bytes from their physical pages");
+
+    set_vector_element(m.regs().v.reg, 20, 0, 16, 0xA1B2);
+    set_vector_element(m.regs().v.reg, 20, 1, 16, 0xC3D4);
+    check(!execute_vector_handler(m, indexed(16, true, 20, 3, 16)),
+          "unordered indexed store writes an element spanning two mapped pages");
+    check(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value == 0xD4 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1).value == 0xC3,
+          "indexed store writes cross-page bytes to the correct physical pages");
+
+    set_vector_element(m.regs().v.reg, 22, 0, 16, 0xE5F6);
+    set_vector_element(m.regs().v.reg, 22, 1, 16, 0x0718);
+    check(!execute_vector_handler(m, ordered_indexed(16, true, 22, 3, 16)),
+          "ordered indexed store writes an element spanning two mapped pages");
+    check(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value == 0x18 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1).value == 0x07,
+          "ordered indexed store writes cross-page bytes to the correct physical pages");
+}
+
 CVMT_CASE(zicclsm_sv39_vector_cross_page_and_restart) {
     vm64_zicclsm_sv39 m{0x40000};
     init_sv39_vector_machine(m, true);
