@@ -1881,6 +1881,54 @@ CVMT_CASE(vector_integer_widening_multiply_accumulate) {
     }
 }
 
+CVMT_CASE(vector_integer_widening_mac_both_sources_share_high_overlap) {
+    constexpr unsigned vd = 8, vs1 = 9, vs2 = 9;
+    constexpr unsigned lane_count = 16;
+    vm64 m{0x4000};
+    configure_full(m, 0); // SEW=8, LMUL=1; widening destination is LMUL=2.
+    m.regs().v.csr.vl = lane_count;
+
+    const auto sign_extend_8 = [](std::uint8_t value) -> std::int64_t {
+        return value < 0x80 ? value : static_cast<std::int64_t>(value) - 0x100;
+    };
+    constexpr std::array<unsigned, 3> funct6_values{0x3C, 0x3D, 0x3F};
+
+    for (const unsigned funct6 : funct6_values) {
+        for (unsigned lane = 0; lane < lane_count; ++lane) {
+            put(m.regs().v.reg, vd, lane, 16, 0x3100u + 17u * lane);
+            put(m.regs().v.reg, vs1, lane, 8, (lane & 1u) == 0 ? 0x80u + lane : 0xF0u + lane);
+        }
+
+        // Snapshot the overlapping narrow operands and wide accumulators after
+        // setup, since both interpretations occupy bytes in v8-v9.
+        std::array<std::uint8_t, lane_count> source{};
+        std::array<std::uint16_t, lane_count> accumulator{};
+        for (unsigned lane = 0; lane < lane_count; ++lane) {
+            source[lane] = static_cast<std::uint8_t>(get(m.regs().v.reg, vs1, lane, 8));
+            accumulator[lane] = static_cast<std::uint16_t>(get(m.regs().v.reg, vd, lane, 16));
+        }
+
+        check(!execute(m, widening_addsub_inst(funct6, 2, vd, vs1, vs2)),
+              std::format("widening MAC permits vd=v8 and both sources=v9 funct6={}", funct6));
+        for (unsigned lane = 0; lane < lane_count; ++lane) {
+            std::int64_t lhs = source[lane];
+            std::int64_t rhs = source[lane];
+            if (funct6 == 0x3D) {
+                lhs = sign_extend_8(source[lane]);
+                rhs = sign_extend_8(source[lane]);
+            } else if (funct6 == 0x3F) {
+                rhs = sign_extend_8(source[lane]); // vwmaccsu signs vs1 only.
+            }
+            const auto expected = static_cast<std::uint16_t>(
+                static_cast<std::int64_t>(accumulator[lane]) + lhs * rhs);
+            cvmtest::check_eq(
+                get(m.regs().v.reg, vd, lane, 16), static_cast<std::uint64_t>(expected),
+                std::format("widening MAC uses prewrite accumulator and both v9 source snapshots funct6={} lane={}",
+                            funct6, lane));
+        }
+    }
+}
+
 CVMT_CASE(vector_integer_narrowing_clip_rounding_and_saturation) {
     struct operation { unsigned funct6; bool is_unsigned; };
     constexpr std::array<operation, 2> operations{{{0x2E, true}, {0x2F, false}}};
