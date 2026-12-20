@@ -860,6 +860,8 @@ CVMT_CASE(misc_csr) {
             m.step();
             check(m.regs().x.ld(5) == 0, "csrrw 应读回抑制位旧值");
             check(get_csr(m, csr_mcountinhibit) == 5, "只有 CY / IR 保留，bit1 硬连零");
+            check(m.regs().ctr.cycle == 1 && m.regs().ctr.instret == 1,
+                  "写 mcountinhibit 的指令仍按旧 inhibit 状态计数");
             const std::uint64_t c0 = m.regs().ctr.cycle;
             const std::uint64_t r0 = m.regs().ctr.instret;
             m.step();
@@ -872,6 +874,8 @@ CVMT_CASE(misc_csr) {
                   "客户机读两个计数器也应看到冻结值");
             m.step(); // 清抑制
             check(get_csr(m, csr_mcountinhibit) == 0, "抑制位应可清除");
+            check(m.regs().ctr.cycle == c0 && m.regs().ctr.instret == r0,
+                  "清除 mcountinhibit 的指令仍按旧 inhibit 状态计数");
             m.step();
             check(m.regs().ctr.cycle > c0 && m.regs().ctr.instret > r0,
                   "解除后两个计数恢复推进");

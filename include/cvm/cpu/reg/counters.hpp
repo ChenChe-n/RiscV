@@ -63,7 +63,9 @@ namespace cvm::detail::reg {
 
         std::uint64_t cycle   = 0;
         std::uint64_t instret = 0;
-        std::uint32_t inhibit = 0; ///< mcountinhibit 的可写位
+        std::uint32_t inhibit = 0; ///< 当前生效的 mcountinhibit 可写位
+        std::uint32_t pending_inhibit = 0; ///< CSR 写入在当前指令退休后生效
+        bool inhibit_pending = false;
         /// 复位时刻的宿主单调时间，时间计数从此刻的基值起算
         std::chrono::steady_clock::time_point epoch = std::chrono::steady_clock::now();
         /// 时间的基值，宿主可在复位后注入以对齐实时钟或固定回放
@@ -87,6 +89,13 @@ namespace cvm::detail::reg {
         void set_inhibit(std::uint64_t v) noexcept {
             // HPM counters 硬连为零，没有可抑制的计数状态；其 inhibit 位 WARL 为零。
             inhibit = static_cast<std::uint32_t>(v) & count_inhibit::wmask;
+            pending_inhibit = 0;
+            inhibit_pending = false;
+        }
+
+        void defer_inhibit(std::uint64_t v) noexcept {
+            pending_inhibit = static_cast<std::uint32_t>(v) & count_inhibit::wmask;
+            inhibit_pending = true;
         }
 
         /// 宿主为访存等待、陷入惩罚等注入额外周期；不影响退休计数
@@ -130,8 +139,15 @@ namespace cvm::detail::reg {
     template <class Regs>
     constexpr void tick_instret(Regs& r) noexcept {
         if constexpr (has_counters<Regs>::value) {
+            // The current instruction uses the inhibit state that was active
+            // before it began. A write to mcountinhibit becomes visible only
+            // after this retirement event has been accounted for.
             if (!r.ctr.inhibited(2))
                 ++r.ctr.instret;
+            if (r.ctr.inhibit_pending) {
+                r.ctr.inhibit = r.ctr.pending_inhibit;
+                r.ctr.inhibit_pending = false;
+            }
         }
     }
 
@@ -313,7 +329,7 @@ namespace cvm::detail::reg {
     inline bool counter_csr_write(counters<HasHpm>& c, std::uint16_t addr, std::uint64_t v) noexcept {
         if (addr != csr_addr::mcountinhibit)
             return false;
-        c.set_inhibit(v);
+        c.defer_inhibit(v);
         return true;
     }
 
