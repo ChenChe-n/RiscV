@@ -69,6 +69,9 @@ namespace {
     using regs32ctr = cpu32ctr::regs_t;
     using regs32a   = cpu32a::regs_t;
 
+    static_assert(!cvm::detail::reg::has_counters<cpu32::regs_t>::value &&
+                      !cvm::detail::reg::has_counters<regs32z>::value,
+                  "Zicntr disabled must omit the counter register group entirely");
     static_assert(sizeof(cvm::detail::reg::counters<false>) ==
                       sizeof(cvm::detail::reg::counters<true>),
                   "Zihpm's hardwired-zero implementation must not add counter state");
