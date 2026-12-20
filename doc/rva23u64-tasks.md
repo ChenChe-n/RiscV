@@ -5,7 +5,7 @@
 ## 待完成
 
 - [ ] **Zvkt**：继续按 Vector Crypto §32.1.2.15 审查已实现的 Zvbb 和 RVV 指令。固定轮数 count、shift、rotate、multiply/MAC、carry/borrow 已有实现与功能测试；比较结果写回已增加 Zvkt 专用掩码选择和全 SEW/支持形式测试。仍需继续检查逐指令生成代码和时延证据。Zvbc 是 RVA23U64 可选扩展，当前未实现；不宣称完整 Zvkt DIEL。
-- [ ] **RVV memory/restart**：unit-stride、strided、indexed、segment、whole-register 已覆盖主要缺页、重启、跨页和 masked-lane 场景；已覆盖 `vlm/vsm` 超出打包长度及 fault-only-first 的 `vstart == vl`。继续检查其他 `vstart` 边界和访存模式组合。
+- [ ] **RVV memory/restart**：unit-stride、strided、indexed、segment、whole-register 已覆盖主要缺页、重启、跨页和 masked-lane 场景；已覆盖 `vlm/vsm` 超出打包长度及 fault-only-first 的 `vstart >= vl`。继续检查其他 `vstart` 边界和访存模式组合。
 - [ ] **RVV overlap/EEW**：widening MAC 已覆盖目的组同时与两个窄源组合法高端重叠，并从最终物理布局快照计算期望值。继续按指令族核对 widening/narrowing、融合运算、mixed-EEW、`v0` 和 agnostic 写回规则。
 - [ ] **Profile acceptance**：继续核对 RVA23U64 状态、CSR、权限及扩展组合。已有 U-only、UXL、FS/VS 初始值及清零写入后的硬连读回、Supm tagged-load/MXR 和相关拒绝路径测试。
 

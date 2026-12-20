@@ -354,7 +354,7 @@ CVMT_CASE(vector_fault_only_first_widths_success_mask_and_tail) {
           "vta marks the original tail agnostic after successful load");
 }
 
-CVMT_CASE(vector_fault_only_first_vstart_equal_vl_skips_access) {
+CVMT_CASE(vector_fault_only_first_vstart_at_or_past_vl_skips_access) {
     vm64 m{0x4000};
     configure(m, 1u << 6, 2u); // e8,m1, vta=1; no body elements at vstart=vl.
     m.regs().x.st(3, 0x5000); // Any attempted load must fault.
@@ -367,8 +367,19 @@ CVMT_CASE(vector_fault_only_first_vstart_equal_vl_skips_access) {
     bool unchanged = true;
     for (unsigned lane = 0; lane < 16; ++lane)
         unchanged = unchanged && get_byte(m.regs().v.reg, 8, lane) == 0x40u + lane;
-    check(unchanged && m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+    check(unchanged && m.regs().v.csr.vstart == 0 && m.regs().v.csr.vl == 2 &&
+          m.regs().pc == code + 4,
           "empty fault-only-first load preserves the whole destination and retires");
+
+    m.regs().v.csr.vstart = 3; // vstart may exceed vl; the body is still empty.
+    check(!execute(m, vleff(8, 8, 3)),
+          "fault-only-first load with vstart greater than vl skips memory access");
+    unchanged = true;
+    for (unsigned lane = 0; lane < 16; ++lane)
+        unchanged = unchanged && get_byte(m.regs().v.reg, 8, lane) == 0x40u + lane;
+    check(unchanged && m.regs().v.csr.vstart == 0 && m.regs().v.csr.vl == 2 &&
+          m.regs().pc == code + 4,
+          "vstart greater than vl preserves destination, clears vstart, and retires");
 }
 
 CVMT_CASE(vector_fault_only_first_fault_suppression_vstart_and_gating) {
