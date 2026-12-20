@@ -132,6 +132,37 @@ CVMT_CASE(mask_obeys_effective_privilege_and_mxr) {
           "MXR disables user pointer masking");
 }
 
+CVMT_CASE(mprv_mxr_controls_tagged_load_address_on_the_real_access_path) {
+    bare_vm m{0x4000};
+    auto& c = m.regs();
+    c.upm.set_pmlen(7);
+    c.x.st(1, tag | va);
+    m.mem().template store<std::uint64_t>(va, data);
+    m.mem().template store<std::uint32_t>(code, ld(2, 1));
+    c.csr.write(reg::csr_addr::mtvec, 0x3000);
+
+    // MPRV with the default MPP=U masks the tag before a real load.
+    c.csr.write(reg::csr_addr::mstatus, reg::status_bits::mprv);
+    c.pc = code;
+    check(!m.step() && c.x.ld(2) == data,
+          "MPRV load reaches the low address when MXR is clear");
+
+    // MXR disables the mask. The same tagged address now reaches physical RAM
+    // unchanged and the actual load must report that address in mtval.
+    c.csr.write(reg::csr_addr::mstatus,
+                reg::status_bits::mprv | reg::status_bits::mxr);
+    c.x.st(2, 0);
+    c.pc = code;
+    check(!m.step() && c.csr.level() == cvm::mode_m && c.pc == 0x3000,
+          "MXR-enabled MPRV load fault is delivered to machine mode");
+    std::uint64_t mcause = 0;
+    std::uint64_t mtval = 0;
+    c.csr.read(reg::csr_addr::mcause, mcause);
+    c.csr.read(reg::csr_addr::mtval, mtval);
+    check(mcause == 5, "unmasked tagged load records load access fault cause");
+    check(mtval == (tag | va), "MXR-enabled fault reports the unmasked tagged address");
+}
+
 CVMT_CASE(rv32_disables_seven_bit_pointer_masking) {
     regs32 c{};
     check(!c.upm.set_pmlen(7), "RV32 rejects PMLEN=7");
