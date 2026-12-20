@@ -984,6 +984,8 @@ CVMT_CASE(rva23u64_u_mode_counters_follow_mcounteren_without_s_mode) {
     std::uint64_t mepc = 0;
     constexpr auto read_mcycle = (0xB00u << 20) | (2u << 12) | (5u << 7) | 0x73u;
     constexpr auto write_minstret = (0xB02u << 20) | (1u << 12) | 0x73u;
+    constexpr auto read_mcountinhibit = (0x320u << 20) | (2u << 12) | (5u << 7) | 0x73u;
+    constexpr auto write_mcountinhibit = (0x320u << 20) | (1u << 12) | 0x73u;
     const auto check_machine_csr_trap = [&](std::uint32_t inst, std::uint64_t site,
                                             const char* message) {
         m.mem().template store<std::uint32_t>(user_code, inst);
@@ -1006,6 +1008,10 @@ CVMT_CASE(rva23u64_u_mode_counters_follow_mcounteren_without_s_mode) {
                            "U-mode mcycle read traps precisely regardless of mcounteren");
     check_machine_csr_trap(write_minstret, user_code,
                            "U-mode minstret write traps precisely regardless of mcounteren");
+    check_machine_csr_trap(read_mcountinhibit, user_code,
+                           "U-mode mcountinhibit read traps precisely");
+    check_machine_csr_trap(write_mcountinhibit, user_code,
+                           "U-mode mcountinhibit write traps precisely");
 }
 
 CVMT_CASE(zicntr_machine_counters_are_writable_and_share_read_only_views) {
