@@ -980,6 +980,32 @@ CVMT_CASE(rva23u64_u_mode_counters_follow_mcounteren_without_s_mode) {
         cvmtest::check(!m.step() && c.x.ld(5) == 0,
                        std::format("Zihpm counter {} is U-readable and hardwired to zero", index));
     }
+
+    std::uint64_t mepc = 0;
+    constexpr auto read_mcycle = (0xB00u << 20) | (2u << 12) | (5u << 7) | 0x73u;
+    constexpr auto write_minstret = (0xB02u << 20) | (1u << 12) | 0x73u;
+    const auto check_machine_csr_trap = [&](std::uint32_t inst, std::uint64_t site,
+                                            const char* message) {
+        m.mem().template store<std::uint32_t>(user_code, inst);
+        if (c.csr.level() == cvm::mode_m) {
+            c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+            c.pc = machine_code;
+            cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                           "MRET enters U mode for machine counter CSR denial");
+        } else {
+            c.pc = user_code;
+        }
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m,
+                       "U-mode machine counter CSR access traps to M mode");
+        c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+        c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+        cvmtest::check(mcause == 2 && mepc == site && mtval == inst, message);
+    };
+    check_machine_csr_trap(read_mcycle, user_code,
+                           "U-mode mcycle read traps precisely regardless of mcounteren");
+    check_machine_csr_trap(write_minstret, user_code,
+                           "U-mode minstret write traps precisely regardless of mcounteren");
 }
 
 CVMT_CASE(zicntr_machine_counters_are_writable_and_share_read_only_views) {
