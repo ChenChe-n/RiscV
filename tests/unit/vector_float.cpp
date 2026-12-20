@@ -3110,6 +3110,23 @@ CVMT_CASE(vector_float_integer_fp_rounding_mask_vstart_tail_and_frm) {
               ((m.regs().f.fcsr >> 5) & 7u) == 5u,
           "fixed-RTZ conversion ignores reserved frm and preserves it");
 }
+CVMT_CASE(vector_float_integer_narrow_overlap_forces_masked_and_tail_agnostic) {
+    vm_vf m{code};
+    configure_add(m, 1u, 0u, 0u, 0u); // e16, vma=vta=0; source EEW is 32.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.reg[0] = {0b101u, 0}; // lanes 0 and 2 active.
+    put(m, 8, 0, 32, 0x3FC00000u); // 1.5 -> 1 under RTZ.
+    put(m, 8, 1, 32, 0x40000000u); // masked lane.
+    put(m, 8, 2, 32, 0x40700000u); // 3.75 -> 3 under RTZ.
+    put(m, 8, 3, 32, 0x40800000u); // tail lane.
+
+    check(!execute(m, convert_inst(22, 8, 8, false)),
+          "same-base integer narrowing executes with predication");
+    check(get(m, 8, 0, 16) == 1u && get(m, 8, 2, 16) == 3u,
+          "integer narrowing overlap converts active lanes from the saved source");
+    check(get(m, 8, 1, 16) == 0xFFFFu && get(m, 8, 3, 16) == 0xFFFFu,
+          "integer narrowing overlap forces masked and tail destination lanes agnostic");
+}
 CVMT_CASE(vector_float_narrow_integer_invalid_flags_accumulate_across_lanes) {
     vm_vf m{code};
     configure_add(m, 1u); // SEW=16: f32 source narrows to a 16-bit integer.
