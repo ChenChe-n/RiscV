@@ -1,6 +1,7 @@
 #pragma once
 
-/// 三个 64 位只读计数器：周期、时间、退休指令；32 位机器另有高半部视图。
+/// Zicntr 的三个底层计数：周期、时间、退休指令。cycle / instret 是只读视图，
+/// mcycle / minstret 是机器级可写视图；32 位机器另有高半部 CSR。
 /// 三者互不相干：周期数模拟周期（一步一格，失败时照走）、
 /// 退休数只数执行完的指令、时间是平台时基的只读影子。
 /// 时基默认由本组的宿主单调时钟给出，挂了 mtime 设备时改由调用方注入。
@@ -33,6 +34,11 @@ namespace cvm::detail::reg {
         inline constexpr std::uint16_t instreth = 0xC82;
         /// 计数抑制：机器级 CSR，状态就在 counters 里
         inline constexpr std::uint16_t mcountinhibit = 0x320;
+        /// Zicntr 的机器级可写视图，与 cycle / instret 共享底层计数
+        inline constexpr std::uint16_t mcycle = 0xB00;
+        inline constexpr std::uint16_t minstret = 0xB02;
+        inline constexpr std::uint16_t mcycleh = 0xB80;
+        inline constexpr std::uint16_t minstreth = 0xB82;
         /// 高性能计数器（Zihpm）：3 到 31 号，事件寄存器与计数器各一套，
         /// 32 位另有高半部视图。当前实现硬连为只读零。
         inline constexpr std::uint16_t mhpmcounter3  = 0xB03;
@@ -240,6 +246,57 @@ namespace cvm::detail::reg {
                 return true;
         }
         return false;
+    }
+
+    /// Zicntr 机器级 CSR 直接读写底层 64 位计数。RV32 的高半部只在 RV32 存在。
+    template <bool HasHpm>
+    inline bool machine_counter_csr_read(const counters<HasHpm>& c, std::uint16_t addr,
+                                         std::uint64_t& out, bool rv32) noexcept {
+        switch (addr) {
+        case csr_addr::mcycle: out = c.cycle; return true;
+        case csr_addr::minstret: out = c.instret; return true;
+        case csr_addr::mcycleh:
+            if (!rv32) return false;
+            out = c.cycle >> 32;
+            return true;
+        case csr_addr::minstreth:
+            if (!rv32) return false;
+            out = c.instret >> 32;
+            return true;
+        default: return false;
+        }
+    }
+
+    template <bool HasHpm>
+    inline bool machine_counter_csr_write(counters<HasHpm>& c, std::uint16_t addr,
+                                          std::uint64_t value, bool rv32) noexcept {
+        std::uint64_t* target = nullptr;
+        bool high_half = false;
+        switch (addr) {
+        case csr_addr::mcycle: target = &c.cycle; break;
+        case csr_addr::minstret: target = &c.instret; break;
+        case csr_addr::mcycleh:
+            if (!rv32) return false;
+            target = &c.cycle; high_half = true; break;
+        case csr_addr::minstreth:
+            if (!rv32) return false;
+            target = &c.instret; high_half = true; break;
+        default: return false;
+        }
+        if (high_half)
+            *target = (*target & 0xFFFF'FFFFull) | ((value & 0xFFFF'FFFFull) << 32);
+        else if (rv32)
+            *target = (*target & 0xFFFF'FFFF'0000'0000ull) | (value & 0xFFFF'FFFFull);
+        else
+            *target = value;
+
+        // tick_instret runs after the CSR handler. Make this write's visible value
+        // the post-retirement count, including the IR-inhibited case.
+        if (addr == csr_addr::minstret || addr == csr_addr::minstreth) {
+            if (!c.inhibited(2))
+                --*target;
+        }
+        return true;
     }
 
     /// mcountinhibit 归计数器组：没有计数器的配置里连这个地址都不存在

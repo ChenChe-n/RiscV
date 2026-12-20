@@ -154,7 +154,7 @@ namespace cvm::detail::exec {
                 return true;
             }
 
-            /// 读：特权文件 → 物理内存保护 → 只读计数器 → 浮点
+            /// 读：特权文件 → 物理内存保护 → 机器/只读计数器 → 浮点
             template <class Regs, class Mem, class Io>
             bool csr_read(Regs& c, Mem& mem, Io& io, std::uint16_t addr, std::uint64_t& out) {
                 if constexpr (::cvm::detail::reg::has_freg<Regs>::value) {
@@ -176,6 +176,9 @@ namespace cvm::detail::exec {
                         return true;
                 }
                 if constexpr (::cvm::detail::reg::has_counters<Regs>::value) {
+                    if (::cvm::detail::reg::machine_counter_csr_read(
+                            c.ctr, addr, out, xlen_of<Regs> == 32))
+                        return true;
                     if (::cvm::detail::reg::counter_csr_read(c.ctr, addr, out))
                         return true;
                     const int idx = counter_index<
@@ -236,6 +239,9 @@ namespace cvm::detail::exec {
                         return true;
                 }
                 if constexpr (::cvm::detail::reg::has_counters<Regs>::value) {
+                    if (::cvm::detail::reg::machine_counter_csr_write(
+                            c.ctr, addr, v, xlen_of<Regs> == 32))
+                        return true;
                     if (::cvm::detail::reg::counter_csr_write(c.ctr, addr, v))
                         return true;
                     if constexpr (::cvm::detail::reg::has_hpm_counters<Regs>::value) {

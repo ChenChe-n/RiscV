@@ -974,6 +974,81 @@ CVMT_CASE(rva23u64_u_mode_counters_follow_mcounteren_without_s_mode) {
     }
 }
 
+CVMT_CASE(zicntr_machine_counters_are_writable_and_share_read_only_views) {
+    using ctr64_vm = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr>;
+    ctr64_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr auto csrrw = [](std::uint16_t addr, unsigned rd, unsigned rs1) {
+        return (static_cast<std::uint32_t>(addr) << 20) | ((rs1 & 31u) << 15) |
+               (1u << 12) | ((rd & 31u) << 7) | 0x73u;
+    };
+    constexpr auto csrrs = [](std::uint16_t addr, unsigned rd) {
+        return (static_cast<std::uint32_t>(addr) << 20) | (2u << 12) |
+               ((rd & 31u) << 7) | 0x73u;
+    };
+    const auto execute = [&](std::uint32_t inst) {
+        m.mem().template store<std::uint32_t>(machine_code, inst);
+        c.pc = machine_code;
+        return m.step();
+    };
+
+    constexpr std::uint64_t cycle_value = 0x1234'5678'9ABC'DEF0ull;
+    constexpr std::uint64_t retired_value = 0x0FED'CBA9'8765'4321ull;
+    c.x.st(8, cycle_value);
+    cvmtest::check(!execute(csrrw(0xB00, 0, 8)), "M-mode can write mcycle");
+    cvmtest::check(c.ctr.cycle == cycle_value, "mcycle write replaces the underlying cycle count");
+    cvmtest::check(!execute(csrrs(0xC00, 5)) && c.x.ld(5) == cycle_value + 1,
+                   "cycle is the read-only view of the same mcycle counter");
+
+    c.x.st(8, retired_value);
+    cvmtest::check(!execute(csrrw(0xB02, 0, 8)), "M-mode can write minstret");
+    cvmtest::check(c.ctr.instret == retired_value,
+                   "minstret write takes effect after its own retirement increment");
+    cvmtest::check(!execute(csrrs(0xC02, 5)) && c.x.ld(5) == retired_value,
+                   "instret is the read-only view of the same minstret counter");
+
+    c.x.st(9, 1u << 2);
+    cvmtest::check(!execute(csrrw(0x320, 0, 9)), "IR inhibit can be enabled");
+    c.x.st(8, 0x2468u);
+    cvmtest::check(!execute(csrrw(0xB02, 0, 8)) && c.ctr.instret == 0x2468u,
+                   "minstret writes remain exact while IR inhibits retirement counting");
+    c.x.st(9, 0);
+    cvmtest::check(!execute(csrrw(0x320, 0, 9)), "IR inhibit can be cleared");
+
+    using ctr32_vm = cvm::vm<isa::rv32i, isa::zicsr, isa::zicntr>;
+    ctr32_vm r32{0x4000};
+    auto& r = r32.regs();
+    const auto execute32 = [&](std::uint16_t addr, std::uint32_t value) {
+        r.x.st(8, value);
+        r32.mem().template store<std::uint32_t>(machine_code, csrrw(addr, 0, 8));
+        r.pc = machine_code;
+        return r32.step();
+    };
+    r.ctr.cycle = 0x1111'2222'3333'4444ull;
+    cvmtest::check(!execute32(0xB00, 0xAABB'CCDDu) &&
+                       r.ctr.cycle == 0x1111'2222'AABB'CCDDull,
+                   "RV32 mcycle writes preserve the unaddressed high half");
+    cvmtest::check(!execute32(0xB80, 0x5566'7788u) &&
+                       r.ctr.cycle == 0x5566'7788'AABB'CCDEull,
+                   "RV32 mcycleh writes replace the high half");
+    const auto read32 = [&](std::uint16_t addr) {
+        r32.mem().template store<std::uint32_t>(machine_code, csrrs(addr, 5));
+        r.pc = machine_code;
+        return r32.step();
+    };
+    cvmtest::check(!read32(0xB80) && r.x.ld(5) == 0x5566'7788u,
+                   "RV32 mcycleh reads the high half");
+    r.ctr.instret = 0x0102'0304'0506'0708ull;
+    cvmtest::check(!execute32(0xB02, 0xA0B0'C0D0u) &&
+                       r.ctr.instret == 0x0102'0304'A0B0'C0D0ull,
+                   "RV32 minstret writes preserve the unaddressed high half");
+    cvmtest::check(!execute32(0xB82, 0x1020'3040u) &&
+                       r.ctr.instret == 0x1020'3040'A0B0'C0D0ull,
+                   "RV32 minstreth writes replace the high half");
+    cvmtest::check(!read32(0xB82) && r.x.ld(5) == 0x1020'3040u,
+                   "RV32 minstreth reads the high half");
+}
+
 CVMT_CASE(rva23u64_zihpm_minimum_machine_csrs_are_zero) {
     profile_vm m{0x4000};
     auto& c = m.regs();
