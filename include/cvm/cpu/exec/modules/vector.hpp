@@ -2392,7 +2392,14 @@ namespace cvm::detail::exec {
                             }
                             const std::uint64_t bit = std::uint64_t{1} << (i % 64);
                             auto& word = result[static_cast<unsigned>(i / 64)];
-                            word = carry_out ? (word | bit) : (word & ~bit);
+                            if constexpr (std::is_base_of_v<
+                                              ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
+                                const std::uint64_t carry_mask =
+                                    std::uint64_t{0} - static_cast<std::uint64_t>(carry_out);
+                                word = (word & ~bit) | (bit & carry_mask);
+                            } else {
+                                word = carry_out ? (word | bit) : (word & ~bit);
+                            }
                         }
                         // Mask-result tails are always agnostic when the body executes.
                         for (std::uint64_t i = vl; i < type.vlmax; ++i)
