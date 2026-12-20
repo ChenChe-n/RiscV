@@ -7,7 +7,7 @@
 - [ ] **Zvkt DIEL**：逐条核验规范数据操作数（包括 inactive lanes）、各支持编译器的 handler 生成码及目标平台时延。现有 spot check 不是完整证明；范围与限制见 [zvkt-audit.md](zvkt-audit.md)。
 - [ ] **RVV memory/restart**：继续审查全部访存形式的 fault、`vstart`、部分写回和重启边界。新增 NF=3 unit-segment load/store 在第三字段跨页 fault 时的部分写回与重启覆盖；字段先后写回仅记录 CVM 当前行为，不作为规范保证。
 - [ ] **RVV overlap/EEW**：继续核验各 widening/narrowing、mask overlap、非法 EEW/EMUL 和 agnostic 写回组合；新增 masked `vfwadd.wv` 的 `vs2=v0` 非法 overlap 用例，其他指令家族和组边界仍需审查。
-- [ ] **Profile acceptance**：继续验证 mandatory 扩展的指令/CSR 行为与特权组合；profile 的 mandatory tag 集合已有编译期断言。FS/VS Off、U-mode WFI/TW、用户计数器许可，以及 U-mode 访问机器级 `mcycle/minstret` 的精确陷阱已有覆盖；其余行为和权限组合仍待验收，Zkt/Zvkt 的 DIEL 证据未完成。
+- [ ] **Profile acceptance**：继续验证 mandatory 扩展的指令/CSR 行为与特权组合；profile 的 mandatory tag 集合已有编译期断言。FS/VS Off、U-mode WFI/TW、用户计数器许可、机器级计数 CSR 陷阱，以及 `mcountinhibit` 写入的指令退休时序已有覆盖；其余行为和权限组合仍待验收，Zkt/Zvkt 的 DIEL 证据未完成。
 
 ## 已实现与验证
 
@@ -16,6 +16,7 @@
 - 已有针对性覆盖 FOF/restart、分段访存、向量 overlap、Zvkt 运算与边界，以及 profile 扩展和 U-mode 权限；具体范围见 [zvkt-audit.md](zvkt-audit.md) 与 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
 - **2026-12-21**：G++ 14.2 Windows x86-64 全量 unit 46/46 通过；新增 segment FOF 越界及 e16 跨页 `vstart` fault、Zvkt `vmsbf.m` 原位重叠、U-mode Zfhmin 动态舍入/`fflags` 与非法 `MRET` 用例均通过。Clang 19.1.1 带 `-fbracket-depth=512` 的 profile 定向测试通过。功能测试不构成完整 Zvkt DIEL 结论。
 - **2026-12-21**：Clang 19.1.1 Windows x86-64 Release 的 `gating`、`software_float`、`vector_float`、`vector_integer`、`vector_memory`、`rva23_profile` 定向测试均通过；`-fbracket-depth=512` 与开放寻址 constexpr 重复键检查解决大 dispatch 表编译深度限制。全量 Clang 构建仍受该 MinGW 环境下 `mtime` 测试链接缺少 `nanosleep` 阻挡。
+- **2026-12-21**：修正 `mcountinhibit` 写入时序：当前 CSR 指令仍按旧 inhibit 状态计数，新状态在退休记账后生效；设置/清除 CY 与 IR 均有精确计数断言。G++ 14.2 Windows x86-64 全量 unit 46/46 通过。
 - **2026-12-21**：补齐 Zicntr 的 `mcycle/minstret` 机器级可写视图及 RV32 高半部读写；只读 `cycle/instret` 与机器级计数共享状态，并按指令退休时序处理 `minstret` 写入。profile 定向覆盖 RV64、RV32 与 IR inhibit；未启用 Zicntr 时机器计数 CSR 读写陷阱也有覆盖。G++ 14.2 Windows x86-64 全量 unit 46/46 通过；新增 mandatory-tag 编译期断言、U-mode 机器计数 CSR 陷阱及 profile 定向测试通过，整体验收仍在进行。
 - **2026-12-21**：profile 用例新增 FS-Off 下 FCSR 写入的精确 illegal-instruction 验收；G++ 14.2 Windows x86-64 全量 unit 46/46 通过。
 - **2026-12-21**：新增 NF=3 unit-segment load/store 第三字段跨页 fault 与 restart 测试，以及 masked `vfwadd.wv` 的 `v0` wide-source overlap 拒绝测试；G++ 14.2 Windows x86-64 全量 unit 46/46 通过。
