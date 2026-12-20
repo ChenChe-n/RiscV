@@ -2483,6 +2483,44 @@ CVMT_CASE(vector_integer_narrowing_shift_forms_and_overlap) {
     }
 }
 
+CVMT_CASE(vector_integer_narrowing_wv_overlap_mask_vstart_and_agnostic) {
+    constexpr unsigned vd = 8, shift_vector = 12;
+    vm64 m{0x4000};
+    configure_full(m, 0); // e8,m1 with undisturbed vma/vta.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b100, 0}; // lane 1 masked, lane 2 active.
+    for (unsigned lane = 0; lane < 8; ++lane)
+        put(m.regs().v.reg, vd, lane, 16, 0x1234);
+    put(m.regs().v.reg, vd, 0, 16, 0x1234);
+    put(m.regs().v.reg, vd, 1, 16, 0x5678);
+    put(m.regs().v.reg, vd, 2, 16, 0x12AB);
+    put(m.regs().v.reg, shift_vector, 2, 8, 4);
+    const std::uint64_t prestart = get(m.regs().v.reg, vd, 0, 8);
+    const std::uint64_t masked_old = get(m.regs().v.reg, vd, 1, 8);
+    std::array<std::uint64_t, 8> tail_old{};
+    for (unsigned lane = 3; lane < tail_old.size(); ++lane)
+        tail_old[lane] = get(m.regs().v.reg, vd, lane, 8);
+    const auto inst = widening_addsub_inst(0x2C, 0, vd, shift_vector, vd, false);
+
+    check(!execute(m, inst),
+          "vnsrl.wv accepts legal same-base narrow destination and wide source overlap");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), prestart,
+                      "vnsrl.wv overlap preserves the prestart destination lane");
+    const auto masked = get(m.regs().v.reg, vd, 1, 8);
+    check(masked == masked_old || masked == 0xFF,
+          "vnsrl.wv overlap permits the masked lane's agnostic old or all-one value");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 2, 8), std::uint64_t{0x2A},
+                      "vnsrl.wv overlap reads the original wide source at the active lane");
+    for (unsigned lane = 3; lane < tail_old.size(); ++lane) {
+        const auto tail = get(m.regs().v.reg, vd, lane, 8);
+        check(tail == tail_old[lane] || tail == 0xFF,
+              "vnsrl.wv overlap permits old or all-one tail data");
+    }
+    check(m.regs().v.csr.vstart == 0,
+          "vnsrl.wv overlap clears vstart after masked restart completion");
+}
+
 CVMT_CASE(vector_integer_narrowing_overlap_at_v0_depends_on_vm) {
     vm64 m{0x4000};
     configure_full(m, 0); // SEW=8, LMUL=1.
