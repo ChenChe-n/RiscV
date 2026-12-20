@@ -51,6 +51,53 @@ namespace cvm::detail::exec {
             return popcount((lowest_bit - 1u) & mask);
         }
 
+        template <unsigned Width, unsigned Stage, bool Left>
+#if defined(_MSC_VER)
+        __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+        __attribute__((noinline))
+#endif
+        std::uint64_t fixed_rotate_stage(std::uint64_t value, std::uint64_t amount,
+                                         std::uint64_t mask) {
+            constexpr unsigned stages = Width == 8 ? 3u : Width == 16 ? 4u :
+                                        Width == 32 ? 5u : 6u;
+            if constexpr (Stage == stages) {
+                return value;
+            } else {
+                constexpr unsigned distance = 1u << Stage;
+                std::uint64_t candidate = 0;
+                if constexpr (Left)
+                    candidate = ((value << distance) | (value >> (Width - distance))) & mask;
+                else
+                    candidate = ((value >> distance) | (value << (Width - distance))) & mask;
+                const std::uint64_t select =
+                    std::uint64_t{0} - ((amount >> Stage) & std::uint64_t{1});
+                value ^= (value ^ candidate) & select;
+                return fixed_rotate_stage<Width, Stage + 1, Left>(value, amount, mask);
+            }
+        }
+
+        template <unsigned Width, unsigned Stage>
+#if defined(_MSC_VER)
+        __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+        __attribute__((noinline))
+#endif
+        std::uint64_t fixed_widen_shift_stage(std::uint64_t value, std::uint64_t amount,
+                                              std::uint64_t mask) {
+            constexpr unsigned stages = Width == 16 ? 4u : Width == 32 ? 5u : 6u;
+            if constexpr (Stage == stages) {
+                return value;
+            } else {
+                constexpr unsigned distance = 1u << Stage;
+                const std::uint64_t candidate = (value << distance) & mask;
+                const std::uint64_t select =
+                    std::uint64_t{0} - ((amount >> Stage) & std::uint64_t{1});
+                value ^= (value ^ candidate) & select;
+                return fixed_widen_shift_stage<Width, Stage + 1>(value, amount, mask);
+            }
+        }
+
         template <operation Op, form Form>
         struct instruction {
             template <class Regs, class Mem, class Io>
@@ -157,14 +204,42 @@ namespace cvm::detail::exec {
                         else if constexpr (Op == count_trailing) value = ctz_element(a, type.sew);
                         else if constexpr (Op == rotate_left || Op == rotate_right) {
                             const unsigned sh = static_cast<unsigned>(b) & (type.sew - 1);
-                            const unsigned reverse_shift = (type.sew - sh) & (type.sew - 1u);
-                            if constexpr (Op == rotate_left)
-                                value = (a << sh) | (a >> reverse_shift);
-                            else
-                                value = (a >> sh) | (a << reverse_shift);
+                            if constexpr (std::is_base_of_v<
+                                              ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
+                                if constexpr (Op == rotate_left) {
+                                    switch (type.sew) {
+                                    case 8: value = fixed_rotate_stage<8, 0, true>(a, sh, mask); break;
+                                    case 16: value = fixed_rotate_stage<16, 0, true>(a, sh, mask); break;
+                                    case 32: value = fixed_rotate_stage<32, 0, true>(a, sh, mask); break;
+                                    default: value = fixed_rotate_stage<64, 0, true>(a, sh, mask); break;
+                                    }
+                                } else {
+                                    switch (type.sew) {
+                                    case 8: value = fixed_rotate_stage<8, 0, false>(a, sh, mask); break;
+                                    case 16: value = fixed_rotate_stage<16, 0, false>(a, sh, mask); break;
+                                    case 32: value = fixed_rotate_stage<32, 0, false>(a, sh, mask); break;
+                                    default: value = fixed_rotate_stage<64, 0, false>(a, sh, mask); break;
+                                    }
+                                }
+                            } else {
+                                const unsigned reverse_shift = (type.sew - sh) & (type.sew - 1u);
+                                if constexpr (Op == rotate_left)
+                                    value = (a << sh) | (a >> reverse_shift);
+                                else
+                                    value = (a >> sh) | (a << reverse_shift);
+                            }
                         } else if constexpr (Op == widen_shift_left) {
                             const unsigned sh = static_cast<unsigned>(b) & shift_mask;
-                            value = a << sh;
+                            if constexpr (std::is_base_of_v<
+                                              ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
+                                switch (out_sew) {
+                                case 16: value = fixed_widen_shift_stage<16, 0>(a, sh, mask); break;
+                                case 32: value = fixed_widen_shift_stage<32, 0>(a, sh, mask); break;
+                                default: value = fixed_widen_shift_stage<64, 0>(a, sh, mask); break;
+                                }
+                            } else {
+                                value = a << sh;
+                            }
                         }
                         set_element(c.v, vd, i, out_sew, value & mask);
                     }

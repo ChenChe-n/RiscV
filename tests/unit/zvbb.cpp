@@ -1,4 +1,5 @@
 // Zvbb vector bitmanip: encoding gates, element semantics, and vector policies.
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <cstdio>
@@ -189,6 +190,87 @@ CVMT_CASE(zvbb_all_instruction_forms) {
     cvm::detail::exec::vector::set_element(wi.regs().v, 4, 0, 16, 0x1234);
     check(step_ok(wi) && cvm::detail::exec::vector::element(wi.regs().v, 8, 0, 32) == 0x12340,
           "vwsll.vi uses an unsigned immediate shift amount");
+}
+
+CVMT_CASE(zvkt_zvbb_rotate_and_widening_shift_boundaries) {
+    constexpr std::array<unsigned, 4> sew_codes{{0, 1, 2, 3}};
+    constexpr std::array<std::uint64_t, 4> values{{0, 1, 0xAAAAAAAAAAAAAAAAull,
+                                                    0xFFFFFFFFFFFFFFFFull}};
+    constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
+    const auto mask_for = [](unsigned width) {
+        return width == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << width) - 1u;
+    };
+
+    for (unsigned sew_code : sew_codes) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned lmul = sew == 64 ? 1u : 0u;
+        const unsigned width_mask = sew - 1u;
+        const std::uint64_t source_mask = mask_for(sew);
+        const std::array<std::uint64_t, 5> counts{{0, 1, sew - 1u, sew, sew + 1u}};
+        for (unsigned form = 0; form < 3; ++form) {
+            for (unsigned direction = 0; direction < 2; ++direction) {
+                if (direction == 0 && form == 2) continue; // vrol has no .vi encoding.
+                const unsigned funct6 = direction == 0 ? 0x15u : 0x14u;
+                for (std::uint64_t raw_count : counts) {
+                    if (form == 2 && raw_count > 31u) continue;
+                    const unsigned funct3 = form == 0 ? 0u : form == 1 ? 4u : 3u;
+                    const unsigned operand = form == 0 ? vs1 : form == 1 ? 9u :
+                                             static_cast<unsigned>(raw_count);
+                    auto m = start<isa::rv64i, isa::v, isa::zvbb, isa::zvkt>(
+                        opv(vd, operand, vs2, funct3, funct6), sew_code, lmul, 1);
+                    if (form == 1) m.regs().x.st(9, raw_count);
+                    const std::uint64_t amount = raw_count & width_mask;
+                    for (std::uint64_t raw_value : values) {
+                        const std::uint64_t value = raw_value & source_mask;
+                        cvm::detail::exec::vector::set_element(m.regs().v, vs2, 0, sew, value);
+                        if (form == 0)
+                            cvm::detail::exec::vector::set_element(m.regs().v, vs1, 0, sew, raw_count);
+                        m.regs().pc = static_cast<decltype(m.regs().pc)>(pc0);
+                        check(step_ok(m), std::format("Zvkt-enabled rotate boundary executes direction={} form={} SEW={} raw={}", direction, form, sew, raw_count));
+                        const std::uint64_t reverse = (sew - amount) & width_mask;
+                        const std::uint64_t expected = direction == 0
+                            ? ((value << amount) | (value >> reverse)) & source_mask
+                            : ((value >> amount) | (value << reverse)) & source_mask;
+                        check(cvm::detail::exec::vector::element(m.regs().v, vd, 0, sew) == expected,
+                              std::format("Zvkt rotate direction={} form={} SEW={} amount={}",
+                                          direction, form, sew, raw_count));
+                    }
+                }
+            }
+        }
+    }
+
+    for (unsigned sew_code = 0; sew_code < 3; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned out_sew = sew * 2u;
+        const unsigned lmul = sew_code == 2 ? 1u : 0u;
+        const std::uint64_t source_mask = mask_for(sew);
+        const std::uint64_t output_mask = mask_for(out_sew);
+        const std::array<std::uint64_t, 5> counts{{0, 1, out_sew - 1u, out_sew, out_sew + 1u}};
+        for (unsigned form = 0; form < 3; ++form) {
+            for (std::uint64_t raw_count : counts) {
+                if (form == 2 && raw_count > 31u) continue;
+                const unsigned funct3 = form == 0 ? 0u : form == 1 ? 4u : 3u;
+                const unsigned operand = form == 0 ? vs1 : form == 1 ? 9u :
+                                         static_cast<unsigned>(raw_count);
+                auto m = start<isa::rv64i, isa::v, isa::zvbb, isa::zvkt>(
+                    opv(vd, operand, vs2, funct3, 0x35), sew_code, lmul, 1);
+                if (form == 1) m.regs().x.st(9, raw_count);
+                const std::uint64_t amount = raw_count & (out_sew - 1u);
+                for (std::uint64_t raw_value : values) {
+                    const std::uint64_t value = raw_value & source_mask;
+                    cvm::detail::exec::vector::set_element(m.regs().v, vs2, 0, sew, value);
+                    if (form == 0)
+                        cvm::detail::exec::vector::set_element(m.regs().v, vs1, 0, sew, raw_count);
+                    m.regs().pc = static_cast<decltype(m.regs().pc)>(pc0);
+                    check(step_ok(m), std::format("Zvkt-enabled widening shift boundary executes form={} SEW={} raw={}", form, sew, raw_count));
+                    check(cvm::detail::exec::vector::element(m.regs().v, vd, 0, out_sew) ==
+                              ((value << amount) & output_mask),
+                          std::format("Zvkt vwsll form={} SEW={} amount={}", form, sew, raw_count));
+                }
+            }
+        }
+    }
 }
 
 CVMT_CASE(zvbb_mask_vstart_tail_and_widen) {
