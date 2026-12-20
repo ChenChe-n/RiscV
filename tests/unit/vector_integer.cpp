@@ -2039,6 +2039,24 @@ CVMT_CASE(vector_integer_narrowing_shift_forms_and_overlap) {
     }
 }
 
+CVMT_CASE(vector_integer_narrowing_overlap_at_v0_depends_on_vm) {
+    vm64 m{0x4000};
+    configure_full(m, 0); // SEW=8, LMUL=1.
+    m.regs().v.csr.vl = 2;
+    put(m.regs().v.reg, 0, 0, 16, 0x0180);
+    put(m.regs().v.reg, 0, 1, 16, 0x02C0);
+
+    check(!execute(m, widening_addsub_inst(0x2C, 3, 0, 0, 0, true)),
+          "unmasked vnsrl permits vd=vs2=v0 narrowing overlap");
+    cvmtest::check_eq(get(m.regs().v.reg, 0, 0, 8), std::uint64_t{0x80},
+                      "v0 narrowing overlap preserves the first wide source result");
+    cvmtest::check_eq(get(m.regs().v.reg, 0, 1, 8), std::uint64_t{0xC0},
+                      "v0 narrowing overlap preserves the second wide source result");
+
+    const auto masked = execute(m, widening_addsub_inst(0x2C, 3, 0, 0, 0, false));
+    check(masked && std::holds_alternative<cvm::illegal_instruction>(*masked),
+          "masked vnsrl rejects vd=vs2=v0 because v0 also supplies the mask");
+}
 CVMT_CASE(vector_integer_saturating_add_sub_and_vxsat) {
     struct operation { unsigned funct6; bool signed_op; bool subtract; bool has_vi; };
     constexpr std::array<operation, 4> operations{{
