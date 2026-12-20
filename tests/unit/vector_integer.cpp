@@ -1304,6 +1304,27 @@ CVMT_CASE(vector_integer_zvkt_merge_forms_all_widths) {
 }
 
 
+CVMT_CASE(vector_integer_zvkt_vmsbf_in_place_mask_vstart_and_tail) {
+    vm64_zvkt m{0x4000};
+    configure_full(m, 0); // e8,m1, vta=0, VLMAX=16.
+    m.regs().v.csr.vl = 6;
+    m.regs().v.csr.vstart = 2;
+    m.regs().v.reg[0][0] = 1u << 4; // First source bit is lane 4.
+
+    check(!execute(m, mask_unary_inst(1, 0, 0, 0x14)),
+          "Zvkt vmsbf.m executes in place with vd=vs2=v0");
+    check(get(m.regs().v.reg, 0, 0, 1) == 0 && get(m.regs().v.reg, 0, 1, 1) == 0,
+          "in-place vmsbf.m preserves prestart lanes 0 and 1");
+    check(get(m.regs().v.reg, 0, 2, 1) == 1 && get(m.regs().v.reg, 0, 3, 1) == 1,
+          "in-place vmsbf.m sets lanes before the first source bit");
+    check(get(m.regs().v.reg, 0, 4, 1) == 0 && get(m.regs().v.reg, 0, 5, 1) == 0,
+          "in-place vmsbf.m clears the first source bit and following active lane");
+    for (unsigned lane = 6; lane < 16; ++lane)
+        check(get(m.regs().v.reg, 0, lane, 1) == 1,
+              "vta=0 mask-result tail lanes are agnostic ones");
+    check(m.regs().v.csr.vstart == 0, "in-place vmsbf.m clears vstart after completion");
+}
+
 CVMT_CASE(vector_integer_zvkt_copy_forms_all_widths) {
     vm64_zvkt m{0x4000};
     for (unsigned sew_code = 0; sew_code <= 3; ++sew_code) {
