@@ -36,6 +36,7 @@
 - 2026-12-20，G++ Release `vector_float` 与 `rva23_profile` 重建成功；对应 `ctest`：2/2 通过，覆盖浮点 narrowing overlap 的 masked/tail agnostic 写回，以及完整 profile 的 U 态 CSR/SFENCE.VMA 拒绝陷阱。
 - 2026-12-20，G++ Release `vector_memory` 重建成功；`ctest -R ^vector_memory$`：1/1 通过，覆盖 indexed segment load 跨页 field fault、部分提交与 restart。
 - 2026-12-20，G++ Release `zvbb` 重建成功；`ctest -R ^zvbb$`：1/1 通过。RV64 unary handler 对象反汇编中未见 `BSR/TZCNT/LZCNT/POPCNT`；此结果仅覆盖该 GCC 14.2 x86-64 Release 目标函数范围。
+- 2026-12-20，G++ Release `ctest -L unit`：43/43 通过，覆盖本轮所有已修改测试目标及现有 unit 套件。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
