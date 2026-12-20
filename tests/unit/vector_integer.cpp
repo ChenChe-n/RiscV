@@ -3405,6 +3405,24 @@ CVMT_CASE(vector_integer_compress_multi_register_overlap_boundaries) {
           "vcompress rejects a destination group extending beyond v31");
 }
 
+CVMT_CASE(vector_integer_compress_data_and_selector_source_alias) {
+    vm64 m{0x4000};
+    configure_full(m, 1u << 6 | 1u); // e8,m2, tail agnostic.
+    m.regs().v.csr.vl = 4;
+    constexpr unsigned vd = 8, source_and_selector = 16;
+    put(m.regs().v.reg, source_and_selector, 0, 8, 0x05);
+    put(m.regs().v.reg, source_and_selector, 1, 8, 0x02);
+    put(m.regs().v.reg, source_and_selector, 2, 8, 0x03);
+    put(m.regs().v.reg, source_and_selector, 3, 8, 0x04);
+
+    check(!execute(m, permute_inst(0x17, 2, vd, source_and_selector, source_and_selector)),
+          "vcompress permits vs2 and selector mask to share a source register");
+    check(get(m.regs().v.reg, vd, 0, 8) == 0x05 &&
+              get(m.regs().v.reg, vd, 1, 8) == 0x03 &&
+              get(m.regs().v.reg, vd, 2, 8) == 0xFF,
+          "vcompress reads aliased data and selector operands before destination writeback");
+}
+
 CVMT_CASE(vector_integer_compress_iota_vid_and_v_gating) {
     vm64 m{0x4000};
     configure_full(m, 1u << 6); // e8,m1, vta=1
