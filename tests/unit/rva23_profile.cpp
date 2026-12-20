@@ -39,6 +39,11 @@ namespace {
     constexpr std::uint32_t sfence_vma_x0_x0 = 0x12000073u;
     constexpr std::uint32_t csrrs_x8_mstatus_x0 = (0x300u << 20) | (2u << 12) | (8u << 7) | 0x73u;
     constexpr std::uint32_t csrrw_x0_mstatus_x9 = (0x300u << 20) | (9u << 15) | (1u << 12) | 0x73u;
+    constexpr std::uint32_t fp_r(unsigned rd, unsigned rm, unsigned rs1,
+                                 unsigned rs2, unsigned funct7) {
+        return (funct7 << 25) | ((rs2 & 31u) << 20) | ((rs1 & 31u) << 15) |
+               ((rm & 7u) << 12) | ((rd & 31u) << 7) | 0x53u;
+    }
     constexpr std::uint32_t vector_convert(unsigned subop, unsigned vd, unsigned vs2) {
         return (0x12u << 26) | (1u << 25) | ((vs2 & 31u) << 20) |
                ((subop & 31u) << 15) | (1u << 12) | ((vd & 31u) << 7) | 0x57u;
@@ -136,6 +141,23 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
                        cvm::detail::exec::vector::element(c.v, 8, 1, 16) == 0x3C00u &&
                        (c.f.fcsr & 0x1Fu) == 0x01u,
                    "profile Zvfhmin narrowing uses RNE and raises NX at the exact midpoint");
+
+    // Scalar Zfhmin is mandatory separately from vector Zvfhmin. Exercise
+    // its half/single conversions through the complete profile dispatch table.
+    c.f.st(10, 0xFFFFFFFF3FC00000ull); // binary32 1.5
+    c.f.fcsr = 0;
+    m.mem().template store<std::uint32_t>(machine_code + 20, fp_r(14, 0, 10, 0, 0x22));
+    c.pc = machine_code + 20;
+    cvmtest::check(!m.step(), "profile dispatch executes scalar FCVT.H.S from Zfhmin");
+    cvmtest::check(c.f.ld(14) == 0xFFFFFFFFFFFF3E00ull && (c.f.fcsr & 0x1Fu) == 0,
+                   "profile scalar Zfhmin converts binary32 1.5 exactly and NaN-boxes binary16");
+
+    c.f.fcsr = 0;
+    m.mem().template store<std::uint32_t>(machine_code + 24, fp_r(15, 0, 14, 2, 0x20));
+    c.pc = machine_code + 24;
+    cvmtest::check(!m.step(), "profile dispatch executes scalar FCVT.S.H from Zfhmin");
+    cvmtest::check(c.f.ld(15) == 0xFFFFFFFF3FC00000ull && (c.f.fcsr & 0x1Fu) == 0,
+                   "profile scalar Zfhmin widens binary16 1.5 exactly");
 
     // Enter U mode and execute a tagged-pointer load through the complete
     // RVA23U64 bundle. This integrates Supm with user privilege and dispatch.
