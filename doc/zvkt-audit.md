@@ -1,0 +1,24 @@
+# Zvkt DIEL audit
+
+## Normative scope
+
+The implemented contract is checked against the official [RISC-V Vector Crypto specification, §32.1.2.15](https://docs.riscv.org/reference/isa/v20260120/unpriv/vector-crypto.html). Zvkt requires DIEL for all implemented instructions in its lists:
+
+- all Zvbb and Zvbc instructions;
+- the listed RVV add/sub, carry, compare, copy, extend, logical, multiply, multiply-add, merge, permute, shift, and slide instructions.
+
+DIEL applies to every data operand, including elements outside the active body and masked-off lanes. `vl`, `vtype`, and a mask used to control execution are excluded. Gather indices and the `rs1` slide amount in `vslide[up|down].vx` are explicitly control operands and are excluded. This is a latency contract, not only a source-level no-branch rule.
+
+CVM currently registers the Zvbb family and the listed base RVV families. No Zvbc `vclmul` handler or registration was found; this audit does not claim Zvbc support. `isa::zvkt` is compile-time metadata and does not itself prove that an execution path meets DIEL.
+
+## Current evidence
+
+- `zvbb.hpp` implements count-leading/trailing/population using fixed SWAR arithmetic. The G++ Release RV64 unary handler spot check found no `BSR`, `TZCNT`, `LZCNT`, or `POPCNT` instruction in the inspected function range. This only records generated instructions; it is not a host timing proof.
+- The shared RVV `shift` handler in `vector.hpp` implements `vsll`, `vsrl`, and `vsra` for `.vv/.vx/.vi`. A G++ 14.2 `-O3 -DNDEBUG` wrapper check emitted variable-count x86 shifts such as `shl %cl`. The handler also has branches for configuration, loop control, and masking; this check has not fully classified each branch or established operand-independent host latency.
+- Zvbb rotates and widening shifts use variable shift amounts in `zvbb.hpp`. `vnsra` has a separate narrowing-shift path in `vector.hpp`. These paths have functional regression coverage, but still need generated-code and target-latency review.
+- The RVV multiply and multiply-add paths use native integer arithmetic. Source review found no table indexed by element data in the checked paths; generated-code and host-latency evidence is incomplete.
+- Existing tests cover instruction results, masks, `vstart`, overlap, and edge values. Functional tests do not prove DIEL.
+
+## Limits and next work
+
+No general Zvkt DIEL claim is made. Continue an instruction-family audit of the full normative list, including inactive-lane data operands, then review generated code for each supported compiler/host target and obtain latency evidence where the target ISA does not itself define fixed latency. Do not infer DIEL from the presence of the `zvkt` tag or from absence of obvious C++ branches.
