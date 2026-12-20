@@ -461,6 +461,15 @@ CVMT_CASE(vector_float_vfwmul_widening_overlap_and_legality) {
           "vfwmul rejects unallocated funct6 and funct3 encodings");
 }
 
+CVMT_CASE(vector_float_vfwmul_rejects_fractional_emul_widening_overlap) {
+    vm_vf m{0x4000};
+    configure_add(m, 2u, 7u); // e32,mf2: vfwmul destination EMUL is m1.
+
+    const auto overlap = execute(m, vfwmul_inst(1, 8, 12, 8)); // vd == vs2
+    check(overlap && std::holds_alternative<cvm::illegal_instruction>(*overlap),
+          "vfwmul rejects vd=vs2 overlap when the source EMUL is fractional");
+}
+
 CVMT_CASE(vector_float_vfwmul_static_gating) {
     vm_vf_without_d no_d{0x4000};
     vm_v_only no_f{0x4000};
