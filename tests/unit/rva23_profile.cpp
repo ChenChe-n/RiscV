@@ -388,6 +388,34 @@ CVMT_CASE(rva23u64_u_mode_executes_scalar_double_precision) {
                    "U-mode FADD.D produces exact 3.75 without raising exception flags");
 }
 
+CVMT_CASE(rva23u64_u_mode_ecall_traps_in_profile_configuration) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, 0x00000073u); // ECALL
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile MRET enters U mode before ECALL");
+    cvmtest::check(!m.step(), "profile U-mode ECALL traps architecturally");
+    std::uint64_t mcause = 0, mepc = 0, mtval = ~std::uint64_t{0};
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(c.csr.level() == cvm::mode_m && mcause == 8,
+                   "profile U-mode ECALL enters M mode with cause 8");
+    cvmtest::check(mepc == user_code && mtval == 0 && c.pc == machine_code + 0x100,
+                   "profile ECALL records precise trap CSRs and redirects to mtvec");
+}
+
 CVMT_CASE(rva23u64_profile_fetches_unaligned_32bit_instruction) {
     profile_vm m{0x4000};
     auto& c = m.regs();
