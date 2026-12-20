@@ -17,6 +17,14 @@ namespace {
         isa::za64rs, isa::ziccif, isa::ziccrse, isa::ziccamoa, isa::zicclsm,
         isa::zvfhmin, isa::zvbb, isa::zvkt, isa::supm>;
 
+    static_assert(isa::has<isa::mode_u, isa::rv64i, isa::mode_u, isa::m, isa::a,
+        isa::f, isa::d, isa::c, isa::v, isa::zicsr, isa::zicntr, isa::zihpm,
+        isa::zba, isa::zbb, isa::zbs, isa::zihintpause, isa::zihintntl, isa::zicond,
+        isa::zimop, isa::zcmop, isa::zcb, isa::zfa, isa::zfhmin, isa::zkt,
+        isa::zawrs, isa::zicbom, isa::zicbop, isa::zicboz, isa::zic64b, isa::za64rs,
+        isa::ziccif, isa::ziccrse, isa::ziccamoa, isa::zicclsm, isa::zvfhmin,
+        isa::zvbb, isa::zvkt, isa::supm>, "RVA23U64 test VM contains all mandatory tags");
+
     static_assert(!isa::has<isa::mode_s, isa::rv64i, isa::mode_u, isa::m, isa::a,
         isa::f, isa::d, isa::c, isa::v, isa::zicsr, isa::zicntr, isa::zihpm,
         isa::zba, isa::zbb, isa::zbs, isa::zihintpause, isa::zihintntl, isa::zicond,
