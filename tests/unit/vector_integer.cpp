@@ -786,7 +786,49 @@ CVMT_CASE(vector_single_width_shifts_all_forms_widths_and_policies) {
         }
     }
 }
-CVMT_CASE(vector_scaling_right_shifts_rounding_forms_and_gating) {
+CVMT_CASE(vector_integer_high_multiply_signed_correction_boundaries) {
+    vm64 m{0x4000};
+    constexpr unsigned vd = 8, va = 12, vb = 16;
+    for (const unsigned sew_code : {0u, 2u, 3u}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t neg_two = mask - 1u;
+        configure_full(m, (sew_code << 3) | (sew == 64u ? 1u : 0u));
+        m.regs().v.csr.vl = 3;
+        put(m.regs().v.reg, va, 0, sew, neg_two);
+        put(m.regs().v.reg, va, 1, sew, 3);
+        put(m.regs().v.reg, va, 2, sew, neg_two);
+        put(m.regs().v.reg, vb, 0, sew, 3);
+        put(m.regs().v.reg, vb, 1, sew, neg_two);
+        put(m.regs().v.reg, vb, 2, sew, neg_two);
+        const auto vv_inst = [&](unsigned funct7, unsigned vs2, unsigned vs1) {
+            return (funct7 << 25) | (vs2 << 20) | (vs1 << 15) |
+                   (2u << 12) | (vd << 7) | 0x57u;
+        };
+
+        check(!execute(m, vv_inst(0x4F, vb, va)),
+              "vmulh.vv executes at SEW 8/32/64");
+        check(get(m.regs().v.reg, vd, 0, sew) == mask &&
+                  get(m.regs().v.reg, vd, 1, sew) == mask &&
+                  get(m.regs().v.reg, vd, 2, sew) == 0,
+              "vmulh handles negative lhs, rhs, and both signs");
+
+        check(!execute(m, vv_inst(0x4D, va, vb)),
+              "vmulhsu.vv executes at SEW 8/32/64");
+        check(get(m.regs().v.reg, vd, 0, sew) == mask &&
+                  get(m.regs().v.reg, vd, 1, sew) == 2 &&
+                  get(m.regs().v.reg, vd, 2, sew) == (mask - 1u),
+              "vmulhsu treats vs2 as signed and vs1 as unsigned");
+
+        m.regs().x.st(1, 3);
+        put(m.regs().v.reg, va, 0, sew, neg_two);
+        const std::uint32_t vx_inst = (0x4Fu << 25) | (va << 20) |
+                                      (1u << 15) | (6u << 12) | (vd << 7) | 0x57u;
+        check(!execute(m, vx_inst), "vmulh.vx executes with a positive scalar");
+        check(get(m.regs().v.reg, vd, 0, sew) == mask,
+              "vmulh.vx keeps the correct negative high product");
+    }
+}CVMT_CASE(vector_scaling_right_shifts_rounding_forms_and_gating) {
     struct operation { unsigned funct6; bool arithmetic; };
     constexpr std::array<operation, 2> operations{{{0x2A, false}, {0x2B, true}}};
     constexpr unsigned vd = 8, shift_vector = 12, vs2 = 16;

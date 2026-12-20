@@ -1787,8 +1787,9 @@ namespace cvm::detail::exec {
                                 // shift is implementation-defined and must not be relied on.
                                 result = value >> amount;
                                 const std::uint64_t sign_bit = std::uint64_t{1} << (type.sew - 1);
-                                if ((value & sign_bit) != 0)
-                                    result |= mask ^ (mask >> amount);
+                                const std::uint64_t sign_mask = std::uint64_t{0} -
+                                    ((value & sign_bit) >> (type.sew - 1));
+                                result |= sign_mask & (mask ^ (mask >> amount));
                             }
                             set_element(v, vd, i, type.sew, result & mask);
                         } else if (vma) {
@@ -4026,12 +4027,14 @@ namespace cvm::detail::exec {
                                     : ((a * b) >> type.sew);
                                 if constexpr (Kind == multiply_kind::high_signed ||
                                               Kind == multiply_kind::high_signed_unsigned) {
-                                    if ((a & sign_bit) != 0)
-                                        high -= b;
+                                    const std::uint64_t sign_mask_a = std::uint64_t{0} -
+                                        ((a & sign_bit) >> (type.sew - 1));
+                                    high -= b & sign_mask_a;
                                 }
                                 if constexpr (Kind == multiply_kind::high_signed) {
-                                    if ((b & sign_bit) != 0)
-                                        high -= a;
+                                    const std::uint64_t sign_mask_b = std::uint64_t{0} -
+                                        ((b & sign_bit) >> (type.sew - 1));
+                                    high -= a & sign_mask_b;
                                 }
                                 result = high & mask;
                             }
