@@ -27,6 +27,7 @@ namespace {
     constexpr std::uint64_t machine_code = 0x1000;
     constexpr std::uint64_t user_code = 0x2000;
     constexpr std::uint32_t mret = 0x30200073u;
+    constexpr std::uint32_t csrrs_x6_misa_x0 = (0x301u << 20) | (2u << 12) | (6u << 7) | 0x73u;
     constexpr std::uint32_t addi_x3_5 = 0x00500193u;
     constexpr std::uint32_t ld_x5_0_x4 = 0x00023283u;
     constexpr std::uint32_t vector_convert(unsigned subop, unsigned vd, unsigned vs2) {
@@ -57,6 +58,16 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check(!vector_trap, "profile dispatch executes a V configuration instruction");
     cvmtest::check(c.v.csr.vtype == 0 && c.v.csr.vl == 0,
                    "profile vector state is present and configured");
+
+    // Validate the profile's externally visible base-ISA and privilege bits.
+    m.mem().template store<std::uint32_t>(machine_code + 4, csrrs_x6_misa_x0);
+    c.pc = machine_code + 4;
+    cvmtest::check(!m.step(), "profile dispatch reads misa through CSR instructions");
+    constexpr std::uint64_t expected_misa = (2ull << 62) | (1ull << 21) | (1ull << 20) |
+        (1ull << 12) | (1ull << 8) | (1ull << 5) | (1ull << 3) | (1ull << 2) |
+        (1ull << 1) | (1ull << 0); // RV64, V, U, M, I, F, D, C, B, A; no S.
+    cvmtest::check(c.x.ld(6) == expected_misa,
+                   "profile misa reports RV64U base extensions and excludes S");
 
     // Exercise base f32/f64 vector conversions through instruction fetch and
     // the complete RVA23 profile dispatch table (including Zvfhmin).
