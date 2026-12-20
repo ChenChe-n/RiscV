@@ -2387,7 +2387,7 @@ namespace cvm::detail::exec {
                             const std::uint64_t b = element(sources, vs2, i, type.sew);
                             const bool carry_in = !vm &&
                                 ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
-                            bool carry_out;
+                            std::uint64_t carry_result;
                             if constexpr (Kind == carry_kind::add_to_mask) {
                                 const std::uint64_t mask = element_mask(type.sew);
                                 const std::uint64_t sum = (a + b) & mask;
@@ -2397,10 +2397,10 @@ namespace cvm::detail::exec {
                                         ((a & b) | ((a | b) & ~sum)) >> (type.sew - 1u);
                                     const std::uint64_t carry_from_input =
                                         (static_cast<std::uint64_t>(carry_in) & static_cast<std::uint64_t>(sum == mask));
-                                    carry_out = ((carry_without_input | carry_from_input) & 1u) != 0;
+                                    carry_result = (carry_without_input | carry_from_input) & 1u;
                                 } else {
                                     const bool first_carry = type.sew == 64 ? (a + b) < a : (a + b) > mask;
-                                    carry_out = first_carry || (carry_in && sum == mask);
+                                    carry_result = first_carry || (carry_in && sum == mask);
                                 }
                             } else if constexpr (std::is_base_of_v<
                                                      ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
@@ -2408,19 +2408,18 @@ namespace cvm::detail::exec {
                                 const std::uint64_t difference = (b - a - static_cast<unsigned>(carry_in)) & mask;
                                 const std::uint64_t borrow =
                                     ((~b & a) | (~(b ^ a) & difference)) >> (type.sew - 1u);
-                                carry_out = (borrow & 1u) != 0;
+                                carry_result = borrow & 1u;
                             } else {
-                                carry_out = b < a || (carry_in && b == a);
+                                carry_result = b < a || (carry_in && b == a);
                             }
                             const std::uint64_t bit = std::uint64_t{1} << (i % 64);
                             auto& word = result[static_cast<unsigned>(i / 64)];
                             if constexpr (std::is_base_of_v<
                                               ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
-                                const std::uint64_t carry_mask =
-                                    std::uint64_t{0} - static_cast<std::uint64_t>(carry_out);
-                                word = (word & ~bit) | (bit & carry_mask);
+                                const std::uint64_t carry_mask = std::uint64_t{0} - carry_result;
+                                word ^= (word ^ carry_mask) & bit;
                             } else {
-                                word = carry_out ? (word | bit) : (word & ~bit);
+                                word = carry_result ? (word | bit) : (word & ~bit);
                             }
                         }
                         // Mask-result tails are always agnostic when the body executes.
