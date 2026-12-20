@@ -15,7 +15,7 @@ Berkeley SoftFloat 已集成，标量 F/D 与向量浮点使用软件浮点。RV
 
 ## 最近验证
 
-- 2026-12-20：G++ 14.2 Linux x86-64 全量 unit **46/46 通过**。Zvbc 定向测试与 DTB ISA 测试通过。为兼容 Linux `uint64_t` 的 `unsigned long` typedef，Zvbb 边界测试改为显式 `std::array<uint64_t, 5>`；不改变运行时代码。
+- 2026-12-20：G++ 14.2 Linux x86-64 全量 unit **46/46 通过**。Zvbc 定向测试与 DTB ISA 测试通过；Release `vclmul.vv` 乘法内环的 G++ 反汇编抽查未见由乘数位控制的分支，细节见 [zvkt-audit.md](zvkt-audit.md)。为兼容 Linux `uint64_t` 的 `unsigned long` typedef，Zvbb 边界测试改为显式 `std::array<uint64_t, 5>`；不改变运行时代码。
 - 窄化证据仍按平台/编译器记录，不视为通用恒定时延证明。最近一次 Zvkt handler 代码生成审查见 [zvkt-audit.md](zvkt-audit.md)。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
