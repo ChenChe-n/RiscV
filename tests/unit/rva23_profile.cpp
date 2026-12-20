@@ -109,6 +109,34 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check((c.f.fcsr & 0x1Fu) == 0x01u,
                    "profile narrowing raises NX for an inexact result");
 
+    // Zvfhmin is mandatory in RVA23U64: exercise its SEW=16 conversion
+    // paths through the same complete profile dispatch table.
+    c.v.csr.vtype = 1u << 3; // SEW=16, LMUL=1
+    c.v.csr.vl = 2;
+    c.v.csr.vstart = 0;
+    cvm::detail::exec::vector::set_element(c.v, 16, 0, 16, 0x3C00u); // binary16 1.0
+    cvm::detail::exec::vector::set_element(c.v, 16, 1, 16, 0x4000u); // binary16 2.0
+    c.f.fcsr = 0;
+    m.mem().template store<std::uint32_t>(machine_code + 12,
+                                           vector_convert(0x0C, 8, 16));
+    c.pc = machine_code + 12;
+    cvmtest::check(!m.step(), "profile dispatch executes Zvfhmin vfwcvt.f.f.v at SEW=16");
+    cvmtest::check(cvm::detail::exec::vector::element(c.v, 8, 0, 32) == 0x3F800000u &&
+                       cvm::detail::exec::vector::element(c.v, 8, 1, 32) == 0x40000000u,
+                   "profile Zvfhmin widening converts binary16 1.0 and 2.0 exactly");
+
+    cvm::detail::exec::vector::set_element(c.v, 16, 0, 32, 0x3F800000u); // binary32 1.0
+    cvm::detail::exec::vector::set_element(c.v, 16, 1, 32, 0x3F801000u); // midpoint above 1.0
+    c.f.fcsr = 0;
+    m.mem().template store<std::uint32_t>(machine_code + 16,
+                                           vector_convert(0x14, 8, 16));
+    c.pc = machine_code + 16;
+    cvmtest::check(!m.step(), "profile dispatch executes Zvfhmin vfncvt.f.f.w at SEW=16");
+    cvmtest::check(cvm::detail::exec::vector::element(c.v, 8, 0, 16) == 0x3C00u &&
+                       cvm::detail::exec::vector::element(c.v, 8, 1, 16) == 0x3C00u &&
+                       (c.f.fcsr & 0x1Fu) == 0x01u,
+                   "profile Zvfhmin narrowing uses RNE and raises NX at the exact midpoint");
+
     // Enter U mode and execute a tagged-pointer load through the complete
     // RVA23U64 bundle. This integrates Supm with user privilege and dispatch.
     cvmtest::check(c.upm.set_pmlen(7), "profile selects mandatory PMLEN=7 before U mode");
@@ -411,6 +439,19 @@ CVMT_CASE(rva23u64_without_s_mode_rejects_umode_cbo_zero) {
         block_unchanged &= m.mem().template load<std::uint8_t>(block + offset).value == 0xA5u;
     cvmtest::check(block_unchanged,
                    "trapped U-mode CBO.ZERO leaves the cache block unchanged");
+
+    // The same complete profile must dispatch the mandatory operation in M mode.
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        m.mem().template store<std::uint8_t>(block + offset, 0xA5u);
+    m.mem().template store<std::uint32_t>(machine_code + 0x100, cbo_zero_x4);
+    c.x.st(4, block);
+    cvmtest::check(!m.step() && c.pc == machine_code + 0x104,
+                   "profile M mode executes CBO.ZERO through the complete dispatch table");
+    bool block_zeroed = true;
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        block_zeroed &= m.mem().template load<std::uint8_t>(block + offset).value == 0;
+    cvmtest::check(block_zeroed,
+                   "profile M-mode CBO.ZERO clears the configured 64-byte cache block");
 }
 
 int main(int argc, char** argv) {
