@@ -2564,6 +2564,22 @@ CVMT_CASE(vector_integer_slide1_scalar_mask_vstart_and_tail) {
     check(get(m.regs().v.reg, 8, 0, 8) == 0xA0 && get(m.regs().v.reg, 8, 1, 8) == 0xFF &&
           get(m.regs().v.reg, 8, 2, 8) == 3 && get(m.regs().v.reg, 8, 3, 8) == 0xFF,
           "vslide1up applies vstart, vma, and vta");
+
+    vm32 m32{0x4000};
+    m32.regs().x.st(1, ~std::uint32_t{0});
+    check(!execute(m32, vsetvli(2, 1, 3u << 3)), "RV32 vslide1up configures e64");
+    m32.regs().v.csr.vl = 2;
+    put(m32.regs().v.reg, 8, 0, 64, 0x1234);
+    m32.regs().x.st(3, 0x7FFFFFFFu);
+    check(!execute(m32, permute_inst(0x0E, 6, 8, 3, 6)),
+          "RV32 vslide1up accepts positive scalar boundary at e64");
+    check(get(m32.regs().v.reg, 8, 0, 64) == 0x000000007FFFFFFFull,
+          "RV32 positive vslide1 scalar is zero-extended to e64");
+    m32.regs().x.st(3, 0x80000000u);
+    check(!execute(m32, permute_inst(0x0E, 6, 8, 3, 6)),
+          "RV32 vslide1up accepts negative scalar boundary at e64");
+    check(get(m32.regs().v.reg, 8, 0, 64) == 0xFFFFFFFF80000000ull,
+          "RV32 negative vslide1 scalar is sign-extended to e64");
 }
 
 CVMT_CASE(vector_integer_gather_forms_indices_mask_and_vstart) {

@@ -1211,13 +1211,8 @@ namespace cvm::detail::exec {
                         return make_trap(illegal_instruction{raw});
                 }
 
-                using xreg_type = xreg_t<Regs>;
-                constexpr unsigned xlen = sizeof(xreg_type) * 8;
-                std::uint64_t scalar = static_cast<std::uint64_t>(
-                    static_cast<xreg_type>(c.x.ld(rs1)));
-                if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1u) != 0)
-                    scalar |= ~element_mask(xlen);
-                scalar &= element_mask(type.sew);
+                const std::uint64_t scalar = sign_extend_scalar<Regs>(
+                    static_cast<std::uint64_t>(c.x.ld(rs1)), type.sew);
 
                 const std::uint64_t vl = c.v.csr.vl;
                 const std::uint64_t vstart = c.v.csr.vstart;
