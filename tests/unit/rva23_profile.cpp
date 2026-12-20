@@ -348,6 +348,73 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
                    "profile rejects absent SFENCE.VMA with precise illegal-instruction trap");
 }
 
+CVMT_CASE(rva23u64_profile_dispatches_hint_and_mop_extensions) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr std::uint64_t pc = machine_code;
+
+    // PAUSE and the four standard NTL encodings are hints in the full profile.
+    constexpr std::array<std::uint32_t, 5> word_hints{
+        0x0100000Fu, // PAUSE
+        0x00200033u, 0x00300033u, 0x00400033u, 0x00500033u // NTL.P1/PALL/S1/ALL
+    };
+    c.x.st(2, 0x1234);
+    for (const auto inst : word_hints) {
+        m.mem().template store<std::uint32_t>(pc, inst);
+        c.pc = pc;
+        cvmtest::check(!m.step() && c.pc == pc + 4 && c.x.ld(2) == 0x1234,
+                       "profile dispatches PAUSE and standard NTL hints without architectural changes");
+    }
+
+    constexpr std::array<std::uint16_t, 4> compressed_ntl{0x900Au, 0x900Eu, 0x9012u, 0x9016u};
+    for (const auto inst : compressed_ntl) {
+        m.mem().template store<std::uint16_t>(pc, inst);
+        c.pc = pc;
+        cvmtest::check(!m.step() && c.pc == pc + 2 && c.x.ld(2) == 0x1234,
+                       "profile dispatches compressed C.NTL hints");
+    }
+
+    // Both WRS forms may complete immediately and must preserve an LR reservation.
+    for (const auto inst : {cvm::detail::exec::zawrs::wrs_nto_encoding,
+                            cvm::detail::exec::zawrs::wrs_sto_encoding}) {
+        c.pc = pc;
+        m.mem().resv().arm(0x2348);
+        const auto block = m.mem().resv().block();
+        m.mem().template store<std::uint32_t>(pc, inst);
+        cvmtest::check(!m.step() && c.pc == pc + 4 && m.mem().resv().valid() &&
+                           m.mem().resv().block() == block,
+                       "profile dispatches WRS while preserving the active reservation");
+    }
+
+    c.x.st(5, 0xDEADBEEF);
+    c.x.st(6, 0x1234);
+    c.x.st(7, 0x5678);
+    const auto mop_r = cvm::detail::exec::zimop::mop_r_match(31) | (6u << 15) | (5u << 7);
+    const auto mop_rr = cvm::detail::exec::zimop::mop_rr_match(7) | (7u << 20) |
+                        (6u << 15) | (5u << 7);
+    for (const auto inst : {mop_r, mop_rr}) {
+        m.mem().template store<std::uint32_t>(pc, inst);
+        c.pc = pc;
+        c.x.st(5, 0xDEADBEEF);
+        cvmtest::check(!m.step() && c.pc == pc + 4 && c.x.ld(5) == 0 &&
+                           c.x.ld(6) == 0x1234 && c.x.ld(7) == 0x5678,
+                       "profile dispatches MOP forms and writes only rd to zero");
+    }
+
+    constexpr std::array<std::uint16_t, 8> cmop{
+        0x6081u, 0x6181u, 0x6281u, 0x6381u,
+        0x6481u, 0x6581u, 0x6681u, 0x6781u
+    };
+    c.x.st(1, 0xA1A2A3A4A5A6A7A8ull);
+    for (const auto inst : cmop) {
+        m.mem().template store<std::uint16_t>(pc, inst);
+        c.pc = pc;
+        cvmtest::check(!m.step() && c.pc == pc + 2 &&
+                           c.x.ld(1) == 0xA1A2A3A4A5A6A7A8ull,
+                       "profile dispatches C.MOP hints without changing integer state");
+    }
+}
+
 CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs) {
     profile_vm m{0x4000};
     auto& c = m.regs();
