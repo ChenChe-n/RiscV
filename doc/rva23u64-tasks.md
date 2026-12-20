@@ -16,7 +16,7 @@ Berkeley SoftFloat 已集成，标量 F/D 与向量浮点使用软件浮点。RV
 ## 最近验证
 
 - 2026-12-20：G++ 14.2 Linux x86-64 与 Windows x86-64 全量 unit 均 **46/46 通过**；Linux `vector_memory` **69 个内部用例通过**。Windows `vector_memory` 定向套件也通过，新增 FOF 多字节 element 跨页首 fault 重启和后续 fault 抑制覆盖。
-- 2026-12-20：`build-zvkt-gcc` 完整重建后全量 unit **46/46 通过**。除前述 bit-reverse、`vclmul`、e64 `vrgatherei16` 和多寄存器 overlap 覆盖外，八种 RVV mask-Boolean 操作新增 Zvkt truth-table、prestart/tail 测试；其共享 handler 改为位运算和 mask 写回。G++ 14.2 Windows x86-64 对 `vmand.mm`、`vmnand.mm` 的 per-element 代码路径抽查未发现 mask 操作数驱动的条件跳转，范围与限制见 [zvkt-audit.md](zvkt-audit.md)。此抽查不是通用 DIEL 证明。
+- 2026-12-20：`build-zvkt-gcc` 完整重建后全量 unit **46/46 通过**。除前述 bit-reverse、`vclmul`、e64 `vrgatherei16` 和多寄存器 overlap 覆盖外，八种 RVV mask-Boolean 操作新增 Zvkt truth-table、prestart/tail 测试；Zvkt 实例采用位运算和 mask 写回，普通 V 实例保留原路径。G++ 14.2 Windows x86-64 对 `vmand.mm`、`vmnand.mm` 的 per-element 代码路径抽查未发现 mask 操作数驱动的条件跳转，范围与限制见 [zvkt-audit.md](zvkt-audit.md)。此抽查不是通用 DIEL 证明。
 - Zvkt 与 Zvbc 的有限代码生成审查及其适用范围见 [zvkt-audit.md](zvkt-audit.md)；窄化证据不视为通用恒定时延证明。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
