@@ -9,6 +9,7 @@ namespace {
     using cvmtest::check;
     namespace isa = cvm::isa;
     using vm64 = cvm::vm<isa::rv64i, isa::v>;
+    using vm64_zvkt = cvm::vm<isa::rv64i, isa::v, isa::zvkt>;
     using vm_plain = cvm::vm<isa::rv64i>;
     constexpr std::uint64_t code = 0x1000;
 
@@ -47,7 +48,8 @@ namespace {
         const unsigned within = static_cast<unsigned>(bit % 128);
         return (regs[r][within / 64] >> (within % 64)) & mask_for(sew);
     }
-    void configure(vm64& m, unsigned vtype = (1u << 6)) {
+    template <class VM>
+    void configure(VM& m, unsigned vtype = (1u << 6)) {
         m.regs().x.st(1, ~std::uint64_t{0});
         check(!execute(m, vsetvli(2, 1, vtype)), "vsetvli configures vector type");
     }
@@ -156,6 +158,66 @@ CVMT_CASE(vector_carry_chain_scalar_legality_gating_and_vx_forms) {
     vm_plain plain{0x4000};
     check(illegal(execute(plain, carry_inst(0x10, 0, vd, 3, vs2, false))),
           "carry chain remains unavailable without isa::v");
+}
+
+CVMT_CASE(vector_carry_chain_zvkt_mask_boundaries_all_widths_and_forms) {
+    constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
+    constexpr std::array<unsigned, 4> sew_bits{8, 16, 32, 64};
+    constexpr std::array<unsigned, 4> vtype_sew{0, 1u << 3, 2u << 3, 3u << 3};
+    vm64_zvkt m{0x4000};
+
+    for (std::size_t width = 0; width < sew_bits.size(); ++width) {
+        const unsigned sew = sew_bits[width];
+        const auto all_ones = mask_for(sew);
+        for (bool scalar_form : {false, true}) {
+            configure(m, vtype_sew[width]); // eSEW,m1; vta=0
+            m.regs().v.csr.vl = 4;
+            m.regs().v.reg[0][0] = 0b1101; // carry/borrow-in on lanes 0, 2, and 3
+            if (scalar_form) m.regs().x.st(3, 1);
+
+            // vmadc: zero, all-ones, and exact-width overflow boundaries.
+            const std::array<std::uint64_t, 4> add_vs2 = scalar_form
+                ? std::array<std::uint64_t, 4>{0, all_ones, all_ones - 1, all_ones}
+                : std::array<std::uint64_t, 4>{0, all_ones, all_ones, all_ones - 1};
+            const std::array<std::uint64_t, 4> add_vs1 = scalar_form
+                ? std::array<std::uint64_t, 4>{0, 0, 0, 0}
+                : std::array<std::uint64_t, 4>{0, 1, all_ones, 1};
+            for (std::uint64_t lane = 0; lane < 4; ++lane) {
+                put(m.regs().v.reg, vs2, lane, sew, add_vs2[lane]);
+                if (!scalar_form) put(m.regs().v.reg, vs1, lane, sew, add_vs1[lane]);
+            }
+            const unsigned operand = scalar_form ? 3 : vs1;
+            check(!execute(m, carry_inst(0x11, scalar_form ? 4 : 0, vd, operand, vs2, false)),
+                  "vmadc Zvkt vv/vx with carry-in executes");
+            check((m.regs().v.reg[vd][0] & 0xFu) == 0b1110,
+                  "vmadc carry-in mask covers zero and all-ones boundaries");
+            check(!execute(m, carry_inst(0x11, scalar_form ? 4 : 0, vd, operand, vs2, true)),
+                  "vmadc Zvkt vv/vx without carry-in executes");
+            check((m.regs().v.reg[vd][0] & 0xFu) == (scalar_form ? 0b1010 : 0b0110),
+                  "vmadc mask changes at carry-in boundaries");
+
+            // vmsbc: zero-minus-zero, underflow by one, exact equality, and max value.
+            m.regs().v.reg[0][0] = 0b1101;
+            const std::array<std::uint64_t, 4> sub_vs2 = scalar_form
+                ? std::array<std::uint64_t, 4>{0, 0, 1, all_ones}
+                : std::array<std::uint64_t, 4>{0, 0, all_ones, all_ones};
+            const std::array<std::uint64_t, 4> sub_vs1 = scalar_form
+                ? std::array<std::uint64_t, 4>{0, 0, 0, 0}
+                : std::array<std::uint64_t, 4>{0, 1, 1, all_ones};
+            for (std::uint64_t lane = 0; lane < 4; ++lane) {
+                put(m.regs().v.reg, vs2, lane, sew, sub_vs2[lane]);
+                if (!scalar_form) put(m.regs().v.reg, vs1, lane, sew, sub_vs1[lane]);
+            }
+            check(!execute(m, carry_inst(0x13, scalar_form ? 4 : 0, vd, operand, vs2, false)),
+                  "vmsbc Zvkt vv/vx with borrow-in executes");
+            check((m.regs().v.reg[vd][0] & 0xFu) == (scalar_form ? 0b0111 : 0b1011),
+                  "vmsbc borrow-in mask covers zero and underflow boundaries");
+            check(!execute(m, carry_inst(0x13, scalar_form ? 4 : 0, vd, operand, vs2, true)),
+                  "vmsbc Zvkt vv/vx without borrow-in executes");
+            check((m.regs().v.reg[vd][0] & 0xFu) == (scalar_form ? 0b0011 : 0b0010),
+                  "vmsbc mask changes at borrow-in boundaries");
+        }
+    }
 }
 
 
