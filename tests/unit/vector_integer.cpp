@@ -1302,6 +1302,7 @@ CVMT_CASE(vector_integer_zvkt_merge_forms_all_widths) {
         }
     }
 }
+
 CVMT_CASE(vector_integer_widening_addsub_raw_encodings_and_legality) {
     struct operation { unsigned funct6; bool is_signed; bool subtract; };
     constexpr std::array<operation, 4> operations{{
