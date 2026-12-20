@@ -2172,6 +2172,34 @@ CVMT_CASE(vector_integer_narrowing_clip_fractional_lmul_same_base_overlap) {
     cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "fractional-LMUL clip overlap clears vstart");
 }
+CVMT_CASE(vector_integer_narrowing_clip_wv_same_base_overlap) {
+    vm64 m{0x4000};
+    constexpr unsigned vd_vs2 = 8, shift_vector = 12;
+    configure_full(m, 0); // e8,m1; the wide source has EMUL=m2.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().v.reg[0] = {0b0101, 0}; // lanes 0 and 2 active.
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m.regs().v.reg, vd_vs2, lane, 16,
+            lane == 0 ? 0x0034 : lane == 1 ? 0x0056 : lane == 2 ? 0x0078 : 0x009A);
+        put(m.regs().v.reg, shift_vector, lane, 8, 0);
+    }
+
+    check(!execute(m, widening_addsub_inst(0x2E, 0, vd_vs2, shift_vector, vd_vs2, false)),
+          "vnclipu.wv permits same-base destination and wide-source overlap");
+    cvmtest::check_eq(get(m.regs().v.reg, vd_vs2, 0, 8), std::uint64_t{0x34},
+                      "vnclipu.wv overlap reads original active wide source lane 0");
+    cvmtest::check_eq(get(m.regs().v.reg, vd_vs2, 2, 8), std::uint64_t{0x78},
+                      "vnclipu.wv overlap reads original active wide source lane 2");
+    cvmtest::check_eq(get(m.regs().v.reg, vd_vs2, 1, 8), std::uint64_t{0xFF},
+                      "vnclipu.wv overlap forces masked destination agnostic");
+    for (unsigned lane = 3; lane < 16; ++lane)
+        check(get(m.regs().v.reg, vd_vs2, lane, 8) == 0xFF,
+              "vnclipu.wv overlap forces tail destination agnostic");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+                      "vnclipu.wv overlap clears vstart");
+}
+
 CVMT_CASE(vector_integer_zvkt_narrowing_shift_boundaries) {
     constexpr std::array<unsigned, 2> funct6s{{0x2C, 0x2D}};
     constexpr unsigned vd = 8, shift_vector = 12, wide_source = 16;
