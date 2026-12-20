@@ -2151,6 +2151,27 @@ CVMT_CASE(vector_integer_narrowing_clip_rounding_and_saturation) {
     }
 }
 
+CVMT_CASE(vector_integer_narrowing_clip_fractional_lmul_same_base_overlap) {
+    vm64 m{0x4000};
+    constexpr unsigned vd = 8;
+    configure_full(m, 7u); // e8,mf2; wide source EMUL is m1.
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 0;
+    m.regs().v.reg[0] = {0b01, 0}; // lane 0 active; lane 1 masked.
+    put(m.regs().v.reg, vd, 0, 16, 0x0034);
+    put(m.regs().v.reg, vd, 1, 16, 0x0078);
+    check(!execute(m, widening_addsub_inst(0x2E, 3, vd, 0, vd, false)),
+          "vnclipu.wi permits same-base overlap at fractional LMUL");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), std::uint64_t{0x34},
+                      "fractional-LMUL clip overlap reads the original wide source");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 1, 8), std::uint64_t{0xFF},
+                      "fractional-LMUL overlap makes masked destination agnostic");
+    for (unsigned lane = 2; lane < 8; ++lane)
+        cvmtest::check_eq(get(m.regs().v.reg, vd, lane, 8), std::uint64_t{0xFF},
+                          "fractional-LMUL overlap makes tail destination agnostic");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+                      "fractional-LMUL clip overlap clears vstart");
+}
 CVMT_CASE(vector_integer_zvkt_narrowing_shift_boundaries) {
     constexpr std::array<unsigned, 2> funct6s{{0x2C, 0x2D}};
     constexpr unsigned vd = 8, shift_vector = 12, wide_source = 16;
