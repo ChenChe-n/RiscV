@@ -110,7 +110,7 @@ namespace cvm::detail::reg {
 
         /// 没有监督模式时可写的只剩机器级那三个：SIE / SPIE / SPP 与那几个约束位
         /// 都属于监督级，不存在也就写不进去
-        inline constexpr std::uint64_t m_wmask_nos = mie | mpie | mpp;
+        inline constexpr std::uint64_t m_wmask_nos = mie | mpie | mpp | tw;
     } // namespace status_bits
 
     /// 中断位；与 mip / mie 的位号一一对应
