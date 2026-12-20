@@ -3374,6 +3374,37 @@ CVMT_CASE(vector_integer_zvkt_vrgatherei16_e64_fractional_index_emul) {
           "e64 vrgatherei16 zero-fills VLMAX and 0xffff indices");
 }
 
+CVMT_CASE(vector_integer_compress_multi_register_overlap_boundaries) {
+    vm64 m{0x4000};
+    configure_full(m, 1u << 6 | 1u); // e8,m2, tail agnostic.
+    m.regs().v.csr.vl = 4;
+    constexpr unsigned vd = 8, selector = 12, data = 16;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m.regs().v.reg, data, lane, 8, 0x40u + lane);
+        put(m.regs().v.reg, selector, lane, 1, (lane == 0 || lane == 2));
+    }
+
+    check(!execute(m, permute_inst(0x17, 2, vd, selector, data)),
+          "vcompress permits disjoint aligned LMUL=m2 source groups");
+    check(get(m.regs().v.reg, vd, 0, 8) == 0x40 &&
+              get(m.regs().v.reg, vd, 1, 8) == 0x42 &&
+              get(m.regs().v.reg, vd, 2, 8) == 0xFF,
+          "LMUL=m2 vcompress packs selected lanes and applies tail policy");
+
+    const auto compress_mask_group_overlap = execute(m, permute_inst(0x17, 2, vd, vd + 1, data));
+    check(compress_mask_group_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*compress_mask_group_overlap),
+          "vcompress rejects selection mask overlap with the high register of vd group");
+    const auto compress_data_group_overlap = execute(m, permute_inst(0x17, 2, data, selector, data));
+    check(compress_data_group_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*compress_data_group_overlap),
+          "vcompress rejects overlap with the aligned LMUL=m2 data group");
+    const auto compress_destination_overflow = execute(m, permute_inst(0x17, 2, 31, selector, data));
+    check(compress_destination_overflow &&
+              std::holds_alternative<cvm::illegal_instruction>(*compress_destination_overflow),
+          "vcompress rejects a destination group extending beyond v31");
+}
+
 CVMT_CASE(vector_integer_compress_iota_vid_and_v_gating) {
     vm64 m{0x4000};
     configure_full(m, 1u << 6); // e8,m1, vta=1
