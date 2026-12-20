@@ -29,7 +29,12 @@ namespace {
     constexpr std::uint32_t mret = 0x30200073u;
     constexpr std::uint32_t csrrs_x6_misa_x0 = (0x301u << 20) | (2u << 12) | (6u << 7) | 0x73u;
     constexpr std::uint32_t addi_x3_5 = 0x00500193u;
+    constexpr std::uint32_t addi_x12_1 = 0x00100613u;
     constexpr std::uint32_t ld_x5_0_x4 = 0x00023283u;
+    constexpr std::uint32_t czero(unsigned funct3, unsigned rd, unsigned rs1, unsigned rs2) {
+        return (0x07u << 25) | ((rs2 & 31u) << 20) | ((rs1 & 31u) << 15) |
+               ((funct3 & 7u) << 12) | ((rd & 31u) << 7) | 0x33u;
+    }
     constexpr std::uint32_t csrrs_x7_mstatus_x0 = (0x300u << 20) | (2u << 12) | (7u << 7) | 0x73u;
     constexpr std::uint32_t sfence_vma_x0_x0 = 0x12000073u;
     constexpr std::uint32_t csrrs_x8_mstatus_x0 = (0x300u << 20) | (2u << 12) | (8u << 7) | 0x73u;
@@ -111,6 +116,8 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     constexpr std::uint64_t tagged_user_data = 0xFE00'0000'0000'3000ull;
     constexpr std::uint64_t user_data_value = 0xA55A'1234'FEDC'9876ull;
     c.x.st(4, tagged_user_data);
+    c.x.st(11, 0x1234'5678'9ABC'DEF0ull);
+    c.x.st(12, 0);
     m.mem().template store<std::uint64_t>(user_data, user_data_value);
     c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
     m.mem().template store<std::uint32_t>(machine_code + 0x100, csrrs_x8_mstatus_x0);
@@ -119,6 +126,11 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     m.mem().template store<std::uint32_t>(machine_code, mret);
     m.mem().template store<std::uint32_t>(user_code, ld_x5_0_x4);
     m.mem().template store<std::uint32_t>(user_code + 4, addi_x3_5);
+    m.mem().template store<std::uint32_t>(user_code + 8, czero(5, 10, 11, 12));
+    m.mem().template store<std::uint32_t>(user_code + 12, czero(7, 13, 11, 12));
+    m.mem().template store<std::uint32_t>(user_code + 16, addi_x12_1);
+    m.mem().template store<std::uint32_t>(user_code + 20, czero(5, 14, 11, 12));
+    m.mem().template store<std::uint32_t>(user_code + 24, czero(7, 15, 11, 12));
     c.pc = machine_code;
     cvmtest::check(!m.step(), "machine-mode MRET executes in the profile VM");
     cvmtest::check(c.csr.level() == cvm::mode_u, "profile VM transitions into U mode");
@@ -127,9 +139,21 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
                    "profile Supm load reads the low 57-bit address in U mode");
     cvmtest::check(!m.step(), "U mode executes a base integer instruction");
     cvmtest::check(c.x.ld(3) == 5, "profile user instruction updates its destination");
+    cvmtest::check(!m.step() && c.pc == user_code + 12 && c.x.ld(10) == 0,
+                   "U mode CZERO.EQZ clears its destination when condition is zero");
+    cvmtest::check(!m.step() && c.pc == user_code + 16 &&
+                       c.x.ld(13) == 0x1234'5678'9ABC'DEF0ull,
+                   "U mode CZERO.NEZ preserves its source when condition is zero");
+    cvmtest::check(!m.step() && c.pc == user_code + 20 && c.x.ld(12) == 1,
+                   "U mode updates the Zicond condition register");
+    cvmtest::check(!m.step() && c.pc == user_code + 24 &&
+                       c.x.ld(14) == 0x1234'5678'9ABC'DEF0ull,
+                   "U mode CZERO.EQZ preserves its source when condition is nonzero");
+    cvmtest::check(!m.step() && c.pc == user_code + 28 && c.x.ld(15) == 0,
+                   "U mode CZERO.NEZ clears its destination when condition is nonzero");
 
-    m.mem().template store<std::uint32_t>(user_code + 8, csrrs_x7_mstatus_x0);
-    c.pc = user_code + 8;
+    m.mem().template store<std::uint32_t>(user_code + 28, csrrs_x7_mstatus_x0);
+    c.pc = user_code + 28;
     m.step();
     std::uint64_t mcause = 0, mtval = 0;
     c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
@@ -140,11 +164,11 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check(mcause == 2, "profile CSR access trap reports illegal-instruction cause");
     cvmtest::check(mtval == csrrs_x7_mstatus_x0, "profile CSR access trap reports exact instruction in mtval");
 
-    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code + 12);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code + 32);
     c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
     c.pc = machine_code;
     cvmtest::check(!m.step(), "profile MRET re-enters U mode after the CSR access trap");
-    m.mem().template store<std::uint32_t>(user_code + 12, sfence_vma_x0_x0);
+    m.mem().template store<std::uint32_t>(user_code + 32, sfence_vma_x0_x0);
     m.step();
     c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
     c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
