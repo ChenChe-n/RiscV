@@ -5,7 +5,7 @@
 ## 待完成
 
 - [ ] **Zkt**：扩展标量常数时间源码和生成码审查；不宣称跨主机恒定时间。
-- [ ] **Zvkt**：逐项核对规范指令范围和生成码数据相关路径；目前不提供通用时序保证。
+- [ ] **Zvkt**：逐项核对规范指令范围和生成码数据相关路径；`vsra` 符号填充及 `vmulh/vmulhsu` 符号修正已改为掩码算术并通过边界测试，目标代码审查仍开放；目前不提供通用时序保证。
 
 - [ ] **RVV memory/restart**：补齐 mask、fault、`vstart`、segment 与跨页交互矩阵。
 - [ ] **RVV overlap/EEW**：完成各指令族的寄存器组重叠、EEW、`v0` 和 agnostic 行为审查。
@@ -24,7 +24,7 @@
 ## 验证记录
 
 - 2026-12-20，G++ Release 全目标构建成功；本批 `vector_float` 目标重新构建成功。
-- `ctest -L unit`：2026-12-20 最近一次运行 43/43 通过；`vector_float` 定向测试通过。新增转换测试覆盖 12 个 selector、round-to-odd、数值与异常标志、越界累计、合法 widening overlap、mask、`vstart`、tail、`frm` 和扩展门控；segment 空循环边界测试也通过。
+- `ctest -L unit`：2026-12-20 最近一次运行 43/43 通过；本批 Zvkt 数据相关修正也包含在该结果中。`vector_float` 定向测试通过。新增转换测试覆盖 12 个 selector、round-to-odd、数值与异常标志、越界累计、合法 widening overlap、mask、`vstart`、tail、`frm` 和扩展门控；segment 空循环边界测试也通过。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
