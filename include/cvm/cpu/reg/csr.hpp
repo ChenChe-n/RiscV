@@ -219,7 +219,7 @@ namespace cvm::detail::reg {
         }
 
         /// CBO privilege controls. M always has access when the corresponding extension
-        /// exists. S is controlled by menvcfg; U must pass both menvcfg and senvcfg.
+        /// exists. menvcfg gates S/U access; when S exists, U must also pass senvcfg.
         bool cbo_can_clean_flush() const noexcept {
             if constexpr (!HasZicbom)
                 return false;
@@ -233,6 +233,8 @@ namespace cvm::detail::reg {
             if (p == mode_u) {
                 if constexpr (HasS)
                     return (normalize_envcfg(this->senvcfg, false) & envcfg_cbcfe) != 0;
+                else
+                    return true;
             }
             return false;
         }
@@ -250,6 +252,8 @@ namespace cvm::detail::reg {
             if (p == mode_u) {
                 if constexpr (HasS)
                     return (normalize_envcfg(this->senvcfg, false) & envcfg_cbze) != 0;
+                else
+                    return true;
             }
             return false;
         }
@@ -266,6 +270,8 @@ namespace cvm::detail::reg {
             if (p == mode_u) {
                 if constexpr (HasS)
                     return combine_cbie(m, (normalize_envcfg(this->senvcfg, false) & envcfg_cbie) >> 4);
+                else
+                    return cbie_action(m);
             }
             return cbo_inval_action::illegal;
         }

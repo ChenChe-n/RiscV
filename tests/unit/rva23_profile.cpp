@@ -680,7 +680,7 @@ CVMT_CASE(rva23u64_zihpm_minimum_machine_csrs_are_zero) {
                    "HPM CSRs remain absent when Zihpm is disabled");
 }
 
-CVMT_CASE(rva23u64_without_s_mode_rejects_umode_cbo_zero) {
+CVMT_CASE(rva23u64_without_s_mode_cbo_zero_obeys_menvcfg) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
@@ -693,8 +693,8 @@ CVMT_CASE(rva23u64_without_s_mode_rejects_umode_cbo_zero) {
     for (std::uint64_t offset = 0; offset < 64; ++offset)
         m.mem().template store<std::uint8_t>(block + offset, 0xA5u);
 
-    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg, 1ull << 7),
-                   "profile permits M-mode to set menvcfg.CBZE");
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg, 0),
+                   "profile clears menvcfg.CBZE before the U-mode denial check");
     cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100),
                    "profile sets the CBO.ZERO trap vector");
     cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code),
@@ -730,6 +730,50 @@ CVMT_CASE(rva23u64_without_s_mode_rejects_umode_cbo_zero) {
         block_zeroed &= m.mem().template load<std::uint8_t>(block + offset).value == 0;
     cvmtest::check(block_zeroed,
                    "profile M-mode CBO.ZERO clears the configured 64-byte cache block");
+}
+
+CVMT_CASE(rva23u64_u_mode_cbo_permissions_follow_menvcfg_without_s_mode) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    constexpr std::uint64_t block = 0x3000;
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        m.mem().template store<std::uint8_t>(block + offset, 0xA5u);
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg,
+                               (3ull << 4) | (1ull << 6) | (1ull << 7)),
+                   "M mode enables its CBO permissions and sets all menvcfg controls");
+    c.x.st(5, block);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    constexpr std::array<std::uint32_t, 4> cbo_ops{
+        0x0000200Fu, // CBO.INVAL
+        0x0010200Fu, // CBO.CLEAN
+        0x0020200Fu, // CBO.FLUSH
+        0x0040200Fu, // CBO.ZERO
+    };
+    for (unsigned index = 0; index < cbo_ops.size(); ++index)
+        m.mem().template store<std::uint32_t>(user_code + index * 4,
+                                               cbo_ops[index] | (5u << 15));
+
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile enters U mode before CBO permission checks");
+    for (unsigned index = 0; index < cbo_ops.size(); ++index) {
+        const std::uint64_t op_pc = user_code + index * 4;
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == op_pc + 4,
+                       "menvcfg-enabled U-mode CBO executes without S-mode");
+    }
+    bool block_zeroed = true;
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        block_zeroed &= m.mem().template load<std::uint8_t>(block + offset).value == 0;
+    cvmtest::check(block_zeroed,
+                   "U-mode CBO.ZERO clears the complete configured cache block");
 }
 
 int main(int argc, char** argv) {
