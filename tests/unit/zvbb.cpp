@@ -164,6 +164,59 @@ CVMT_CASE(zvkt_zvbb_ctz_and_popcount_boundaries_all_widths) {
     }
 }
 
+CVMT_CASE(zvkt_zvbb_bit_reverse_boundaries_all_widths) {
+    constexpr unsigned vd = 5, vs2 = 6;
+    for (const unsigned sew : {8u, 16u, 32u, 64u}) {
+        const unsigned sew_code = sew == 8 ? 0u : sew == 16 ? 1u : sew == 32 ? 2u : 3u;
+        const std::uint64_t mask = sew == 64 ? ~std::uint64_t{0}
+                                               : (std::uint64_t{1} << sew) - 1u;
+        const std::array<std::uint64_t, 4> sources{{
+            0, mask, std::uint64_t{1} << (sew - 1u),
+            mask & 0x96A5'3CC3'6996'5AA5ull}};
+
+        const auto reverse_bits = [sew](std::uint64_t value) {
+            std::uint64_t result = 0;
+            for (unsigned bit = 0; bit < sew; ++bit)
+                result |= ((value >> bit) & 1u) << (sew - 1u - bit);
+            return result;
+        };
+        const auto reverse_byte_bits = [](std::uint64_t value) {
+            std::uint64_t result = 0;
+            for (unsigned byte = 0; byte < 8; ++byte) {
+                const auto input = static_cast<std::uint8_t>(value >> (byte * 8u));
+                std::uint8_t reversed = 0;
+                for (unsigned bit = 0; bit < 8; ++bit)
+                    reversed |= static_cast<std::uint8_t>(((input >> bit) & 1u) << (7u - bit));
+                result |= static_cast<std::uint64_t>(reversed) << (byte * 8u);
+            }
+            return result;
+        };
+        const auto reverse_bytes = [sew](std::uint64_t value) {
+            std::uint64_t result = 0;
+            for (unsigned byte = 0; byte < sew / 8u; ++byte)
+                result |= ((value >> (byte * 8u)) & 0xffu) << (sew - 8u - byte * 8u);
+            return result;
+        };
+
+        for (const unsigned selector : {10u, 8u, 9u}) { // vbrev, vbrev8, vrev8
+            auto m = start<isa::rv64i, isa::v, isa::zvbb, isa::zvkt>(
+                opv(vd, selector, vs2, 2, 0x12), sew_code, 0,
+                static_cast<std::uint64_t>(sources.size()));
+            for (unsigned lane = 0; lane < sources.size(); ++lane)
+                cvm::detail::exec::vector::set_element(m.regs().v, vs2, lane, sew, sources[lane]);
+            check(step_ok(m), "Zvkt bit-reverse unary operation executes at each SEW");
+            for (unsigned lane = 0; lane < sources.size(); ++lane) {
+                const auto source = sources[lane] & mask;
+                const auto expected = selector == 10 ? reverse_bits(source)
+                    : selector == 8 ? reverse_byte_bits(source) & mask
+                                    : reverse_bytes(source);
+                check(cvm::detail::exec::vector::element(m.regs().v, vd, lane, sew) == expected,
+                      std::format("Zvkt bit-reverse selector={} SEW={} lane={}", selector, sew, lane));
+            }
+        }
+    }
+}
+
 CVMT_CASE(zvkt_zvbb_count_mask_vstart_inplace) {
     auto m = start<isa::rv64i, isa::v, isa::zvbb, isa::zvkt>(
         opv(6, 12, 6, 2, 0x12, false), 0, 0, 4);
