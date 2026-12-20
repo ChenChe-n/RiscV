@@ -11,6 +11,8 @@ DIEL applies to every data operand, including elements outside the active body a
 
 CVM registers the Zvbb and Zvbc families and the listed base RVV families. `isa::zvkt` is compile-time metadata and does not itself prove that an execution path meets DIEL.
 
+The normative Zvkt exclusion list explicitly names `vcompress.vm` as unaffected. Its selector-dependent packing loop is therefore outside the Zvkt DIEL obligation; its functional and overlap tests are tracked as RVV correctness coverage, not DIEL evidence. See the specification's [Zvkt section](https://docs.riscv.org/reference/isa/unpriv/vector-crypto.html).
+
 ## Current evidence
 
 - Zvbc now implements e64 `vclmul.vv/.vx` and `vclmulh.vv/.vx`; functional coverage includes product halves, RV32 scalar zero extension, masks/tails, overlap, illegal SEW, and DTB reporting. In the G++ 14.2 Linux x86-64 Release test binary `build-zvbc-gcc/bin/zvbc`, the RV64 `vclmul.vv` handler is at `0x38780`; the carry-less product loop at `0x38ae0–0x38b00` extracts multiplier bits, applies a mask, and XORs the partial product. Its back edge at `0x38afe` compares the loop counter with 64, so the inspected product-loop branch is iteration-count driven. The enclosing handler also has branches for legality, v0 mask, and lane-loop control. This is one handler/build spot check, not a general DIEL or latency proof.
