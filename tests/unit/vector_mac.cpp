@@ -1,6 +1,7 @@
 #include <array>
 #include <cstdint>
 #include <variant>
+#include <utility>
 
 #include "cvm/cvm.hpp"
 #include "../framework/framework.hpp"
@@ -9,6 +10,7 @@ namespace {
     using cvmtest::check;
     namespace isa = cvm::isa;
     using vm64 = cvm::vm<isa::rv64i, isa::v>;
+    using vm64_zvkt = cvm::vm<isa::rv64i, isa::v, isa::zvkt>;
     using vm32 = cvm::vm<isa::rv32i, isa::v>;
     using vm_plain = cvm::vm<isa::rv64i>;
     constexpr std::uint64_t code = 0x1000;
@@ -167,6 +169,73 @@ CVMT_CASE(vector_integer_mac_vd_source_alias_rv32_and_static_gating) {
     vm_plain plain{0x4000};
     check(illegal(execute(plain, mac_inst(0x2D, false, 8, 10, 12))),
           "integer MAC instructions stay unavailable when V is disabled");
+}
+
+CVMT_CASE(vector_integer_zvkt_mac_all_widths_and_forms) {
+    vm64_zvkt m{0x4000};
+    constexpr unsigned vd = 8, rhs_reg = 10, vs2 = 12;
+    constexpr std::array<unsigned, 4> mac_ops{{0x2D, 0x2F, 0x29, 0x2B}};
+
+    for (unsigned sew_code = 0; sew_code < 4; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        configure(m, sew_code << 3);
+        m.regs().v.csr.vl = 2;
+        m.regs().x.st(3, 2);
+        for (unsigned op = 0; op < mac_ops.size(); ++op) {
+            for (unsigned form = 0; form < 2; ++form) {
+                put(m.regs().v.reg, vd, 0, sew, op < 2 ? 3u : sign);
+                put(m.regs().v.reg, vd, 1, sew, op < 2 ? 3u : mask);
+                put(m.regs().v.reg, vs2, 0, sew, op < 2 ? sign : 3u);
+                put(m.regs().v.reg, vs2, 1, sew, op < 2 ? mask : 3u);
+                put(m.regs().v.reg, rhs_reg, 0, sew, 2);
+                put(m.regs().v.reg, rhs_reg, 1, sew, 2);
+                check(!execute(m, mac_inst(mac_ops[op], form != 0, vd,
+                                           form == 0 ? rhs_reg : 3u, vs2)),
+                      "Zvkt integer MAC executes each SEW and vv/vx form");
+                const std::uint64_t lane1 = (op == 0 || op == 2) ? 1u : 5u;
+                check(get(m.regs().v.reg, vd, 0, sew) == 3u &&
+                          get(m.regs().v.reg, vd, 1, sew) == lane1,
+                      "Zvkt integer MAC preserves modulo-SEW product and accumulator results");
+            }
+        }
+    }
+
+    for (unsigned sew_code = 0; sew_code < 3; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned wide_sew = sew * 2u;
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t wide_mask = mask_for(wide_sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        configure(m, sew_code << 3);
+        m.regs().v.csr.vl = 2;
+        m.regs().x.st(3, 2);
+        constexpr std::array<std::pair<unsigned, bool>, 4> wide_ops{{
+            {0x3C, false}, {0x3D, true}, {0x3F, false}, {0x3E, true}}};
+        for (const auto& [funct6, signed_vs2] : wide_ops) {
+            const unsigned first_form = funct6 == 0x3Eu ? 1u : 0u;
+            for (unsigned form = first_form; form < 2; ++form) {
+                put(m.regs().v.reg, vd, 0, wide_sew, 3);
+                put(m.regs().v.reg, vd, 1, wide_sew, 3);
+                put(m.regs().v.reg, vs2, 0, sew, sign);
+                put(m.regs().v.reg, vs2, 1, sew, mask);
+                put(m.regs().v.reg, rhs_reg, 0, sew, 2);
+                put(m.regs().v.reg, rhs_reg, 1, sew, 2);
+                check(!execute(m, mac_inst(funct6, form != 0, vd,
+                                           form == 0 ? rhs_reg : 3u, vs2)),
+                      "Zvkt widening MAC executes each signedness and form");
+                const std::uint64_t expected0 = signed_vs2
+                    ? wide_mask - (std::uint64_t{1} << sew) + 4u
+                    : (std::uint64_t{1} << sew) + 3u;
+                const std::uint64_t expected1 = signed_vs2
+                    ? 1u : (std::uint64_t{1} << (sew + 1u)) + 1u;
+                check(get(m.regs().v.reg, vd, 0, wide_sew) == expected0 &&
+                          get(m.regs().v.reg, vd, 1, wide_sew) == expected1,
+                      "Zvkt widening MAC preserves full signed and unsigned products");
+            }
+        }
+    }
 }
 
 int main(int argc, char** argv) { return cvmtest::main_all(argc, argv); }

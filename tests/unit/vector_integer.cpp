@@ -1487,6 +1487,92 @@ CVMT_CASE(vector_integer_widening_addsub_wide_source_forms) {
     }
 }
 
+CVMT_CASE(vector_integer_zvkt_multiply_width_and_signedness_boundaries) {
+    vm64_zvkt m{0x4000};
+    constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
+    constexpr std::array<unsigned, 4> multiply_ops{{0x25, 0x24, 0x27, 0x26}};
+
+    for (unsigned sew_code = 0; sew_code < 4; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        configure_full(m, sew_code << 3);
+        m.regs().v.csr.vl = 2;
+        put(m.regs().v.reg, vs2, 0, sew, sign);
+        put(m.regs().v.reg, vs2, 1, sew, mask);
+        put(m.regs().v.reg, vs1, 0, sew, 2);
+        put(m.regs().v.reg, vs1, 1, sew, 2);
+        m.regs().x.st(1, 2);
+
+        for (unsigned op = 0; op < multiply_ops.size(); ++op) {
+            for (unsigned form = 0; form < 2; ++form) {
+                const unsigned operand = form == 0 ? vs1 : 1u;
+                check(!execute(m, average_inst(multiply_ops[op], form != 0,
+                                               vd, operand, vs2)),
+                      "Zvkt multiply executes every SEW and vv/vx form");
+                const std::uint64_t expected0 = op == 0 ? 0 :
+                    op == 1 ? 1 : mask;
+                const std::uint64_t expected1 = op == 0 ? mask - 1u :
+                    op == 1 ? 1 : mask;
+                check(get(m.regs().v.reg, vd, 0, sew) == expected0 &&
+                          get(m.regs().v.reg, vd, 1, sew) == expected1,
+                      "Zvkt multiply low/high halves preserve signed and unsigned boundaries");
+            }
+        }
+    }
+
+    for (unsigned sew_code = 0; sew_code < 3; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned wide_sew = sew * 2u;
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t wide_mask = mask_for(wide_sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        configure_full(m, sew_code << 3);
+        m.regs().v.csr.vl = 2;
+        put(m.regs().v.reg, vs2, 0, sew, sign);
+        put(m.regs().v.reg, vs2, 1, sew, mask);
+        put(m.regs().v.reg, vs1, 0, sew, 2);
+        put(m.regs().v.reg, vs1, 1, sew, 2);
+        m.regs().x.st(1, 2);
+
+        for (const auto& [funct6, signed_vs2] :
+             {std::pair{0x38u, false}, std::pair{0x3Au, true}, std::pair{0x3Bu, true}}) {
+            for (unsigned form = 0; form < 2; ++form) {
+                const unsigned operand = form == 0 ? vs1 : 1u;
+                check(!execute(m, widening_addsub_inst(funct6, form == 0 ? 2u : 6u,
+                                                       vd, operand, vs2)),
+                      "Zvkt widening multiply executes each signedness and form");
+                const std::uint64_t expected0 = signed_vs2
+                    ? (wide_mask - (std::uint64_t{1} << sew) + 1u)
+                    : (std::uint64_t{1} << sew);
+                const std::uint64_t expected1 = signed_vs2
+                    ? wide_mask - 1u : (mask * 2u) & wide_mask;
+                check(get(m.regs().v.reg, vd, 0, wide_sew) == expected0 &&
+                          get(m.regs().v.reg, vd, 1, wide_sew) == expected1,
+                      "Zvkt widening multiply returns full-width signed and unsigned products");
+            }
+        }
+    }
+
+    configure_full(m, (2u << 3) | (1u << 7)); // e32,m1; vma=1.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0][0] = 0b101u; // lane 1 masked; lane 2 active.
+    put(m.regs().v.reg, vd, 0, 32, 0x11223344u);
+    put(m.regs().v.reg, vd, 1, 32, 0x55667788u);
+    put(m.regs().v.reg, vd, 2, 32, 0x99AABBCCu);
+    put(m.regs().v.reg, vs2, 1, 32, 0xDEADBEEFu);
+    put(m.regs().v.reg, vs2, 2, 32, 9u);
+    put(m.regs().v.reg, vs1, 1, 32, 7u);
+    put(m.regs().v.reg, vs1, 2, 32, 3u);
+    check(!execute(m, average_inst(0x25, false, vd, vs1, vs2, false)),
+          "Zvkt multiply applies mask and vstart controls");
+    check(get(m.regs().v.reg, vd, 0, 32) == 0x11223344u &&
+              get(m.regs().v.reg, vd, 1, 32) == 0xFFFFFFFFu &&
+              get(m.regs().v.reg, vd, 2, 32) == 27u && m.regs().v.csr.vstart == 0,
+          "Zvkt multiply preserves prestart, applies vma, and computes active lanes");
+}
+
 CVMT_CASE(vector_integer_widening_multiply_forms_and_overlap) {
     struct operation {
         unsigned funct6;
