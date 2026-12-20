@@ -2360,6 +2360,36 @@ CVMT_CASE(vector_integer_narrowing_clip_wv_multi_register_low_overlap) {
                       "m4 clip overlap clears vstart");
 }
 
+CVMT_CASE(vector_integer_narrowing_wide_source_emul_boundaries) {
+    vm64 m{0x4000};
+    constexpr unsigned vd = 8;
+    struct operation { unsigned funct6; unsigned funct3; unsigned operand; };
+    constexpr std::array<operation, 4> ops{{
+        {0x2C, 3, 1}, // vnsrl.wi
+        {0x2D, 3, 1}, // vnsra.wi
+        {0x2E, 3, 1}, // vnclipu.wi
+        {0x2F, 3, 1}, // vnclip.wi
+    }};
+
+    configure_full(m, (2u << 3) | 3u); // e32,m8 makes wide-source EMUL=16.
+    for (const auto op : ops) {
+        const auto trap = execute(m, shift_inst(op.funct6, op.funct3, vd,
+                                                 op.operand, 0));
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+              "narrowing operation rejects wide-source EMUL greater than eight");
+    }
+
+    configure_full(m, 2u); // e8,m4 makes wide-source EMUL=8.
+    for (const auto op : ops) {
+        const auto misaligned = execute(m, shift_inst(op.funct6, op.funct3, vd,
+                                                       op.operand, 12));
+        check(misaligned && std::holds_alternative<cvm::illegal_instruction>(*misaligned),
+              "narrowing operation rejects misaligned wide-source EMUL=8");
+        check(!execute(m, shift_inst(op.funct6, op.funct3, vd, op.operand, 16)),
+              "narrowing operation accepts aligned wide-source EMUL=8");
+    }
+}
+
 CVMT_CASE(vector_integer_zvkt_narrowing_shift_boundaries) {
     constexpr std::array<unsigned, 2> funct6s{{0x2C, 0x2D}};
     constexpr unsigned vd = 8, shift_vector = 12, wide_source = 16;
