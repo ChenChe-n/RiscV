@@ -167,6 +167,18 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check(!m.step(), "profile reads mstatus after the UXL write attempt");
     cvmtest::check(((c.x.ld(8) >> 32) & 3u) == 2u,
                    "profile keeps UXL fixed at RV64 after a CSR write attempt");
+    c.x.st(9, 0); // Attempt to clear the profile-hardwired FS, VS, and SD fields.
+    m.mem().template store<std::uint32_t>(machine_code + 0x10C, csrrw_x0_mstatus_x9);
+    c.pc = machine_code + 0x10C;
+    cvmtest::check(!m.step(), "profile accepts mstatus writes targeting FS, VS, and SD");
+    m.mem().template store<std::uint32_t>(machine_code + 0x110, csrrs_x8_mstatus_x0);
+    c.pc = machine_code + 0x110;
+    cvmtest::check(!m.step(), "profile reads status after FS, VS, and SD clear attempts");
+    const std::uint64_t status_after_clear = c.x.ld(8);
+    cvmtest::check(((status_after_clear >> 13) & 3u) == 3u &&
+                       ((status_after_clear >> 9) & 3u) == 3u &&
+                       ((status_after_clear >> 63) & 1u) == 1u,
+                   "profile reports implemented FS, VS, and SD as dirty after writes");
     cvmtest::check(mcause == 2 && mtval == sfence_vma_x0_x0,
                    "profile rejects absent SFENCE.VMA with precise illegal-instruction trap");
 }
