@@ -1369,6 +1369,27 @@ CVMT_CASE(vector_integer_widening_addsub_raw_encodings_and_legality) {
     }
 }
 
+CVMT_CASE(vector_integer_widening_addsub_max_emul_high_overlap) {
+    vm64 m{0x4000};
+    constexpr unsigned vd = 16, vs1 = 8, vs2 = 20;
+    configure_full(m, (2u << 3) | 2u); // e32,m4 widens to e64,m8.
+    m.regs().v.csr.vl = 16;
+
+    for (unsigned lane = 0; lane < 16; ++lane) {
+        put(m.regs().v.reg, vs1, lane, 32, 0x1000u + lane * 0x100u);
+        put(m.regs().v.reg, vs2, lane, 32, 0xF0000000u + lane);
+    }
+    check(!execute(m, widening_addsub_inst(0x30, 2, vd, vs1, vs2)),
+          "vwaddu accepts e64,m8 destination with vs2 in its high half");
+    for (unsigned lane = 0; lane < 16; ++lane) {
+        const std::uint64_t lhs = 0x1000u + lane * 0x100u;
+        const std::uint64_t rhs = 0xF0000000u + lane;
+        cvmtest::check_eq(get(m.regs().v.reg, vd, lane, 64), lhs + rhs,
+                          std::format("max-EMUL widening overlap preserves source snapshot lane={}",
+                                      lane));
+    }
+}
+
 CVMT_CASE(vector_integer_widening_addsub_wide_source_forms) {
     struct operation {
         unsigned funct6;
