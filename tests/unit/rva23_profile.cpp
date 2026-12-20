@@ -762,6 +762,27 @@ CVMT_CASE(rva23u64_profile_dispatches_hint_and_mop_extensions) {
     }
 }
 
+CVMT_CASE(rva23u64_u_mode_executes_zcmop_hint) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.x.st(1, 0xA1A2A3A4A5A6A7A8ull);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint16_t>(user_code, 0x6081u); // C.MOP.N
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile enters U mode for the Zcmop privilege check");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 2 &&
+                       c.x.ld(1) == 0xA1A2A3A4A5A6A7A8ull,
+                   "U-mode C.MOP.N retires as a hint without changing integer state");
+}
+
 CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs) {
     profile_vm m{0x4000};
     auto& c = m.regs();
