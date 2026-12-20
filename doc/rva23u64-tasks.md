@@ -15,7 +15,7 @@ Berkeley SoftFloat 已集成，标量 F/D 与向量浮点使用软件浮点。RV
 
 ## 最近验证
 
-- 2026-12-20：G++ 14.2 Linux x86-64 全量 unit **46/46 通过**；`vector_memory` **69 个内部用例通过**，包括 unit-stride XLEN 回绕重启和 indexed-segment overlap/EEW 边界。
+- 2026-12-20：G++ 14.2 Linux x86-64 与 Windows x86-64 全量 unit 均 **46/46 通过**；Linux `vector_memory` **69 个内部用例通过**，包括 unit-stride XLEN 回绕重启和 indexed-segment overlap/EEW 边界。
 - 2026-12-20：`build-zvkt-gcc` 的 `zvbb`、`zvbc`、`vector_integer` 定向测试均 **1/1 通过**。新增 `Zvkt` 下 bit-reverse 全 SEW 边界、`vclmul` mask/tail undisturbed，以及 e64 `vrgatherei16` fractional index EMUL 与越界索引覆盖。这些测试验证功能语义，不证明 DIEL。
 - Zvkt 与 Zvbc 的有限代码生成审查及其适用范围见 [zvkt-audit.md](zvkt-audit.md)；窄化证据不视为通用恒定时延证明。
 
