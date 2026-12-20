@@ -766,6 +766,73 @@ CVMT_CASE(vector_float_vfwmacc_vv_both_sources_high_overlap_snapshot) {
     check(matches_snapshot,
           "vfwmacc.vv computes every lane from pre-execution snapshots of the final overlap layout");
 }
+
+CVMT_CASE(vector_float_vfwmacc_vv_m2_high_overlap_snapshot_mask_tail) {
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 8, source = 10;
+    configure_add(m, 2u, 1u, 1u, 1u); // e32,m2, vta=vma=1; widening destination is e64,m4.
+    m.regs().v.csr.vl = 7;
+    m.regs().v.reg[0] = {0b11111011u, 0}; // Mask lane 2; lanes 0,1,3..6 are active.
+
+    constexpr std::array<std::uint64_t, 8> initial_accumulator = {
+        0x3FF0000000000000ull, //  1.0
+        0xC000000000000000ull, // -2.0
+        0x4008000000000000ull, //  3.0
+        0x4010000000000000ull, //  4.0
+        0x4014000000000000ull, //  5.0
+        0x4018000000000000ull, //  6.0
+        0x401C000000000000ull, //  7.0
+        0x4020000000000000ull  //  8.0
+    };
+    for (unsigned lane = 0; lane < initial_accumulator.size(); ++lane)
+        put(m, vd, lane, 64, initial_accumulator[lane]);
+
+    // v10-v11 is the high half of the e64,m4 destination group v8-v11.
+    constexpr std::array<std::uint32_t, 8> narrow_source = {
+        0x40000000u, // 2.0
+        0x40400000u, // 3.0
+        0x40800000u, // 4.0
+        0x40A00000u, // 5.0
+        0x40C00000u, // 6.0
+        0x40E00000u, // 7.0
+        0x41000000u, // 8.0
+        0x41100000u  // 9.0
+    };
+    for (unsigned lane = 0; lane < narrow_source.size(); ++lane)
+        put(m, source, lane, 32, narrow_source[lane]);
+
+    // Capture both operands from the final overlapping layout before any writeback.
+    std::array<std::uint32_t, 8> source_snapshot{};
+    std::array<std::uint64_t, 8> accumulator_snapshot{};
+    for (unsigned lane = 0; lane < source_snapshot.size(); ++lane) {
+        source_snapshot[lane] = static_cast<std::uint32_t>(get(m, source, lane, 32));
+        accumulator_snapshot[lane] = get(m, vd, lane, 64);
+    }
+
+    constexpr std::uint64_t agnostic = 0xFFFFFFFFFFFFFFFFull;
+    std::array<std::uint64_t, 8> expected{};
+    expected.fill(agnostic);
+    const auto frm = static_cast<std::uint32_t>((m.regs().f.fcsr >> 5) & 7u);
+    cvm::detail::exec::softfp::with_round(frm, [&] {
+        for (unsigned lane = 0; lane < m.regs().v.csr.vl; ++lane) {
+            if (lane == 2) continue;
+            const auto multiplicand = cvm::detail::exec::softfp::convert<32, 64>(
+                source_snapshot[lane]);
+            expected[lane] = cvm::detail::exec::softfp::api<64>::mul_add(
+                multiplicand, multiplicand, accumulator_snapshot[lane]);
+        }
+    });
+
+    check(!execute(m, vf_fused_inst(0x3C, 1, vd, source, source, false)),
+          "e32,m2 vfwmacc.vv accepts both sources overlapping the high half of vd e64,m4");
+    bool matches_snapshot_and_policy = true;
+    for (unsigned lane = 0; lane < expected.size(); ++lane)
+        matches_snapshot_and_policy = matches_snapshot_and_policy &&
+                                      get(m, vd, lane, 64) == expected[lane];
+    check(matches_snapshot_and_policy,
+          "vfwmacc.vv uses pre-writeback snapshots on active lanes and applies mask/tail agnostic policy");
+}
+
 CVMT_CASE(vector_float_fused_multiply_add_family) {
     vm_vf m{0x4000};
     constexpr unsigned vd = 8, vs2 = 12, vs1 = 16, fs1 = 3;
