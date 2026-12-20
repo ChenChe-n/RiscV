@@ -4,7 +4,7 @@
 
 ## 待完成
 
-- [ ] **Zvkt**：验收范围依官方 [Vector Crypto §32.1.2.15](https://docs.riscv.org/reference/isa/v20260120/unpriv/vector-crypto.html)：所有已实现 Zvbb/Zvbc 指令，以及列明的 RVV add/sub、carry、compare、copy、extend、logical、multiply、MAC、merge、permute、shift、slide。DIEL 覆盖数据操作数（包括 inactive lane）；`vl`、`vtype` 和用于控制屏蔽的 mask 除外，`vrgather` 索引及 `vslide*.vx` 移位量也有明确豁免。公共 RVV 标量符号扩展已统一为掩码算术；Zvbb `clz/ctz/popcount` 已改用固定 SWAR 算术，G++ Release RV64 unary handler 抽查未见 `BSR/TZCNT/LZCNT/POPCNT`。单宽 `vsll/vsrl/vsra` 的 `.vv/.vx/.vi` 在静态启用 `isa::zvkt` 时使用按 SEW 展开的固定轮数常量移位阶段，未启用时保留原单次移位路径且无运行时标签检查；G++ 14.2 Release 抽查到固定移位与条件移动，但跨宿主机延迟属性仍未证明。Zvbb rotate/widening shift、narrowing shift、乘法目标码及其余列明操作仍需逐族审查；当前不宣称 Zvkt DIEL 符合。
+- [ ] **Zvkt**：验收范围依官方 [Vector Crypto §32.1.2.15](https://docs.riscv.org/reference/isa/v20260120/unpriv/vector-crypto.html)：所有已实现 Zvbb/Zvbc 指令，以及列明的 RVV add/sub、carry、compare、copy、extend、logical、multiply、MAC、merge、permute、shift、slide。DIEL 覆盖数据操作数（包括 inactive lane）；`vl`、`vtype` 和用于控制屏蔽的 mask 除外，`vrgather` 索引及 `vslide*.vx` 移位量也有明确豁免。公共 RVV 标量符号扩展已统一为掩码算术；Zvbb `clz/ctz/popcount` 已改用固定 SWAR 算术，G++ Release RV64 unary handler 抽查未见 `BSR/TZCNT/LZCNT/POPCNT`。单宽 `vsll/vsrl/vsra` 的 `.vv/.vx/.vi` 在静态启用 `isa::zvkt` 时使用按 SEW 展开的固定轮数常量移位阶段，未启用时保留原单次移位路径且无运行时标签检查；G++ 14.2 Release 抽查到固定移位与条件移动，但跨宿主机延迟属性仍未证明。Zvbb rotate 与 widening shift 也已在静态启用 Zvkt 时改为固定轮数阶段；narrowing shift、乘法目标码及其余列明操作仍需逐族审查；当前不宣称 Zvkt DIEL 符合。
 
 - [ ] **RVV memory/restart**：`vstart == vl` 的 unit-stride、strided、indexed load/store 及各类 segment load 空迭代测试已覆盖；indexed segment load/store 另覆盖后续 lane 的 field 跨页 fault、部分字段提交、修复页表后 restart 和 masked lane 不访问未映射页。segment FOF 另覆盖 `vstart=1`、masked lane、后续 active fault、`vma` 与 `vta=0` 交互；继续审查剩余 mask、fault、restart 与跨页矩阵。
 - [ ] **RVV overlap/EEW**：整数 narrowing overlap 另覆盖 `vd=vs2=v0` 在 `vm=1` 合法、`vm=0` 非法；整数 widening MAC 的 `vs2` 高半合法/低半非法重叠及 masked `v0` 源冲突、浮点 widening fused MAC 的 `vs1` 高半合法/低半非法重叠均已有回归测试；整数 narrowing same-base overlap 另覆盖 `vd=vs2=v0` 在 `vm=1` 合法、`vm=0` 非法；浮点↔浮点及整数↔浮点 narrowing same-base overlap 均覆盖 masked/tail agnostic 写回；继续逐族审查剩余重叠、EEW、`v0` 和 agnostic 规则。
@@ -45,6 +45,7 @@
 - 2026-12-20，G++ Release `vector_integer` 构建成功；`ctest -R ^vector_integer$`：1/1 通过，新增单宽移位 SEW 8/16/32/64、vv/vx/vi 移位量截断与零/最大移位量、算术右移正负边界覆盖。MinGW GCC 14.2 x86-64 `-O3 -DNDEBUG` 的 RV64 `vsll.vv` 阶段抽查使用立即数移位与 `cmov`，未见阶段内可变移位；不构成跨宿主机 DIEL 时延证明。
 - 2026-12-20，G++ 14.2 Windows x86-64 Release 全目标构建成功；`ctest -L unit`：43/43 通过。
 - 2026-12-20，静态 Zvkt 门控调整后 G++ 14.2 Windows x86-64 Release 全目标构建成功；`ctest -L unit`：43/43 通过，覆盖 Zvkt 启用和未启用两条单宽移位路径。
+- 2026-12-20，加入 Zvkt-enabled Zvbb rotate/widening-shift 边界矩阵后，G++ 14.2 Windows x86-64 Release 全目标构建成功；`ctest -L unit`：43/43 通过。Zvbb RV64 rotate 与 widening fixed-stage 函数抽查到立即数移位和条件移动，未见阶段内变量计数移位；不构成跨宿主机延迟证明。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，标量时序审查见 [zkt-audit.md](zkt-audit.md)，向量 DIEL 审查见 [zvkt-audit.md](zvkt-audit.md)。
