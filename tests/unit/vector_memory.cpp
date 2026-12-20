@@ -1607,6 +1607,18 @@ CVMT_CASE(vector_segment_stores_vstart_equal_vl_skip_invalid_addresses) {
     vm64 m{0x4000};
     configure(m, 0u, 2u); // e8,m1, two segments
     m.regs().x.st(3, 0x5000); // outside RAM; any field access must fault
+    m.regs().v.csr.vstart = 2;
+    for (unsigned field = 0; field < 2; ++field)
+        for (unsigned lane = 0; lane < 16; ++lane)
+            set_vector_element(m.regs().v.reg, 8 + field, lane, 8,
+                               0x20u + field * 16u + lane);
+    check(!execute(m, segment(8, 2, true, 8, 3)),
+          "unit-stride segment store with vstart equal to vl performs no access");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "empty unit-stride segment store clears vstart and retires");
+
+    configure(m, 0u, 2u);
+    m.regs().x.st(3, 0x5000); // outside RAM; any field access must fault
     m.regs().x.st(4, 1);
     m.regs().v.csr.vstart = 2;
     for (unsigned field = 0; field < 2; ++field)
