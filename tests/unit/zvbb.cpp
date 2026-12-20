@@ -235,6 +235,27 @@ CVMT_CASE(zvkt_zvbb_count_mask_vstart_inplace) {
               v.csr.vstart == 0,
           "vclz preserves prestart/masked lanes, counts active lanes from the snapshot, and clears vstart");
 }
+
+CVMT_CASE(zvkt_zvbb_bit_reverse_mask_vstart_inplace) {
+    constexpr unsigned vd_vs2 = 6;
+    auto m = start<isa::rv64i, isa::v, isa::zvbb, isa::zvkt>(
+        opv(vd_vs2, 8, vd_vs2, 2, 0x12, false), 0, 0, 4, 1u << 7); // vbrev8.v, e8, vma=1
+    auto& v = m.regs().v;
+    constexpr std::array<std::uint8_t, 4> initial{0xA5, 0x96, 0x3C, 0x81};
+    for (unsigned lane = 0; lane < initial.size(); ++lane)
+        cvm::detail::exec::vector::set_element(v, vd_vs2, lane, 8, initial[lane]);
+    v.reg[0][0] = 0b1011; // lane 2 masked off; lanes 1 and 3 active after vstart
+    v.csr.vstart = 1;
+
+    check(step_ok(m), "Zvkt vbrev8 resumes in place with mixed mask lanes");
+    check(cvm::detail::exec::vector::element(v, vd_vs2, 0, 8) == initial[0] &&
+              cvm::detail::exec::vector::element(v, vd_vs2, 1, 8) == 0x69 &&
+              cvm::detail::exec::vector::element(v, vd_vs2, 2, 8) == 0xFF &&
+              cvm::detail::exec::vector::element(v, vd_vs2, 3, 8) == 0x81 &&
+              v.csr.vstart == 0,
+          "vbrev8 snapshots aliased data, preserves prestart, applies vma to masked lanes, and clears vstart");
+}
+
 CVMT_CASE(zvbb_all_instruction_forms) {
     auto scalar_case = [](std::uint32_t inst, std::uint64_t src, std::uint64_t scalar,
                           std::uint64_t expected, unsigned sew_code = 0) {
