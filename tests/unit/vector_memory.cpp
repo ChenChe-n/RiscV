@@ -3268,6 +3268,85 @@ CVMT_CASE(supm_sv39_ordered_indexed_load_fault_mtval_vstart_and_restart) {
                       "masked ordered indexed lane remains unmapped and does not fault");
 }
 
+CVMT_CASE(supm_sv39_ordered_indexed_store_fault_mtval_vstart_mask_and_restart) {
+    vm64_supm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().upm.set_pmlen(7);
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+          "MPRV with MPP=U enables Supm for ordered indexed stores");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "Supm ordered indexed-store user page-table leaf is stored");
+        m.mem().bump_version();
+    };
+    map_user_page(8, sv39_data0);
+
+    // Lane 0 commits in VPN 8, lane 1 faults in unmapped VPN 9, and masked
+    // lane 2 points into unmapped VPN 10 and must remain unaccessed.
+    m.regs().v.csr.vtype = 0; // e8,m1
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0xFE00'0000'0000'8FFFull);
+    m.regs().v.reg[0] = {0b011, 0}; // lanes 0 and 1 active; lane 2 masked.
+    set_vector_element(m.regs().v.reg, 16, 0, 32, 0);
+    set_vector_element(m.regs().v.reg, 16, 1, 32, 1);
+    set_vector_element(m.regs().v.reg, 16, 2, 32, 0x1001);
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0xA1);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0xB2);
+    set_vector_element(m.regs().v.reg, 8, 2, 8, 0xC3);
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x41});
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0x52});
+    check(!m.mem().template store_phys<std::uint32_t>(
+              code, ordered_indexed(32, true, 8, 3, 16, false)),
+          "ordered indexed store is installed physically while MPRV is active");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "ordered indexed store page fault is delivered to M mode");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+                      "ordered indexed store fault redirects PC to mtvec");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+                      "ordered indexed store fault records lane 1 in vstart");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 15 && mtval == sv39_va1 && mepc == code,
+          "ordered indexed store reports cause 15 and exact fault VA in mtval");
+    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(
+                          m, sv39_data0 + 0xFFF).value,
+                      std::uint8_t{0xA1},
+                      "ordered indexed store preserves lane 0 write before the fault");
+    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
+                      std::uint8_t{0x52},
+                      "ordered indexed store does not write faulting lane 1");
+    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+                          sv39_l0 + 10 * sizeof(std::uint64_t)).value,
+                      std::uint64_t{0},
+                      "masked ordered indexed lane 2 remains unmapped after the fault");
+
+    map_user_page(9, sv39_data1);
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "ordered indexed store restarts after mapping lane 1 page");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+                      "ordered indexed store restart clears vstart");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+                      "ordered indexed store restart advances PC");
+    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
+                      std::uint8_t{0xB2},
+                      "ordered indexed store restart writes lane 1");
+    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+                          sv39_l0 + 10 * sizeof(std::uint64_t)).value,
+                      std::uint64_t{0},
+                      "masked ordered indexed lane 2 remains unmapped after restart");
+}
+
 CVMT_CASE(supm_sv39_indexed_unordered_store_fault_reports_masked_mtval_and_restarts) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.

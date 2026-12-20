@@ -225,6 +225,19 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check(!m.step() && c.x.ld(7) == 0 &&
                        m.mem().template load<std::uint64_t>(aligned_atomic_data).value == 9,
                    "profile Ziccrse makes uncontended SC.D progress");
+    c.x.st(6, 77);
+    m.mem().template store<std::uint32_t>(machine_code + 80, amo(2, 5, 4, 0)); // LR.D
+    m.mem().template store<std::uint32_t>(machine_code + 84, store_x(6, 4, 3)); // SD invalidates LR
+    m.mem().template store<std::uint32_t>(machine_code + 88, amo(3, 7, 4, 6)); // SC.D
+    c.pc = machine_code + 80;
+    cvmtest::check(!m.step() && c.x.ld(5) == 9,
+                   "profile LR.D arms a reservation before an overlapping store");
+    cvmtest::check(!m.step() &&
+                       m.mem().template load<std::uint64_t>(aligned_atomic_data).value == 77,
+                   "profile ordinary SD invalidates the active reservation");
+    cvmtest::check(!m.step() && c.x.ld(7) == 1 &&
+                       m.mem().template load<std::uint64_t>(aligned_atomic_data).value == 77,
+                   "profile SC.D fails after an overlapping store invalidates LR.D");
 
     // Cache-block management and prefetch are also mandatory profile entries.
     c.x.st(4, 0x3000);
@@ -373,6 +386,19 @@ CVMT_CASE(rva23u64_u_mode_executes_scalar_double_precision) {
                    "U mode executes FADD.D through the complete profile dispatch table");
     cvmtest::check(c.f.ld(12) == 0x400E000000000000ull && (c.f.fcsr & 0x1Fu) == 0,
                    "U-mode FADD.D produces exact 3.75 without raising exception flags");
+}
+
+CVMT_CASE(rva23u64_profile_fetches_unaligned_32bit_instruction) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr std::uint64_t pc = machine_code + 2;
+    constexpr std::uint32_t addi_x1_1 = 0x00100093u;
+    m.mem().template store<std::uint16_t>(pc, static_cast<std::uint16_t>(addi_x1_1));
+    m.mem().template store<std::uint16_t>(pc + 2,
+                                           static_cast<std::uint16_t>(addi_x1_1 >> 16));
+    c.pc = pc;
+    cvmtest::check(!m.step() && c.pc == pc + 4 && c.x.ld(1) == 1,
+                   "profile executes a 32-bit instruction fetched from PC mod 4 = 2");
 }
 
 CVMT_CASE(rva23u64_profile_dispatches_hint_and_mop_extensions) {
