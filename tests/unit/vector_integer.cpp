@@ -1993,6 +1993,19 @@ CVMT_CASE(vector_integer_widening_multiply_accumulate) {
               m.regs().v.reg == before,
           "widening MAC rejects a narrow vector source overlapping the accumulator in vx form");
 
+    // At e8,mf2 the wide accumulator has EMUL=m1. Even though both groups
+    // occupy one physical register, vd/vs2 overlap reads that register at
+    // EEW=16 and EEW=8 and must remain reserved.
+    configure_full(m, 7); // e8,mf2 -> widening accumulator EMUL=m1.
+    m.regs().v.csr.vl = 2;
+    const auto fractional_before = m.regs().v.reg;
+    const auto fractional_overlap =
+        execute(m, widening_addsub_inst(0x3C, 2, vd, vs1, vd));
+    check(fractional_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*fractional_overlap) &&
+              m.regs().v.reg == fractional_before,
+          "e8,mf2 vwmaccu rejects vd=vs2 cross-EEW overlap without changing vector state");
+
     configure_full(m, 0);
     m.regs().v.csr.vl = 1;
     m.regs().v.reg[0][0] = 0; // The only active range is fully masked off.
