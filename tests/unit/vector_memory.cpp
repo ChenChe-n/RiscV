@@ -1383,6 +1383,29 @@ int main(int argc, char** argv) {
 }
 
 
+CVMT_CASE(vector_indexed_segment_overlap_obeys_restart_and_eew_rules) {
+    vm64 m{0x4000};
+    configure(m, 0, 1); // e8,m1; two e8 fields.
+    m.regs().x.st(3, 0x2200);
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0);
+    auto trap = execute(m, indexed_segment(8, 2, false, false, 8, 3, 8));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "indexed segment load rejects destination overlap with its index group");
+
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0); // same register is index and field 0.
+    set_vector_element(m.regs().v.reg, 9, 0, 8, 0x5A);
+    check(!execute(m, indexed_segment(8, 2, true, false, 8, 3, 8)),
+          "indexed segment store permits overlapping operands with the same EEW");
+    check(m.mem().template load<std::uint8_t>(0x2200).value == 0 &&
+              m.mem().template load<std::uint8_t>(0x2201).value == 0x5A,
+          "same-EEW indexed segment store uses the shared index and data register");
+
+    configure(m, 1u << 3, 1); // e16,m1; EI8 index group overlaps e16 data group.
+    trap = execute(m, indexed_segment(8, 2, true, false, 8, 3, 8));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "indexed segment store rejects overlap when the shared register has different EEWs");
+}
+
 CVMT_CASE(vector_strided_load_store_all_widths_and_signed_stride) {
     vm64 m{0x4000};
     m.regs().x.st(3, 0x2100);
