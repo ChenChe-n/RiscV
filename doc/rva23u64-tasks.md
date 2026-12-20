@@ -15,4 +15,4 @@
 - 已实现 RVA23 标量扩展及主要 RVV 整数、浮点、掩码、归约和内存指令；可选 Zvbc 覆盖 e64 `vclmul` 家族。
 - 已有针对性覆盖 FOF/restart、分段访存、向量 overlap、Zvkt 运算与边界，以及 profile 扩展和 U-mode 权限；具体范围见 [zvkt-audit.md](zvkt-audit.md) 与 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
 - **2026-12-21**：G++ 14.2 Windows x86-64 全量 unit 46/46 通过。覆盖 CBO 权限、segment fault/restart（含非零 `vstart`、跨 Sv39 页及 mask）、向量 MAC、Zvkt 普通 slide `.vi/.vx` 与 profile U-mode `ECALL` 精确陷入。功能测试不构成完整 Zvkt DIEL 结论。
-- **2026-12-21**：Clang 19.1.1 Windows x86-64 Release 通过 `software_float` 和 `vector_float`（2/2）；构建使用 `-fbracket-depth=512` 处理测试 dispatch 表的编译器表达式深度限制。
+- **2026-12-21**：Clang 19.1.1 Windows x86-64 Release 通过 `software_float`、`vector_float`、`vector_integer`（3/3）；构建使用 `-fbracket-depth=512` 处理测试 dispatch 表的编译器表达式深度限制。
