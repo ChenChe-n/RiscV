@@ -33,6 +33,7 @@ namespace {
     constexpr std::uint32_t csrrs_x7_mstatus_x0 = (0x300u << 20) | (2u << 12) | (7u << 7) | 0x73u;
     constexpr std::uint32_t sfence_vma_x0_x0 = 0x12000073u;
     constexpr std::uint32_t csrrs_x8_mstatus_x0 = (0x300u << 20) | (2u << 12) | (8u << 7) | 0x73u;
+    constexpr std::uint32_t csrrw_x0_mstatus_x9 = (0x300u << 20) | (9u << 15) | (1u << 12) | 0x73u;
     constexpr std::uint32_t vector_convert(unsigned subop, unsigned vd, unsigned vs2) {
         return (0x12u << 26) | (1u << 25) | ((vs2 & 31u) << 20) |
                ((subop & 31u) << 15) | (1u << 12) | ((vd & 31u) << 7) | 0x57u;
@@ -157,6 +158,15 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check(((profile_mstatus >> 13) & 3u) == 3u &&
                        ((profile_mstatus >> 9) & 3u) == 3u,
                    "complete RVA23U64 profile exposes implemented FS and VS state");
+    c.x.st(9, 1ull << 32); // Attempt to change UXL from RV64 to RV32.
+    m.mem().template store<std::uint32_t>(machine_code + 0x104, csrrw_x0_mstatus_x9);
+    c.pc = machine_code + 0x104;
+    cvmtest::check(!m.step(), "profile accepts the mstatus CSR write instruction");
+    m.mem().template store<std::uint32_t>(machine_code + 0x108, csrrs_x8_mstatus_x0);
+    c.pc = machine_code + 0x108;
+    cvmtest::check(!m.step(), "profile reads mstatus after the UXL write attempt");
+    cvmtest::check(((c.x.ld(8) >> 32) & 3u) == 2u,
+                   "profile keeps UXL fixed at RV64 after a CSR write attempt");
     cvmtest::check(mcause == 2 && mtval == sfence_vma_x0_x0,
                    "profile rejects absent SFENCE.VMA with precise illegal-instruction trap");
 }

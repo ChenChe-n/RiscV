@@ -239,7 +239,9 @@ CVMT_CASE(vector_whole_register_alignment_encoding_and_fault_restart) {
     trap = execute(m, whole_register(32, 1, false, 8, 3, true, 9));
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "whole-register load rejects reserved lumop");
-    m.regs().v.csr.vstart = 4; // EVL=4; no elements execute when vstart >= EVL.
+    // EVL=4 for one 128-bit register at EEW=32. The specification defines
+    // vstart >= EVL as transferring no elements for whole-register accesses.
+    m.regs().v.csr.vstart = 4;
     m.regs().x.st(3, 0x4000); // Invalid address proves the body is skipped.
     set_vector_element(m.regs().v.reg, 8, 0, 32, 0xCAFEBABEu);
     check(!execute(m, whole_register(32, 1, false, 8, 3)),
@@ -247,6 +249,27 @@ CVMT_CASE(vector_whole_register_alignment_encoding_and_fault_restart) {
     check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
               get_vector_element(m.regs().v.reg, 8, 0, 32) == 0xCAFEBABEu,
           "whole-register no-op resets vstart without touching the register group");
+
+    // EVL-1 is the final element that can transfer for this encoding.
+    m.regs().v.csr.vstart = 3;
+    m.regs().x.st(3, 0x2200);
+    set_vector_element(m.regs().v.reg, 8, 0, 32, 0xCAFEBABEu);
+    m.mem().template store<std::uint32_t>(0x220C, 0x13579BDFu);
+    check(!execute(m, whole_register(32, 1, false, 8, 3)),
+          "whole-register load resumes at the last legal element");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              get_vector_element(m.regs().v.reg, 8, 0, 32) == 0xCAFEBABEu &&
+              get_vector_element(m.regs().v.reg, 8, 3, 32) == 0x13579BDFu,
+          "whole-register restart preserves prestart elements and loads the final element");
+
+    m.regs().v.csr.vstart = 3;
+    m.regs().x.st(3, 0x2200);
+    set_vector_element(m.regs().v.reg, 8, 3, 32, 0x2468ACE0u);
+    check(!execute(m, whole_register(32, 1, true, 8, 3)),
+          "whole-register store resumes at the last legal element");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              m.mem().template load<std::uint32_t>(0x220C).value == 0x2468ACE0u,
+          "whole-register restart stores the final element and retires");
 
     m.regs().x.st(3, 0x3FF8);
     m.mem().template store<std::uint32_t>(0x3FF8, 0x11223344u);
