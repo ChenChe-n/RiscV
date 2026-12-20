@@ -4000,8 +4000,10 @@ namespace cvm::detail::exec {
                     constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
                     scalar = static_cast<std::uint64_t>(c.x.ld(operand));
                     if constexpr (xlen < 64) {
-                        if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1u) != 0)
-                            scalar |= ~element_mask(xlen);
+                        const std::uint64_t sign = (scalar >> (xlen - 1u)) & 1u;
+                        const std::uint64_t extension =
+                            ~element_mask(xlen) & element_mask(type.sew);
+                        scalar |= (std::uint64_t{0} - sign) & extension;
                     }
                     scalar &= element_mask(type.sew);
                 }

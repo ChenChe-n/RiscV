@@ -828,6 +828,22 @@ CVMT_CASE(vector_integer_high_multiply_signed_correction_boundaries) {
         check(get(m.regs().v.reg, vd, 0, sew) == mask,
               "vmulh.vx keeps the correct negative high product");
     }
+
+    vm32 m32{0x4000};
+    m32.regs().x.st(1, static_cast<decltype(m32.regs().x.ld(1))>(-1));
+    check(!execute(m32, vsetvli(2, 1, 3u << 3)), "RV32 vmulh.vx e64 configures");
+    m32.regs().v.csr.vl = 1;
+    constexpr std::uint32_t rv32_vmulh_vx = (0x4Fu << 25) | (12u << 20) |
+                                             (1u << 15) | (6u << 12) | (8u << 7) | 0x57u;
+    put(m32.regs().v.reg, 12, 0, 64, 3);
+    m32.regs().x.st(1, 0x7FFFFFFFu);
+    check(!execute(m32, rv32_vmulh_vx), "RV32 vmulh.vx e64 accepts positive scalar boundary");
+    check(get(m32.regs().v.reg, 8, 0, 64) == 0,
+          "RV32 positive scalar boundary does not sign-extend into e64 vmulh.vx");
+    m32.regs().x.st(1, 0x80000000u);
+    check(!execute(m32, rv32_vmulh_vx), "RV32 vmulh.vx e64 accepts negative scalar boundary");
+    check(get(m32.regs().v.reg, 8, 0, 64) == ~std::uint64_t{0},
+          "RV32 minimum scalar sign-extends into e64 vmulh.vx");
 }CVMT_CASE(vector_scaling_right_shifts_rounding_forms_and_gating) {
     struct operation { unsigned funct6; bool arithmetic; };
     constexpr std::array<operation, 2> operations{{{0x2A, false}, {0x2B, true}}};
