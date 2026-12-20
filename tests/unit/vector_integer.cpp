@@ -1303,6 +1303,67 @@ CVMT_CASE(vector_integer_zvkt_merge_forms_all_widths) {
     }
 }
 
+
+CVMT_CASE(vector_integer_zvkt_copy_forms_all_widths) {
+    vm64_zvkt m{0x4000};
+    for (unsigned sew_code = 0; sew_code <= 3; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned lmul = sew == 64 ? 1u : 0u;
+        const std::uint64_t mask = mask_for(sew);
+        configure_full(m, (sew_code << 3) | lmul);
+        m.regs().v.csr.vl = 4;
+        m.regs().v.csr.vstart = 0;
+        for (unsigned lane = 0; lane < 4; ++lane)
+            put(m.regs().v.reg, 12, lane, sew, (0x31u + lane * 17u) & mask);
+
+        // vmv.v.v, vmv.v.x and vmv.v.i share the vm=1 vmerge encoding.
+        check(!execute(m, merge_inst(0, 8, 12, 0, true)),
+              std::format("Zvkt vmv.v.v executes at SEW={}", sew));
+        for (unsigned lane = 0; lane < 4; ++lane)
+            check(get(m.regs().v.reg, 8, lane, sew) ==
+                      get(m.regs().v.reg, 12, lane, sew),
+                  "Zvkt vmv.v.v copies each active source element");
+
+        const std::uint64_t scalar = ((std::uint64_t{1} << (sew - 1u)) | 0x25u) & mask;
+        m.regs().x.st(1, scalar);
+        check(!execute(m, merge_inst(4, 8, 1, 0, true)),
+              std::format("Zvkt vmv.v.x executes at SEW={}", sew));
+        for (unsigned lane = 0; lane < 4; ++lane)
+            check(get(m.regs().v.reg, 8, lane, sew) == scalar,
+                  "Zvkt vmv.v.x broadcasts the scalar source");
+
+        constexpr unsigned simm5 = 0x12; // -14, sign-extended then truncated to SEW.
+        const std::uint64_t immediate = mask & ~std::uint64_t{0x0D};
+        check(!execute(m, merge_inst(3, 8, simm5, 0, true)),
+              std::format("Zvkt vmv.v.i executes at SEW={}", sew));
+        for (unsigned lane = 0; lane < 4; ++lane)
+            check(get(m.regs().v.reg, 8, lane, sew) == immediate,
+                  "Zvkt vmv.v.i broadcasts its sign-extended immediate");
+
+        m.regs().x.st(1, scalar);
+        check(!execute(m, vmv_s_x(8, 1)),
+              std::format("Zvkt vmv.s.x executes at SEW={}", sew));
+        check(get(m.regs().v.reg, 8, 0, sew) == scalar,
+              "Zvkt vmv.s.x writes the scalar to element zero");
+    }
+
+    constexpr std::array<std::array<unsigned, 2>, 4> forms{{
+        {0, 1}, {1, 2}, {3, 4}, {7, 8}
+    }};
+    for (const auto [simm, nreg] : forms) {
+        for (unsigned r = 0; r < 32; ++r) {
+            m.regs().v.reg[r][0] = 0x1020304050607080ull + r;
+            m.regs().v.reg[r][1] = 0x8877665544332200ull + r;
+        }
+        const auto source = m.regs().v.reg;
+        check(!execute(m, whole_register_move_inst(16, simm, 8)),
+              std::format("Zvkt vmv{}r.v executes", nreg));
+        for (unsigned i = 0; i < nreg * 16; ++i)
+            check(get(m.regs().v.reg, 16, i, 8) == get(source, 8, i, 8),
+                  "Zvkt whole-register move copies each byte exactly");
+    }
+}
+
 CVMT_CASE(vector_integer_widening_addsub_raw_encodings_and_legality) {
     struct operation { unsigned funct6; bool is_signed; bool subtract; };
     constexpr std::array<operation, 4> operations{{
