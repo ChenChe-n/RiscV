@@ -1603,6 +1603,32 @@ CVMT_CASE(vector_strided_segment_mask_vstart_fault_and_validation) {
           "strided segment remains illegal when V is disabled");
 }
 
+CVMT_CASE(vector_segment_stores_vstart_equal_vl_skip_invalid_addresses) {
+    vm64 m{0x4000};
+    configure(m, 0u, 2u); // e8,m1, two segments
+    m.regs().x.st(3, 0x5000); // outside RAM; any field access must fault
+    m.regs().x.st(4, 1);
+    m.regs().v.csr.vstart = 2;
+    for (unsigned field = 0; field < 2; ++field)
+        for (unsigned lane = 0; lane < 16; ++lane)
+            set_vector_element(m.regs().v.reg, 8 + field, lane, 8,
+                               0x40u + field * 16u + lane);
+    check(!execute(m, strided_segment(8, 2, true, 8, 3, 4)),
+          "strided segment store with vstart equal to vl performs no access");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "empty strided segment store clears vstart and retires");
+
+    configure(m, 0u, 2u);
+    m.regs().x.st(3, 0x5000);
+    m.regs().v.csr.vstart = 2;
+    m.regs().v.csr.vl = 2;
+    set_vector_element(m.regs().v.reg, 12, 0, 8, 0);
+    set_vector_element(m.regs().v.reg, 12, 1, 8, 4);
+    check(!execute(m, indexed_segment(8, 2, true, false, 8, 3, 12)),
+          "indexed segment store with vstart equal to vl performs no access");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "empty indexed segment store clears vstart and retires");
+}
 CVMT_CASE(vector_masked_memory_sources_cannot_overlap_v0) {
     vm64 m{0x4000};
     configure(m, 2u << 3, 1); // e32,m1; vector data and index EEWs differ from mask EEW=1.
