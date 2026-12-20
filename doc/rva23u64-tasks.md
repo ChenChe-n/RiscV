@@ -16,7 +16,7 @@
 - 已有针对性覆盖向量 overlap、Zvkt 运算与边界，以及 profile 扩展和 U-mode 权限；具体范围见 [zvkt-audit.md](zvkt-audit.md) 与 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
 - **2026-12-21**：G++ 14.2 Windows x86-64 全量 unit 46/46 通过；新增 segment FOF 越界及 e16 跨页 `vstart` fault、Zvkt `vmsbf.m` 原位重叠、U-mode Zfhmin 动态舍入/`fflags` 与非法 `MRET` 用例均通过。Clang 19.1.1 带 `-fbracket-depth=512` 的 profile 定向测试通过。功能测试不构成完整 Zvkt DIEL 结论。
 - **2026-12-21**：Clang 19.1.1 Windows x86-64 Release 的 `gating`、`software_float`、`vector_float`、`vector_integer`、`vector_memory`、`rva23_profile` 定向测试均通过；`-fbracket-depth=512` 与开放寻址 constexpr 重复键检查解决大 dispatch 表编译深度限制。全量 Clang 构建仍受该 MinGW 环境下 `mtime` 测试链接缺少 `nanosleep` 阻挡。
-- **2026-12-21**：修正 `mcountinhibit` 写入时序：当前 CSR 指令仍按旧 inhibit 状态计数，新状态在退休记账后生效；设置/清除 CY 与 IR 均有精确计数断言。G++ 14.2 Windows x86-64 全量 unit 46/46 通过。
+- **2026-12-21**：修正 `mcountinhibit` 写入时序：当前 CSR 指令仍按旧 inhibit 状态计数，新状态在退休记账后生效；设置/清除 CY 与 IR 均有精确计数断言。gating 编译期断言确认关闭 Zicntr 时计数器寄存器组不存在。G++ 14.2 Windows x86-64 全量 unit 46/46 通过。
 - **2026-12-21**：补齐 Zicntr 的 `mcycle/minstret` 机器级可写视图及 RV32 高半部读写；只读 `cycle/instret` 与机器级计数共享状态，并按指令退休时序处理 `minstret` 写入。profile 定向覆盖 RV64、RV32 与 IR inhibit；未启用 Zicntr 时机器计数 CSR 读写陷阱也有覆盖。G++ 14.2 Windows x86-64 全量 unit 46/46 通过；新增 mandatory-tag 编译期断言、U-mode 机器计数与 `mcountinhibit` CSR 陷阱及 profile 定向测试通过，整体验收仍在进行。
 - **2026-12-21**：profile 用例新增 FS-Off 下 FCSR 写入的精确 illegal-instruction 验收；G++ 14.2 Windows x86-64 全量 unit 46/46 通过。
 - **2026-12-21**：新增 NF=3 unit-segment load/store 第三字段跨页 fault 与 restart 测试，以及 masked `vfwadd.wv` 的 `v0` wide-source overlap 拒绝测试；G++ 14.2 Windows x86-64 全量 unit 46/46 通过。
