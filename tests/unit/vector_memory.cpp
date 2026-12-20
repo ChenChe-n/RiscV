@@ -1797,6 +1797,62 @@ CVMT_CASE(vector_loads_vstart_equal_vl_skip_invalid_addresses) {
                        "ordered indexed segment load at vstart=vl performs no access");
 }
 
+CVMT_CASE(vector_memory_vstart_greater_than_vl_skips_body_and_tail) {
+    vm64 m{0x4000};
+    constexpr unsigned vtype = (1u << 6); // e8,m1 with tail-agnostic enabled.
+
+    const auto load_with_empty_body = [&](std::uint32_t inst, const char* label) {
+        configure(m, vtype, 2);
+        m.regs().x.st(3, 0x5000); // Invalid address: any load attempt must fault.
+        m.regs().v.csr.vstart = 3; // vstart > vl, but still below VLMAX.
+        for (unsigned field = 0; field < 2; ++field)
+            for (unsigned lane = 0; lane < 16; ++lane)
+                set_vector_element(m.regs().v.reg, 8 + field, lane, 8,
+                                   0x30u + field * 16u + lane);
+        set_vector_element(m.regs().v.reg, 16, 0, 8, 0);
+        set_vector_element(m.regs().v.reg, 16, 1, 8, 4);
+
+        check(!execute(m, inst), label);
+        check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+              "load with vstart greater than vl clears vstart and retires");
+        for (unsigned field = 0; field < 2; ++field)
+            for (unsigned lane = 0; lane < 16; ++lane)
+                check(get_vector_element(m.regs().v.reg, 8 + field, lane, 8) ==
+                          0x30u + field * 16u + lane,
+                      "empty load body preserves destination and tail elements");
+    };
+    load_with_empty_body(segment(8, 2, false, 8, 3),
+                         "unit-stride segment load with vstart greater than vl skips access");
+    load_with_empty_body(indexed_segment(8, 2, false, false, 8, 3, 16),
+                         "indexed segment load with vstart greater than vl skips access");
+
+    const auto store_with_empty_body = [&](std::uint32_t inst, const char* label) {
+        configure(m, vtype, 2);
+        m.regs().x.st(3, 0x2200);
+        m.regs().v.csr.vstart = 3;
+        for (unsigned field = 0; field < 2; ++field)
+            for (unsigned lane = 0; lane < 16; ++lane)
+                set_vector_element(m.regs().v.reg, 8 + field, lane, 8,
+                                   0x60u + field * 16u + lane);
+        set_vector_element(m.regs().v.reg, 16, 0, 8, 0);
+        set_vector_element(m.regs().v.reg, 16, 1, 8, 4);
+        for (unsigned byte = 0; byte < 16; ++byte)
+            m.mem().template store<std::uint8_t>(0x2200 + byte,
+                                                  static_cast<std::uint8_t>(0xA0 + byte));
+
+        check(!execute(m, inst), label);
+        check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+              "store with vstart greater than vl clears vstart and retires");
+        for (unsigned byte = 0; byte < 16; ++byte)
+            check(m.mem().template load<std::uint8_t>(0x2200 + byte).value == 0xA0 + byte,
+                  "empty store body leaves memory unchanged");
+    };
+    store_with_empty_body(segment(8, 2, true, 8, 3),
+                          "unit-stride segment store with vstart greater than vl is empty");
+    store_with_empty_body(indexed_segment(8, 2, true, false, 8, 3, 16),
+                          "indexed segment store with vstart greater than vl is empty");
+}
+
 CVMT_CASE(vector_masked_memory_sources_cannot_overlap_v0) {
     vm64 m{0x4000};
     configure(m, 2u << 3, 1); // e32,m1; vector data and index EEWs differ from mask EEW=1.

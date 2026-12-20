@@ -5,7 +5,7 @@
 ## 待完成
 
 - [ ] **Zvkt**：已对 count、rotate、RVV shift、比较、carry/borrow 和部分乘法路径做定点代码审查与功能测试。继续覆盖规范要求的全部指令和数据操作数；补齐逐 handler 代码生成与时延证据。当前不宣称完整 Zvkt DIEL。Zvbc 为 RVA23U64 可选扩展，尚未实现。
-- [ ] **RVV memory/restart**：补常规 load/store 在 `vstart > vl` 时不访存、不更新目的寄存器且清零 `vstart` 的测试；继续覆盖缺页重启及访存模式组合。
+- [ ] **RVV memory/restart**：继续覆盖缺页重启、跨页和不同访存模式的边界组合。
 - [ ] **RVV overlap/EEW**：按指令族核对 widening/narrowing、融合运算、mixed-EEW、`v0` 和 agnostic 写回规则；已有 widening MAC 合法高端重叠及非法低端重叠测试。
 - [ ] **Profile acceptance**：继续核对 RVA23U64 状态、CSR、权限和扩展组合；已有 U-only、UXL、FS/VS 初始值与清零写入、Supm tagged-load/MXR 及拒绝路径测试。
 
@@ -17,5 +17,6 @@ Berkeley SoftFloat 已集成；标量 F/D 和向量浮点使用软件浮点位�
 
 - 2026-12-20：G++ 14.2 Windows x86-64 Release 全目标构建成功，`ctest -L unit` 45/45 通过。
 - 同日审查 `vector_integer.exe` 中 Zvkt `vsll.vv` 的 e64 固定移位 helper：阶段为立即数移位、amount-bit 选择和无条件阶段跳转；只代表该 GCC/宿主的局部代码观察，不构成通用 DIEL 或恒定时延证明。
+- 同日新增 RVV 常规 unit-stride 与 indexed segment load/store 的 `vstart > vl` 测试：确认跳过访存、保持全部目的字段（含 tail）或内存哨兵、清零 `vstart` 并退休；`vector_memory` 1/1 通过。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查见 [zkt-audit.md](zkt-audit.md) 和 [zvkt-audit.md](zvkt-audit.md)。
