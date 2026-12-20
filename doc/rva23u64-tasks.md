@@ -32,6 +32,7 @@
 - 2026-12-20，`vslide1up.vx` 复用公共掩码符号扩展；G++ Release `vector_integer` 构建成功，`ctest -R ^vector_integer$`：1/1 通过，含 RV32→e64 正负标量边界。
 - 2026-12-20，G++ Release 全目标重建成功；`ctest -L unit`：43/43 通过，覆盖当前 profile、Zvbb、Supm 与向量单元目标。
 - 2026-12-20，G++ Release `rva23_profile` 构建成功；`ctest -R ^rva23_profile$`：1/1 通过，新增完整 profile 下的 `misa` CSR 位图断言。
+- G++ Release 静态链接抽查：整数-only `m.exe` 未包含 `f32_*` SoftFloat 符号；启用软件浮点的 `software_float.exe` 包含 `f32_add`、`f32_mul` 等实现符号。此证据支持关闭 F/D 时 SoftFloat 运算代码未进入该二进制，不覆盖所有链接器与工具链。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
