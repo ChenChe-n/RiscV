@@ -221,6 +221,90 @@ CVMT_CASE(vector_carry_chain_zvkt_mask_boundaries_all_widths_and_forms) {
 }
 
 
+CVMT_CASE(vector_carry_chain_zvkt_data_results_all_widths_and_forms) {
+    constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
+    constexpr std::array<unsigned, 4> sew_bits{8, 16, 32, 64};
+    constexpr std::array<unsigned, 4> vtype_sew{0, 1u << 3, 2u << 3, 3u << 3};
+    vm64_zvkt m{0x4000};
+
+    for (std::size_t width = 0; width < sew_bits.size(); ++width) {
+        const unsigned sew = sew_bits[width];
+        const std::uint64_t mask = mask_for(sew);
+        configure(m, vtype_sew[width]); // eSEW,m1; vta=0
+        m.regs().v.csr.vl = 4;
+        m.regs().v.reg[0][0] = 0b0101;
+
+        const std::array<std::uint64_t, 4> add_a{mask, mask - 1, 0, 2};
+        const std::array<std::uint64_t, 4> add_b{0, 1, mask, 3};
+        for (std::uint64_t lane = 0; lane < 4; ++lane) {
+            put(m.regs().v.reg, vs1, lane, sew, add_a[lane]);
+            put(m.regs().v.reg, vs2, lane, sew, add_b[lane]);
+        }
+        check(!execute(m, carry_inst(0x10, 0, vd, vs1, vs2, false)),
+              "Zvkt vadc.vv executes at each SEW");
+        for (std::uint64_t lane = 0; lane < 4; ++lane) {
+            const auto carry_in = (0b0101u >> lane) & 1u;
+            check(get(m.regs().v.reg, vd, lane, sew) ==
+                      ((add_a[lane] + add_b[lane] + carry_in) & mask),
+                  "Zvkt vadc.vv wraps and includes carry-in");
+        }
+
+        m.regs().x.st(3, 1);
+        const std::array<std::uint64_t, 4> scalar_b{mask, 0, 5, 2};
+        for (std::uint64_t lane = 0; lane < 4; ++lane)
+            put(m.regs().v.reg, vs2, lane, sew, scalar_b[lane]);
+        check(!execute(m, carry_inst(0x10, 4, vd, 3, vs2, false)),
+              "Zvkt vadc.vx executes at each SEW");
+        for (std::uint64_t lane = 0; lane < 4; ++lane) {
+            const auto carry_in = (0b0101u >> lane) & 1u;
+            check(get(m.regs().v.reg, vd, lane, sew) ==
+                      ((1 + scalar_b[lane] + carry_in) & mask),
+                  "Zvkt vadc.vx wraps and includes carry-in");
+        }
+
+        const std::array<std::uint64_t, 4> immediate_b{0, 1, mask, 2};
+        for (std::uint64_t lane = 0; lane < 4; ++lane)
+            put(m.regs().v.reg, vs2, lane, sew, immediate_b[lane]);
+        check(!execute(m, carry_inst(0x10, 3, vd, 31, vs2, false)),
+              "Zvkt vadc.vi executes at each SEW");
+        for (std::uint64_t lane = 0; lane < 4; ++lane) {
+            const auto carry_in = (0b0101u >> lane) & 1u;
+            check(get(m.regs().v.reg, vd, lane, sew) ==
+                      ((mask + immediate_b[lane] + carry_in) & mask),
+                  "Zvkt vadc.vi sign-extends immediate and wraps");
+        }
+
+        const std::array<std::uint64_t, 4> sub_a{0, 1, mask, 2};
+        const std::array<std::uint64_t, 4> sub_b{0, 0, 0, mask};
+        for (std::uint64_t lane = 0; lane < 4; ++lane) {
+            put(m.regs().v.reg, vs1, lane, sew, sub_a[lane]);
+            put(m.regs().v.reg, vs2, lane, sew, sub_b[lane]);
+        }
+        check(!execute(m, carry_inst(0x12, 0, vd, vs1, vs2, false)),
+              "Zvkt vsbc.vv executes at each SEW");
+        for (std::uint64_t lane = 0; lane < 4; ++lane) {
+            const auto borrow_in = (0b0101u >> lane) & 1u;
+            check(get(m.regs().v.reg, vd, lane, sew) ==
+                      ((sub_b[lane] - sub_a[lane] - borrow_in) & mask),
+                  "Zvkt vsbc.vv wraps and includes borrow-in");
+        }
+
+        m.regs().x.st(3, 1);
+        const std::array<std::uint64_t, 4> scalar_sub_b{0, 1, mask, 1};
+        for (std::uint64_t lane = 0; lane < 4; ++lane)
+            put(m.regs().v.reg, vs2, lane, sew, scalar_sub_b[lane]);
+        check(!execute(m, carry_inst(0x12, 4, vd, 3, vs2, false)),
+              "Zvkt vsbc.vx executes at each SEW");
+        for (std::uint64_t lane = 0; lane < 4; ++lane) {
+            const auto borrow_in = (0b0101u >> lane) & 1u;
+            check(get(m.regs().v.reg, vd, lane, sew) ==
+                      ((scalar_sub_b[lane] - 1 - borrow_in) & mask),
+                  "Zvkt vsbc.vx wraps and includes borrow-in");
+        }
+    }
+}
+
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

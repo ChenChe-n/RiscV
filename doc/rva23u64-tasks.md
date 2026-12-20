@@ -16,7 +16,7 @@ Berkeley SoftFloat 已集成；标量 F/D 和向量浮点使用软件浮点位�
 ## 最近验证
 
 - 2026-12-20：G++ 14.2 Windows x86-64 Release 全目标构建成功，`ctest -L unit` 45/45 通过。
-- 同日 Zvkt `vsll.vv`/`vsra.vv` e64 固定移位 helper 代码审查：使用立即数移位、固定符号扩展和 amount-bit 选择；仅是单个 GCC/宿主局部证据，不构成通用 DIEL 或恒定时延证明。
+- 同日 Zvkt `vsll.vv`/`vsra.vv` e64 固定移位 helper，以及 RV64 Zvkt `vwmul.vx` 实际 handler的局部反汇编审查；乘法数据路径未见按乘数位分支。均是单个 GCC/宿主证据，不构成通用 DIEL 或恒定时延证明。新增 Zvkt `vadc`/`vsbc` 四种 SEW 与 vv/vx/vi 数据结果测试，`vector_carry` 1/1 通过；其逐 handler 代码生成审查仍未完成。细节见 [zvkt-audit.md](zvkt-audit.md)。`vector_integer` 定向测试 1/1 通过。
 - 同日新增 RVV memory `vstart > vl` 空 body、EI64 indexed-segment 第二 field fault/restart、widening add/sub EMUL=8 高半部 overlap，以及 fractional-LMUL `vnclipu.wi` 同基址 overlap 测试；U-only `mcounteren` 与 Zihpm CSR 验收已补。全量 unit 45/45 通过。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查见 [zkt-audit.md](zkt-audit.md) 和 [zvkt-audit.md](zvkt-audit.md)。
