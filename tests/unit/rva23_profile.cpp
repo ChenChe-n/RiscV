@@ -1275,6 +1275,60 @@ CVMT_CASE(rva23u64_u_mode_cbo_permissions_follow_menvcfg_without_s_mode) {
                    "U-mode CBO.ZERO clears the complete configured cache block");
 }
 
+CVMT_CASE(rva23u64_u_mode_cbo_clean_flush_follow_cbcfe) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    constexpr std::uint64_t block = 0x3000;
+    constexpr std::array<std::uint32_t, 2> cbo_ops{
+        0x0010200Fu | (5u << 15), // CBO.CLEAN x5
+        0x0020200Fu | (5u << 15), // CBO.FLUSH x5
+    };
+    for (unsigned index = 0; index < cbo_ops.size(); ++index)
+        m.mem().template store<std::uint32_t>(user_code + index * 4, cbo_ops[index]);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    c.x.st(5, block);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg, 1ull << 4),
+                   "CBIE=01 alone enables CBO.INVAL but keeps CBO.CLEAN/FLUSH disabled");
+    for (unsigned index = 0; index < cbo_ops.size(); ++index) {
+        const std::uint64_t op_pc = user_code + index * 4;
+        c.csr.write(cvm::detail::reg::csr_addr::mepc, op_pc);
+        c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+        c.pc = machine_code;
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                       "profile enters U mode with CBCFE disabled");
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                           c.pc == machine_code + 0x100,
+                       "U-mode CBO.CLEAN/FLUSH traps when CBCFE is disabled");
+        std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+        c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+        c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+        cvmtest::check(mcause == 2 && mepc == op_pc && mtval == cbo_ops[index],
+                       "CBCFE-disabled CBO trap reports the exact instruction and PC");
+    }
+
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg,
+                               (1ull << 4) | (1ull << 6)),
+                   "M mode enables CBCFE independently while CBIE remains 01");
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile enters U mode after enabling CBCFE");
+    for (unsigned index = 0; index < cbo_ops.size(); ++index) {
+        const std::uint64_t op_pc = user_code + index * 4;
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == op_pc + 4,
+                       "U-mode CBO.CLEAN/FLUSH retires when CBCFE is enabled");
+    }
+}
+
 CVMT_CASE(rva23u64_u_mode_cbo_inval_cbie_warl) {
     constexpr std::uint32_t cbo_inval_x5 = 0x0000200Fu | (5u << 15);
     constexpr std::uint64_t block = 0x3000;
