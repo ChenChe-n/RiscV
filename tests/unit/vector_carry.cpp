@@ -160,6 +160,26 @@ CVMT_CASE(vector_carry_chain_scalar_legality_gating_and_vx_forms) {
           "carry chain remains unavailable without isa::v");
 }
 
+CVMT_CASE(vector_carry_mask_destination_overlap_group_rules) {
+    vm64 m{0x4000};
+    configure(m, 1u); // e8,m2; each data source occupies two registers.
+    m.regs().v.csr.vl = 1;
+    constexpr unsigned source_a = 8, source_b = 16;
+    put(m.regs().v.reg, source_a, 0, 8, 1);
+    put(m.regs().v.reg, source_b, 0, 8, 0xFF);
+
+    for (const unsigned funct6 : {0x11u, 0x13u}) {
+        check(!execute(m, carry_inst(funct6, 0, source_b, source_a, source_b, true)),
+              "carry-out mask may overlap the low register of a source group");
+        check(illegal(execute(m, carry_inst(funct6, 0, source_b + 1,
+                                             source_a, source_b, true))),
+              "carry-out mask rejects overlap with the middle register of vs2");
+        check(illegal(execute(m, carry_inst(funct6, 0, source_a + 1,
+                                             source_a, source_b, true))),
+              "carry-out mask rejects overlap with the middle register of vs1");
+    }
+}
+
 CVMT_CASE(vector_carry_chain_vmadc_vi_in_place_v0_carry_and_tail) {
     vm64_zvkt m{0x4000};
     configure(m, 0); // e8,m1; vta=0. Mask-result tail is still agnostic.
