@@ -88,6 +88,28 @@ CVMT_CASE(zvbc_vx_zero_extends_rv32_scalar_and_honors_vector_policies) {
           "tail element becomes agnostic when vta is set");
 }
 
+CVMT_CASE(zvkt_zvbc_vclmul_preserves_masked_and_tail_lanes) {
+    auto m = start<isa::rv64i, isa::v, isa::zvbc, isa::zvkt>(
+        opv(8, 4, 2, 2, 0x0C, false), 3, 0, 1);
+    auto& v = m.regs().v;
+    v.csr.vtype &= ~((1u << 6) | (1u << 7)); // vma=0, vta=0
+    v.reg[0][0] = 0b0101; // lanes 0 and 2 active
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        cvm::detail::exec::vector::set_element(v, 8, lane, 64, 0xD00D'BEEF'1234'5678ull);
+        cvm::detail::exec::vector::set_element(v, 2, lane, 64, lane == 0 ? 3 : 6);
+        cvm::detail::exec::vector::set_element(v, 4, lane, 64, lane == 0 ? 5 : 7);
+    }
+    check(step_ok(m), "Zvkt vclmul executes with undisturbed mask and tail policies");
+    check(cvm::detail::exec::vector::element(v, 8, 0, 64) == 0x0F,
+          "active vclmul lane writes the carry-less product");
+    check(cvm::detail::exec::vector::element(v, 8, 1, 64) == 0xD00D'BEEF'1234'5678ull,
+          "vma=0 preserves the masked destination lane");
+    check(cvm::detail::exec::vector::element(v, 8, 2, 64) == 0x12,
+          "second active vclmul lane writes its carry-less product");
+    check(cvm::detail::exec::vector::element(v, 8, 3, 64) == 0xD00D'BEEF'1234'5678ull,
+          "vta=0 preserves the tail destination lane");
+}
+
 CVMT_CASE(zvbc_rejects_non_e64_and_preserves_overlapping_sources) {
     auto invalid = start<isa::rv64i, isa::v, isa::zvbc>(opv(4, 3, 2, 2, 0x0C), 1);
     invalid.regs().v.csr.vtype = 0;
