@@ -2797,6 +2797,84 @@ CVMT_CASE(supm_sv39_indexed_segment_store_nonzero_field_fault_restarts_and_skips
                       "masked-off indexed segment lane remains unmapped and does not fault");
 }
 
+CVMT_CASE(supm_sv39_indexed_segment_load_later_lane_field_fault_restarts_and_skips_masked_lane) {
+    vm64_supm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().upm.set_pmlen(7);
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+          "MPRV with MPP=U enables indexed segment loads");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "indexed segment-load user page-table leaf is stored");
+        m.mem().bump_version();
+    };
+    map_user_page(8, sv39_data0);
+
+    // Lane 0 loads fields at 0x8FFD/0x8FFE. Lane 1 loads field 0 at
+    // 0x8FFF, then faults on field 1 at 0x9000. Masked lane 2 targets VPN 10.
+    m.regs().v.csr.vtype = 0; // data SEW=e8,m1
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0xFE00'0000'0000'8FFDull);
+    m.regs().v.reg[0] = {0b011, 0}; // lanes 0 and 1 active; lane 2 masked
+    set_vector_element(m.regs().v.reg, 16, 0, 32, 0);
+    set_vector_element(m.regs().v.reg, 16, 1, 32, 2);
+    set_vector_element(m.regs().v.reg, 16, 2, 32, 0x2000);
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0xA1);
+    set_vector_element(m.regs().v.reg, 9, 0, 8, 0xA2);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0xB1);
+    set_vector_element(m.regs().v.reg, 9, 1, 8, 0xB2);
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint8_t{0x41});
+    store_sv39_pa(m, sv39_data0 + 0xFFE, std::uint8_t{0x42});
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x43});
+    const auto inst = indexed_segment(32, 2, false, false, 8, 3, 16, false);
+    check(!m.mem().template store_phys<std::uint32_t>(code, inst),
+          "indexed segment-load instruction is installed physically");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "later indexed segment field page fault is delivered to M mode");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+                      "indexed segment-load fault redirects PC to mtvec");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+                      "indexed segment-load fault records the failing nonzero lane");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 13 && mtval == sv39_va1 && mepc == code,
+          "indexed segment-load fault reports cause 13 and exact masked field VA");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0x41 &&
+              get_byte(m.regs().v.reg, 9, 0) == 0x42 &&
+              get_byte(m.regs().v.reg, 8, 1) == 0x43 &&
+              get_byte(m.regs().v.reg, 9, 1) == 0xB2,
+          "completed lane and first field commit while faulting field stays unchanged");
+
+    map_user_page(9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0x52});
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "indexed segment load restarts after mapping the missing field page");
+    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+                      "indexed segment-load restart clears vstart");
+    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+                      "indexed segment-load restart retires the instruction");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0x41 &&
+              get_byte(m.regs().v.reg, 9, 0) == 0x42 &&
+              get_byte(m.regs().v.reg, 8, 1) == 0x43 &&
+              get_byte(m.regs().v.reg, 9, 1) == 0x52,
+          "restart replays the faulting lane and completes both segment fields");
+    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+                          sv39_l0 + 10 * sizeof(std::uint64_t)).value,
+                      std::uint64_t{0},
+                      "masked indexed segment lane remains unmapped and does not fault");
+}
+
 CVMT_CASE(supm_sv39_indexed_segment_field_fault_reports_masked_mtval_and_restarts) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
