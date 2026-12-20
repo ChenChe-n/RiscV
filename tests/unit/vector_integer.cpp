@@ -1680,6 +1680,23 @@ CVMT_CASE(vector_integer_widening_multiply_accumulate) {
         check(get(m.regs().v.reg, vd, i, 16) == 0xFFFF,
               "widening MAC overlap forces tail lanes agnostic");
 
+    // The other narrow source has the same legal high-end overlap rule.
+    // Keep the accumulator and non-overlapping source distinct to verify operand roles.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 2;
+    put(m.regs().v.reg, vd, 0, 16, 100);
+    put(m.regs().v.reg, vd, 1, 16, 200);
+    put(m.regs().v.reg, vd + 1, 0, 8, 3);
+    put(m.regs().v.reg, vd + 1, 1, 8, 4);
+    put(m.regs().v.reg, vs1, 0, 8, 2);
+    put(m.regs().v.reg, vs1, 1, 8, 5);
+    check(!execute(m, widening_addsub_inst(0x3C, 2, vd, vs1, vd + 1)),
+          "widening MAC permits legal high-end vs2 overlap");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 16), std::uint64_t{106},
+                      "widening MAC computes with high-overlap vs2 lane zero");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 1, 16), std::uint64_t{220},
+                      "widening MAC computes with high-overlap vs2 lane one");
+
     const auto low_overlap = execute(m, widening_addsub_inst(0x3C, 2, vd, vs1, vd));
     check(low_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_overlap),
           "widening MAC rejects low-end destination/source overlap");

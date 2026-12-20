@@ -678,6 +678,19 @@ CVMT_CASE(vector_float_widening_fused_accumulate_family) {
               get(m, overlap_d, 3, 64) == 0xFFFFFFFFFFFFFFFFull && m.regs().v.csr.vstart == 0,
           "legal high-half overlap snapshots inputs, resumes at vstart, and forces mask/tail agnostic override");
 
+    // Exercise the vv source field vs1 independently from the vs2 overlap above.
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 1;
+    put(m, overlap_d, 0, 64, 0x4014000000000000ull); // accumulator 5.0
+    put(m, high, 0, 32, 0x40400000u); // vs1 = 3.0, legal high-half overlap
+    put(m, other, 0, 32, 0x40000000u); // vs2 = 2.0
+    check(!execute(m, vf_fused_inst(0x3C, 1, overlap_d, high, other)) &&
+              get(m, overlap_d, 0, 64) == 0x4026000000000000ull,
+          "widening fused MAC permits legal high-half vs1 overlap and computes 2*3+5");
+    const auto low_vs1_overlap = execute(m, vf_fused_inst(0x3C, 1, overlap_d, overlap_d, other));
+    check(low_vs1_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_vs1_overlap),
+          "widening fused MAC rejects low-half vs1 overlap");
+
     configure_add(m, 2u, 3u);
     const auto bad_emul = execute(m, vf_fused_inst(0x3C, 1, d, s1, s2));
     configure_add(m, 3u);
