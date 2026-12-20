@@ -7,7 +7,7 @@
 - [ ] **Zvkt DIEL**：逐条核验规范数据操作数（包括 inactive lanes）、各支持编译器的 handler 生成码及目标平台时延。现有 spot check 不是完整证明；范围与限制见 [zvkt-audit.md](zvkt-audit.md)。
 - [ ] **RVV memory/restart**：继续审查全部访存形式的 fault、`vstart`、部分写回和重启边界。已有 unit/strided/indexed/segment/FOF、跨页和非零 `vstart` 用例。
 - [ ] **RVV overlap/EEW**：继续核验各 widening/narrowing、mask overlap、非法 EEW/EMUL 和 agnostic 写回组合；已有多组合法/非法重叠及 `v0` 边界测试。
-- [ ] **Profile acceptance**：继续盘点 mandatory 扩展、CSR 状态和特权组合；本轮新增 FS/VS Off 精确陷阱测试。U-mode WFI/TW 组合等仍待补。
+- [ ] **Profile acceptance**：继续盘点 mandatory 扩展、CSR 状态和特权组合；本轮新增 FS/VS Off 与 U-mode WFI/TW 精确陷阱测试；其余 mandatory 扩展和权限组合仍待盘点。
 
 ## 已实现与验证
 
@@ -16,4 +16,4 @@
 - 已有针对性覆盖 FOF/restart、分段访存、向量 overlap、Zvkt 运算与边界，以及 profile 扩展和 U-mode 权限；具体范围见 [zvkt-audit.md](zvkt-audit.md) 与 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
 - **2026-12-21**：G++ 14.2 Windows x86-64 全量 unit 46/46 通过；新增 segment FOF 越界及 e16 跨页 `vstart` fault、Zvkt `vmsbf.m` 原位重叠、U-mode Zfhmin 动态舍入/`fflags` 与非法 `MRET` 用例均通过。Clang 19.1.1 带 `-fbracket-depth=512` 的 profile 定向测试通过。功能测试不构成完整 Zvkt DIEL 结论。
 - **2026-12-21**：Clang 19.1.1 Windows x86-64 Release 的 `gating`、`software_float`、`vector_float`、`vector_integer`、`vector_memory`、`rva23_profile` 定向测试均通过；`-fbracket-depth=512` 与开放寻址 constexpr 重复键检查解决大 dispatch 表编译深度限制。全量 Clang 构建仍受该 MinGW 环境下 `mtime` 测试链接缺少 `nanosleep` 阻挡。
-- **2026-12-21**：FS/VS 可由 `mstatus` / `sstatus` 置 Off；标量 FP、FCSR、V/Zvbb/Zvbc、向量 FP 和 vector CSR 在对应状态 Off 时触发精确 illegal-instruction。无状态接口的 handler 通过 `if constexpr` 消除守卫。G++ 14.2 Windows x86-64 全量 unit 46/46 通过，包括 profile、vector memory、SUPM 和浮点测试。
+- **2026-12-21**：FS/VS 可由 `mstatus` / `sstatus` 置 Off；标量 FP、FCSR、V/Zvbb/Zvbc、向量 FP 和 vector CSR 在对应状态 Off 时触发精确 illegal-instruction。无状态接口的 handler 通过 `if constexpr` 消除守卫。无 S-mode 配置保留 `mstatus.TW` 写入；U-mode WFI 在 TW=0 时可等待/唤醒，TW=1 时精确陷阱。G++ 14.2 Windows x86-64 全量 unit 46/46 通过，包括 profile、vector memory、SUPM 和浮点测试。
