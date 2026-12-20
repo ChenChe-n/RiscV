@@ -4,11 +4,11 @@
 
 ## 待完成
 
-- [ ] **Zvkt**：继续审查规范指令范围及数据相关路径。公共 RVV 标量符号扩展现统一采用掩码算术，包含 `vslide1up/down.vx`；`vsext`、宽加减/乘/乘加、`vnsra` 的符号扩展/填充也已改用掩码。RV32→e64 的 `vmulh.vx`、`vmadd.vx` 和 `vslide1up.vx` 正负边界测试通过；G++ 14.2 `-O3` 对前两者抽查未见按标量符号位跳转。完整指令与掩码路径审查仍开放，不承诺通用恒定时间。
+- [ ] **Zvkt**：继续审查规范指令范围及数据相关路径。公共 RVV 标量符号扩展现统一采用掩码算术，包含 `vslide1up/down.vx`；`vsext`、宽加减/乘/乘加、`vnsra` 的符号扩展/填充也已改用掩码。RV32→e64 的 `vmulh.vx`、`vmadd.vx` 和 `vslide1up.vx` 正负边界测试通过；G++ 14.2 `-O3` 对前两者抽查未见按标量符号位跳转。Zvbb 源码抽查未发现秘密操作数驱动的显式分支；`clz/ctz/popcount` 与可变移位仍需按目标编译器检查生成码和时延。完整指令与掩码路径审查仍开放，不承诺通用恒定时间。
 
-- [ ] **RVV memory/restart**：`vstart == vl` 的 unit-stride、strided、indexed load/store 及各类 segment load 空迭代测试已覆盖；indexed segment load 另覆盖后续 lane 的 field 跨页 fault、部分字段提交、修复页表后 restart 和 masked lane 不访问未映射页。继续审查剩余 mask、fault、restart 与跨页矩阵。
-- [ ] **RVV overlap/EEW**：整数 widening MAC 的 `vs2` 高半合法/低半非法重叠及 masked `v0` 源冲突、浮点 widening fused MAC 的 `vs1` 高半合法/低半非法重叠均已有回归测试；继续逐族审查剩余重叠、EEW、`v0` 和 agnostic 规则。
-- [ ] **Profile acceptance**：完整 profile 测试已通过真实 CSR 指令验证 `misa` 的 RV64 与 A/B/C/D/F/I/M/U/V 位、S 位关闭；Supm 的 MPRV/MXR tagged-load 指令路径也有对照与异常地址测试。其余指令、状态和 CSR 组合矩阵仍开放。
+- [ ] **RVV memory/restart**：`vstart == vl` 的 unit-stride、strided、indexed load/store 及各类 segment load 空迭代测试已覆盖；indexed segment load/store 另覆盖后续 lane 的 field 跨页 fault、部分字段提交、修复页表后 restart 和 masked lane 不访问未映射页。继续审查剩余 mask、fault、restart 与跨页矩阵。
+- [ ] **RVV overlap/EEW**：整数 widening MAC 的 `vs2` 高半合法/低半非法重叠及 masked `v0` 源冲突、浮点 widening fused MAC 的 `vs1` 高半合法/低半非法重叠均已有回归测试；浮点 narrowing same-base overlap 现在强制 masked/tail agnostic 并有回归测试；继续逐族审查剩余重叠、EEW、`v0` 和 agnostic 规则。
+- [ ] **Profile acceptance**：完整 profile 测试已通过真实 CSR 指令验证 `misa` 的 RV64 与 A/B/C/D/F/I/M/U/V 位、S 位关闭；U 态访问 M-mode CSR 与缺失的 `SFENCE.VMA` 均验证非法指令陷阱和 `mtval`；Supm 的 MPRV/MXR tagged-load 指令路径也有对照与异常地址测试。其余指令、状态和 CSR 组合矩阵仍开放。
 
 ## 已完成
 
@@ -33,6 +33,8 @@
 - 2026-12-20，G++ Release 全目标重建成功；`ctest -L unit`：43/43 通过，覆盖当前 profile、Zvbb、Supm 与向量单元目标。
 - 2026-12-20，G++ Release `rva23_profile` 构建成功；`ctest -R ^rva23_profile$`：1/1 通过，新增完整 profile 下的 `misa` CSR 位图断言。
 - G++ Release 静态链接抽查：整数-only `m.exe` 未包含 `f32_*` SoftFloat 符号；启用软件浮点的 `software_float.exe` 包含 `f32_add`、`f32_mul` 等实现符号。此证据支持关闭 F/D 时 SoftFloat 运算代码未进入该二进制，不覆盖所有链接器与工具链。
+- 2026-12-20，G++ Release `vector_float` 与 `rva23_profile` 重建成功；对应 `ctest`：2/2 通过，覆盖浮点 narrowing overlap 的 masked/tail agnostic 写回，以及完整 profile 的 U 态 CSR/SFENCE.VMA 拒绝陷阱。
+- 2026-12-20，G++ Release `vector_memory` 重建成功；`ctest -R ^vector_memory$`：1/1 通过，覆盖 indexed segment load 跨页 field fault、部分提交与 restart。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
