@@ -1950,6 +1950,51 @@ CVMT_CASE(vector_integer_widening_mac_both_sources_share_high_overlap) {
     }
 }
 
+CVMT_CASE(vector_integer_vwmaccus_vx_high_overlap_forces_agnostic_lanes) {
+    constexpr unsigned vd = 8;
+    constexpr unsigned vs2 = 9; // legal high end of the e16,m2 destination group
+    constexpr unsigned vl = 10;
+    vm64 m{0x4000};
+    configure_full(m, 0); // e8,m1; vma=vta=0 to check overlap-forced agnostic writes
+    m.regs().v.csr.vl = vl;
+    m.regs().v.csr.vstart = 0;
+
+    // Initialize the wide accumulator first, then the overlapping narrow source.
+    for (unsigned lane = 0; lane < 16; ++lane)
+        put(m.regs().v.reg, vd, lane, 16, 0x2100u + 13u * lane);
+    constexpr std::array<std::uint8_t, 16> narrow_source{{
+        0x80, 0x7f, 0x7f, 0x81, 0x01, 0xff, 0x40, 0xc0,
+        0xfe, 0x03, 0x55, 0xaa, 0x11, 0x22, 0x33, 0x44}};
+    for (unsigned lane = 0; lane < narrow_source.size(); ++lane)
+        put(m.regs().v.reg, vs2, lane, 8, narrow_source[lane]);
+
+    // Select lanes 0, 2, 8 and 9. The other body lanes are masked off.
+    m.regs().v.reg[0] = {0b11'0000'0101, 0};
+    m.regs().x.st(1, 3); // unsigned scalar, while vs2 is signed for vwmaccus.vx
+
+    std::array<std::uint16_t, vl> old_accumulator{};
+    for (unsigned lane = 0; lane < vl; ++lane)
+        old_accumulator[lane] = static_cast<std::uint16_t>(get(m.regs().v.reg, vd, lane, 16));
+
+    check(!execute(m, widening_addsub_inst(0x3E, 6, vd, 1, vs2, false)),
+          "vwmaccus.vx permits high-end narrow-source overlap");
+    for (const unsigned lane : {0u, 2u, 8u, 9u}) {
+        const auto signed_source = static_cast<std::int8_t>(narrow_source[lane]);
+        const auto expected = static_cast<std::uint16_t>(
+            old_accumulator[lane] + static_cast<std::int32_t>(signed_source) * 3);
+        cvmtest::check_eq(get(m.regs().v.reg, vd, lane, 16),
+                          static_cast<std::uint64_t>(expected),
+                          std::format("vwmaccus high overlap active lane={}", lane));
+    }
+    for (const unsigned lane : {1u, 3u, 4u, 5u, 6u, 7u})
+        cvmtest::check_eq(get(m.regs().v.reg, vd, lane, 16), std::uint64_t{0xFFFF},
+                          std::format("vwmaccus overlap makes masked lane {} agnostic", lane));
+    for (unsigned lane = vl; lane < 16; ++lane)
+        check(get(m.regs().v.reg, vd, lane, 16) == 0xFFFF,
+              "vwmaccus overlap makes tail lanes agnostic despite vta=0");
+    check(m.regs().v.csr.vstart == 0, "vwmaccus overlap clears vstart after completion");
+}
+
 CVMT_CASE(vector_integer_narrowing_clip_rounding_and_saturation) {
     struct operation { unsigned funct6; bool is_unsigned; };
     constexpr std::array<operation, 2> operations{{{0x2E, true}, {0x2F, false}}};
