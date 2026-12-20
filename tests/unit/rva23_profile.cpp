@@ -159,6 +159,23 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvmtest::check(c.f.ld(15) == 0xFFFFFFFF3FC00000ull && (c.f.fcsr & 0x1Fu) == 0,
                    "profile scalar Zfhmin widens binary16 1.5 exactly");
 
+    // Check representative scalar Zfa and Zcb handlers through real instruction
+    // fetch in M mode using the complete RVA23 profile dispatch table.
+    m.mem().template store<std::uint32_t>(machine_code + 28, fp_r(16, 0, 18, 1, 0x78));
+    c.pc = machine_code + 28;
+    cvmtest::check(!m.step() && c.pc == machine_code + 32,
+                   "profile M-mode executes Zfa FLI.S through instruction fetch");
+    cvmtest::check(static_cast<std::uint32_t>(c.f.ld(16)) == 0x3FC00000u,
+                   "profile Zfa FLI.S loads the exact 1.5 constant");
+
+    constexpr std::uint16_t c_not_x10 = 0x9C75u | (2u << 7);
+    c.x.st(10, 0x1234);
+    m.mem().template store<std::uint16_t>(machine_code + 32, c_not_x10);
+    c.pc = machine_code + 32;
+    cvmtest::check(!m.step() && c.pc == machine_code + 34,
+                   "profile M-mode executes Zcb C.NOT through compressed instruction fetch");
+    cvmtest::check(c.x.ld(10) == ~std::uint64_t{0x1234},
+                   "profile Zcb C.NOT complements the full RV64 register");
     // Enter U mode and execute a tagged-pointer load through the complete
     // RVA23U64 bundle. This integrates Supm with user privilege and dispatch.
     cvmtest::check(c.upm.set_pmlen(7), "profile selects mandatory PMLEN=7 before U mode");
