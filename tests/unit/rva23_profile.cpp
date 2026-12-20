@@ -30,6 +30,8 @@ namespace {
     constexpr std::uint32_t csrrs_x6_misa_x0 = (0x301u << 20) | (2u << 12) | (6u << 7) | 0x73u;
     constexpr std::uint32_t addi_x3_5 = 0x00500193u;
     constexpr std::uint32_t ld_x5_0_x4 = 0x00023283u;
+    constexpr std::uint32_t csrrs_x7_mstatus_x0 = (0x300u << 20) | (2u << 12) | (7u << 7) | 0x73u;
+    constexpr std::uint32_t sfence_vma_x0_x0 = 0x12000073u;
     constexpr std::uint32_t vector_convert(unsigned subop, unsigned vd, unsigned vs2) {
         return (0x12u << 26) | (1u << 25) | ((vs2 & 31u) << 20) |
                ((subop & 31u) << 15) | (1u << 12) | ((vd & 31u) << 7) | 0x57u;
@@ -108,6 +110,7 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     constexpr std::uint64_t user_data_value = 0xA55A'1234'FEDC'9876ull;
     c.x.st(4, tagged_user_data);
     m.mem().template store<std::uint64_t>(user_data, user_data_value);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
     c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
     c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
     m.mem().template store<std::uint32_t>(machine_code, mret);
@@ -121,6 +124,31 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
                    "profile Supm load reads the low 57-bit address in U mode");
     cvmtest::check(!m.step(), "U mode executes a base integer instruction");
     cvmtest::check(c.x.ld(3) == 5, "profile user instruction updates its destination");
+
+    m.mem().template store<std::uint32_t>(user_code + 8, csrrs_x7_mstatus_x0);
+    c.pc = user_code + 8;
+    m.step();
+    std::uint64_t mcause = 0, mtval = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(c.csr.level() == cvm::mode_m, "profile CSR access trap enters machine mode");
+    cvmtest::check(static_cast<std::uint64_t>(c.pc) == machine_code + 0x100,
+                   "profile CSR access trap redirects to mtvec");
+    cvmtest::check(mcause == 2, "profile CSR access trap reports illegal-instruction cause");
+    cvmtest::check(mtval == csrrs_x7_mstatus_x0, "profile CSR access trap reports exact instruction in mtval");
+
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code + 12);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.pc = machine_code;
+    cvmtest::check(!m.step(), "profile MRET re-enters U mode after the CSR access trap");
+    m.mem().template store<std::uint32_t>(user_code + 12, sfence_vma_x0_x0);
+    m.step();
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(c.csr.level() == cvm::mode_m, "profile SFENCE.VMA trap enters machine mode");
+    cvmtest::check(static_cast<std::uint64_t>(c.pc) == machine_code + 0x100,
+                   "profile SFENCE.VMA trap redirects to mtvec");
+    cvmtest::check(mcause == 2 && mtval == sfence_vma_x0_x0, "profile rejects absent SFENCE.VMA with precise illegal-instruction trap");
 }
 
 int main(int argc, char** argv) {
