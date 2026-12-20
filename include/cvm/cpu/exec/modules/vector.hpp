@@ -11,6 +11,7 @@
 
 #include "cvm/cpu/exec/exec.hpp"
 #include "cvm/cpu/exec/modules/skeleton.hpp"
+#include "cvm/cpu/exec/modules/vector_fixed_multiply.hpp"
 #include "cvm/cpu/isa.hpp"
 #include "cvm/cpu/reg/vector.hpp"
 
@@ -19,6 +20,46 @@ namespace cvm::detail::exec {
     namespace vector {
 
         inline constexpr std::uint32_t opcode = 0x57;
+
+        inline constexpr fixed_product<64> multiply_fixed_for_sew(
+            unsigned sew, std::uint64_t a, std::uint64_t b) noexcept {
+            switch (sew) {
+            case 8: {
+                const auto product = multiply_fixed<8>(a, b);
+                return {product.low, product.high};
+            }
+            case 16: {
+                const auto product = multiply_fixed<16>(a, b);
+                return {product.low, product.high};
+            }
+            case 32: {
+                const auto product = multiply_fixed<32>(a, b);
+                return {product.low, product.high};
+            }
+            default: return multiply_fixed<64>(a, b);
+            }
+        }
+
+        template <bool SignedA, bool SignedB>
+        inline constexpr std::uint64_t multiply_fixed_widening(
+            unsigned sew, std::uint64_t a, std::uint64_t b) noexcept {
+            const auto product = multiply_fixed_for_sew(sew, a, b);
+            std::uint64_t result = product.low;
+            if constexpr (SignedA) {
+                const std::uint64_t sign_mask =
+                    std::uint64_t{0} - ((a >> (sew - 1u)) & 1u);
+                result -= (b << sew) & sign_mask;
+            }
+            if constexpr (SignedB) {
+                const std::uint64_t sign_mask =
+                    std::uint64_t{0} - ((b >> (sew - 1u)) & 1u);
+                result -= (a << sew) & sign_mask;
+            }
+            const unsigned wide_sew = sew * 2u;
+            const std::uint64_t wide_mask = wide_sew == 64u
+                ? ~std::uint64_t{0} : (std::uint64_t{1} << wide_sew) - 1u;
+            return result & wide_mask;
+        }
 
         struct config {
             template <class Regs, class Mem, class Io>
@@ -3130,7 +3171,17 @@ namespace cvm::detail::exec {
                             ? a_bits : sign_extend(a_bits);
                         const std::uint64_t b = Kind == widening_multiply_kind::signed_
                             ? sign_extend(b_bits) : b_bits;
-                        set_element(c.v, vd, i, wide_sew, (a * b) & wide_mask);
+                        std::uint64_t product = 0;
+                        if constexpr (std::is_base_of_v<
+                                          ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
+                            constexpr bool signed_a = Kind != widening_multiply_kind::unsigned_;
+                            constexpr bool signed_b = Kind == widening_multiply_kind::signed_;
+                            product = multiply_fixed_widening<signed_a, signed_b>(
+                                type.sew, a_bits, b_bits);
+                        } else {
+                            product = (a * b) & wide_mask;
+                        }
+                        set_element(c.v, vd, i, wide_sew, product);
                     }
                     if (vta || widening_overlap)
                         for (std::uint64_t i = vl; i < dest_type.vlmax; ++i)
@@ -3667,11 +3718,17 @@ namespace cvm::detail::exec {
                                 return element(sources, vs2, i, type.sew);
                             else return element(sources, vd, i, type.sew);
                         }();
+                        std::uint64_t product = 0;
+                        if constexpr (std::is_base_of_v<
+                                          ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>)
+                            product = multiply_fixed_for_sew(type.sew, lhs, rhs).low;
+                        else
+                            product = lhs * rhs;
                         std::uint64_t result = 0;
-                        if constexpr (Kind == integer_mac_kind::accumulate) result = addend + lhs * rhs;
-                        else if constexpr (Kind == integer_mac_kind::negative_accumulate) result = addend - lhs * rhs;
-                        else if constexpr (Kind == integer_mac_kind::add) result = lhs * rhs + addend;
-                        else result = addend - lhs * rhs;
+                        if constexpr (Kind == integer_mac_kind::accumulate) result = addend + product;
+                        else if constexpr (Kind == integer_mac_kind::negative_accumulate) result = addend - product;
+                        else if constexpr (Kind == integer_mac_kind::add) result = product + addend;
+                        else result = addend - product;
                         set_element(c.v, vd, i, type.sew, result & mask);
                     }
                     if (vta)
@@ -3793,8 +3850,15 @@ namespace cvm::detail::exec {
                         }();
                         const std::uint64_t lhs = signed_vs2 ? sign_extend(vs2_bits) : vs2_bits;
                         const std::uint64_t rhs = signed_rhs ? sign_extend(rhs_bits) : rhs_bits;
+                        std::uint64_t product = 0;
+                        if constexpr (std::is_base_of_v<
+                                          ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>)
+                            product = multiply_fixed_widening<signed_vs2, signed_rhs>(
+                                type.sew, vs2_bits, rhs_bits);
+                        else
+                            product = lhs * rhs;
                         const std::uint64_t accumulator = element(sources, vd, i, wide_sew);
-                        set_element(c.v, vd, i, wide_sew, (accumulator + lhs * rhs) & wide_mask);
+                        set_element(c.v, vd, i, wide_sew, (accumulator + product) & wide_mask);
                     }
                     if (vta || widening_overlap)
                         for (std::uint64_t i = vl; i < dest_type.vlmax; ++i)
@@ -4063,11 +4127,22 @@ namespace cvm::detail::exec {
                             }();
                             std::uint64_t result = 0;
                             if constexpr (Kind == multiply_kind::low) {
-                                result = (a * b) & mask;
+                                if constexpr (std::is_base_of_v<
+                                                  ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>)
+                                    result = multiply_fixed_for_sew(type.sew, a, b).low & mask;
+                                else
+                                    result = (a * b) & mask;
                             } else {
-                                std::uint64_t high = type.sew == 64
-                                    ? multiply_high_unsigned(a, b)
-                                    : ((a * b) >> type.sew);
+                                std::uint64_t high = 0;
+                                if constexpr (std::is_base_of_v<
+                                                  ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
+                                    const auto product = multiply_fixed_for_sew(type.sew, a, b);
+                                    high = type.sew == 64 ? product.high :
+                                           (product.low >> type.sew);
+                                } else {
+                                    high = type.sew == 64 ? multiply_high_unsigned(a, b) :
+                                           ((a * b) >> type.sew);
+                                }
                                 if constexpr (Kind == multiply_kind::high_signed ||
                                               Kind == multiply_kind::high_signed_unsigned) {
                                     const std::uint64_t sign_mask_a = std::uint64_t{0} -
