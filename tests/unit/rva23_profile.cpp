@@ -1275,6 +1275,50 @@ CVMT_CASE(rva23u64_u_mode_cbo_permissions_follow_menvcfg_without_s_mode) {
                    "U-mode CBO.ZERO clears the complete configured cache block");
 }
 
+CVMT_CASE(rva23u64_mprv_data_access_and_mret_clear) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    constexpr std::uint64_t tagged_data = 0xFE00'0000'0000'3000ull;
+    constexpr std::uint64_t expected = 0xA55A'1234'FEDC'9876ull;
+    cvmtest::check(c.upm.set_pmlen(7), "profile selects PMLEN=7 for MPRV data access");
+    c.x.st(4, tagged_data);
+    m.mem().template store<std::uint64_t>(0x3000, expected);
+    m.mem().template store<std::uint32_t>(machine_code,
+        load_x(5, 4, 3)); // LD x5, 0(x4), fetched in M while data uses U.
+    m.mem().template store<std::uint32_t>(machine_code + 4, mret);
+    m.mem().template store<std::uint32_t>(user_code, 0x00000073u); // ECALL
+    m.mem().template store<std::uint32_t>(machine_code + 0x100, csr(0x300, 2, 6, 0));
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::mstatus,
+                               cvm::detail::reg::status_bits::mprv),
+                   "profile enables MPRV with MPP=U");
+    cvmtest::check(c.csr.mprv() && c.csr.data_level() == cvm::mode_u,
+                   "profile MPRV selects U for data access while current mode is M");
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m,
+                   "MPRV LD executes in M mode using U-mode data permissions");
+    cvmtest::check(c.x.ld(5) == expected,
+                   "MPRV masks the tagged data pointer to the U-mode address");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code &&
+                       !c.csr.mprv(),
+                   "MRET returns to U mode and clears MPRV");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100,
+                   "U-mode ECALL enters the M-mode handler after MRET");
+    cvmtest::check(!m.step() && c.x.ld(6) == c.csr.mstatus(),
+                   "M-mode handler reads status after the profile privilege transition");
+    cvmtest::check((c.x.ld(6) & (1ull << 17)) == 0 &&
+                       ((c.x.ld(6) >> 11) & 3u) == 0,
+                   "trap after MRET observes MPRV clear and MPP recording U mode");
+}
+
 CVMT_CASE(rva23u64_u_mode_cbo_clean_flush_follow_cbcfe) {
     profile_vm m{0x4000};
     auto& c = m.regs();

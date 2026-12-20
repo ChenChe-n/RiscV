@@ -108,8 +108,7 @@ namespace cvm::detail::reg {
                                                  tvm | tw | tsr;
         inline constexpr std::uint64_t s_wmask = sie | spie | spp | sum | mxr;
 
-        /// 没有监督模式时可写的只剩机器级那三个：SIE / SPIE / SPP 与那几个约束位
-        /// 都属于监督级，不存在也就写不进去
+        /// 没有监督模式时去掉监督级状态；MPRV 仍随 U-mode 是否实现而定。
         inline constexpr std::uint64_t m_wmask_nos = mie | mpie | mpp | tw;
     } // namespace status_bits
 
@@ -172,6 +171,7 @@ namespace cvm::detail::reg {
         }
 
         static constexpr bool has_f = ((Misa >> 5) & 1u) != 0;
+        static constexpr bool has_u = ((Misa >> 20) & 1u) != 0;
         static constexpr bool has_v = ((Misa >> 21) & 1u) != 0;
         static constexpr std::uint64_t state_wmask =
             (has_f ? status_bits::fs : 0) | (has_v ? status_bits::vs : 0);
@@ -180,7 +180,8 @@ namespace cvm::detail::reg {
 
         /// 可写的位随特权级和已实现的扩展状态而不同。
         static constexpr std::uint64_t wmask =
-            (HasS ? status_bits::m_wmask : status_bits::m_wmask_nos) | state_wmask;
+            (HasS ? status_bits::m_wmask
+                  : (status_bits::m_wmask_nos | (has_u ? status_bits::mprv : 0))) | state_wmask;
 
         // ---------------------------------------------------------- 特权级
 
@@ -819,7 +820,6 @@ namespace cvm::detail::reg {
         /// mstatus 的读值：已实现的 FS / VS 状态加上 UXL 与 SD 汇总字段。
         /// 未实现的扩展状态字段读作零；RV64 用户模式的 UXL 固定为 2。
         std::uint64_t status_value() const noexcept {
-            constexpr bool has_u = ((Misa >> 20) & 1u) != 0;
             const std::uint64_t sd =
                 ((status_ & status_bits::fs) == status_bits::fs ||
                  (status_ & status_bits::vs) == status_bits::vs)
