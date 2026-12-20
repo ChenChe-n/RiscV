@@ -6,7 +6,7 @@
 
 - [ ] **Zvkt**：继续审查规范指令范围及数据相关路径。公共 RVV 标量符号扩展现统一采用掩码算术，包含 `vslide1up/down.vx`；`vsext`、宽加减/乘/乘加、`vnsra` 的符号扩展/填充也已改用掩码。RV32→e64 的 `vmulh.vx`、`vmadd.vx` 和 `vslide1up.vx` 正负边界测试通过；G++ 14.2 `-O3` 对前两者抽查未见按标量符号位跳转。完整指令与掩码路径审查仍开放，不承诺通用恒定时间。
 
-- [ ] **RVV memory/restart**：`vstart == vl` 的 unit-stride、strided、indexed load/store 及各类 segment load 空迭代测试已覆盖；继续审查 mask、fault、restart 与跨页矩阵。
+- [ ] **RVV memory/restart**：`vstart == vl` 的 unit-stride、strided、indexed load/store 及各类 segment load 空迭代测试已覆盖；indexed segment load 另覆盖后续 lane 的 field 跨页 fault、部分字段提交、修复页表后 restart 和 masked lane 不访问未映射页。继续审查剩余 mask、fault、restart 与跨页矩阵。
 - [ ] **RVV overlap/EEW**：整数 widening MAC 的 `vs2` 高半合法/低半非法重叠及 masked `v0` 源冲突、浮点 widening fused MAC 的 `vs1` 高半合法/低半非法重叠均已有回归测试；继续逐族审查剩余重叠、EEW、`v0` 和 agnostic 规则。
 - [ ] **Profile acceptance**：完整 profile 测试已通过真实 CSR 指令验证 `misa` 的 RV64 与 A/B/C/D/F/I/M/U/V 位、S 位关闭；Supm 的 MPRV/MXR tagged-load 指令路径也有对照与异常地址测试。其余指令、状态和 CSR 组合矩阵仍开放。
 
