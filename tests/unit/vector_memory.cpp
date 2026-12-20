@@ -2520,6 +2520,52 @@ CVMT_CASE(sv39_whole_register_fault_and_restart_across_page_boundary) {
           "whole-register store restart writes the remaining elements and retires");
 }
 
+CVMT_CASE(sv39_whole_register_load_trap_csrs_and_restart) {
+    vm64_zicclsm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().x.st(3, sv39_va1 - 8); // vl1re32: elements 0-1 mapped; element 2 faults.
+    m.regs().v.csr.vstart = 0;
+    for (unsigned lane = 0; lane < 4; ++lane)
+        set_vector_element(m.regs().v.reg, 8, lane, 32, 0xA0A00000u + lane);
+    store_sv39_pa(m, sv39_data0 + 0xFF8, std::uint32_t{0x11223344u});
+    store_sv39_pa(m, sv39_data0 + 0xFFC, std::uint32_t{0x55667788u});
+    check(!m.mem().template store_phys<std::uint32_t>(
+              code, whole_register(32, 1, false, 8, 3)),
+          "whole-register load instruction is installed physically for trap test");
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "whole-register page fault is delivered through m.step");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 13 && mtval == sv39_va1 && mepc == code &&
+              static_cast<std::uint64_t>(m.regs().pc) == code + 0x100 &&
+              m.regs().v.csr.vstart == 2,
+          "whole-register trap reports cause, exact mtval, mepc, handler PC, and vstart");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 32) == 0x11223344u &&
+              get_vector_element(m.regs().v.reg, 8, 1, 32) == 0x55667788u &&
+              get_vector_element(m.regs().v.reg, 8, 2, 32) == 0xA0A00002u,
+          "whole-register trap preserves completed writes and the faulting element");
+
+    set_sv39_page(m, 9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint32_t{0x99AABBCCu});
+    store_sv39_pa(m, sv39_data1 + 4, std::uint32_t{0xDDEEFF00u});
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv | mstatus_mpp_s),
+          "whole-register retry restores MPRV supervisor translation");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code; // Resume the faulting instruction as a trap handler would via mepc.
+    check(!m.step(), "whole-register load restarts through m.step after mapping the page");
+    check(m.regs().v.csr.vstart == 0 &&
+              static_cast<std::uint64_t>(m.regs().pc) == code + 4 &&
+              get_vector_element(m.regs().v.reg, 8, 0, 32) == 0x11223344u &&
+              get_vector_element(m.regs().v.reg, 8, 1, 32) == 0x55667788u &&
+              get_vector_element(m.regs().v.reg, 8, 2, 32) == 0x99AABBCCu &&
+              get_vector_element(m.regs().v.reg, 8, 3, 32) == 0xDDEEFF00u,
+          "whole-register trap retry clears vstart and completes the remaining elements");
+}
+
 CVMT_CASE(supm_sv39_cross_page_vector_element_fault_mtval_and_restart) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
