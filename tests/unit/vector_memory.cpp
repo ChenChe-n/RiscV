@@ -3843,6 +3843,52 @@ CVMT_CASE(supm_sv39_fault_only_first_suppression_mtval_and_restart) {
 }
 
 
+CVMT_CASE(supm_sv39_segment_fault_only_first_later_lane_field_fault_is_suppressed) {
+    vm64_supm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 missing.
+    m.regs().upm.set_pmlen(7);
+    check(!m.mem().template store_phys<std::uint64_t>(
+              sv39_l0 + 8 * sizeof(std::uint64_t),
+              ((sv39_data0 >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u)),
+          "mapped segment FOF page is marked U-accessible");
+    m.mem().bump_version();
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+          "MPRV with U effective privilege enables Supm segment FOF accesses");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().v.csr.vtype = 0; // e8,m1; vma=0, vta=0.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().v.reg[0] = {0b011u, 0}; // lanes 0 and 1 active; lane 2 masked.
+    m.regs().x.st(3, 0xFE00'0000'0000'8FFFull - 2u); // lane 1 field 1 is at VA 0x9000.
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint8_t{0x41}); // lane 0 field 0
+    store_sv39_pa(m, sv39_data0 + 0xFFE, std::uint8_t{0x42}); // lane 0 field 1
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x51}); // lane 1 field 0
+    for (unsigned field = 0; field < 2; ++field) {
+        set_vector_element(m.regs().v.reg, 8 + field, 0, 8, 0xA0 + field);
+        set_vector_element(m.regs().v.reg, 8 + field, 1, 8, 0xB0 + field);
+        set_vector_element(m.regs().v.reg, 8 + field, 2, 8, 0xC0 + field);
+    }
+    check(!m.mem().template store_phys<std::uint32_t>(code, segment_ff(8, 2, 8, 3, false)),
+          "segment FOF instruction is installed physically");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+
+    check(!m.step(), "later-lane segment field page fault is suppressed by FOF");
+    check(m.regs().v.csr.vl == 1, "suppressed field fault trims vl to lane 1");
+    check(m.regs().v.csr.vstart == 0, "suppressed field fault clears vstart");
+    check(static_cast<std::uint64_t>(m.regs().pc) == code + 4,
+          "suppressed field fault retires and advances PC");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0x41 &&
+              get_vector_element(m.regs().v.reg, 9, 0, 8) == 0x42,
+          "segment FOF retains both fields completed in lane 0");
+    check(get_vector_element(m.regs().v.reg, 8, 1, 8) == 0x51 &&
+              get_vector_element(m.regs().v.reg, 9, 1, 8) == 0xB1,
+          "segment FOF retains lane 1 field 0 and leaves faulting field 1 unchanged");
+    check(get_vector_element(m.regs().v.reg, 8, 2, 8) == 0xC0 &&
+              get_vector_element(m.regs().v.reg, 9, 2, 8) == 0xC1,
+          "masked lane 2 stays undisturbed and does not access the unmapped page");
+}
 CVMT_CASE(supm_sv39_segment_fault_only_first_partial_fault_and_restart) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false);
