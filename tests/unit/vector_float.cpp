@@ -1777,6 +1777,23 @@ constexpr std::uint32_t vfcmp_inst(unsigned funct6, unsigned vd, unsigned vs1,
            (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
 }
 
+CVMT_CASE(vector_float_narrowing_overlap_forces_masked_and_tail_agnostic) {
+    vm m{0x4000};
+    configure(m, 0, 0, 0); // e16,m1; source is e32,m2. Neither vma nor vta is set.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.reg[0] = {0b101, 0}; // lanes 0 and 2 active; lane 1 masked.
+    put(m, 8, 0, 32, 0x3F800000u); // 1.0f -> 1.0h
+    put(m, 8, 1, 32, 0x40000000u); // 2.0f, masked destination lane
+    put(m, 8, 2, 32, 0x40400000u); // 3.0f -> 3.0h
+    put(m, 8, 3, 32, 0x40800000u); // 4.0f, tail destination lane
+
+    check(!execute(m, convert_inst(0x14, 8, 8, false)),
+          "same-base floating narrowing executes with masked and tail lanes");
+    check(get(m, 8, 0, 16) == 0x3C00u && get(m, 8, 2, 16) == 0x4200u,
+          "narrowing overlap converts active lanes from the saved wide source");
+    check(get(m, 8, 1, 16) == 0xFFFFu && get(m, 8, 3, 16) == 0xFFFFu,
+          "narrowing overlap forces masked and tail destination lanes agnostic");
+}
 CVMT_CASE(vector_float_compare_vv_vf_semantics_and_masking) {
     check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
           "vector floating comparisons require V and F");

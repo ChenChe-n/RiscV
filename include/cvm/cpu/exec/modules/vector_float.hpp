@@ -1537,8 +1537,8 @@ namespace cvm::detail::exec {
 
                 const std::uint64_t vl = c.v.csr.vl;
                 const std::uint64_t vstart = c.v.csr.vstart;
-                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
-                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0 || (!Widen && overlap);
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0 || (!Widen && overlap);
                 std::array<std::uint64_t, ::cvm::detail::reg::vector_vlen_bits> source{};
                 for (std::uint64_t i = vstart; i < vl; ++i)
                     source[static_cast<std::size_t>(i)] =
@@ -1716,7 +1716,8 @@ namespace cvm::detail::exec {
                 const auto    rm      = rtz ? 1u : frm;
                 const auto    sources = c.v;
                 const auto    vl = c.v.csr.vl, vstart = c.v.csr.vstart;
-                const bool    vta = (c.v.csr.vtype >> 6) & 1u, vma = (c.v.csr.vtype >> 7) & 1u;
+                const bool    vta = ((c.v.csr.vtype >> 6) & 1u) != 0 || (!widen && overlap);
+                const bool    vma = ((c.v.csr.vtype >> 7) & 1u) != 0 || (!widen && overlap);
                 std::uint32_t accrued_flags = 0;
                 if (vstart < vl)
                     accrued_flags = softfp::with_round(rm, [&] {
