@@ -40,6 +40,8 @@ namespace cvm {
                       "vcpu: zcmop 依赖 c（Zca）");
         static_assert(!has<cvm::isa::zvbb> || has<cvm::isa::v>,
                       "vcpu: zvbb 依赖 v");
+        static_assert(!has<cvm::isa::zvbc> || has<cvm::isa::v>,
+                      "vcpu: zvbc 依赖 v");
         static_assert(!has<cvm::isa::supm> || has<cvm::isa::mode_u>,
                       "vcpu: supm 依赖 mode_u");
         // 特权级的一切都要经控制状态寄存器：没有它，模式切换与陷入无从落地。

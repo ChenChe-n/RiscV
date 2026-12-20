@@ -92,7 +92,7 @@ CVMT_CASE(dtb_isa_exact_extensions_and_omissions) {
         isa::zihintntl, isa::zfa, isa::zfhmin, isa::zawrs, isa::zicbom, isa::zicbop,
         isa::zicboz, isa::zic64b, isa::ziccif, isa::ziccrse, isa::ziccamoa,
         isa::za64rs, isa::mode_s, isa::mode_u, isa::sv39, isa::v, isa::zkt,
-        isa::zicclsm, isa::zvfhmin, isa::zvbb, isa::zvkt, isa::supm, isa::svpbmt,
+        isa::zicclsm, isa::zvfhmin, isa::zvbb, isa::zvbc, isa::zvkt, isa::supm, isa::svpbmt,
         isa::smstateen, isa::sstc>();
 
     const std::vector<std::string> expected{
@@ -100,10 +100,10 @@ CVMT_CASE(dtb_isa_exact_extensions_and_omissions) {
         "zba", "zbb", "zbs", "zcb", "zcmop", "zfa", "zfhmin", "zic64b",
         "zicbom", "zicbop", "zicboz", "ziccamoa", "ziccif", "ziccrse",
         "zicntr", "zicond", "zicsr", "zifencei", "zihintntl", "zihintpause",
-        "zihpm", "zimop"};
+        "zihpm", "zimop", "zvbc"};
     check(p.string("riscv,isa-base") == "rv64i", "isa-base exact RV64 base");
     const std::string expected_legacy =
-        "rv64imafdcb_svade_za64rs_zawrs_zba_zbb_zbs_zcb_zcmop_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop";
+        "rv64imafdcb_svade_za64rs_zawrs_zba_zbb_zbs_zcb_zcmop_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_zvbc";
     check(p.string("riscv,isa") == expected_legacy,
           (std::string("legacy ISA format: ") + p.string("riscv,isa")).c_str());
     check(p.stringlist("riscv,isa-extensions") == expected,
@@ -117,6 +117,13 @@ CVMT_CASE(dtb_isa_exact_extensions_and_omissions) {
             check(p.string("riscv,isa").find(std::string("_") + omitted) == std::string::npos,
                   std::string("legacy extension omitted: ") + omitted);
     }
+}
+
+CVMT_CASE(dtb_omits_zvbc_when_not_enabled) {
+    const auto p = props_for<isa::rv64i, isa::v>();
+    const auto actual = p.stringlist("riscv,isa-extensions");
+    check(std::find(actual.begin(), actual.end(), "zvbc") == actual.end(),
+          "DTB omits Zvbc when its tag is absent");
 }
 
 CVMT_CASE(dtb_bitmanip_b_requires_all_three_subextensions) {

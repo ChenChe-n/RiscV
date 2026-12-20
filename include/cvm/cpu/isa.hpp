@@ -151,6 +151,8 @@ namespace cvm::isa {
         struct zvfhmin {};
         /// 向量基本位操作：向量版的 B 族操作
         struct zvbb {};
+        /// 向量 64 位无进位乘法。
+        struct zvbc {};
         /// 向量常数时间承诺：向量指令执行时间与数据值无关（密码用途）
         struct zvkt {};
 
@@ -333,3 +335,4 @@ namespace cvm::detail {
         return m;
     }();
 } // namespace cvm::detail
+

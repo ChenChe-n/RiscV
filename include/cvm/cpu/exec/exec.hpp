@@ -381,6 +381,11 @@ namespace cvm::detail::exec {
     struct zfa_d_set_holder;
 
     template <bool Enabled>
+    struct zvbc_set_holder {
+        static constexpr auto value = bundle<>{};
+    };
+
+    template <bool Enabled>
     struct zvbb_set_holder {
         static constexpr auto value = bundle<>{};
     };
@@ -403,6 +408,12 @@ namespace cvm::detail::exec {
     };
 
     template <class... Isa>
+    constexpr auto zvbc_of() {
+        return zvbc_set_holder<set_has_isa<::cvm::isa::v, Isa...> &&
+                               set_has_isa<::cvm::isa::zvbc, Isa...>>::value;
+    }
+
+    template <class... Isa>
     constexpr auto zvbb_of() {
         return zvbb_set_holder<set_has_isa<::cvm::isa::v, Isa...> &&
                                set_has_isa<::cvm::isa::zvbb, Isa...>>::value;
@@ -413,7 +424,7 @@ namespace cvm::detail::exec {
     constexpr auto merged_set() {
         auto base = set_concat(
             set_concat(set_concat_all(bundle<>{}, inst_set_for<Isa, Xlen>::value...),
-                       zvbb_of<Isa...>()),
+                       set_concat(zvbb_of<Isa...>(), zvbc_of<Isa...>())),
             privilege_of<Xlen, Isa...>());
         auto with_vector_unary = set_concat(
             base, vector_integer_unary_set_holder<
@@ -490,6 +501,7 @@ namespace cvm::detail::exec {
 #include "cvm/cpu/exec/modules/vector.hpp"
 #include "cvm/cpu/exec/modules/vector_float.hpp"
 #include "cvm/cpu/exec/modules/zvbb.hpp"
+#include "cvm/cpu/exec/modules/zvbc.hpp"
 
 namespace cvm::detail::exec {
     template <>
