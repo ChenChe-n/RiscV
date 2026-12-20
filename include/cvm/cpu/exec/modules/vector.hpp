@@ -2412,8 +2412,10 @@ namespace cvm::detail::exec {
                             continue;
                         }
                         std::uint64_t value = element(sources, vs2, i, source_sew) & source_mask;
-                        if (signed_extend && (value & sign_bit) != 0)
-                            value |= ~source_mask;
+                        const std::uint64_t sign_fill = std::uint64_t{0} -
+                            (((value & sign_bit) >> (source_sew - 1u)) &
+                             static_cast<std::uint64_t>(signed_extend));
+                        value |= sign_fill & ~source_mask;
                         set_element(v, vd, i, type.sew, value & dest_mask);
                     }
                     if (vta || overlap) {
@@ -2955,9 +2957,11 @@ namespace cvm::detail::exec {
                 const std::uint64_t sign_bit = std::uint64_t{1} << (type.sew - 1u);
                 const auto extend = [&](std::uint64_t value) {
                     value &= source_mask;
-                    if constexpr (signed_op)
-                        if ((value & sign_bit) != 0)
-                            value |= ~source_mask;
+                    if constexpr (signed_op) {
+                        const std::uint64_t sign_fill = std::uint64_t{0} -
+                            ((value & sign_bit) >> (type.sew - 1u));
+                        value |= sign_fill & ~source_mask;
+                    }
                     return value;
                 };
 
@@ -3088,7 +3092,9 @@ namespace cvm::detail::exec {
                 const std::uint64_t sign_bit = std::uint64_t{1} << (type.sew - 1u);
                 const auto sign_extend = [&](std::uint64_t value) {
                     value &= narrow_mask;
-                    return (value & sign_bit) != 0 ? value | ~narrow_mask : value;
+                    const std::uint64_t sign_fill = std::uint64_t{0} -
+                        ((value & sign_bit) >> (type.sew - 1u));
+                    return value | (sign_fill & ~narrow_mask);
                 };
 
                 if (vstart < vl) {
@@ -3395,8 +3401,9 @@ namespace cvm::detail::exec {
                         const unsigned shift = static_cast<unsigned>(shift_source & (wide_sew - 1u));
                         std::uint64_t shifted = value >> shift;
                         if constexpr (Arithmetic) {
-                            if ((value & sign_bit) != 0)
-                                shifted |= wide_mask ^ (wide_mask >> shift);
+                            const std::uint64_t sign_fill = std::uint64_t{0} -
+                                ((value & sign_bit) >> (wide_sew - 1u));
+                            shifted |= sign_fill & (wide_mask ^ (wide_mask >> shift));
                         }
                         set_element(c.v, vd, i, sew, shifted & dest_mask);
                     }
@@ -3722,7 +3729,9 @@ namespace cvm::detail::exec {
                 const std::uint64_t sign_bit = std::uint64_t{1} << (type.sew - 1u);
                 const auto sign_extend = [&](std::uint64_t value) {
                     value &= narrow_mask;
-                    return (value & sign_bit) != 0 ? value | ~narrow_mask : value;
+                    const std::uint64_t sign_fill = std::uint64_t{0} -
+                        ((value & sign_bit) >> (type.sew - 1u));
+                    return value | (sign_fill & ~narrow_mask);
                 };
                 constexpr bool signed_vs2 = Kind == widening_mac_kind::signed_ ||
                                             Kind == widening_mac_kind::unsigned_signed;
