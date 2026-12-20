@@ -136,6 +136,33 @@ CVMT_CASE(zvbb_count_operations_cover_zero_and_element_boundaries) {
     }
 }
 
+CVMT_CASE(zvkt_zvbb_ctz_and_popcount_boundaries_all_widths) {
+    for (const unsigned sew : {8u, 16u, 32u, 64u}) {
+        const unsigned sew_code = sew == 8 ? 0u : sew == 16 ? 1u : sew == 32 ? 2u : 3u;
+        const std::uint64_t mask = sew == 64 ? ~std::uint64_t{0}
+                                               : (std::uint64_t{1} << sew) - 1u;
+        const std::array<std::uint64_t, 5> sources{{
+            0, 1, std::uint64_t{1} << (sew - 1u), mask,
+            mask & 0x5555'5555'5555'5555ull}};
+        for (const unsigned selector : {13u, 14u}) { // vctz.v, vcpop.v
+            auto m = start<isa::rv64i, isa::v, isa::zvbb, isa::zvkt>(
+                opv(5, selector, 6, 2, 0x12), sew_code, 0,
+                static_cast<unsigned>(sources.size()));
+            for (unsigned lane = 0; lane < sources.size(); ++lane)
+                cvm::detail::exec::vector::set_element(m.regs().v, 6, lane, sew, sources[lane]);
+            check(step_ok(m), "Zvkt count-leading-independent unary handler executes");
+            for (unsigned lane = 0; lane < sources.size(); ++lane) {
+                const auto source = sources[lane];
+                const auto expected = selector == 13
+                    ? static_cast<std::uint64_t>(source == 0 ? sew : std::countr_zero(source))
+                    : static_cast<std::uint64_t>(std::popcount(source));
+                check(cvm::detail::exec::vector::element(m.regs().v, 5, lane, sew) == expected,
+                      std::format("Zvkt unary count selector={} SEW={} lane={}", selector, sew, lane));
+            }
+        }
+    }
+}
+
 CVMT_CASE(zvkt_zvbb_count_mask_vstart_inplace) {
     auto m = start<isa::rv64i, isa::v, isa::zvbb, isa::zvkt>(
         opv(6, 12, 6, 2, 0x12, false), 0, 0, 4);
