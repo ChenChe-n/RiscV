@@ -165,6 +165,18 @@ namespace cvm::detail::exec {
             return sew == 64 ? ~std::uint64_t{0} : ((std::uint64_t{1} << sew) - 1);
         }
 
+        template <class Regs>
+        inline std::uint64_t sign_extend_scalar(std::uint64_t value, unsigned sew) noexcept {
+            constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8u;
+            if constexpr (xlen < 64u) {
+                const std::uint64_t sign_mask = std::uint64_t{0} -
+                    ((value >> (xlen - 1u)) & 1u);
+                const std::uint64_t extension = element_mask(sew) & ~element_mask(xlen);
+                value |= sign_mask & extension;
+            }
+            return value & element_mask(sew);
+        }
+
         inline std::uint64_t element(const ::cvm::detail::reg::vector_registers& v,
                                     unsigned base, std::uint64_t index,
                                     unsigned sew) noexcept {
@@ -1427,13 +1439,8 @@ namespace cvm::detail::exec {
 
                 std::uint64_t scalar = 0;
                 if constexpr (Form == logical_form::vx) {
-                    constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
                     scalar = static_cast<std::uint64_t>(c.x.ld(operand));
-                    if constexpr (xlen < 64) {
-                        if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1) != 0)
-                            scalar |= ~element_mask(xlen);
-                    }
-                    scalar &= element_mask(type.sew);
+                    scalar = sign_extend_scalar<Regs>(scalar, type.sew);
                 } else if constexpr (Form == logical_form::vi) {
                     const std::int64_t simm = (operand & 0x10u) != 0
                         ? static_cast<std::int64_t>(operand) - 32
@@ -1519,13 +1526,8 @@ namespace cvm::detail::exec {
 
                 std::uint64_t scalar = 0;
                 if constexpr (Form == merge_form::vxm) {
-                    constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
                     scalar = static_cast<std::uint64_t>(c.x.ld(operand));
-                    if constexpr (xlen < 64) {
-                        if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1u) != 0)
-                            scalar |= ~element_mask(xlen);
-                    }
-                    scalar &= element_mask(type.sew);
+                    scalar = sign_extend_scalar<Regs>(scalar, type.sew);
                 } else if constexpr (Form == merge_form::vim) {
                     const unsigned imm = operand & 0x1Fu;
                     const std::int64_t simm = (imm & 0x10u) != 0
@@ -1695,7 +1697,6 @@ namespace cvm::detail::exec {
         struct vmv_s_x {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
                 if (((raw >> 26) & 0x3Fu) != 0x10u || ((raw >> 12) & 7u) != 6u ||
                     ((raw >> 25) & 1u) == 0 || ((raw >> 20) & 0x1Fu) != 0)
                     return make_trap(illegal_instruction{raw});
@@ -1709,9 +1710,8 @@ namespace cvm::detail::exec {
                 if (c.v.csr.vstart < c.v.csr.vl) {
                     std::uint64_t value = static_cast<std::uint64_t>(
                         static_cast<xreg_t<Regs>>(c.x.ld(rs1)));
-                    if (type.sew > xlen && ((value >> (xlen - 1u)) & 1u) != 0)
-                        value |= ~element_mask(xlen);
-                    set_element(c.v, vd, 0, type.sew, value & element_mask(type.sew));
+                    value = sign_extend_scalar<Regs>(value, type.sew);
+                    set_element(c.v, vd, 0, type.sew, value);
 
                     if (((c.v.csr.vtype >> 6) & 1u) != 0) {
                         const std::uint64_t vlmax =
@@ -1951,13 +1951,8 @@ namespace cvm::detail::exec {
 
                 std::uint64_t scalar = 0;
                 if constexpr (Form == minmax_form::vx) {
-                    constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
                     scalar = static_cast<std::uint64_t>(c.x.ld(operand));
-                    if constexpr (xlen < 64) {
-                        if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1) != 0)
-                            scalar |= ~element_mask(xlen);
-                    }
-                    scalar &= element_mask(type.sew);
+                    scalar = sign_extend_scalar<Regs>(scalar, type.sew);
                 }
 
                 constexpr bool is_signed = Kind == minmax_kind::min_signed ||
@@ -2052,13 +2047,8 @@ namespace cvm::detail::exec {
 
                 std::uint64_t scalar = 0;
                 if constexpr (Form == compare_form::vx) {
-                    constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
                     scalar = static_cast<std::uint64_t>(c.x.ld(operand));
-                    if constexpr (xlen < 64) {
-                        if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1u) != 0)
-                            scalar |= ~element_mask(xlen);
-                    }
-                    scalar &= element_mask(type.sew);
+                    scalar = sign_extend_scalar<Regs>(scalar, type.sew);
                 } else if constexpr (Form == compare_form::vi) {
                     const unsigned imm = operand & 0x1Fu;
                     const std::int64_t simm = (imm & 0x10u) != 0
@@ -2265,13 +2255,8 @@ namespace cvm::detail::exec {
 
                 std::uint64_t scalar = 0;
                 if constexpr (Form == carry_form::vx) {
-                    constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
                     scalar = static_cast<std::uint64_t>(c.x.ld(operand));
-                    if constexpr (xlen < 64) {
-                        if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1u) != 0)
-                            scalar |= ~element_mask(xlen);
-                    }
-                    scalar &= element_mask(type.sew);
+                    scalar = sign_extend_scalar<Regs>(scalar, type.sew);
                 } else if constexpr (Form == carry_form::vi) {
                     const unsigned imm = operand & 0x1Fu;
                     scalar = (imm & 0x10u) != 0 ? (0xFFFFFFFFFFFFFFE0ull | imm) : imm;
@@ -2462,13 +2447,8 @@ namespace cvm::detail::exec {
 
                 std::uint64_t scalar = 0;
                 if constexpr (Form == average_form::vx) {
-                    constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
                     scalar = static_cast<std::uint64_t>(c.x.ld(operand));
-                    if constexpr (xlen < 64) {
-                        if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1u) != 0)
-                            scalar |= ~element_mask(xlen);
-                    }
-                    scalar &= element_mask(type.sew);
+                    scalar = sign_extend_scalar<Regs>(scalar, type.sew);
                 }
                 const unsigned vxrm = c.v.csr.vxrm & 3u;
                 const std::uint64_t vl = c.v.csr.vl;
@@ -2544,13 +2524,8 @@ namespace cvm::detail::exec {
                     (!vm && (vd == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
 
-                constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
                 std::uint64_t scalar = static_cast<std::uint64_t>(c.x.ld(rs1));
-                if constexpr (xlen < 64) {
-                    if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1) != 0)
-                        scalar |= ~element_mask(xlen);
-                }
-                scalar &= element_mask(type.sew);
+                scalar = sign_extend_scalar<Regs>(scalar, type.sew);
 
                 const std::uint64_t vl = c.v.csr.vl;
                 const std::uint64_t vstart = c.v.csr.vstart;
@@ -2602,13 +2577,8 @@ namespace cvm::detail::exec {
                     return make_trap(illegal_instruction{raw});
 
                 // Match vadd.vx: sign-extend the XLEN scalar only when SEW is wider.
-                constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
                 std::uint64_t scalar = static_cast<std::uint64_t>(c.x.ld(rs1));
-                if constexpr (xlen < 64) {
-                    if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1) != 0)
-                        scalar |= ~element_mask(xlen);
-                }
-                scalar &= element_mask(type.sew);
+                scalar = sign_extend_scalar<Regs>(scalar, type.sew);
 
                 const std::uint64_t vl = c.v.csr.vl;
                 const std::uint64_t vstart = c.v.csr.vstart;
@@ -2770,13 +2740,8 @@ namespace cvm::detail::exec {
 
                 std::uint64_t scalar = 0;
                 if constexpr (Form == divide_form::vx) {
-                    constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
                     scalar = static_cast<std::uint64_t>(c.x.ld(operand));
-                    if constexpr (xlen < 64) {
-                        if (type.sew > xlen && ((scalar >> (xlen - 1)) & 1u) != 0)
-                            scalar |= ~element_mask(xlen);
-                    }
-                    scalar &= element_mask(type.sew);
+                    scalar = sign_extend_scalar<Regs>(scalar, type.sew);
                 }
 
                 const std::uint64_t vl = c.v.csr.vl;
@@ -3824,13 +3789,8 @@ namespace cvm::detail::exec {
 
                 std::uint64_t scalar = 0;
                 if constexpr (Form == fractional_multiply_form::vx) {
-                    constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
                     scalar = static_cast<std::uint64_t>(c.x.ld(operand));
-                    if constexpr (xlen < 64) {
-                        if (type.sew > xlen && ((scalar >> (xlen - 1u)) & 1u) != 0)
-                            scalar |= ~element_mask(xlen);
-                    }
-                    scalar &= element_mask(type.sew);
+                    scalar = sign_extend_scalar<Regs>(scalar, type.sew);
                 }
 
                 const auto sources = c.v;
