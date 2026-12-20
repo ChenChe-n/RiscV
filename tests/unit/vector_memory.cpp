@@ -3001,6 +3001,78 @@ CVMT_CASE(supm_sv39_unit_segment_fault_reports_masked_mtval_and_restarts) {
           "segment restart loads every field in the previously faulting segment");
 }
 
+CVMT_CASE(supm_sv39_unit_segment_load_nonzero_field_fault_mask_and_restart) {
+    vm64_supm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().upm.set_pmlen(7);
+    check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+          "MPRV with MPP=U enables Supm for unit-segment loads");
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "Supm unit-segment-load user page-table leaf is stored");
+        m.mem().bump_version();
+    };
+    map_user_page(8, sv39_data0);
+    m.regs().v.csr.vtype = 0; // e8,m1
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0xFE00'0000'0000'8FFDu);
+    m.regs().v.reg[0] = {0b011, 0}; // lanes 0 and 1 active; lane 2 masked.
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0xD1);
+    set_vector_element(m.regs().v.reg, 9, 0, 8, 0xD2);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0xD3);
+    set_vector_element(m.regs().v.reg, 9, 1, 8, 0xD4);
+    set_vector_element(m.regs().v.reg, 8, 2, 8, 0xD5);
+    set_vector_element(m.regs().v.reg, 9, 2, 8, 0xD6);
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint8_t{0xA1}); // lane 0, field 0
+    store_sv39_pa(m, sv39_data0 + 0xFFE, std::uint8_t{0xA2}); // lane 0, field 1
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xB1}); // lane 1, field 0
+    const auto inst = segment(8, 2, false, 8, 3, false);
+    check(!m.mem().template store_phys<std::uint32_t>(code, inst),
+          "unit-segment load instruction is installed physically");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "unit-segment load field page fault is delivered to M mode");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 13 && mtval == sv39_va1 && mepc == code &&
+              m.regs().v.csr.vstart == 1,
+          "unit-segment load reports field VA, load-page-fault cause, and failing lane");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0xA1 &&
+              get_byte(m.regs().v.reg, 9, 0) == 0xA2 &&
+              get_byte(m.regs().v.reg, 8, 1) == 0xB1 &&
+              get_byte(m.regs().v.reg, 9, 1) == 0xD4 &&
+              get_byte(m.regs().v.reg, 8, 2) == 0xD5 &&
+              get_byte(m.regs().v.reg, 9, 2) == 0xD6,
+          "unit-segment load commits prior fields, preserves the faulting field, and skips the masked lane");
+
+    map_user_page(9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0xB2});
+    store_sv39_pa(m, sv39_data1 + 1, std::uint8_t{0xE1});
+    store_sv39_pa(m, sv39_data1 + 2, std::uint8_t{0xE2});
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "unit-segment load restarts after mapping the missing field page");
+    check(m.regs().v.csr.vstart == 0 &&
+              static_cast<std::uint64_t>(m.regs().pc) == code + 4,
+          "unit-segment load restart clears vstart and retires");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0xA1 &&
+              get_byte(m.regs().v.reg, 9, 0) == 0xA2 &&
+              get_byte(m.regs().v.reg, 8, 1) == 0xB1 &&
+              get_byte(m.regs().v.reg, 9, 1) == 0xB2 &&
+              get_byte(m.regs().v.reg, 8, 2) == 0xD5 &&
+              get_byte(m.regs().v.reg, 9, 2) == 0xD6,
+          "unit-segment restart completes the faulting lane and leaves the masked lane undisturbed");
+}
+
 CVMT_CASE(supm_sv39_unit_segment_store_field_fault_mtval_vstart_and_restart) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.

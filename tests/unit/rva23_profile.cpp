@@ -348,6 +348,33 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
                    "profile rejects absent SFENCE.VMA with precise illegal-instruction trap");
 }
 
+CVMT_CASE(rva23u64_u_mode_executes_scalar_double_precision) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.f.st(10, 0x3FF8000000000000ull); // 1.5
+    c.f.st(11, 0x4002000000000000ull); // 2.25
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 13); // Enable FS.
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, fp_r(12, 0, 10, 11, 0x01)); // FADD.D
+
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "profile enters U mode before scalar floating-point dispatch");
+    const auto fadd_trap = m.step();
+    cvmtest::check(!fadd_trap, "U-mode FADD.D is legal in the profile");
+    cvmtest::check(static_cast<std::uint64_t>(c.pc) == user_code + 4,
+                   "U mode executes FADD.D through the complete profile dispatch table");
+    cvmtest::check(c.f.ld(12) == 0x400E000000000000ull && (c.f.fcsr & 0x1Fu) == 0,
+                   "U-mode FADD.D produces exact 3.75 without raising exception flags");
+}
+
 CVMT_CASE(rva23u64_profile_dispatches_hint_and_mop_extensions) {
     profile_vm m{0x4000};
     auto& c = m.regs();
