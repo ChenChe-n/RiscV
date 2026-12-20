@@ -148,6 +148,22 @@ CVMT_CASE(vector_integer_mac_vd_source_alias_rv32_and_static_gating) {
     check(get(m32.regs().v.reg, 8, 0, 64) == 7,
           "RV32 scalar is sign-extended before e64 arithmetic");
 
+    m32.regs().x.st(3, 0x7FFFFFFFu);
+    put(m32.regs().v.reg, 8, 0, 64, 2);
+    put(m32.regs().v.reg, 12, 0, 64, 9);
+    check(!execute(m32, mac_inst(0x29, true, 8, 3, 12)),
+          "RV32 positive scalar boundary executes in e64 vmadd.vx");
+    check(get(m32.regs().v.reg, 8, 0, 64) == 0x0000000100000007ull,
+          "RV32 positive scalar is zero-extended into e64 vmadd.vx");
+
+    m32.regs().x.st(3, 0x80000000u);
+    put(m32.regs().v.reg, 8, 0, 64, 2);
+    put(m32.regs().v.reg, 12, 0, 64, 9);
+    check(!execute(m32, mac_inst(0x29, true, 8, 3, 12)),
+          "RV32 negative scalar boundary executes in e64 vmadd.vx");
+    check(get(m32.regs().v.reg, 8, 0, 64) == 0xFFFFFFFF00000009ull,
+          "RV32 minimum scalar is sign-extended into e64 vmadd.vx");
+
     vm_plain plain{0x4000};
     check(illegal(execute(plain, mac_inst(0x2D, false, 8, 10, 12))),
           "integer MAC instructions stay unavailable when V is disabled");

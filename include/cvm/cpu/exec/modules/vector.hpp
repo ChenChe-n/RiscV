@@ -3596,8 +3596,8 @@ namespace cvm::detail::exec {
                         std::uint64_t value = static_cast<std::uint64_t>(c.x.ld(operand));
                         if constexpr (xlen < 64u) {
                             const std::uint64_t xmask = element_mask(xlen);
-                            if ((value & (std::uint64_t{1} << (xlen - 1u))) != 0)
-                                value |= ~xmask;
+                            const std::uint64_t sign = (value >> (xlen - 1u)) & 1u;
+                            value |= (std::uint64_t{0} - sign) & ~xmask;
                         }
                         return value & element_mask(type.sew);
                     } else return std::uint64_t{0};
