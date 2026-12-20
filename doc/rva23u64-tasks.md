@@ -16,6 +16,7 @@
 - 已有针对性覆盖 FOF/restart、分段访存、向量 overlap、Zvkt 运算与边界，以及 profile 扩展和 U-mode 权限；具体范围见 [zvkt-audit.md](zvkt-audit.md) 与 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
 - **2026-12-21**：G++ 14.2 Windows x86-64 全量 unit 46/46 通过；新增 segment FOF 越界及 e16 跨页 `vstart` fault、Zvkt `vmsbf.m` 原位重叠、U-mode Zfhmin 动态舍入/`fflags` 与非法 `MRET` 用例均通过。Clang 19.1.1 带 `-fbracket-depth=512` 的 profile 定向测试通过。功能测试不构成完整 Zvkt DIEL 结论。
 - **2026-12-21**：Clang 19.1.1 Windows x86-64 Release 的 `gating`、`software_float`、`vector_float`、`vector_integer`、`vector_memory`、`rva23_profile` 定向测试均通过；`-fbracket-depth=512` 与开放寻址 constexpr 重复键检查解决大 dispatch 表编译深度限制。全量 Clang 构建仍受该 MinGW 环境下 `mtime` 测试链接缺少 `nanosleep` 阻挡。
+- **2026-12-21**：补齐 Zicntr 的 `mcycle/minstret` 机器级可写视图及 RV32 高半部读写；只读 `cycle/instret` 与机器级计数共享状态，并按指令退休时序处理 `minstret` 写入。profile 定向覆盖 RV64、RV32 与 IR inhibit；整体验收仍在进行。
 - **2026-12-21**：profile 用例新增 FS-Off 下 FCSR 写入的精确 illegal-instruction 验收；G++ 14.2 Windows x86-64 全量 unit 46/46 通过。
 - **2026-12-21**：新增 NF=3 unit-segment load/store 第三字段跨页 fault 与 restart 测试，以及 masked `vfwadd.wv` 的 `v0` wide-source overlap 拒绝测试；G++ 14.2 Windows x86-64 全量 unit 46/46 通过。
 - **2026-12-21**：FS/VS 可由 `mstatus` / `sstatus` 置 Off，CSR 单测验证 FS/VS 与 SD 的读回和同步变化；标量 FP、FCSR、V/Zvbb/Zvbc、向量 FP 和 vector CSR 在对应状态 Off 时触发精确 illegal-instruction。无状态接口的 handler 通过 `if constexpr` 消除守卫。无 S-mode 配置保留 `mstatus.TW` 写入；U-mode WFI 在 TW=0 时可等待/唤醒，TW=1 时精确陷阱。G++ 14.2 Windows x86-64 全量 unit 46/46 通过，包括 profile、vector memory、SUPM 和浮点测试。
