@@ -57,6 +57,11 @@ namespace {
         return (funct7 << 25) | ((rs2 & 31u) << 20) | ((rs1 & 31u) << 15) |
                ((rm & 7u) << 12) | ((rd & 31u) << 7) | 0x53u;
     }
+    constexpr std::uint32_t csr(unsigned address, unsigned funct3, unsigned rd,
+                                unsigned rs1) {
+        return ((address & 0xFFFu) << 20) | ((rs1 & 31u) << 15) |
+               ((funct3 & 7u) << 12) | ((rd & 31u) << 7) | 0x73u;
+    }
     constexpr std::uint32_t vector_convert(unsigned subop, unsigned vd, unsigned vs2) {
         return (0x12u << 26) | (1u << 25) | ((vs2 & 31u) << 20) |
                ((subop & 31u) << 15) | (1u << 12) | ((vd & 31u) << 7) | 0x57u;
@@ -386,6 +391,36 @@ CVMT_CASE(rva23u64_u_mode_executes_scalar_double_precision) {
                    "U mode executes FADD.D through the complete profile dispatch table");
     cvmtest::check(c.f.ld(12) == 0x400E000000000000ull && (c.f.fcsr & 0x1Fu) == 0,
                    "U-mode FADD.D produces exact 3.75 without raising exception flags");
+}
+
+CVMT_CASE(rva23u64_u_mode_zfhmin_uses_user_frm_and_fflags) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.x.st(9, 2); // RDN
+    c.f.st(10, 0xFFFFFFFF3F801000ull); // 1 + 2^-11, inexact as binary16
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 13); // FS enabled
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, csr(0x002, 1, 0, 9)); // CSRRW x0,frm,x9
+    m.mem().template store<std::uint32_t>(user_code + 4, fp_r(14, 7, 10, 0, 0x22)); // FCVT.H.S dyn
+    m.mem().template store<std::uint32_t>(user_code + 8, csr(0x001, 2, 11, 0)); // CSRRS x11,fflags,x0
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile enters U mode before Zfhmin and floating-point CSR checks");
+    cvmtest::check(!m.step() && c.pc == user_code + 4,
+                   "U mode can write the user-accessible frm CSR");
+    cvmtest::check(!m.step() && c.pc == user_code + 8 &&
+                       c.f.ld(14) == 0xFFFFFFFFFFFF3C00ull,
+                   "U-mode Zfhmin FCVT.H.S uses dynamic RDN and NaN-boxes 1.0");
+    cvmtest::check(!m.step() && c.pc == user_code + 12 && c.x.ld(11) == 1,
+                   "U mode can read fflags and observes accrued NX from FCVT.H.S");
 }
 
 CVMT_CASE(rva23u64_u_mode_ecall_traps_in_profile_configuration) {
