@@ -44,4 +44,4 @@
 - 2026-12-20，G++ Release `vector_memory` 重建成功；`ctest -R ^vector_memory$`：1/1 通过，新增 segment FOF 的 `vstart`、mask、后续 fault 和 agnostic policy 交互测试。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
-平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
+平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，标量时序审查见 [zkt-audit.md](zkt-audit.md)，向量 DIEL 审查见 [zvkt-audit.md](zvkt-audit.md)。
