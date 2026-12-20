@@ -1529,6 +1529,15 @@ CVMT_CASE(vector_integer_widening_addsub_raw_encodings_and_legality) {
     }
 }
 
+CVMT_CASE(vector_integer_widening_addsub_fractional_lmul_same_base_overlap_is_illegal) {
+    vm64 m{0x4000};
+    configure_full(m, 0x7); // e8,mf2; widening destination EMUL=m1.
+
+    const auto trap = execute(m, widening_addsub_inst(0x30, 2, 8, 12, 8));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "vwaddu.vv rejects fractional-LMUL same-base destination/source overlap");
+}
+
 CVMT_CASE(vector_integer_widening_addsub_max_emul_high_overlap) {
     vm64 m{0x4000};
     constexpr unsigned vd = 16, vs1 = 8, vs2 = 20;
