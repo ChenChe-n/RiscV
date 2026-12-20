@@ -3088,6 +3088,50 @@ CVMT_CASE(vector_integer_zvkt_slide1_scalar_data_boundaries_all_widths) {
     }
 }
 
+CVMT_CASE(vector_integer_zvkt_slide_data_operands_all_widths_and_forms) {
+    constexpr unsigned vd = 8, vs2 = 12, rs1 = 3;
+    vm64_zvkt m{0x4000};
+    for (unsigned sew_code = 0; sew_code <= 3; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned vlmax = 16u >> sew_code;
+        const unsigned vl = vlmax < 4 ? vlmax : 4;
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        const std::array<std::uint64_t, 4> values{{0, sign, mask, (sign - 1u) & mask}};
+        const std::uint64_t sentinel = 0xA5A5A5A5A5A5A5A5ull & mask;
+        configure_full(m, sew_code << 3);
+        m.regs().v.csr.vl = vl;
+        for (unsigned lane = 0; lane < vlmax; ++lane)
+            put(m.regs().v.reg, vs2, lane, sew, values[lane % values.size()]);
+
+        // Immediate and scalar offsets are control operands. Exercise each
+        // decode form while varying the vector source data operands.
+        for (const auto& [form, offset] : std::array<std::pair<unsigned, unsigned>, 2>{{
+                 {3, 1}, {4, 2}}}) {
+            m.regs().x.st(rs1, offset);
+            for (unsigned lane = 0; lane < vl; ++lane)
+                put(m.regs().v.reg, vd, lane, sew, sentinel);
+            const unsigned operand = form == 3 ? offset : rs1;
+            check(!execute(m, permute_inst(0x0E, form, vd, operand, vs2)),
+                  std::format("Zvkt vslideup form={} executes at SEW={}", form, sew));
+            for (unsigned lane = 0; lane < vl; ++lane)
+                cvmtest::check_eq(get(m.regs().v.reg, vd, lane, sew),
+                                  lane < offset ? sentinel : values[(lane - offset) % values.size()],
+                                  "Zvkt vslideup copies vector data at each active lane");
+
+            check(!execute(m, permute_inst(0x0F, form, vd, operand, vs2)),
+                  std::format("Zvkt vslidedown form={} executes at SEW={}", form, sew));
+            for (unsigned lane = 0; lane < vl; ++lane) {
+                const unsigned source_lane = lane + offset;
+                const std::uint64_t expected = source_lane < vlmax
+                    ? values[source_lane % values.size()] : 0ull;
+                cvmtest::check_eq(get(m.regs().v.reg, vd, lane, sew), expected,
+                                  "Zvkt vslidedown copies vector data and zero-fills past VLMAX");
+            }
+        }
+    }
+}
+
 CVMT_CASE(vector_integer_gather_forms_indices_mask_and_vstart) {
     vm64 m{0x4000};
     configure_full(m, 0);
