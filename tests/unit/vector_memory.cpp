@@ -3090,6 +3090,126 @@ CVMT_CASE(supm_sv39_unit_segment_fault_reports_masked_mtval_and_restarts) {
           "segment restart loads every field in the previously faulting segment");
 }
 
+CVMT_CASE(supm_sv39_unit_segment_nf3_field2_fault_partial_writeback_and_restart) {
+    const auto map_user_page = [](auto& m, unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "NF=3 segment user page-table leaf is stored");
+        m.mem().bump_version();
+    };
+
+    // This checks CVM's current sequential field-access behavior. RVV records
+    // vstart per segment, but does not require a particular partial-field order.
+    {
+        vm64_supm_sv39 m{0x40000};
+        init_sv39_vector_machine(m, false);
+        m.regs().upm.set_pmlen(7);
+        check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+              "MPRV with MPP=U enables Supm for NF=3 loads");
+        cvm::detail::deliver::sync(m.regs(), m.mem());
+        map_user_page(m, 8, sv39_data0);
+        m.regs().v.csr.vtype = 0; // e8,m1
+        m.regs().v.csr.vl = 2;
+        m.regs().v.csr.vstart = 0;
+        m.regs().x.st(3, 0xFE00'0000'0000'8FFBull);
+        for (unsigned field = 0; field < 3; ++field) {
+            set_vector_element(m.regs().v.reg, 8 + field, 0, 8, 0xD0 + field);
+            set_vector_element(m.regs().v.reg, 8 + field, 1, 8, 0xE0 + field);
+        }
+        for (unsigned offset = 0; offset < 5; ++offset)
+            store_sv39_pa(m, sv39_data0 + 0xFFB + offset,
+                          static_cast<std::uint8_t>(0x41 + offset));
+        const auto inst = segment(8, 3, false, 8, 3);
+        check(!m.mem().template store_phys<std::uint32_t>(code, inst),
+              "NF=3 segment load instruction is installed physically");
+        m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+        m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+        m.regs().pc = code;
+
+        check(!m.step(), "NF=3 third-field load fault is delivered to M mode");
+        std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+        m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+        m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+        m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        check(mcause == 13, "NF=3 load reports a load page fault");
+        check(mtval == sv39_va1, std::format("NF=3 load reports third field address (got {:#x})", mtval));
+        check(mepc == code, "NF=3 load reports the segment instruction PC");
+        check(m.regs().v.csr.vstart == 1,
+              "NF=3 load reports the faulting segment in vstart");
+        check(get_byte(m.regs().v.reg, 8, 0) == 0x41 &&
+                  get_byte(m.regs().v.reg, 9, 0) == 0x42 &&
+                  get_byte(m.regs().v.reg, 10, 0) == 0x43 &&
+                  get_byte(m.regs().v.reg, 8, 1) == 0x44 &&
+                  get_byte(m.regs().v.reg, 9, 1) == 0x45 &&
+                  get_byte(m.regs().v.reg, 10, 1) == 0xE2,
+              "NF=3 load commits earlier fields and preserves the faulting field");
+
+        map_user_page(m, 9, sv39_data1);
+        store_sv39_pa(m, sv39_data1, std::uint8_t{0x46});
+        m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+        cvm::detail::deliver::sync(m.regs(), m.mem());
+        m.regs().pc = code;
+        check(!m.step() && m.regs().v.csr.vstart == 0 &&
+                  static_cast<std::uint64_t>(m.regs().pc) == code + 4 &&
+                  get_byte(m.regs().v.reg, 10, 1) == 0x46,
+              "NF=3 load restart completes the remaining field and retires");
+    }
+
+    {
+        vm64_supm_sv39 m{0x40000};
+        init_sv39_vector_machine(m, false);
+        m.regs().upm.set_pmlen(7);
+        check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
+              "MPRV with MPP=U enables Supm for NF=3 stores");
+        cvm::detail::deliver::sync(m.regs(), m.mem());
+        map_user_page(m, 8, sv39_data0);
+        m.regs().v.csr.vtype = 0; // e8,m1
+        m.regs().v.csr.vl = 2;
+        m.regs().v.csr.vstart = 0;
+        m.regs().x.st(3, 0xFE00'0000'0000'8FFBull);
+        for (unsigned field = 0; field < 3; ++field) {
+            set_vector_element(m.regs().v.reg, 8 + field, 0, 8, 0x51 + field);
+            set_vector_element(m.regs().v.reg, 8 + field, 1, 8, 0x61 + field);
+        }
+        const auto inst = segment(8, 3, true, 8, 3);
+        check(!m.mem().template store_phys<std::uint32_t>(code, inst),
+              "NF=3 segment store instruction is installed physically");
+        m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+        m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+        m.regs().pc = code;
+
+        check(!m.step(), "NF=3 third-field store fault is delivered to M mode");
+        std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+        m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+        m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+        m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        check(mcause == 15 && mtval == sv39_va1 && mepc == code &&
+                  m.regs().v.csr.vstart == 1,
+              "NF=3 store reports the third field page fault and segment vstart");
+        for (unsigned offset = 0; offset < 5; ++offset) {
+            const auto value = load_sv39_pa<decltype(m), std::uint8_t>(m, sv39_data0 + 0xFFB + offset);
+            const std::uint8_t expected = offset < 3
+                                              ? static_cast<std::uint8_t>(0x51 + offset)
+                                              : static_cast<std::uint8_t>(0x61 + offset - 3);
+            check(!value.err && value.value == expected,
+                  std::format("NF=3 store field offset {} expected {:#x}, got {:#x}",
+                              offset, expected, value.value));
+        }
+
+        map_user_page(m, 9, sv39_data1);
+        m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+        cvm::detail::deliver::sync(m.regs(), m.mem());
+        m.regs().pc = code;
+        check(!m.step() && m.regs().v.csr.vstart == 0 &&
+                  static_cast<std::uint64_t>(m.regs().pc) == code + 4,
+              "NF=3 store restart completes the remaining field and retires");
+        const auto last = load_sv39_pa<decltype(m), std::uint8_t>(m, sv39_data1);
+        check(!last.err && last.value == 0x63,
+              "NF=3 store restart writes the previously faulting field");
+    }
+}
+
 CVMT_CASE(supm_sv39_unit_segment_load_nonzero_field_fault_mask_and_restart) {
     vm64_supm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
