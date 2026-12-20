@@ -8,7 +8,7 @@
 
 - [ ] **RVV memory/restart**：`vstart == vl` 的 unit-stride、strided、indexed load/store 及各类 segment load 空迭代测试已覆盖；indexed segment load/store 另覆盖后续 lane 的 field 跨页 fault、部分字段提交、修复页表后 restart 和 masked lane 不访问未映射页。继续审查剩余 mask、fault、restart 与跨页矩阵。
 - [ ] **RVV overlap/EEW**：整数 widening MAC 的 `vs2` 高半合法/低半非法重叠及 masked `v0` 源冲突、浮点 widening fused MAC 的 `vs1` 高半合法/低半非法重叠均已有回归测试；浮点 narrowing same-base overlap 现在强制 masked/tail agnostic 并有回归测试；继续逐族审查剩余重叠、EEW、`v0` 和 agnostic 规则。
-- [ ] **Profile acceptance**：完整 profile 测试已通过真实 CSR 指令验证 `misa` 的 RV64 与 A/B/C/D/F/I/M/U/V 位、S 位关闭；U 态访问 M-mode CSR 与缺失的 `SFENCE.VMA` 均验证非法指令陷阱和 `mtval`；Supm 的 MPRV/MXR tagged-load 指令路径也有对照与异常地址测试。其余指令、状态和 CSR 组合矩阵仍开放。
+- [ ] **Profile acceptance**：完整 profile 测试已通过真实 CSR 指令验证 `misa` 的 RV64 与 A/B/C/D/F/I/M/U/V 位、S 位关闭；U 态访问 M-mode CSR 与缺失的 `SFENCE.VMA` 均验证非法指令陷阱和 `mtval`；完整 profile 的实指令 `mstatus` 读取验证 UXL、FS、VS；Supm 的 MPRV/MXR tagged-load 指令路径也有对照与异常地址测试。其余指令、状态和 CSR 组合矩阵仍开放。
 
 ## 已完成
 
@@ -37,6 +37,7 @@
 - 2026-12-20，G++ Release `vector_memory` 重建成功；`ctest -R ^vector_memory$`：1/1 通过，覆盖 indexed segment load 跨页 field fault、部分提交与 restart。
 - 2026-12-20，G++ Release `zvbb` 重建成功；`ctest -R ^zvbb$`：1/1 通过。RV64 unary handler 对象反汇编中未见 `BSR/TZCNT/LZCNT/POPCNT`；此结果仅覆盖该 GCC 14.2 x86-64 Release 目标函数范围。
 - 2026-12-20，G++ Release `ctest -L unit`：43/43 通过，覆盖本轮所有已修改测试目标及现有 unit 套件。
+- 2026-12-20，G++ Release `rva23_profile` 重建成功；`ctest -R ^rva23_profile$`：1/1 通过，新增通过实 CSR 指令读取完整 profile 的 UXL、FS、VS 状态。
 - 完整 CTest 中的耗时 benchmark 未完成，不作为性能验证结果。
 
 平台约定见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)，时序审查记录见 [zkt-audit.md](zkt-audit.md)。
