@@ -281,12 +281,32 @@ namespace cvm::detail::exec {
 
     template <std::size_t N>
     constexpr bool has_duplicate(const std::array<inst_info, N>& keys) {
-        for (std::size_t i = 0; i < N; ++i)
-            for (std::size_t j = i + 1; j < N; ++j)
-                if (keys[i].opcode == keys[j].opcode && keys[i].funct3 == keys[j].funct3 &&
-                    keys[i].funct7 == keys[j].funct7 && keys[i].funct7_mask == keys[j].funct7_mask)
-                    return true;
-        return false;
+        if constexpr (N < 2) {
+            return false;
+        } else {
+            // Keep the duplicate-key assertion cheap enough for large profiles
+            // under compilers with bounded constexpr evaluation budgets.
+            constexpr std::size_t capacity = N * 2 + 1;
+            std::array<std::uint32_t, capacity> slots{};
+            std::array<bool, capacity> occupied{};
+            for (const auto& key : keys) {
+                const std::uint32_t packed = static_cast<std::uint32_t>(key.opcode) |
+                    (static_cast<std::uint32_t>(key.funct3) << 8) |
+                    (static_cast<std::uint32_t>(key.funct7) << 16) |
+                    (static_cast<std::uint32_t>(key.funct7_mask) << 24);
+                std::size_t slot =
+                    static_cast<std::size_t>((packed * 0x9E3779B1u) % capacity);
+                while (occupied[slot]) {
+                    if (slots[slot] == packed)
+                        return true;
+                    if (++slot == capacity)
+                        slot = 0;
+                }
+                slots[slot] = packed;
+                occupied[slot] = true;
+            }
+            return false;
+        }
     }
 
     /// 把注册结果组装成三级分派表

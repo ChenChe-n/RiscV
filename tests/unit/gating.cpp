@@ -7,6 +7,7 @@
 //
 // 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include test/gating.cpp
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <type_traits>
@@ -23,6 +24,15 @@ namespace {
     namespace ci  = cvm::detail::exec;
     namespace enc = cvm::detail::decode;
     namespace isa = cvm::isa;
+
+    static_assert(!ci::has_duplicate(std::array{
+        ci::inst_info{0x13, 0, 0, 0x7F}, ci::inst_info{0x13, 0, 1, 0x7F},
+        ci::inst_info{0x13, 1, 0, 0x7F}, ci::inst_info{0x33, 0, 0, 0x7F}}),
+        "dispatch key set accepts distinct instruction encodings");
+    static_assert(ci::has_duplicate(std::array{
+        ci::inst_info{0x13, 0, 0, 0x7F}, ci::inst_info{0x13, 0, 1, 0x7F},
+        ci::inst_info{0x13, 0, 0, 0x7F}}),
+        "dispatch key set detects duplicate instruction encodings");
 
     using rv32    = isa::rv32i;
     using rv64    = isa::rv64i;

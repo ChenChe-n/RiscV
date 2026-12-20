@@ -58,8 +58,12 @@ namespace cvm::detail::exec {
             if (c.csr.data_level() == ::cvm::mode_u && !c.csr.mxr() && c.upm.pmlen() == 7) {
                 constexpr unsigned xlen = static_cast<unsigned>(xlen_of<Regs>);
                 constexpr std::uint64_t low_mask = (std::uint64_t{1} << (xlen - 7)) - 1;
-                constexpr std::uint64_t xlen_mask =
-                    xlen == 64 ? ~std::uint64_t{0} : ((std::uint64_t{1} << xlen) - 1);
+                constexpr std::uint64_t xlen_mask = [] {
+                    if constexpr (xlen == 64)
+                        return ~std::uint64_t{0};
+                    else
+                        return (std::uint64_t{1} << xlen) - 1;
+                }();
                 bool translated = false;
                 if constexpr (requires(const Regs& r) { r.csr.satp_value(); }) {
                     const std::uint64_t satp = c.csr.satp_value();
