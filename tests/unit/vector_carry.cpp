@@ -163,14 +163,24 @@ CVMT_CASE(vector_carry_chain_scalar_legality_gating_and_vx_forms) {
 CVMT_CASE(vector_carry_mask_destination_overlap_group_rules) {
     vm64 m{0x4000};
     configure(m, 1u); // e8,m2; each data source occupies two registers.
-    m.regs().v.csr.vl = 1;
+    m.regs().v.csr.vl = 2;
     constexpr unsigned source_a = 8, source_b = 16;
-    put(m.regs().v.reg, source_a, 0, 8, 1);
-    put(m.regs().v.reg, source_b, 0, 8, 0xFF);
 
     for (const unsigned funct6 : {0x11u, 0x13u}) {
-        check(!execute(m, carry_inst(funct6, 0, source_b, source_a, source_b, true)),
-              "carry-out mask may overlap the low register of a source group");
+        const auto run_low_overlap = [&](unsigned destination) {
+            put(m.regs().v.reg, source_a, 0, 8, 1);
+            put(m.regs().v.reg, source_a, 1, 8, 3);
+            put(m.regs().v.reg, source_b, 0, 8, funct6 == 0x11u ? 0xFFu : 0u);
+            put(m.regs().v.reg, source_b, 1, 8, 4);
+            const auto trap = execute(
+                m, carry_inst(funct6, 0, destination, source_a, source_b, true));
+            check(!trap, "carry-out mask may overlap the low register of a source group");
+            if (!trap)
+                check((m.regs().v.reg[destination][0] & 3u) == 1u,
+                      "carry-out overlap preserves original source values across lanes");
+        };
+        run_low_overlap(source_b);
+        run_low_overlap(source_a);
         check(illegal(execute(m, carry_inst(funct6, 0, source_b + 1,
                                              source_a, source_b, true))),
               "carry-out mask rejects overlap with the middle register of vs2");
