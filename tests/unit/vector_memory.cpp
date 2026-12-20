@@ -239,8 +239,8 @@ CVMT_CASE(vector_whole_register_alignment_encoding_and_fault_restart) {
     trap = execute(m, whole_register(32, 1, false, 8, 3, true, 9));
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "whole-register load rejects reserved lumop");
-    // EVL=4 for one 128-bit register at EEW=32. The specification defines
-    // vstart >= EVL as transferring no elements for whole-register accesses.
+    // EVL=4 for one 128-bit register at EEW=32. vstart >= EVL is reserved
+    // by the current spec; this checks the implementation's existing no-op behavior.
     m.regs().v.csr.vstart = 4;
     m.regs().x.st(3, 0x4000); // Invalid address proves the body is skipped.
     set_vector_element(m.regs().v.reg, 8, 0, 32, 0xCAFEBABEu);
@@ -249,6 +249,13 @@ CVMT_CASE(vector_whole_register_alignment_encoding_and_fault_restart) {
     check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
               get_vector_element(m.regs().v.reg, 8, 0, 32) == 0xCAFEBABEu,
           "whole-register no-op resets vstart without touching the register group");
+    m.regs().v.csr.vstart = 4;
+    m.regs().x.st(3, 0x4000); // A store must not attempt this invalid address.
+    set_vector_element(m.regs().v.reg, 8, 0, 32, 0xDEADBEEFu);
+    check(!execute(m, whole_register(32, 1, true, 8, 3)),
+          "whole-register store with vstart at EVL completes as a no-op");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "whole-register store no-op resets vstart without a memory fault");
 
     // EVL-1 is the final element that can transfer for this encoding.
     m.regs().v.csr.vstart = 3;
@@ -2300,6 +2307,72 @@ CVMT_CASE(sv39_vlm_vsm_fault_and_restart_across_page_boundary) {
               load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1).value == 0x22 &&
               load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1 + 1).value == 0x33,
           "vsm restart completes remaining packed bytes in address order");
+}
+
+CVMT_CASE(sv39_whole_register_fault_and_restart_across_page_boundary) {
+    vm64_zicclsm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false);
+    m.regs().x.st(3, sv39_va1 - 8); // EEW=32: elements 0-1 mapped; element 2 faults.
+    for (unsigned i = 0; i < 4; ++i)
+        set_vector_element(m.regs().v.reg, 8, i, 32, 0xA0A00000u + i);
+    store_sv39_pa(m, sv39_data0 + 0xFF8, std::uint32_t{0x11223344u});
+    store_sv39_pa(m, sv39_data0 + 0xFFC, std::uint32_t{0x55667788u});
+
+    auto trap = execute_vector_handler(m, whole_register(32, 1, false, 8, 3));
+    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
+              std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::load &&
+              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1 &&
+              m.regs().v.csr.vstart == 2 && m.regs().pc == code,
+          "whole-register load page fault records the first missing element for restart");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 32) == 0x11223344u &&
+              get_vector_element(m.regs().v.reg, 8, 1, 32) == 0x55667788u &&
+              get_vector_element(m.regs().v.reg, 8, 2, 32) == 0xA0A00002u &&
+              get_vector_element(m.regs().v.reg, 8, 3, 32) == 0xA0A00003u,
+          "whole-register load commits mapped elements and preserves the faulting tail");
+    set_sv39_page(m, 9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint32_t{0x99AABBCCu});
+    store_sv39_pa(m, sv39_data1 + 4, std::uint32_t{0xDDEEFF00u});
+    check(!execute_vector_handler(m, whole_register(32, 1, false, 8, 3)),
+          "whole-register load restarts after mapping the missing page");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              get_vector_element(m.regs().v.reg, 8, 0, 32) == 0x11223344u &&
+              get_vector_element(m.regs().v.reg, 8, 1, 32) == 0x55667788u &&
+              get_vector_element(m.regs().v.reg, 8, 2, 32) == 0x99AABBCCu &&
+              get_vector_element(m.regs().v.reg, 8, 3, 32) == 0xDDEEFF00u,
+          "whole-register load restart preserves prior elements and completes the tail");
+
+    init_sv39_vector_machine(m, false);
+    m.regs().x.st(3, sv39_va1 - 8);
+    for (unsigned i = 0; i < 4; ++i)
+        set_vector_element(m.regs().v.reg, 8, i, 32, 0x10203040u + i);
+    store_sv39_pa(m, sv39_data0 + 0xFF8, std::uint32_t{0});
+    store_sv39_pa(m, sv39_data0 + 0xFFC, std::uint32_t{0});
+    store_sv39_pa(m, sv39_data1, std::uint32_t{0xDEADBEEFu});
+    store_sv39_pa(m, sv39_data1 + 4, std::uint32_t{0xCAFEBABEu});
+    trap = execute_vector_handler(m, whole_register(32, 1, true, 8, 3));
+    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
+              std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::store &&
+              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1 &&
+              m.regs().v.csr.vstart == 2 && m.regs().pc == code,
+          "whole-register store page fault records the first missing element for restart");
+    check(load_sv39_pa<vm64_zicclsm_sv39, std::uint32_t>(m, sv39_data0 + 0xFF8).value ==
+              0x10203040u &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint32_t>(m, sv39_data0 + 0xFFC).value ==
+              0x10203041u &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint32_t>(m, sv39_data1).value ==
+              0xDEADBEEFu &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint32_t>(m, sv39_data1 + 4).value ==
+              0xCAFEBABEu,
+          "whole-register store commits mapped elements and leaves the unmapped tail untouched");
+    set_sv39_page(m, 9, sv39_data1);
+    check(!execute_vector_handler(m, whole_register(32, 1, true, 8, 3)),
+          "whole-register store restarts after mapping the missing page");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint32_t>(m, sv39_data1).value ==
+                  0x10203042u &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint32_t>(m, sv39_data1 + 4).value ==
+                  0x10203043u,
+          "whole-register store restart writes the remaining elements and retires");
 }
 
 CVMT_CASE(supm_sv39_cross_page_vector_element_fault_mtval_and_restart) {
