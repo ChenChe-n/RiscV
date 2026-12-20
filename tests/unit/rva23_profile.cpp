@@ -451,6 +451,34 @@ CVMT_CASE(rva23u64_u_mode_ecall_traps_in_profile_configuration) {
                    "profile ECALL records precise trap CSRs and redirects to mtvec");
 }
 
+CVMT_CASE(rva23u64_u_mode_mret_traps_as_illegal_instruction) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, mret);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "profile enters U mode before testing MRET privilege");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100,
+                   "U-mode MRET traps to the machine handler");
+    std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(mcause == 2 && mepc == user_code && mtval == mret,
+                   "U-mode MRET records a precise illegal-instruction trap");
+}
+
 CVMT_CASE(rva23u64_u_mode_zicbop_hints_ignore_inaccessible_addresses) {
     profile_vm m{0x4000};
     auto& c = m.regs();
