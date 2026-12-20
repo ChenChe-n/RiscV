@@ -114,7 +114,8 @@ CVMT_CASE(zvbb_count_operations_cover_zero_and_element_boundaries) {
         const std::uint64_t mask = sew == 64 ? ~std::uint64_t{0}
                                                : (std::uint64_t{1} << sew) - 1u;
         for (const std::uint64_t source : {std::uint64_t{0}, std::uint64_t{1},
-                                           std::uint64_t{1} << (sew - 1u), mask}) {
+                                           std::uint64_t{1} << (sew - 1u), mask,
+                                           mask & 0x5555'5555'5555'5555ull}) {
             auto run = [&](unsigned selector) {
                 auto m = start<isa::rv64i, isa::v, isa::zvbb>(
                     opv(5, selector, 6, 2, 0x12), sew_code, 0, 1);

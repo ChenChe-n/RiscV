@@ -2,8 +2,6 @@
 
 // Zvbb: vector bit manipulation instructions. Included after vector.hpp so the
 // handlers share its vtype and element helpers.
-#include <bit>
-
 #include "cvm/cpu/exec/modules/vector.hpp"
 #include "cvm/cpu/isa.hpp"
 
@@ -27,15 +25,30 @@ namespace cvm::detail::exec {
             return r;
         }
         constexpr unsigned popcount(std::uint64_t x) noexcept {
-            return static_cast<unsigned>(std::popcount(x));
+            x -= (x >> 1) & 0x5555'5555'5555'5555ull;
+            x = (x & 0x3333'3333'3333'3333ull) +
+                ((x >> 2) & 0x3333'3333'3333'3333ull);
+            x = (x + (x >> 4)) & 0x0F0F'0F0F'0F0F'0F0Full;
+            x += x >> 8;
+            x += x >> 16;
+            x += x >> 32;
+            return static_cast<unsigned>(x & 0x7Fu);
         }
         constexpr unsigned clz_element(std::uint64_t x, unsigned sew) noexcept {
-            const unsigned padding = 64u - sew;
-            return static_cast<unsigned>(std::countl_zero(x)) - padding;
+            x &= ::cvm::detail::exec::vector::element_mask(sew);
+            x |= x >> 1;
+            x |= x >> 2;
+            x |= x >> 4;
+            x |= x >> 8;
+            x |= x >> 16;
+            x |= x >> 32;
+            return sew - popcount(x);
         }
         constexpr unsigned ctz_element(std::uint64_t x, unsigned sew) noexcept {
-            const auto high_bits = ~::cvm::detail::exec::vector::element_mask(sew);
-            return static_cast<unsigned>(std::countr_zero(x | high_bits));
+            const auto mask = ::cvm::detail::exec::vector::element_mask(sew);
+            x &= mask;
+            const std::uint64_t lowest_bit = x & (std::uint64_t{0} - x);
+            return popcount((lowest_bit - 1u) & mask);
         }
 
         template <operation Op, form Form>
