@@ -2269,6 +2269,28 @@ CVMT_CASE(vector_segment_fault_only_first_masked_before_first_active_fault) {
     // the faulting element, so lane 1 is deliberately not checked here.
 }
 
+CVMT_CASE(vector_segment_fault_only_first_vstart_lane_fault_is_suppressed) {
+    vm64 m{0x4000};
+    configure(m, 0, 3); // e8,m1; vta=0, vl=3.
+    m.regs().v.csr.vstart = 1;
+    m.regs().x.st(3, 0x4000); // Both fields of lane 1 are outside RAM.
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0x31);
+    set_vector_element(m.regs().v.reg, 9, 0, 8, 0x42);
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0x53);
+    set_vector_element(m.regs().v.reg, 9, 1, 8, 0x64);
+
+    check(!execute(m, segment_ff(8, 2, 8, 3)),
+          "segment FOF suppresses a fault at nonzero-vstart lane index one");
+    check(m.regs().v.csr.vl == 1 && m.regs().v.csr.vstart == 0 &&
+              m.regs().pc == code + 4,
+          "segment FOF trims vl to the architectural fault index and retires");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0x31 &&
+              get_vector_element(m.regs().v.reg, 9, 0, 8) == 0x42,
+          "segment FOF preserves every field in the prestart lane");
+    // Segment FOF permits implementation-dependent writes among fields of
+    // the faulting lane; lane 1 is intentionally not asserted.
+}
+
 CVMT_CASE(vector_segment_fault_only_first_mask_vstart_and_fault_interaction) {
     vm64 m{0x4000};
     configure(m, 1u << 7, 4); // e8,m1; vma=1, vta=0.
