@@ -2950,6 +2950,43 @@ CVMT_CASE(vector_integer_slide1_scalar_mask_vstart_and_tail) {
           "RV32 negative vslide1 scalar is sign-extended to e64");
 }
 
+CVMT_CASE(vector_integer_zvkt_slide1_scalar_data_boundaries_all_widths) {
+    constexpr unsigned vd = 8, vs2 = 12, rs1 = 3;
+    vm64_zvkt m{0x4000};
+    for (unsigned sew_code = 0; sew_code <= 3; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        const std::array<std::uint64_t, 4> scalar_values{{0, sign, mask, 0xA5A5A5A5A5A5A5A5ull & mask}};
+        configure_full(m, sew_code << 3);
+        constexpr unsigned vl = 4;
+        m.regs().v.csr.vl = vl;
+        for (unsigned lane = 0; lane < vl; ++lane)
+            put(m.regs().v.reg, vs2, lane, sew, (0x123456789ABCDEF0ull + lane * 0x1111111111111111ull) & mask);
+
+        for (const std::uint64_t scalar : scalar_values) {
+            m.regs().x.st(rs1, scalar);
+            check(!execute(m, permute_inst(0x0E, 6, vd, rs1, vs2)),
+                  std::format("Zvkt vslide1up.vx accepts scalar data SEW={}", sew));
+            cvmtest::check_eq(get(m.regs().v.reg, vd, 0, sew), scalar & mask,
+                              "Zvkt vslide1up inserts the full scalar data value");
+            for (unsigned lane = 1; lane < vl; ++lane)
+                cvmtest::check_eq(get(m.regs().v.reg, vd, lane, sew),
+                                  (0x123456789ABCDEF0ull + (lane - 1u) * 0x1111111111111111ull) & mask,
+                                  "Zvkt vslide1up shifts vector data independently of inserted value");
+
+            check(!execute(m, permute_inst(0x0F, 6, vd, rs1, vs2)),
+                  std::format("Zvkt vslide1down.vx accepts scalar data SEW={}", sew));
+            for (unsigned lane = 0; lane + 1 < vl; ++lane)
+                cvmtest::check_eq(get(m.regs().v.reg, vd, lane, sew),
+                                  (0x123456789ABCDEF0ull + (lane + 1u) * 0x1111111111111111ull) & mask,
+                                  "Zvkt vslide1down shifts vector data independently of inserted value");
+            cvmtest::check_eq(get(m.regs().v.reg, vd, vl - 1, sew), scalar & mask,
+                              "Zvkt vslide1down inserts the full scalar data value");
+        }
+    }
+}
+
 CVMT_CASE(vector_integer_gather_forms_indices_mask_and_vstart) {
     vm64 m{0x4000};
     configure_full(m, 0);
