@@ -566,6 +566,12 @@ CVMT_CASE(vector_float_widening_add_sub_wide_source_forms) {
               get(m, d, 3, 64) == 0xFFFFFFFFFFFFFFFFull && m.regs().v.csr.vstart == 0,
           "wide-source scalar form preserves prestart and applies mask/tail policy");
 
+    configure_add(m, 2u); // e32,m1; v0 is the predicate, not a wide data source.
+    const auto masked_v0_wide_source = execute(m, inst(0x34, 1, d, 16, 0, false));
+    check(masked_v0_wide_source &&
+              std::holds_alternative<cvm::illegal_instruction>(*masked_v0_wide_source),
+          "masked vfwadd.wv rejects v0 as its wide vs2 source");
+
     // The wide vs2 group may exactly overlap vd. A narrow vs1 overlap is
     // separately legal only in vd's high register, and may not alias vs2.
     configure_add(m, 2u);
