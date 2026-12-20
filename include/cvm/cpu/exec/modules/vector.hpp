@@ -2195,7 +2195,14 @@ namespace cvm::detail::exec {
 
                         const std::uint64_t bit_mask = std::uint64_t{1} << (i % 64);
                         auto& word = result[static_cast<unsigned>(i / 64)];
-                        word = bit ? (word | bit_mask) : (word & ~bit_mask);
+                        if constexpr (std::is_base_of_v<
+                                          ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
+                            const std::uint64_t value_mask =
+                                std::uint64_t{0} - static_cast<std::uint64_t>(bit);
+                            word = (word & ~bit_mask) | (bit_mask & value_mask);
+                        } else {
+                            word = bit ? (word | bit_mask) : (word & ~bit_mask);
+                        }
                     }
 
                     // Mask destination tails are always agnostic, irrespective of vta.

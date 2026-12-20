@@ -708,6 +708,59 @@ CVMT_CASE(vector_float_widening_fused_accumulate_family) {
           "widening fused rejects reserved EMUL/SEW/encoding and requires D");
 }
 
+CVMT_CASE(vector_float_vfwmacc_vv_both_sources_high_overlap_snapshot) {
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 8, source = 9;
+    configure_add(m, 2u); // e32,m1; widening destination is e64,m2.
+    m.regs().v.csr.vl = 4;
+
+    // Initialize the full wide accumulator first. Writing the narrow source group
+    // below intentionally overwrites part of its physical v8-v9 register group.
+    constexpr std::array<std::uint64_t, 4> initial_accumulator = {
+        0x3FF0000000000000ull, //  1.0
+        0xC000000000000000ull, // -2.0
+        0x4008000000000000ull, //  3.0
+        0x4010000000000000ull  //  4.0
+    };
+    for (unsigned lane = 0; lane < 4; ++lane)
+        put(m, vd, lane, 64, initial_accumulator[lane]);
+
+    constexpr std::array<std::uint32_t, 4> narrow_source = {
+        0x40000000u, // 2.0
+        0x40400000u, // 3.0
+        0x40800000u, // 4.0
+        0x40A00000u  // 5.0
+    };
+    for (unsigned lane = 0; lane < 4; ++lane)
+        put(m, source, lane, 32, narrow_source[lane]);
+
+    // Snapshot both operands only after the overlapping physical layout is final.
+    std::array<std::uint32_t, 4> source_snapshot{};
+    std::array<std::uint64_t, 4> accumulator_snapshot{};
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        source_snapshot[lane] = static_cast<std::uint32_t>(get(m, source, lane, 32));
+        accumulator_snapshot[lane] = get(m, vd, lane, 64);
+    }
+
+    std::array<std::uint64_t, 4> expected{};
+    const auto frm = static_cast<std::uint32_t>((m.regs().f.fcsr >> 5) & 7u);
+    cvm::detail::exec::softfp::with_round(frm, [&] {
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            const auto multiplicand = cvm::detail::exec::softfp::convert<32, 64>(
+                source_snapshot[lane]);
+            expected[lane] = cvm::detail::exec::softfp::api<64>::mul_add(
+                multiplicand, multiplicand, accumulator_snapshot[lane]);
+        }
+    });
+
+    const auto inst = vf_fused_inst(0x3C, 1, vd, source, source);
+    check(!execute(m, inst), "vfwmacc.vv accepts simultaneous legal high-half source overlaps");
+    bool matches_snapshot = true;
+    for (unsigned lane = 0; lane < 4; ++lane)
+        matches_snapshot = matches_snapshot && get(m, vd, lane, 64) == expected[lane];
+    check(matches_snapshot,
+          "vfwmacc.vv computes every lane from pre-execution snapshots of the final overlap layout");
+}
 CVMT_CASE(vector_float_fused_multiply_add_family) {
     vm_vf m{0x4000};
     constexpr unsigned vd = 8, vs2 = 12, vs1 = 16, fs1 = 3;
