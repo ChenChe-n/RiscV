@@ -2397,6 +2397,51 @@ CVMT_CASE(zicclsm_sv39_unit_segment_field_cross_page_fault_and_restart) {
 }
 
 
+CVMT_CASE(zicclsm_sv39_unit_segment_nonzero_vstart_cross_page_fault_mask_restart) {
+    vm64_zicclsm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 is mapped; VPN 9 is missing.
+    m.regs().v.csr.vtype = 1u << 3; // e16,m1; vma=vta=0.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b010, 0}; // lane 1 active; lane 2 masked.
+    m.regs().x.st(3, sv39_va1 - 7); // lane 1 starts at 8FFD; field 1 crosses at 8FFF.
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0xA0A0);
+    set_vector_element(m.regs().v.reg, 9, 0, 16, 0xB0B0);
+    set_vector_element(m.regs().v.reg, 8, 1, 16, 0xA1A1);
+    set_vector_element(m.regs().v.reg, 9, 1, 16, 0xB1B1);
+    set_vector_element(m.regs().v.reg, 8, 2, 16, 0xA2A2);
+    set_vector_element(m.regs().v.reg, 9, 2, 16, 0xB2B2);
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint16_t{0x1122});
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x33});
+
+    const auto inst = segment(16, 2, false, 8, 3, false);
+    const auto trap = execute_vector_handler(m, inst);
+    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
+              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1,
+          "nonzero-vstart segment reports the missing page in the active lane's crossing field");
+    check(m.regs().v.csr.vstart == 1 && m.regs().pc == code,
+          "segment fault preserves the active segment index and instruction PC");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 16) == 0xA0A0 &&
+              get_vector_element(m.regs().v.reg, 9, 0, 16) == 0xB0B0 &&
+              get_vector_element(m.regs().v.reg, 8, 2, 16) == 0xA2A2 &&
+              get_vector_element(m.regs().v.reg, 9, 2, 16) == 0xB2B2,
+          "prestart and masked segments retain their destination values across the fault");
+
+    set_sv39_page(m, 9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0x44});
+    check(!execute_vector_handler(m, inst),
+          "unit segment restarts from nonzero vstart after mapping the crossing field");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "restarted unit segment clears vstart and retires");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 16) == 0xA0A0 &&
+              get_vector_element(m.regs().v.reg, 9, 0, 16) == 0xB0B0 &&
+              get_vector_element(m.regs().v.reg, 8, 1, 16) == 0x1122 &&
+              get_vector_element(m.regs().v.reg, 9, 1, 16) == 0x4433 &&
+              get_vector_element(m.regs().v.reg, 8, 2, 16) == 0xA2A2 &&
+              get_vector_element(m.regs().v.reg, 9, 2, 16) == 0xB2B2,
+          "restart completes the active segment while preserving prestart and masked segments");
+}
+
 CVMT_CASE(zicclsm_sv39_unit_segment_store_field_cross_page_fault_and_restart) {
     vm64_zicclsm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false);
