@@ -2017,6 +2017,38 @@ CVMT_CASE(vector_unit_stride_segment_fault_only_first_all_nf_eew_and_tail) {
           "segment fault-only-first is illegal when V is disabled");
 }
 
+CVMT_CASE(vector_segment_fault_only_first_mask_vstart_and_fault_interaction) {
+    vm64 m{0x4000};
+    configure(m, 1u << 7, 4); // e8,m1; vma=1, vta=0.
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b1101u, 0}; // lane 1 masked; lanes 2 and 3 active.
+    m.regs().x.st(3, 0x3FFDu);
+    m.mem().template store<std::uint8_t>(0x3FFD, 0x41);
+    m.mem().template store<std::uint8_t>(0x3FFE, 0x42);
+    for (unsigned field = 0; field < 2; ++field) {
+        set_vector_element(m.regs().v.reg, 8 + field, 0, 8, 0x10 + field);
+        set_vector_element(m.regs().v.reg, 8 + field, 1, 8, 0x20 + field);
+        set_vector_element(m.regs().v.reg, 8 + field, 2, 8, 0x30 + field);
+        set_vector_element(m.regs().v.reg, 8 + field, 3, 8, 0x40 + field);
+    }
+
+    check(!execute(m, segment_ff(8, 2, 8, 3, false)),
+          "segment fault-only-first suppresses a later active lane fault after vstart");
+    check(m.regs().v.csr.vl == 2 && m.regs().v.csr.vstart == 0 &&
+              m.regs().pc == code + 4,
+          "masked lane does not become a fault; later segment fault shortens vl and retires");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0x10 &&
+              get_vector_element(m.regs().v.reg, 9, 0, 8) == 0x11,
+          "segment FOF preserves prestart lane fields");
+    check(get_vector_element(m.regs().v.reg, 8, 1, 8) == 0xFF &&
+              get_vector_element(m.regs().v.reg, 9, 1, 8) == 0xFF,
+          "segment FOF applies vma to both fields in the masked lane");
+    check(get_vector_element(m.regs().v.reg, 8, 2, 8) == 0x30 &&
+              get_vector_element(m.regs().v.reg, 9, 2, 8) == 0x31 &&
+              get_vector_element(m.regs().v.reg, 8, 3, 8) == 0x40 &&
+              get_vector_element(m.regs().v.reg, 9, 3, 8) == 0x41,
+          "segment FOF leaves faulting and vta-undisturbed tail fields unchanged");
+}
 namespace {
     using vm64_zicclsm_sv39 = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                                           isa::sv39, isa::zicclsm, isa::v>;
