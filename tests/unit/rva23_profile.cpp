@@ -602,6 +602,61 @@ CVMT_CASE(rva23u64_u_mode_zawrs_preserves_lr_reservation) {
                    "ordinary U-mode execution continues after both profile WRS forms");
 }
 
+CVMT_CASE(rva23u64_u_mode_wfi_obeys_tw) {
+    constexpr std::uint32_t wfi = 0x10500073u;
+    constexpr std::uint64_t tw = 1ull << 21;
+    {
+        profile_vm m{0x4000};
+        auto& c = m.regs();
+        m.mem().pmp().set_addr(0, 0x4000 >> 2);
+        m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                    cvm::detail::vram::pmp_file::w |
+                                    cvm::detail::vram::pmp_file::x |
+                                    cvm::detail::vram::pmp_file::a_tor);
+        c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+        c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0); // TW=0.
+        m.mem().template store<std::uint32_t>(machine_code, mret);
+        m.mem().template store<std::uint32_t>(user_code, wfi);
+        m.mem().template store<std::uint32_t>(user_code + 4, addi_x12_1);
+        c.pc = machine_code;
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                       "profile enters U mode with TW clear");
+        cvmtest::check(!m.step() && m.waiting() && c.pc == user_code,
+                       "U-mode WFI waits when TW is clear");
+        m.wake();
+        cvmtest::check(!m.step() && !m.waiting() && c.pc == user_code + 4,
+                       "host wake retires U-mode WFI and resumes at the next instruction");
+        cvmtest::check(!m.step() && c.x.ld(12) == 1,
+                       "U-mode execution continues after WFI wake");
+    }
+    {
+        profile_vm m{0x4000};
+        auto& c = m.regs();
+        m.mem().pmp().set_addr(0, 0x4000 >> 2);
+        m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                    cvm::detail::vram::pmp_file::w |
+                                    cvm::detail::vram::pmp_file::x |
+                                    cvm::detail::vram::pmp_file::a_tor);
+        c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+        c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+        c.csr.write(cvm::detail::reg::csr_addr::mstatus, tw);
+        m.mem().template store<std::uint32_t>(machine_code, mret);
+        m.mem().template store<std::uint32_t>(user_code, wfi);
+        c.pc = machine_code;
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                       "profile enters U mode with TW set");
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                           c.pc == machine_code + 0x100,
+                       "U-mode WFI traps when TW is set");
+        std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+        c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+        c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+        cvmtest::check(mcause == 2 && mepc == user_code && mtval == wfi,
+                       "TW-denied U-mode WFI records a precise illegal-instruction trap");
+    }
+}
+
 CVMT_CASE(rva23u64_profile_fetches_unaligned_32bit_instruction) {
     profile_vm m{0x4000};
     auto& c = m.regs();
