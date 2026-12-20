@@ -716,7 +716,7 @@ CVMT_CASE(vector_signed_unsigned_minmax_all_forms_widths_and_policies) {
 CVMT_CASE(vector_single_width_shifts_all_forms_widths_and_policies) {
     // funct6: vsll=100101, vsrl=101000, vsra=101001.
     constexpr std::array<unsigned, 3> funct6s{{0x25, 0x28, 0x29}};
-    constexpr std::array<unsigned, 3> sew_codes{{0, 2, 3}}; // e8, e32, e64
+    constexpr std::array<unsigned, 4> sew_codes{{0, 1, 2, 3}}; // e8, e16, e32, e64
     constexpr unsigned vd = 8;
     constexpr unsigned vs1 = 12;
     constexpr unsigned vs2 = vd; // Legal vd==vs2 overlap.
@@ -786,6 +786,56 @@ CVMT_CASE(vector_single_width_shifts_all_forms_widths_and_policies) {
         }
     }
 }
+CVMT_CASE(vector_single_width_shift_count_boundaries) {
+    constexpr std::array<unsigned, 3> funct6s{{0x25, 0x28, 0x29}};
+    constexpr unsigned vd = 16, vs1 = 12, vs2 = 8;
+    vm64 m{0x4000};
+
+    for (unsigned sew_code = 0; sew_code < 4; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t mask = mask_for(sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        const unsigned lmul = sew == 64 ? 1u : 0u;
+        configure_full(m, (sew_code << 3) | lmul);
+        m.regs().v.csr.vl = 1;
+        constexpr std::array<std::uint64_t, 5> patterns{{0, 1, 0x7FFFFFFFFFFFFFFFull,
+                                                         0x8000000000000000ull,
+                                                         0xFFFFFFFFFFFFFFFFull}};
+
+        for (unsigned op = 0; op < funct6s.size(); ++op) {
+            for (unsigned form = 0; form < 3; ++form) {
+                const std::array<std::uint64_t, 5> counts{{0, 1, sew - 1u, sew, sew + 1u}};
+                for (std::uint64_t raw_count : counts) {
+                    if (form == 2 && raw_count > 31u) continue; // .vi has uimm5 only.
+                    const std::uint64_t amount = raw_count & (sew - 1u);
+                    const unsigned funct3 = form == 0 ? 0u : form == 1 ? 4u : 3u;
+                    const unsigned operand = form == 0 ? vs1 : form == 1 ? 1u :
+                                             static_cast<unsigned>(raw_count);
+                    if (form == 1) m.regs().x.st(1, raw_count);
+                    if (form == 0) put(m.regs().v.reg, vs1, 0, sew, raw_count);
+
+                    for (std::uint64_t raw_value : patterns) {
+                        const std::uint64_t value = raw_value & mask;
+                        put(m.regs().v.reg, vs2, 0, sew, value);
+                        check(!execute(m, shift_inst(funct6s[op], funct3, vd, operand, vs2)),
+                              "single-width shift boundary encoding executes");
+                        std::uint64_t expected = 0;
+                        if (op == 0) expected = (value << amount) & mask;
+                        else {
+                            expected = value >> amount;
+                            if (op == 2 && (value & sign) != 0)
+                                expected |= mask ^ (mask >> amount);
+                        }
+                        cvmtest::check_eq(get(m.regs().v.reg, vd, 0, sew), expected,
+                            std::format("shift boundary op={} form={} sew={} raw={} value={}",
+                                        op, form, sew, raw_count, value));
+                    }
+                }
+            }
+        }
+    }
+}
+
 CVMT_CASE(vector_integer_high_multiply_signed_correction_boundaries) {
     vm64 m{0x4000};
     constexpr unsigned vd = 8, va = 12, vb = 16;

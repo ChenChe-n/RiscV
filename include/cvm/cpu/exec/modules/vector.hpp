@@ -1727,6 +1727,46 @@ namespace cvm::detail::exec {
 
         template <shift_kind Kind, shift_form Form>
         struct shift {
+            template <unsigned Width, unsigned Stage>
+#if defined(_MSC_VER)
+            __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+            __attribute__((noinline))
+#endif
+            static std::uint64_t shift_stage(std::uint64_t value, std::uint64_t amount,
+                                             std::uint64_t mask) {
+                if constexpr (Stage == (Width == 8 ? 3u : Width == 16 ? 4u : Width == 32 ? 5u : 6u)) {
+                    return value;
+                } else {
+                    constexpr unsigned distance = 1u << Stage;
+                    std::uint64_t candidate = 0;
+                    if constexpr (Kind == shift_kind::left_logical) {
+                        candidate = (value << distance) & mask;
+                    } else {
+                        candidate = value >> distance;
+                        if constexpr (Kind == shift_kind::right_arithmetic) {
+                            const std::uint64_t sign = value >> (Width - 1u);
+                            candidate |= (std::uint64_t{0} - sign) &
+                                         (mask ^ (mask >> distance));
+                        }
+                    }
+
+                    // Select the fixed-distance candidate with an all-zero/all-one mask.
+                    // The amount only feeds bitwise arithmetic, never a branch or shift count.
+                    const std::uint64_t select =
+                        std::uint64_t{0} - ((amount >> Stage) & std::uint64_t{1});
+                    value ^= (value ^ candidate) & select;
+                    return shift_stage<Width, Stage + 1>(value, amount, mask);
+                }
+            }
+
+            template <unsigned Width>
+            static std::uint64_t data_independent_shift(std::uint64_t value,
+                                                        std::uint64_t amount,
+                                                        std::uint64_t mask) {
+                return shift_stage<Width, 0>(value, amount, mask);
+            }
+
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 decoded_vtype type{};
@@ -1771,21 +1811,17 @@ namespace cvm::detail::exec {
                                 else
                                     return scalar & shift_mask;
                             }();
-                            std::uint64_t result = 0;
-                            if constexpr (Kind == shift_kind::left_logical) {
-                                // value is unsigned and amount is always less than SEW <= 64.
-                                result = (value << amount) & mask;
-                            } else if constexpr (Kind == shift_kind::right_logical) {
-                                result = value >> amount;
-                            } else {
-                                // Construct sign fill with unsigned operations; signed right
-                                // shift is implementation-defined and must not be relied on.
-                                result = value >> amount;
-                                const std::uint64_t sign_bit = std::uint64_t{1} << (type.sew - 1);
-                                const std::uint64_t sign_mask = std::uint64_t{0} -
-                                    ((value & sign_bit) >> (type.sew - 1));
-                                result |= sign_mask & (mask ^ (mask >> amount));
-                            }
+                            // SEW is public configuration. Each specialization has a fixed
+                            // number of constant-distance stages; operand bits only select
+                            // candidates through bitwise masks.
+                            const std::uint64_t result = [&]() -> std::uint64_t {
+                                switch (type.sew) {
+                                case 8: return data_independent_shift<8>(value, amount, mask);
+                                case 16: return data_independent_shift<16>(value, amount, mask);
+                                case 32: return data_independent_shift<32>(value, amount, mask);
+                                default: return data_independent_shift<64>(value, amount, mask);
+                                }
+                            }();
                             set_element(v, vd, i, type.sew, result & mask);
                         } else if (vma) {
                             set_element(v, vd, i, type.sew, mask);
