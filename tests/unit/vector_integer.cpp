@@ -2534,6 +2534,18 @@ CVMT_CASE(vector_integer_narrowing_shift_forms_and_overlap) {
     }
 }
 
+CVMT_CASE(vector_integer_narrowing_shift_fractional_lmul_same_base_overlap) {
+    vm64 m{0x4000};
+    configure_full(m, 7u); // e8,mf2; wide EEW=16 gives EMUL=m1.
+    m.regs().v.csr.vl = 1;
+    put(m.regs().v.reg, 8, 0, 16, 0x0134);
+
+    check(!execute(m, widening_addsub_inst(0x2C, 3, 8, 0, 8)),
+          "vnsrl.wi permits same-base overlap at fractional LMUL");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0x34,
+          "fractional-LMUL narrowing shift reads the wide source before writeback");
+}
+
 CVMT_CASE(vector_integer_narrowing_wv_overlap_mask_vstart_and_agnostic) {
     constexpr unsigned vd = 8, shift_vector = 12;
     vm64 m{0x4000};
