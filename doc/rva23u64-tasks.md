@@ -14,4 +14,4 @@
 - 已实现 RVA23 标量扩展及主要 RVV 整数、浮点、掩码、归约和内存指令；可选 Zvbc 支持 e64 `vclmul` 家族。
 - RVV memory/restart 审查已完成，覆盖 unit-stride、strided、indexed ordered/unordered、segment、FOF、mask 和 whole-register 路径，包括跨页与非零 `vstart`。segment 字段部分写回顺序只作为 CVM 当前行为记录。
 - 最近已完成计数器 CSR 与 `mcountinhibit` 退休时序修正、U-mode 权限及 FS/VS-Off 覆盖；详见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
-- 验证记录：最近 G++ `vector_integer` 定向测试通过（1/1）；此前 G++ 全量 unit 46/46 通过，Clang 19.1.1 的 `vector_integer`、`vector_float`、`vector_carry`、`rva23_profile` 定向测试 4/4 通过。narrowing EMUL 与 carry mask overlap 边界均通过两编译器测试。Clang `vmsbc.vv` 生成码 spot check 已记录；Zvkt 功能通过和单 handler 检查均不构成完整 DIEL 证明。
+- 验证记录：最近 G++ 全量 unit 46/46 通过（含新增 `vcompress.vm` overlap 用例）；Clang 19.1.1 的 `vector_integer`、`vector_float`、`vector_carry`、`rva23_profile` 定向测试 4/4 通过。narrowing EMUL 与 carry mask overlap 边界均通过两编译器测试。Clang `vmsbc.vv` 生成码 spot check 已记录；Zvkt 功能通过和单 handler 检查均不构成完整 DIEL 证明。
