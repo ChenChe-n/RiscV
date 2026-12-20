@@ -3117,6 +3117,29 @@ CVMT_CASE(vector_integer_vrgatherei16_indices_mask_vstart_overlap_and_gating) {
           "vrgatherei16 is gated when V is disabled");
 }
 
+CVMT_CASE(vector_integer_zvkt_vrgatherei16_e64_fractional_index_emul) {
+    vm64_zvkt m{0x4000};
+    configure_full(m, 3u << 3); // e64,m1; 16-bit index EMUL=mf4
+    m.regs().v.csr.vl = 2;
+    put(m.regs().v.reg, 12, 0, 64, 0x0123'4567'89AB'CDEF);
+    put(m.regs().v.reg, 12, 1, 64, 0xFEDC'BA98'7654'3210);
+    put(m.regs().v.reg, 4, 0, 16, 0); // first source element
+    put(m.regs().v.reg, 4, 1, 16, 1); // VLMAX - 1
+    check(!execute(m, permute_inst(0x0E, 0, 8, 4, 12)),
+          "Zvkt vrgatherei16 accepts e64 with fractional index EMUL");
+    check(get(m.regs().v.reg, 8, 0, 64) == 0x0123'4567'89AB'CDEF &&
+              get(m.regs().v.reg, 8, 1, 64) == 0xFEDC'BA98'7654'3210,
+          "e64 vrgatherei16 selects index zero and VLMAX-1");
+
+    put(m.regs().v.reg, 4, 0, 16, 2); // VLMAX
+    put(m.regs().v.reg, 4, 1, 16, 0xFFFF);
+    m.regs().pc = code;
+    check(!execute(m, permute_inst(0x0E, 0, 8, 4, 12)),
+          "e64 vrgatherei16 executes with out-of-range 16-bit indices");
+    check(get(m.regs().v.reg, 8, 0, 64) == 0 && get(m.regs().v.reg, 8, 1, 64) == 0,
+          "e64 vrgatherei16 zero-fills VLMAX and 0xffff indices");
+}
+
 CVMT_CASE(vector_integer_compress_iota_vid_and_v_gating) {
     vm64 m{0x4000};
     configure_full(m, 1u << 6); // e8,m1, vta=1
