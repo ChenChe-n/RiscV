@@ -1996,6 +1996,55 @@ CVMT_CASE(vector_integer_narrowing_clip_rounding_and_saturation) {
     }
 }
 
+CVMT_CASE(vector_integer_zvkt_narrowing_shift_boundaries) {
+    constexpr std::array<unsigned, 2> funct6s{{0x2C, 0x2D}};
+    constexpr unsigned vd = 8, shift_vector = 12, wide_source = 16;
+    vm64_zvkt m{0x4000};
+
+    for (unsigned sew_code = 0; sew_code < 3; ++sew_code) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned wide_sew = sew * 2u;
+        const unsigned lmul = sew_code == 2 ? 1u : 0u;
+        const std::uint64_t wide_mask = mask_for(wide_sew);
+        const std::uint64_t dest_mask = mask_for(sew);
+        const std::uint64_t sign = std::uint64_t{1} << (wide_sew - 1u);
+        const std::array<std::uint64_t, 5> amounts{{0, 1, wide_sew - 1u,
+                                                    wide_sew, wide_sew + 1u}};
+        const std::array<std::uint64_t, 5> values{{0, 1, sign - 1u, sign, wide_mask}};
+
+        for (unsigned op = 0; op < funct6s.size(); ++op) {
+            for (unsigned form = 0; form < 3; ++form) {
+                for (std::uint64_t raw_amount : amounts) {
+                    if (form == 2 && raw_amount > 31u) continue;
+                    const unsigned funct3 = form == 0 ? 0u : form == 1 ? 4u : 3u;
+                    const unsigned operand = form == 0 ? shift_vector : form == 1 ? 1u :
+                                             static_cast<unsigned>(raw_amount);
+                    configure_full(m, (sew_code << 3) | lmul);
+                    m.regs().v.csr.vl = 1;
+                    if (form == 1) m.regs().x.st(1, raw_amount);
+                    const unsigned amount = static_cast<unsigned>(raw_amount & (wide_sew - 1u));
+
+                    for (std::uint64_t raw_value : values) {
+                        const std::uint64_t value = raw_value & wide_mask;
+                        put(m.regs().v.reg, wide_source, 0, wide_sew, value);
+                        if (form == 0)
+                            put(m.regs().v.reg, shift_vector, 0, sew, raw_amount);
+                        check(!execute(m, shift_inst(funct6s[op], funct3, vd, operand, wide_source)),
+                              std::format("Zvkt narrowing shift executes op={} form={} SEW={} amount={}",
+                                          op, form, sew, raw_amount));
+                        std::uint64_t expected = value >> amount;
+                        if (op == 1 && (value & sign) != 0)
+                            expected |= wide_mask ^ (wide_mask >> amount);
+                        cvmtest::check_eq(get(m.regs().v.reg, vd, 0, sew), expected & dest_mask,
+                            std::format("Zvkt narrowing shift result op={} form={} SEW={} amount={} value={}",
+                                        op, form, sew, raw_amount, value));
+                    }
+                }
+            }
+        }
+    }
+}
+
 CVMT_CASE(vector_integer_narrowing_shift_forms_and_overlap) {
     struct operation { unsigned funct6; bool arithmetic; };
     constexpr std::array<operation, 2> operations{{{0x2C, false}, {0x2D, true}}};

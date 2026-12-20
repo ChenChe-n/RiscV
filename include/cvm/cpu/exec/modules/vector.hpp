@@ -3345,6 +3345,20 @@ namespace cvm::detail::exec {
 
         enum class narrowing_shift_form : std::uint8_t { wv, wx, wi };
 
+        template <bool Arithmetic, narrowing_shift_form Form, unsigned Width>
+        static std::uint64_t fixed_narrowing_shift(std::uint64_t value, unsigned amount,
+                                                   std::uint64_t mask) {
+            constexpr shift_form source_form = Form == narrowing_shift_form::wv ? shift_form::vv :
+                                               Form == narrowing_shift_form::wx ? shift_form::vx :
+                                                                                  shift_form::vi;
+            if constexpr (Arithmetic)
+                return shift<shift_kind::right_arithmetic, source_form>::template
+                    data_independent_shift<Width>(value, amount, mask);
+            else
+                return shift<shift_kind::right_logical, source_form>::template
+                    data_independent_shift<Width>(value, amount, mask);
+        }
+
         template <bool Arithmetic, narrowing_shift_form Form>
         struct narrowing_shift {
             template <class Regs, class Mem, class Io>
@@ -3412,11 +3426,21 @@ namespace cvm::detail::exec {
                                 return static_cast<std::uint64_t>(operand);
                         }();
                         const unsigned shift = static_cast<unsigned>(shift_source & (wide_sew - 1u));
-                        std::uint64_t shifted = value >> shift;
-                        if constexpr (Arithmetic) {
-                            const std::uint64_t sign_fill = std::uint64_t{0} -
-                                ((value & sign_bit) >> (wide_sew - 1u));
-                            shifted |= sign_fill & (wide_mask ^ (wide_mask >> shift));
+                        std::uint64_t shifted = 0;
+                        if constexpr (std::is_base_of_v<
+                                          ::cvm::detail::reg::empty<::cvm::isa::zvkt>, Regs>) {
+                            switch (wide_sew) {
+                            case 16: shifted = fixed_narrowing_shift<Arithmetic, Form, 16>(value, shift, wide_mask); break;
+                            case 32: shifted = fixed_narrowing_shift<Arithmetic, Form, 32>(value, shift, wide_mask); break;
+                            default: shifted = fixed_narrowing_shift<Arithmetic, Form, 64>(value, shift, wide_mask); break;
+                            }
+                        } else {
+                            shifted = value >> shift;
+                            if constexpr (Arithmetic) {
+                                const std::uint64_t sign_fill = std::uint64_t{0} -
+                                    ((value & sign_bit) >> (wide_sew - 1u));
+                                shifted |= sign_fill & (wide_mask ^ (wide_mask >> shift));
+                            }
                         }
                         set_element(c.v, vd, i, sew, shifted & dest_mask);
                     }
