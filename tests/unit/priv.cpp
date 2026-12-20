@@ -262,6 +262,13 @@ CVMT_CASE(basics) {
         check(((status >> 9) & 3) == 0, "没有 V 时 VS 应为 0");
         check((status >> 63) == 0, "没有 F / V 时 SD 不该置起");
 
+        // MPRV 只在实现 U-mode 时可写；没有 U-mode 的配置应继续硬连零。
+        cvm::vm<isa::rv64i, isa::zicsr> no_u{mem_size};
+        check(no_u.regs().csr.write(csr_mstatus, cvm::detail::reg::status_bits::mprv),
+              "no-U configuration accepts an mstatus write");
+        check((get_csr(no_u, csr_mstatus) & cvm::detail::reg::status_bits::mprv) == 0,
+              "MPRV remains WARL zero when U-mode is not implemented");
+
         // 有 V 时初始 VS 报脏，SD 随之置起；sstatus 也必须暴露状态位。
         cvm::vm<isa::rv64i, isa::v, isa::zicsr, isa::mode_s, isa::mode_u> mv{mem_size};
         const std::uint64_t vst = get_csr(mv, csr_mstatus);
