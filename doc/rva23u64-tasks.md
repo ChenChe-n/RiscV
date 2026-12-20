@@ -12,8 +12,8 @@
 
 - Berkeley SoftFloat 已由 CMake 接入，标量和向量 F/D 使用软件浮点。
 - RVA23 标量扩展及主要 RVV 整数、浮点、掩码、归约和内存指令已实现；Zvbc 支持 e64 `vclmul` 家族。
-- RVV memory/restart 审查已覆盖主要访存形式、跨页与非零 `vstart`；segment 字段部分写回顺序作为 CVM 当前行为记录。
-- G++ 全量 unit 最近一次为 46/46 通过；GCC/Clang 的 `zvbb` 及 `vector_integer`、`vector_float`、`vector_carry`、`rva23_profile` 定向测试已通过。Zvkt 的功能测试和单 handler 检查不等于完整时延证明。
+- RVV memory/restart 审查覆盖主要访存形式、跨页、非零 `vstart`，并含 indexed segment 多寄存器部分重叠拒绝；segment 字段部分写回顺序作为 CVM 当前行为记录。
+- G++ 全量 unit 于 2026-12-21 通过 46/46，包含 Zvkt 位反转的 mask/`vstart`/原地重叠，以及 U-mode Zicclsm 和 profile 覆盖。GCC/Clang 的 `zvbb`、`vector_integer`、`vector_float`、`vector_carry`、`rva23_profile` 定向测试已有通过记录。Zvkt 功能测试和单 handler 检查不等于完整时延证明。
 - `rv64i` 无浮点扩展 CMake smoke 已运行通过；检查可执行文件未发现 SoftFloat 符号，确认该配置不链接软件浮点运行时代码。
 
 平台约束见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
