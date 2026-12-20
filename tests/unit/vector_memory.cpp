@@ -2335,6 +2335,37 @@ namespace {
     }
 }
 
+CVMT_CASE(zicclsm_sv39_unit_segment_field_cross_page_fault_and_restart) {
+    vm64_zicclsm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false);
+    m.regs().v.csr.vtype = 1u << 3; // e16,m1; each segment field is 16 bits.
+    m.regs().v.csr.vl = 1;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, sv39_va1 - 3); // field 0 at 8FFD; field 1 starts at 8FFF.
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint16_t{0x1234});
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x56});
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0xAAAA);
+    set_vector_element(m.regs().v.reg, 9, 0, 16, 0xBBBB);
+
+    auto trap = execute_vector_handler(m, segment(16, 2, false, 8, 3));
+    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
+              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1,
+          "segment load reports the missing second page while one field crosses the boundary");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code &&
+              get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1234 &&
+              get_vector_element(m.regs().v.reg, 9, 0, 16) == 0xBBBB,
+          "segment load keeps the completed field and leaves the faulting field unchanged");
+
+    set_sv39_page(m, 9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0x78});
+    check(!execute_vector_handler(m, segment(16, 2, false, 8, 3)),
+          "segment load restarts the lane after the crossing field's page is mapped");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1234 &&
+              get_vector_element(m.regs().v.reg, 9, 0, 16) == 0x7856,
+          "segment restart replays the prior field and assembles the crossing field");
+}
+
 CVMT_CASE(zicclsm_sv39_indexed_access_cross_page_fault_and_restart) {
     vm64_zicclsm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false);
