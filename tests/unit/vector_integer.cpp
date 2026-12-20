@@ -1707,6 +1707,15 @@ CVMT_CASE(vector_integer_widening_multiply_accumulate) {
               std::holds_alternative<cvm::illegal_instruction>(*fractional_overlap),
           "widening MAC rejects fractional-LMUL overlap");
 
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 1;
+    m.regs().v.reg[0][0] = 0; // The only active range is fully masked off.
+    const auto vs1_v0 = execute(m, widening_addsub_inst(0x3C, 2, vd, 0, vs2, false));
+    const auto vs2_v0 = execute(m, widening_addsub_inst(0x3C, 2, vd, vs1, 0, false));
+    check(vs1_v0 && std::holds_alternative<cvm::illegal_instruction>(*vs1_v0) &&
+              vs2_v0 && std::holds_alternative<cvm::illegal_instruction>(*vs2_v0),
+          "masked widening MAC rejects v0 as either data source even when every lane is inactive");
+
     vm_plain plain{0x4000};
     for (const auto op : operations) {
         for (const unsigned funct3 : {2u, 6u}) {
