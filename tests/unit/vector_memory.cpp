@@ -1674,6 +1674,33 @@ CVMT_CASE(vector_loads_vstart_equal_vl_skip_invalid_addresses) {
               get_byte(m.regs().v.reg, 8, 0) == 0xC0 &&
               get_byte(m.regs().v.reg, 9, 0) == 0xD0,
           "empty indexed segment load preserves fields, clears vstart, and retires");
+
+    const auto empty_segment_load = [&](std::uint32_t inst, const char* label) {
+        configure(m, 0u, 2u);
+        m.regs().x.st(3, 0x5000);
+        m.regs().x.st(4, 1);
+        m.regs().v.csr.vl = 2;
+        m.regs().v.csr.vstart = 2;
+        set_vector_element(m.regs().v.reg, 16, 0, 8, 0);
+        set_vector_element(m.regs().v.reg, 16, 1, 8, 4);
+        for (unsigned field = 0; field < 2; ++field)
+            for (unsigned lane = 0; lane < 16; ++lane)
+                set_vector_element(m.regs().v.reg, 8 + field, lane, 8,
+                                   0xE0u + field * 16u + lane);
+        check(!execute(m, inst), label);
+        check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+                  get_byte(m.regs().v.reg, 8, 0) == 0xE0 &&
+                  get_byte(m.regs().v.reg, 9, 0) == 0xF0,
+              "empty segment load preserves fields, clears vstart, and retires");
+    };
+    empty_segment_load(segment(8, 2, false, 8, 3),
+                       "unit-stride segment load at vstart=vl performs no memory access");
+    empty_segment_load(strided_segment(8, 2, false, 8, 3, 4),
+                       "strided segment load at vstart=vl performs no memory access");
+    empty_segment_load(indexed_segment(8, 2, false, false, 8, 3, 16),
+                       "unordered indexed segment load at vstart=vl performs no access");
+    empty_segment_load(indexed_segment(8, 2, false, true, 8, 3, 16),
+                       "ordered indexed segment load at vstart=vl performs no access");
 }
 
 CVMT_CASE(vector_masked_memory_sources_cannot_overlap_v0) {
