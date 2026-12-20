@@ -2366,6 +2366,42 @@ CVMT_CASE(zicclsm_sv39_unit_segment_field_cross_page_fault_and_restart) {
           "segment restart replays the prior field and assembles the crossing field");
 }
 
+
+CVMT_CASE(zicclsm_sv39_unit_segment_store_field_cross_page_fault_and_restart) {
+    vm64_zicclsm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false);
+    m.regs().v.csr.vtype = 1u << 3; // e16,m1; each segment field is 16 bits.
+    m.regs().v.csr.vl = 1;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, sv39_va1 - 3); // field 0 at 8FFD; field 1 starts at 8FFF.
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0x1234);
+    set_vector_element(m.regs().v.reg, 9, 0, 16, 0xABCD);
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint16_t{0xEEEE});
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xEE});
+
+    auto trap = execute_vector_handler(m, segment(16, 2, true, 8, 3));
+    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
+              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1,
+          "segment store reports the missing second page inside a field");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFFD).value ==
+                  0x1234 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value ==
+                  0xCD,
+          "store keeps the completed field and the mapped byte of the crossing field");
+
+    set_sv39_page(m, 9, sv39_data1);
+    check(!execute_vector_handler(m, segment(16, 2, true, 8, 3)),
+          "segment store restarts after the crossing field's page is mapped");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFFD).value ==
+                  0x1234 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value ==
+                  0xCD &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1).value == 0xAB,
+          "restart rewrites the faulting field and retires with both pages updated");
+}
+
 CVMT_CASE(zicclsm_sv39_indexed_access_cross_page_fault_and_restart) {
     vm64_zicclsm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false);
