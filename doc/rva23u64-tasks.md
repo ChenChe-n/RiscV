@@ -14,4 +14,4 @@
 - Berkeley SoftFloat 已接入 CMake；标量 F/D 与向量浮点使用软件浮点。
 - 已实现 RVA23 标量扩展及主要 RVV 整数、浮点、掩码、归约和内存指令；可选 Zvbc 覆盖 e64 `vclmul` 家族。
 - FOF 跨页、Zvkt 运算与边界、向量多寄存器 overlap 等已有针对性测试；widening MAC mixed-EEW overlap 现在统一拒绝，整数/浮点覆盖均通过；详见 [zvkt-audit.md](zvkt-audit.md) 和 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
-- 2026-12-20：新增 `zicclsm_sv39_indexed_access_cross_page_fault_and_restart`，覆盖无序/有序 indexed load/store 跨 Sv39 页边界，以及无序 load 的 fault 与 `vstart` 恢复；G++ 14.2 Windows x86-64 `vector_memory` 与全量 unit **46/46 通过**。同日新增全 profile 的 Zvfhmin SEW=16 widening/narrowing 与 CBO.ZERO M/U 权限集成检查；G++ 14.2 Windows x86-64 全量 unit **46/46 通过**。此前 G++ 14.2 Linux x86-64 `vector_memory` 有 **69 个内部用例通过**，全量 unit **46/46 通过**。
+- 2026-12-20：新增 `zicclsm_sv39_indexed_access_cross_page_fault_and_restart`，覆盖 indexed load/store 跨 Sv39 页边界；新增 `zicclsm_sv39_unit_segment_field_cross_page_fault_and_restart`，覆盖分段字段跨页 fault、部分写回与重启。G++ 14.2 Windows x86-64 全量 unit **46/46 通过**。同日新增全 profile 的 Zvfhmin SEW=16 widening/narrowing 与 CBO.ZERO M/U 权限集成检查；G++ 14.2 Windows x86-64 全量 unit **46/46 通过**。此前 G++ 14.2 Linux x86-64 `vector_memory` 有 **69 个内部用例通过**，全量 unit **46/46 通过**。
