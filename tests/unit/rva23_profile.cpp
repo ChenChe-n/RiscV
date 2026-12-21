@@ -1258,6 +1258,7 @@ CVMT_CASE(rva23u64_u_mode_cbo_permissions_follow_menvcfg_without_s_mode) {
     cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg,
                                (3ull << 4) | (1ull << 6) | (1ull << 7)),
                    "M mode enables its CBO permissions for U mode");
+    c.x.st(5, block + 0x21); // CBO.ZERO accepts any address within the cache block.
     c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
     c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
     c.pc = machine_code;
@@ -1272,7 +1273,7 @@ CVMT_CASE(rva23u64_u_mode_cbo_permissions_follow_menvcfg_without_s_mode) {
     for (std::uint64_t offset = 0; offset < 64; ++offset)
         block_zeroed &= m.mem().template load<std::uint8_t>(block + offset).value == 0;
     cvmtest::check(block_zeroed,
-                   "U-mode CBO.ZERO clears the complete configured cache block");
+                   "U-mode CBO.ZERO with an unaligned address clears the complete configured cache block");
 }
 
 CVMT_CASE(rva23u64_mprv_data_access_and_mret_clear) {
