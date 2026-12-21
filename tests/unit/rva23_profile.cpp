@@ -60,6 +60,11 @@ namespace {
         return ((funct5 & 0x1Fu) << 27) | ((rs2 & 31u) << 20) |
                ((rs1 & 31u) << 15) | (3u << 12) | ((rd & 31u) << 7) | 0x2Fu;
     }
+    constexpr std::uint32_t m_op(unsigned funct3, unsigned rd, unsigned rs1,
+                                 unsigned rs2, bool word = false) {
+        return (1u << 25) | ((rs2 & 31u) << 20) | ((rs1 & 31u) << 15) |
+               ((funct3 & 7u) << 12) | ((rd & 31u) << 7) | (word ? 0x3Bu : 0x33u);
+    }
     constexpr std::uint32_t fp_r(unsigned rd, unsigned rm, unsigned rs1,
                                  unsigned rs2, unsigned funct7) {
         return (funct7 << 25) | ((rs2 & 31u) << 20) | ((rs1 & 31u) << 15) |
@@ -372,6 +377,40 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
                    "profile allows FS/VS Off and clears SD when no state is dirty");
     cvmtest::check(mcause == 2 && mtval == sfence_vma_x0_x0,
                    "profile rejects absent SFENCE.VMA with precise illegal-instruction trap");
+}
+
+CVMT_CASE(rva23u64_m_division_zero_and_overflow_edges) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+
+    const auto execute = [&](unsigned funct3, bool word, std::uint64_t dividend,
+                             std::uint64_t divisor, std::uint64_t expected) {
+        c.x.st(4, dividend);
+        c.x.st(5, divisor);
+        m.mem().template store<std::uint32_t>(machine_code,
+                                               m_op(funct3, 6, 4, 5, word));
+        c.pc = machine_code;
+        const auto trap = m.step();
+        cvmtest::check(!trap && c.x.ld(6) == expected,
+                       "profile M division returns the specified zero/overflow result");
+    };
+
+    execute(5, false, 0x1234u, 0, ~std::uint64_t{0}); // DIVU by zero.
+    execute(7, false, 0x1234u, 0, 0x1234u); // REMU by zero.
+    execute(4, false, 0x8000'0000'0000'0000ull, ~std::uint64_t{0},
+            0x8000'0000'0000'0000ull); // DIV overflow: minimum / -1.
+    execute(6, false, 0x8000'0000'0000'0000ull, ~std::uint64_t{0}, 0); // REM overflow.
+    execute(4, true, 0x8000'0000ull, 0xFFFF'FFFFu,
+            0xFFFF'FFFF'8000'0000ull); // DIVW overflow and sign extension.
+    execute(6, true, 0x8000'0000ull, 0xFFFF'FFFFu, 0); // REMW overflow.
+    execute(5, true, 0x8000'0000ull, 0, ~std::uint64_t{0}); // DIVUW by zero.
+    execute(7, true, 0x8000'0000ull, 0,
+            0xFFFF'FFFF'8000'0000ull); // REMUW sign-extends its 32-bit result.
 }
 
 CVMT_CASE(rva23u64_u_mode_executes_scalar_double_precision) {
