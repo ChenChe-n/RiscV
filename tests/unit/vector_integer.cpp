@@ -3280,6 +3280,76 @@ CVMT_CASE(vector_integer_gather_forms_indices_mask_and_vstart) {
           "masked vrgather.vv rejects v0 as a data source with conflicting EEW");
 }
 
+CVMT_CASE(vector_integer_zvkt_gather_data_patterns_and_restart) {
+    constexpr unsigned vd = 8, index_reg = 4, source_reg = 6;
+    constexpr std::array<unsigned, 4> indices{3, 1, 2, 0};
+    constexpr std::array<std::array<std::uint8_t, 16>, 2> patterns{{
+        {{0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
+          0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F}},
+        {{0xF1, 0xE2, 0xD3, 0xC4, 0xB5, 0xA6, 0x97, 0x88,
+          0x79, 0x6A, 0x5B, 0x4C, 0x3D, 0x2E, 0x1F, 0x00}},
+    }};
+    vm64_zvkt m{0x4000};
+    configure_full(m, (1u << 6) | (1u << 7)); // e8,m1, vta=1, vma=1
+    m.regs().v.csr.vl = 4;
+    m.regs().x.st(3, 3);
+
+    for (unsigned pattern = 0; pattern < patterns.size(); ++pattern) {
+        for (unsigned lane = 0; lane < indices.size(); ++lane)
+            put(m.regs().v.reg, index_reg, lane, 8, indices[lane]);
+        for (unsigned lane = 0; lane < patterns[pattern].size(); ++lane)
+            put(m.regs().v.reg, source_reg, lane, 8, patterns[pattern][lane]);
+
+        check(!execute(m, permute_inst(0x0C, 0, vd, index_reg, source_reg)),
+              "Zvkt vrgather.vv executes with varied source data");
+        for (unsigned lane = 0; lane < indices.size(); ++lane)
+            check(get(m.regs().v.reg, vd, lane, 8) == patterns[pattern][indices[lane]],
+                  std::format("Zvkt vrgather.vv pattern={} lane={} got={:#x} expected={:#x}",
+                              pattern, lane, get(m.regs().v.reg, vd, lane, 8),
+                              patterns[pattern][indices[lane]]));
+
+        check(!execute(m, permute_inst(0x0C, 4, vd, 3, source_reg)),
+              "Zvkt vrgather.vx executes with varied source data");
+        for (unsigned lane = 0; lane < indices.size(); ++lane)
+            check(get(m.regs().v.reg, vd, lane, 8) == patterns[pattern][3],
+                  "Zvkt vrgather.vx broadcasts the selected data element");
+
+        check(!execute(m, permute_inst(0x0C, 3, vd, 2, source_reg)),
+              "Zvkt vrgather.vi executes with varied source data");
+        for (unsigned lane = 0; lane < indices.size(); ++lane)
+            check(get(m.regs().v.reg, vd, lane, 8) == patterns[pattern][2],
+                  "Zvkt vrgather.vi broadcasts the selected data element");
+
+        for (unsigned lane = 0; lane < indices.size(); ++lane)
+            put(m.regs().v.reg, index_reg, lane, 16, indices[lane]);
+        check(!execute(m, permute_inst(0x0E, 0, vd, index_reg, source_reg)),
+              "Zvkt vrgatherei16.vv executes with varied source data");
+        for (unsigned lane = 0; lane < indices.size(); ++lane)
+            check(get(m.regs().v.reg, vd, lane, 8) == patterns[pattern][indices[lane]],
+                  "Zvkt vrgatherei16 selects the indexed data pattern");
+    }
+
+    // Keep the index and mask controls fixed; the active data lanes resume at vstart.
+    for (unsigned lane = 0; lane < 16; ++lane) {
+        put(m.regs().v.reg, source_reg, lane, 8, patterns[1][lane]);
+        put(m.regs().v.reg, vd, lane, 8, 0xA5);
+    }
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        put(m.regs().v.reg, index_reg, lane, 8, indices[lane]);
+        put(m.regs().v.reg, 0, lane, 1, lane == 1 || lane == 3);
+    }
+    m.regs().v.csr.vstart = 1;
+    check(!execute(m, permute_inst(0x0C, 0, vd, index_reg, source_reg, false)),
+          "Zvkt masked vrgather.vv resumes from nonzero vstart");
+    check(get(m.regs().v.reg, vd, 0, 8) == 0xA5 &&
+              get(m.regs().v.reg, vd, 1, 8) == patterns[1][1] &&
+              get(m.regs().v.reg, vd, 2, 8) == 0xFF &&
+              get(m.regs().v.reg, vd, 3, 8) == patterns[1][0] &&
+              get(m.regs().v.reg, vd, 4, 8) == 0xFF &&
+              m.regs().v.csr.vstart == 0,
+          "Zvkt gather preserves prestart, applies mask/tail policies, and clears vstart");
+}
+
 CVMT_CASE(vector_integer_vrgatherei16_indices_mask_vstart_overlap_and_gating) {
     vm64 m{0x4000};
     configure_full(m, (1u << 6) | (1u << 7)); // e8,m1, vma=1, vta=1

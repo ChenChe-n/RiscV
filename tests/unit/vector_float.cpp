@@ -1833,6 +1833,14 @@ constexpr std::uint32_t vfcmp_inst(unsigned funct6, unsigned vd, unsigned vs1,
            (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
 }
 
+CVMT_CASE(vector_float_widening_conversion_rejects_fractional_emul_overlap) {
+    vm m{0x4000};
+    configure(m, 7u); // SEW=16, LMUL=mf2; widening destination EMUL=m1.
+    const auto overlap = execute(m, convert_inst(0x0C, 8, 8)); // vfwcvt.f.f.v vd=v8, vs2=v8
+    check(overlap && std::holds_alternative<cvm::illegal_instruction>(*overlap),
+          "widening FP conversion rejects same-register overlap when source EMUL is fractional");
+}
+
 CVMT_CASE(vector_float_narrowing_wide_source_emul_boundaries) {
     vm_vf m{code};
     configure_add(m, 2u, 2u); // e32,m4 -> wide source EMUL=8.
