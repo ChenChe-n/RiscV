@@ -220,6 +220,44 @@ namespace {
 
     /// 一台已经放开保护的机器：启用特权级之后，除了专测保护的用例，
     /// 都得先把物理地址空间放出来，否则监督模式连取指都做不到
+    struct csr_probe_file {
+        [[maybe_unused]] static constexpr bool has_s = false;
+        unsigned reads = 0;
+        unsigned writes = 0;
+        std::uint64_t value = 0x1234'5678'9ABC'DEF0ull;
+
+        bool accessible(std::uint16_t) const noexcept { return true; }
+        bool read(std::uint16_t, std::uint64_t& out) noexcept {
+            ++reads;
+            out = value;
+            return true;
+        }
+        bool write(std::uint16_t, std::uint64_t next) noexcept {
+            ++writes;
+            value = next;
+            return true;
+        }
+        mode level() const noexcept { return mode_m; }
+        mode data_level() const noexcept { return mode_m; }
+        bool sum() const noexcept { return false; }
+        bool mxr() const noexcept { return false; }
+    };
+    struct csr_probe_xregs {
+        std::uint64_t source = 0xFEDC'BA98'7654'3210ull;
+        std::uint64_t destination = 0;
+        std::uint64_t ld(std::uint8_t reg) const noexcept { return reg == 2 ? source : destination; }
+        void st(std::uint8_t reg, std::uint64_t value) noexcept {
+            if (reg == 3) destination = value;
+        }
+    };
+    struct csr_probe_regs {
+        csr_probe_xregs x{};
+        csr_probe_file csr{};
+        std::uint64_t pc = 0x1000;
+    };
+    struct csr_probe_mem { static constexpr bool has_ctx = false; };
+    struct csr_probe_io {};
+
     inline vm_t machine() {
         vm_t m{mem_size};
         allow_all(m);
@@ -239,6 +277,57 @@ namespace {
     }
 
     // ---------------------------------------------------------------- 基本
+
+CVMT_CASE(csrrw_x0_skips_csr_read_but_keeps_write) {
+    using namespace cvm::detail::exec::zicsr;
+    using write_mode = cvm::detail::exec::zicsr::detail::write_mode;
+    constexpr std::uint16_t csr_addr = 0x340;
+    constexpr auto encoded = [](unsigned rd, unsigned rs1, unsigned funct3) {
+        return (static_cast<std::uint32_t>(csr_addr) << 20) | (rs1 << 15) |
+               (funct3 << 12) | (rd << 7) | 0x73u;
+    };
+    csr_probe_regs c{};
+    csr_probe_mem mem{};
+    csr_probe_io io{};
+    const auto initial = c.csr.value;
+    const auto source = c.x.source;
+
+    check(!csr_access<write_mode::swap, false>::exec(c, mem, io, encoded(0, 2, 1)),
+          "CSRRW x0 executes successfully");
+    check(c.csr.reads == 0 && c.csr.writes == 1 && c.csr.value == source && c.pc == 0x1004,
+          "CSRRW x0 skips old-value read and still writes the CSR");
+
+    c.csr.reads = 0;
+    c.csr.writes = 0;
+    c.csr.value = initial;
+    check(!csr_access<write_mode::swap, true>::exec(c, mem, io, encoded(0, 5, 5)),
+          "CSRRWI x0 executes successfully");
+    check(c.csr.reads == 0 && c.csr.writes == 1 && c.csr.value == 5,
+          "CSRRWI x0 skips old-value read and writes the zero-extended immediate");
+
+    c.csr.reads = 0;
+    c.csr.writes = 0;
+    c.csr.value = initial;
+    check(!csr_access<write_mode::set, true>::exec(c, mem, io, encoded(0, 0, 6)),
+          "CSRRSI x0 with zero immediate executes successfully");
+    check(c.csr.reads == 1 && c.csr.writes == 0 && c.csr.value == initial,
+          "CSRRSI zero immediate reads but does not write the CSR");
+
+    c.csr.reads = 0;
+    c.csr.writes = 0;
+    check(!csr_access<write_mode::clear, true>::exec(c, mem, io, encoded(0, 0, 7)),
+          "CSRRCI x0 with zero immediate executes successfully");
+    check(c.csr.reads == 1 && c.csr.writes == 0 && c.csr.value == initial,
+          "CSRRCI zero immediate reads but does not write the CSR");
+
+    c.csr.reads = 0;
+    c.csr.writes = 0;
+    c.csr.value = initial;
+    check(!csr_access<write_mode::swap, false>::exec(c, mem, io, encoded(3, 2, 1)),
+          "CSRRW with nonzero rd executes successfully");
+    check(c.csr.reads == 1 && c.csr.writes == 1 && c.x.destination == initial,
+          "CSRRW with nonzero rd reads old CSR value before writing");
+}
 
 CVMT_CASE(basics) {
         std::printf("-- 原型状态 --\n");

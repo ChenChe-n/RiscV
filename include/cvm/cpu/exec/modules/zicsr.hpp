@@ -264,24 +264,26 @@ namespace cvm::detail::exec {
                 return false;
             }
 
-            /// 六个 csrr* 的公共动作：校验地址 → 算新值 → 按需写回 → 旧值落 rd。
-            /// 本 CSR 文件的读没有副作用，故 rd = x0 时也照读一次，地址校验只留一处。
-            template <class Regs, class Mem, class Io>
-            trap_ptr csr_update(Regs& c, Mem& mem, Io& io, std::uint32_t raw, write_mode mode,
+            /// 六个 csrr* 的公共动作：按需读取旧值、计算新值、写回并推进 PC。
+            /// CSRRW[I] 的 rd=x0 省掉 CSR 读取；CSR 写入仍负责校验可写权限。
+            template <write_mode Mode, class Regs, class Mem, class Io>
+            trap_ptr csr_update(Regs& c, Mem& mem, Io& io, std::uint32_t raw,
                                 std::uint64_t src) {
                 const auto addr = static_cast<std::uint16_t>(field_of<csr_addr_bits>(raw));
                 const auto rd   = static_cast<std::uint8_t>(field_of<enc::bits::rd>(raw));
 
+                constexpr bool is_swap = Mode == write_mode::swap;
+                const bool read_old = !is_swap || rd != 0;
                 std::uint64_t old = 0;
-                if (!csr_read(c, mem, io, addr, old))
+                if (read_old && !csr_read(c, mem, io, addr, old))
                     return make_trap(illegal_instruction{raw});
 
-                const std::uint64_t next = mode == write_mode::swap  ? src
-                                           : mode == write_mode::set ? (old | src)
+                const std::uint64_t next = is_swap ? src
+                                           : Mode == write_mode::set ? (old | src)
                                                                      : (old & ~src);
 
                 // csrrs / csrrc 的源为 0 时规范要求整条指令不写
-                if (mode == write_mode::swap || src != 0) {
+                if (is_swap || src != 0) {
                     if (!csr_write(c, mem, addr, next))
                         return make_trap(illegal_instruction{raw});
                     // 改了特权级、翻译根页表或保护条目，都要让内存侧跟着走
@@ -309,7 +311,7 @@ namespace cvm::detail::exec {
                 else
                     src = c.x.ld(rs1);
 
-                return detail::csr_update<Regs>(c, mem, io, raw, Mode, src);
+                return detail::csr_update<Mode, Regs>(c, mem, io, raw, src);
             }
         };
 
