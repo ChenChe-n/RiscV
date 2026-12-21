@@ -747,6 +747,21 @@ CVMT_CASE(vector_float_vfwmacc_vv_rejects_mixed_eew_accumulator_overlap) {
           "vfwmacc rejects narrow operands sharing registers with its wide accumulator source");
 }
 
+CVMT_CASE(vector_float_vfwmacc_rejects_fractional_emul_accumulator_overlap) {
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 8;
+    configure_add(m, 2u, 7u); // e32,mf2; wide accumulator EMUL is m1.
+    m.regs().v.csr.vl = 1;
+    put(m, vd, 0, 64, 0x3FF0000000000000ull);
+    put(m, 9, 0, 32, 0x40000000u);
+    const auto before = m.regs().v.reg;
+
+    const auto trap = execute(m, vf_fused_inst(0x3C, 1, vd, vd, 9));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+              m.regs().v.reg == before,
+          "e32,mf2 vfwmacc rejects a fractional narrow source overlapping its wide accumulator");
+}
+
 CVMT_CASE(vector_float_vfwmacc_m2_rejects_mixed_eew_accumulator_overlap) {
     vm_vf m{0x4000};
     constexpr unsigned vd = 8, source = 10;
