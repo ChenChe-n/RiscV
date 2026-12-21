@@ -1114,17 +1114,68 @@ CVMT_CASE(vector_unordered_indexed_mask_fault_restart_and_overlap) {
     check(get_byte(m.regs().v.reg, 8, 2) == 0x52 && m.regs().v.csr.vstart == 0,
           "indexed restart completes and clears vstart");
 
-    // Ordinary indexed loads have no segment overlap reservation. Snapshot vs2
-    // before writes so a wide data element cannot alter later narrow indices.
-    configure(m, 2u << 3, 2); // e32,m1; index EEW=8, data EEW=32
+    // With e32,m1, an e8 index has EMUL=mf4. Its overlap with a
+    // wider destination is reserved because the index EMUL is below one.
+    configure(m, 2u << 3, 2);
     m.regs().x.st(3, 0x2600);
     set_vector_element(m.regs().v.reg, 8, 0, 8, 0);
-    set_vector_element(m.regs().v.reg, 8, 1, 8, 8);
-    m.mem().template store<std::uint32_t>(0x2600, 0x00000020u); // overwrites index lane 1 in vd/vs2
-    m.mem().template store<std::uint32_t>(0x2608, 0x76543210u);
-    check(!execute(m, indexed(8, false, 8, 3, 8)), "overlapping indexed load completes");
-    check(get_vector_element(m.regs().v.reg, 8, 1, 32) == 0x76543210u,
-          "overlap uses the original snapshotted index for later lane");
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 4);
+    const auto fractional_overlap_before = m.regs().v.reg;
+    const auto fractional_overlap = execute(m, indexed(8, false, 8, 3, 8));
+    check(fractional_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*fractional_overlap) &&
+              m.regs().v.reg == fractional_overlap_before,
+          "indexed load rejects e32,m1 vd/index overlap with fractional index EMUL");
+
+    // At e32,m4, the e8 index EMUL is m1. A low-end overlap is
+    // illegal because a wider destination may overlap only the high end.
+    configure(m, (2u << 3) | 2u, 16);
+    set_vector_element(m.regs().v.reg, 8, 0, 8, 0);
+    const auto low_overlap_before = m.regs().v.reg;
+    const auto low_overlap = execute(m, indexed(8, false, 8, 3, 8));
+    check(low_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_overlap) &&
+              m.regs().v.reg == low_overlap_before,
+          "indexed load rejects low-end overlap when the destination EEW is wider");
+
+    // A high-end overlap is legal and the indices must be snapshotted before writes.
+    configure(m, (2u << 3) | 2u, 16);
+    m.regs().x.st(3, 0x2700);
+    for (unsigned lane = 0; lane < 16; ++lane) {
+        set_vector_element(m.regs().v.reg, 11, lane, 8, lane * 4u);
+        m.mem().template store<std::uint32_t>(0x2700 + lane * 4u,
+                                               0xA100'0000u + lane);
+    }
+    check(!execute(m, indexed(8, false, 8, 3, 11)),
+          "indexed load accepts legal high-end e32,m4 overlap with e8 indices");
+    bool high_overlap_loaded = true;
+    for (unsigned lane = 0; lane < 16; ++lane)
+        high_overlap_loaded &= get_vector_element(m.regs().v.reg, 8, lane, 32) ==
+                               0xA100'0000u + lane;
+    check(high_overlap_loaded,
+          "legal high-end overlap uses the original snapshotted indices after writes");
+
+    // If index EEW is wider, the destination may overlap only the low end
+    // of the source index group.
+    configure(m, 0, 16); // e8,m1; EI16 has EMUL=m2.
+    const auto high_index_overlap_before = m.regs().v.reg;
+    const auto high_index_overlap = execute(m, indexed(16, false, 9, 3, 8));
+    check(high_index_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*high_index_overlap) &&
+              m.regs().v.reg == high_index_overlap_before,
+          "indexed load rejects high-end overlap when the destination EEW is narrower");
+
+    m.regs().x.st(3, 0x2800);
+    for (unsigned lane = 0; lane < 16; ++lane) {
+        set_vector_element(m.regs().v.reg, 8, lane, 16, lane);
+        m.mem().template store<std::uint8_t>(0x2800 + lane, 0xB0u + lane);
+    }
+    check(!execute(m, indexed(16, false, 8, 3, 8)),
+          "indexed load accepts low-end overlap when the destination EEW is narrower");
+    bool low_overlap_loaded = true;
+    for (unsigned lane = 0; lane < 16; ++lane)
+        low_overlap_loaded &= get_byte(m.regs().v.reg, 8, lane) == 0xB0u + lane;
+    check(low_overlap_loaded,
+          "legal low-end overlap reads the original wider index group before writes");
 }
 
 
@@ -1200,17 +1251,16 @@ CVMT_CASE(vector_ordered_indexed_width_mask_vstart_overlap_and_gating) {
               get_byte(m.regs().v.reg, 8, 3) == 0xFF && m.regs().v.csr.vstart == 0,
           "ordered indexed restart completes active lane and preserves mask policy");
 
-    // NF=1 indexed loads permit vd/vs2 overlap; indices are snapshotted before writes.
-    configure(m, 2u << 3, 2); // e32,m1; EI8
+    // Ordered indexed loads follow the same cross-EEW overlap rule.
+    configure(m, 2u << 3, 2); // e32,m1; EI8 has fractional EMUL=mf4.
     m.regs().x.st(3, 0x2600);
     set_vector_element(m.regs().v.reg, 8, 0, 8, 0);
     set_vector_element(m.regs().v.reg, 8, 1, 8, 8);
-    m.mem().template store<std::uint32_t>(0x2600, 0x00000020u);
-    m.mem().template store<std::uint32_t>(0x2608, 0x76543210u);
-    check(!execute(m, ordered_indexed(8, false, 8, 3, 8)),
-          "ordered indexed load permits ordinary indexed register overlap");
-    check(get_vector_element(m.regs().v.reg, 8, 1, 32) == 0x76543210u,
-          "ordered indexed load uses snapshotted indices across destination overlap");
+    const auto ordered_overlap_before = m.regs().v.reg;
+    trap = execute(m, ordered_indexed(8, false, 8, 3, 8));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+              m.regs().v.reg == ordered_overlap_before,
+          "ordered indexed load rejects overlap with fractional-EMUL indices");
 
     configure(m, 2u, 1); // e8,m2; EI64 has reserved EMUL=16.
     trap = execute(m, ordered_indexed(64, false, 8, 3, 16));

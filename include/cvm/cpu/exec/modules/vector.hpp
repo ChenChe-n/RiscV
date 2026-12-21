@@ -1043,17 +1043,29 @@ namespace cvm::detail::exec {
                     !valid_memory_emul(index_reg, type, IndexEew) ||
                     (!vm && (vd_vs3 == 0 || index_reg == 0)))
                     return make_trap(illegal_instruction{raw});
+                const unsigned data_regs = type.lmul_num < type.lmul_den
+                    ? 1u : type.lmul_num / type.lmul_den;
+                const unsigned index_num = type.lmul_num * IndexEew;
+                const unsigned index_den = type.lmul_den * type.sew;
+                const unsigned index_regs = index_num < index_den
+                    ? 1u : index_num / index_den;
+                const unsigned data_end = vd_vs3 + data_regs;
+                const unsigned index_end = index_reg + index_regs;
+                const bool data_index_overlap = vd_vs3 < index_end && index_reg < data_end;
                 if constexpr (Store) {
-                    const unsigned data_regs = type.lmul_num < type.lmul_den
-                        ? 1u : type.lmul_num / type.lmul_den;
-                    const unsigned index_num = type.lmul_num * IndexEew;
-                    const unsigned index_den = type.lmul_den * type.sew;
-                    const unsigned index_regs = index_num < index_den
-                        ? 1u : index_num / index_den;
-                    const unsigned data_end = vd_vs3 + data_regs;
-                    const unsigned index_end = index_reg + index_regs;
-                    if (type.sew != IndexEew && vd_vs3 < index_end &&
-                        index_reg < data_end)
+                    // Stores read both vector operands; overlapping registers at
+                    // different EEWs would read the same register inconsistently.
+                    if (type.sew != IndexEew && data_index_overlap)
+                        return make_trap(illegal_instruction{raw});
+                } else {
+                    // Loads may overlap their destination and index source only
+                    // under the general EEW overlap rules: wider destinations
+                    // overlap the high end of an EMUL>=1 index group; narrower
+                    // destinations overlap the low end of the index group.
+                    if (data_index_overlap &&
+                        ((type.sew > IndexEew &&
+                          (index_num < index_den || index_end != data_end)) ||
+                         (type.sew < IndexEew && vd_vs3 != index_reg)))
                         return make_trap(illegal_instruction{raw});
                 }
 
