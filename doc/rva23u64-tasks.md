@@ -4,6 +4,7 @@
 
 ## 待办
 
+- [ ] **Zkt scalar DIEL**：盘点 RVA23U64 中已实现且被 Zkt 点名的 RV64I/RVM multiply/RVC/Zcb/RVB 指令，审查支持编译器生成码并补目标平台时延证据。范围和证据见 [zkt-audit.md](zkt-audit.md)。
 - [ ] **Zvkt DIEL**：逐项审查规范列出的操作数（含 inactive lanes）和支持编译器生成码，并补目标平台时延证据。代码形态 spot check 与功能测试都不能单独证明 DIEL；范围和已有证据见 [zvkt-audit.md](zvkt-audit.md)。
 - [ ] **RVV overlap/EEW**：完成 widening、mask overlap、非法 EEW/EMUL、agnostic 写回的剩余组合审查。现有测试覆盖多类整数/浮点 widening 与 narrowing（含 fractional `vfwmul`、`vfwmacc` 和 widening conversion overlap）、比较写回 v0、carry、gather 和 segment overlap。
 - [ ] **Profile acceptance**：逐项核对 mandatory 扩展的指令、CSR、特权和边界语义；已覆盖 MPRV/MRET、CBCFE、Zicclsm U-mode misalignment 和授权 U-mode CBO.ZERO 未对齐地址，仍不是完整验收矩阵。

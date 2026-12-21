@@ -2,11 +2,13 @@
 
 ## Scope and conclusion
 
-The audit starts from [RISC-V Scalar Cryptography Extensions v1.0.1, §31.6](https://docs.riscv.org/reference/isa/v20240411/unpriv/scalar-crypto.html#data-independent-execution-latency-subset-zkt), which defines a limited data-independent execution latency (DIEL) instruction subset. The subset covers only the listed instructions that a core implements; it does not imply full Zkt-list coverage. Conditional branches, loads/stores, and division/remainder are outside the Zkt guarantee. `orc.b` and Zicond `czero.*` are also not listed. Zcb's `c.mul`, `c.not`, and `c.zext.b` are listed.
+The audit starts from [RISC-V Scalar Cryptography Extensions v1.0.1, §31.6](https://docs.riscv.org/reference/isa/v20260120/unpriv/scalar-crypto.html), which defines a limited data-independent execution latency (DIEL) instruction subset. The subset covers only the listed instructions that a core implements; it does not imply full Zkt-list coverage. Conditional branches, loads/stores, and division/remainder are outside the Zkt guarantee. `orc.b` and Zicond `czero.*` are also not listed. Zcb's `c.mul`, `c.not`, and `c.zext.b` are listed.
 
 **Result:** CVM implements a partial overlap with the Zkt list. The source paths for the listed arithmetic operations audited below do not intentionally branch on operand values or use operand values as lookup-table indices. Branches and register-array indices do depend on instruction bits, and the VM's surrounding fetch/dispatch, memory system, host compiler, and host CPU remain outside any constant-time guarantee. The machine-code review is a bounded G++/x86-64 spot check, not a proof of host DIEL or universal constant-time behavior.
 
 `isa::zkt` in `include/cvm/cpu/isa.hpp` is compile-time metadata only. CVM does not advertise a Zkt platform contract through device-tree/profile discovery. Implementing one of these instructions does not mean the VM claims Zkt conformance.
+
+The RVA23U64 profile bundle in `tests/unit/rva23_profile.cpp` includes `rv64i`, `m`, `c`, `zbb`, `zcb`, and `zkt`, matching the implemented overlap in the table below; it does not include scalar cryptographic K extensions.
 
 ## Instruction-by-instruction implementation overlap
 
