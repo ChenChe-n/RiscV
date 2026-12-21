@@ -445,6 +445,18 @@ CVMT_CASE(vector_float_vfwmul_widening_overlap_and_legality) {
     check(partial_overlap && std::holds_alternative<cvm::illegal_instruction>(*partial_overlap),
           "vfwmul rejects e32,m2 source at vd+1 overlapping only part of the wide destination group");
 
+    configure_add(m, 2u, 1u); // e32,m2: vd spans v8-v11; v10-v11 are its legal high half.
+    m.regs().v.csr.vl = 2;
+    put(m, vd + 2, 0, 32, 0x3F800000u); // 1.0f
+    put(m, vd + 2, 1, 32, 0x40000000u); // 2.0f
+    put(m, 16, 0, 32, 0x40400000u); // 3.0f
+    put(m, 16, 1, 32, 0x40800000u); // 4.0f
+    check(!execute(m, vfwmul_inst(1, vd, 16, vd + 2)),
+          "vfwmul permits an e32,m2 source group to overlap the high half of vd");
+    check(get(m, vd, 0, 64) == 0x4008000000000000ull &&
+              get(m, vd, 1, 64) == 0x4020000000000000ull,
+          "vfwmul reads the high-half source snapshot before writing its e64,m4 destination");
+
     configure_add(m, 2u, 3u); // e32,m8 would require e64,m16.
     const auto bad_emul = execute(m, vfwmul_inst(1, vd, 12, 16));
     check(bad_emul && std::holds_alternative<cvm::illegal_instruction>(*bad_emul),
