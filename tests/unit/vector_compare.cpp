@@ -166,6 +166,31 @@ CVMT_CASE(vector_compare_zvkt_mask_vstart_and_tail_semantics) {
           "comparison clears vstart after mask writeback");
 }
 
+CVMT_CASE(vector_compare_v0_destination_restarts_with_old_predicate) {
+    constexpr unsigned sew = 8;
+    constexpr unsigned vd = 0;
+    constexpr unsigned rhs = 12;
+    vm64_zvkt m{0x4000};
+    configure(m, (1u << 6) | (1u << 7)); // e8,m1, vta=1, vma=1
+    m.regs().v.csr.vl = 5;
+    m.regs().v.csr.vstart = 2;
+    m.regs().v.reg[0][0] = (1u << 0) | (1u << 2) | (1u << 4) | (0x55ull << 16);
+    put(m.regs().v.reg, rhs, 2, sew, 7); // active and equal
+    put(m.regs().v.reg, rhs, 3, sew, 99); // masked by the old v0 bit
+    put(m.regs().v.reg, rhs, 4, sew, 9); // active and not equal
+    m.regs().x.st(3, 7);
+
+    check(!execute(m, compare_inst(0x18, 6, vd, 3, rhs, false)),
+          "vmseq.vx writes v0 while resuming with v0 as its predicate");
+    const auto mask = m.regs().v.reg[0][0];
+    check((mask & 0x1Fu) == 0b01101,
+          "v0 comparison preserves prestart bits, uses the old predicate, and applies vma");
+    check(((mask >> 5) & 0x7FFu) == 0x7FFu,
+          "v0 comparison sets mask-result tail bits agnostic through VLMAX");
+    check(((mask >> 16) & 0xFFu) == 0x55u && m.regs().v.csr.vstart == 0,
+          "v0 comparison preserves bits above VLMAX and clears vstart");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }
