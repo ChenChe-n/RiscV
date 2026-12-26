@@ -16,6 +16,9 @@ namespace {
 
     using machine = cvm::vm<isa::rv64i, isa::f>;
     using machine_d = cvm::vm<isa::rv64i, isa::f, isa::d>;
+    using machine_zfa_s = cvm::vm<isa::rv64i, isa::f, isa::zfa>;
+    using machine_zfa_d = cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa>;
+    using machine_zfhmin = cvm::vm<isa::rv64i, isa::f, isa::zfhmin>;
     using privileged_machine =
         cvm::vm<isa::rv64i, isa::mode_u, isa::mode_s, isa::f, isa::d, isa::zicsr>;
 
@@ -723,6 +726,18 @@ CVMT_CASE(softfloat_integer_conversion_forms_boundaries_and_flags_through_step) 
     check(!run_s(r_inst(5, 0, 10, 1, 0x60)) && s.regs().x.ld(5) == 0xFFFF'FFFF'FFFF'FFFFull &&
               (s.regs().f.fcsr & 0x1Fu) == 0x12,
           "FCVT.WU.S saturates positive infinity and accumulates NV");
+    s.regs().f.st(10, 0xFFFF'FFFF'BF80'0000ull); // -1.0
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(5, 0, 10, 1, 0x60)) && s.regs().x.ld(5) == 0 &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FCVT.WU.S saturates a negative finite input to zero and raises NV");
+    s.regs().f.st(10, 0xFFFF'FFFF'7FC0'0000ull); // qNaN
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(5, 0, 10, 3, 0x60)) &&
+              s.regs().x.ld(5) == 0xFFFF'FFFF'FFFF'FFFFull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FCVT.LU.S saturates NaN to UINT64_MAX and raises NV");
+
     d.regs().f.st(10, 0x43F0'0000'0000'0000ull); // 2^64
     d.regs().f.fcsr = 0;
     check(!run_d(r_inst(5, 0, 10, 3, 0x61)) && d.regs().x.ld(5) == 0xFFFF'FFFF'FFFF'FFFFull &&
@@ -771,6 +786,81 @@ CVMT_CASE(softfloat_integer_conversion_forms_boundaries_and_flags_through_step) 
               s.regs().f.ld(12) == 0xFFFF'FFFF'5F80'0000ull &&
               (s.regs().f.fcsr & 0x1Fu) == 0x03,
           "FCVT.S.LU rounds UINT64_MAX and preserves accrued flags");
+}
+
+CVMT_CASE(softfloat_zfa_round_aliases_and_zfhmin_conversion_matrix) {
+    machine_zfa_s zs{0x4000};
+    const auto run_zs = [&](std::uint32_t inst) {
+        zs.regs().pc = 0;
+        zs.mem().store<std::uint32_t>(0, inst);
+        return zs.step();
+    };
+    // FROUND.S (rs2=4) suppresses NX; FROUNDNX.S (rs2=5) accrues it.
+    zs.regs().f.st(10, 0xFFFF'FFFF'4020'0000ull); // 2.5f
+    check(!run_zs(r_inst(12, 0, 10, 4, 0x20)) &&
+              static_cast<std::uint32_t>(zs.regs().f.ld(12)) == 0x4000'0000u &&
+              (zs.regs().f.fcsr & 0x1Fu) == 0,
+          "FROUND.S rounds to integer using encoded rm and suppresses NX");
+    zs.regs().f.fcsr = 0;
+    check(!run_zs(r_inst(12, 0, 10, 5, 0x20)) &&
+              static_cast<std::uint32_t>(zs.regs().f.ld(12)) == 0x4000'0000u &&
+              (zs.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FROUNDNX.S sets NX when rounding changes a finite input");
+    zs.regs().f.st(10, 0xFFFF'FFFF'7FC0'1234ull); // qNaN
+    zs.regs().f.fcsr = 0;
+    check(!run_zs(r_inst(12, 0, 10, 5, 0x20)) &&
+              static_cast<std::uint32_t>(zs.regs().f.ld(12)) == 0x7FC0'0000u &&
+              (zs.regs().f.fcsr & 0x1Fu) == 0,
+          "FROUNDNX.S canonicalizes qNaN without NX");
+
+    machine_zfa_d zd{0x4000};
+    const auto run_zd = [&](std::uint32_t inst) {
+        zd.regs().pc = 0;
+        zd.mem().store<std::uint32_t>(0, inst);
+        return zd.step();
+    };
+    zd.regs().f.st(10, 0x4004'0000'0000'0000ull); // 2.5
+    check(!run_zd(r_inst(12, 4, 10, 5, 0x21)) &&
+              zd.regs().f.ld(12) == 0x4008'0000'0000'0000ull &&
+              (zd.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FROUNDNX.D applies RMM and raises NX");
+    zd.regs().f.fcsr = 6u << 5;
+    zd.regs().f.st(12, 0x4008'0000'0000'0000ull);
+    const auto bad_dynamic = run_zd(r_inst(12, 7, 10, 4, 0x21));
+    check(bad_dynamic && std::holds_alternative<cvm::illegal_instruction>(*bad_dynamic) &&
+              zd.regs().pc == 0 && zd.regs().f.ld(12) == 0x4008'0000'0000'0000ull &&
+              zd.regs().f.fcsr == (6u << 5),
+          "FROUND.D rejects reserved dynamic frm before writeback or flag changes");
+
+    machine_zfhmin zh{0x4000};
+    const auto run_zh = [&](std::uint32_t inst) {
+        zh.regs().pc = 0;
+        zh.mem().store<std::uint32_t>(0, inst);
+        return zh.step();
+    };
+    zh.regs().f.st(10, 0xFFFF'FFFF'3F80'1000ull); // 1 + half an f16 ulp
+    check(!run_zh(r_inst(12, 0, 10, 0, 0x22)) &&
+              zh.regs().f.ld(12) == 0xFFFF'FFFF'FFFF'3C00ull &&
+              (zh.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "Zfhmin FCVT.H.S uses RNE and raises NX at a halfway boundary");
+    zh.regs().f.fcsr = 0;
+    check(!run_zh(r_inst(12, 3, 10, 0, 0x22)) &&
+              zh.regs().f.ld(12) == 0xFFFF'FFFF'FFFF'3C01ull &&
+              (zh.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "Zfhmin FCVT.H.S honors RUP at a halfway boundary");
+    zh.regs().f.st(10, 0xFFFF'FFFF'FFFF'3C01ull); // exact f16 1 + 1 ulp
+    zh.regs().f.fcsr = 0;
+    check(!run_zh(r_inst(12, 0, 10, 2, 0x20)) &&
+              zh.regs().f.ld(12) == 0xFFFF'FFFF'3F80'2000ull &&
+              (zh.regs().f.fcsr & 0x1Fu) == 0,
+          "Zfhmin FCVT.S.H exactly widens adjacent normal f16 value without flags");
+    zh.regs().f.st(12, 0xFFFF'FFFF'3F80'0000ull);
+    zh.regs().f.fcsr = 0;
+    const auto bad_static = run_zh(r_inst(12, 5, 10, 0, 0x22));
+    check(bad_static && std::holds_alternative<cvm::illegal_instruction>(*bad_static) &&
+              zh.regs().pc == 0 && zh.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull &&
+              zh.regs().f.fcsr == 0,
+          "Zfhmin FCVT.H.S rejects reserved rm without changing destination or flags");
 }
 
 CVMT_CASE(softfloat_fclass_s_malformed_nan_box_is_canonical_qnan) {

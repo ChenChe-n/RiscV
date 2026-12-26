@@ -1004,6 +1004,42 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
     }
 }
 
+CVMT_CASE(rva23u64_u_mode_executes_softfloat_vector_arithmetic) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr std::uint64_t entry = user_code + 0x80;
+    constexpr auto vsetvli_e32m1 = (2u << 23) | (1u << 15) | (7u << 12) | (2u << 7) | 0x57u;
+    constexpr auto vfadd_vv = (1u << 25) | (9u << 20) | (10u << 15) |
+                              (1u << 12) | (8u << 7) | 0x57u;
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.x.st(1, 2);
+    cvm::detail::exec::vector::set_element(c.v, 9, 0, 32, 0x3F800000u);
+    cvm::detail::exec::vector::set_element(c.v, 9, 1, 32, 0x40000000u);
+    cvm::detail::exec::vector::set_element(c.v, 10, 0, 32, 0x40400000u);
+    cvm::detail::exec::vector::set_element(c.v, 10, 1, 32, 0x40800000u);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, entry);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, (3ull << 9) | (3ull << 13)); // VS=Dirty, FS=Dirty.
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(entry, vsetvli_e32m1);
+    m.mem().template store<std::uint32_t>(entry + 4, vfadd_vv);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile enters U mode with vector and floating state enabled");
+    cvmtest::check(!m.step() && c.v.csr.vl == 2,
+                   "U mode configures the mandatory vector FP SEW and VL");
+    cvmtest::check(!m.step() && c.pc == entry + 8 &&
+                       cvm::detail::exec::vector::element(c.v, 8, 0, 32) == 0x40800000u &&
+                       cvm::detail::exec::vector::element(c.v, 8, 1, 32) == 0x40C00000u &&
+                       (c.f.fcsr & 0x1Fu) == 0,
+                   "U-mode vector f32 addition uses SoftFloat and commits exact results");
+}
+
 CVMT_CASE(rva23u64_u_mode_executes_widening_reduction) {
     profile_vm m{0x4000};
     auto& c = m.regs();

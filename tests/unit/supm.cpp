@@ -62,6 +62,29 @@ CVMT_CASE(bare_user_masks_load_address) {
     check(m.regs().x.ld(2) == data, "bare-mode pointer mask clears the top seven bits");
 }
 
+CVMT_CASE(pmlen_zero_leaves_tagged_load_address_untouched) {
+    bare_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr std::uint64_t tagged = tag | va;
+    constexpr std::uint64_t mtvec = 0x3000;
+
+    check(c.upm.pmlen() == 0, "PMLEN defaults to disabled");
+    c.x.st(1, tagged);
+    m.mem().template store<std::uint32_t>(code, ld(2, 1));
+    c.csr.write(reg::csr_addr::mtvec, mtvec);
+    c.csr.write(reg::csr_addr::mstatus, reg::status_bits::mprv);
+    c.pc = code;
+
+    check(!m.step() && c.csr.level() == cvm::mode_m && c.pc == mtvec,
+          "PMLEN=0 MPRV load faults using the unmodified tagged address");
+    std::uint64_t mcause = 0;
+    std::uint64_t mtval = 0;
+    c.csr.read(reg::csr_addr::mcause, mcause);
+    c.csr.read(reg::csr_addr::mtval, mtval);
+    check(mcause == 5, "unmasked tagged load records load access fault cause");
+    check(mtval == tagged, "PMLEN=0 fault reports the original tagged address");
+}
+
 CVMT_CASE(atomic_load_uses_masked_address) {
     atomic_vm m{0x4000};
     m.regs().upm.set_pmlen(7);
