@@ -1359,6 +1359,37 @@ CVMT_CASE(rva23u64_mprv_data_access_and_mret_clear) {
                    "trap after MRET observes MPRV clear and MPP recording U mode");
 }
 
+CVMT_CASE(rva23u64_mprv_supm_misaligned_load_store) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+
+    constexpr std::uint64_t tagged_data = 0xFE00'0000'0000'3001ull;
+    constexpr std::uint64_t initial = 0x1122334455667788ull;
+    constexpr std::uint64_t replacement = 0xA1B2C3D4E5F60718ull;
+    cvmtest::check(c.upm.set_pmlen(7), "profile selects PMLEN=7 for tagged misaligned access");
+    c.x.st(4, tagged_data);
+    c.x.st(6, replacement);
+    m.mem().template store<std::uint64_t>(0x3001, initial);
+    m.mem().template store<std::uint32_t>(machine_code, load_x(5, 4, 3));
+    m.mem().template store<std::uint32_t>(machine_code + 4, store_x(6, 4, 3));
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus,
+                cvm::detail::reg::status_bits::mprv);
+    c.pc = machine_code;
+
+    cvmtest::check(c.csr.mprv() && c.csr.data_level() == cvm::mode_u,
+                   "MPRV selects U-mode permissions for misaligned tagged data access");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m && c.x.ld(5) == initial,
+                   "profile LD masks the tagged pointer before a misaligned U-mode read");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       m.mem().template load<std::uint64_t>(0x3001).value == replacement,
+                   "profile SD masks the tagged pointer before a misaligned U-mode write");
+}
+
 CVMT_CASE(rva23u64_u_mode_cbo_clean_flush_follow_cbcfe) {
     profile_vm m{0x4000};
     auto& c = m.regs();
