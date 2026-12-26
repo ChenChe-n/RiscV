@@ -1252,6 +1252,31 @@ CVMT_CASE(vector_ordered_indexed_width_mask_vstart_overlap_and_gating) {
           "ordered indexed restart completes active lane and preserves mask policy");
 
     // Ordered indexed loads follow the same cross-EEW overlap rule.
+    // EI16 has EMUL=m2 at e64,m8. A legal load may overlap the
+    // destination's high two registers; moving that group down is illegal.
+    configure(m, (3u << 3) | 3u, 16); // e64,m8; vl=16; EI16 EMUL=m2.
+    m.regs().x.st(3, 0x2800);
+    for (unsigned lane = 0; lane < 16; ++lane) {
+        set_vector_element(m.regs().v.reg, 14, lane, 16, lane * 8u);
+        m.mem().template store<std::uint64_t>(0x2800 + lane * 8u,
+                                               0xC000'0000'0000'0000ull + lane);
+    }
+    check(!execute(m, ordered_indexed(16, false, 8, 3, 14)),
+          "ordered indexed load accepts legal multi-register high-end overlap");
+    bool ordered_high_overlap_loaded = true;
+    for (unsigned lane = 0; lane < 16; ++lane)
+        ordered_high_overlap_loaded &= get_vector_element(m.regs().v.reg, 8, lane, 64) ==
+                                       0xC000'0000'0000'0000ull + lane;
+    check(ordered_high_overlap_loaded,
+          "ordered high-end overlap uses snapshotted indices after destination writes");
+
+    configure(m, (3u << 3) | 3u, 1); // e64,m8; EI16 EMUL=m2.
+    const auto ordered_low_overlap_before = m.regs().v.reg;
+    trap = execute(m, ordered_indexed(16, false, 8, 3, 12));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+              m.regs().v.reg == ordered_low_overlap_before,
+          "ordered indexed load rejects a multi-register low-end overlap");
+
     configure(m, 2u << 3, 2); // e32,m1; EI8 has fractional EMUL=mf4.
     m.regs().x.st(3, 0x2600);
     set_vector_element(m.regs().v.reg, 8, 0, 8, 0);
