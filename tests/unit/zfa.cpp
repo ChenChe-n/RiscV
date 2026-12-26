@@ -328,6 +328,18 @@ CVMT_CASE(zfa_fcvtmod_w_d) {
     check(!run_mod(0xC1E0000000000000ull), "FCVTMOD accepts negative modulo input"); // -2^31
     check(m.regs().x.ld(12) == 0xFFFFFFFF80000000ull && (m.regs().f.fcsr & 0x1Fu) == 0,
           "-2^31 is valid and sign extended");
+    check(!run_mod(0x41DFFFFFFFE00000ull), "FCVTMOD accepts positive in-range fractional boundary"); // 2^31 - 0.5
+    check(m.regs().x.ld(12) == 0x7FFFFFFFull && (m.regs().f.fcsr & 0x1Fu) == 1,
+          "positive boundary truncates into range and raises NX");
+    check(!run_mod(0xC1E0000000100000ull), "FCVTMOD accepts negative in-range fractional boundary"); // -2^31 - 0.5
+    check(m.regs().x.ld(12) == 0xFFFFFFFF80000000ull && (m.regs().f.fcsr & 0x1Fu) == 1,
+          "negative boundary truncates into range and raises NX");
+    check(!run_mod(0x41E0000000000000ull), "FCVTMOD detects positive signed overflow"); // +2^31
+    check(m.regs().x.ld(12) == 0xFFFFFFFF80000000ull && (m.regs().f.fcsr & 0x1Fu) == 0x10,
+          "positive signed overflow returns low modulo bits and raises NV");
+    check(!run_mod(0xC1E0000000200000ull), "FCVTMOD detects negative signed overflow"); // -2^31 - 1
+    check(m.regs().x.ld(12) == 0x7FFFFFFFull && (m.regs().f.fcsr & 0x1Fu) == 0x10,
+          "negative signed overflow returns low modulo bits and raises NV");
     check(!run_mod(0x41F0000000000000ull), "FCVTMOD wraps finite out-of-range values"); // 2^32
     check(m.regs().x.ld(12) == 0 && (m.regs().f.fcsr & 0x1Fu) == 0x10, "2^32 wraps to zero and raises NV");
     check(!run_mod(0xFFF0000000000000ull), "FCVTMOD handles negative infinity");

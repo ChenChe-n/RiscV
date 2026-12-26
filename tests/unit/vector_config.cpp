@@ -243,6 +243,21 @@ CVMT_CASE(vsetvl_rd_rs1_x0_keeps_vl_when_vlmax_is_unchanged) {
           "vsetvl rd=x0 suppresses GPR writeback and clears vstart");
 }
 
+CVMT_CASE(vsetvl_rd_rs1_x0_keeps_vl_at_vlmax_and_updates_policy) {
+    vm64 m{0x4000};
+    m.regs().x.st(1, 16);
+    m.regs().x.st(2, 0); // e8,m1 => VLMAX=16
+    check(!execute(m, vsetvl(3, 1, 2)), "vsetvl establishes vl at VLMAX");
+    check(m.regs().v.csr.vl == 16, "initial vl equals VLMAX");
+
+    constexpr unsigned new_vtype = (1u << 3) | 1u | (1u << 6) | (1u << 7);
+    m.regs().x.st(2, new_vtype); // e16,m2, ta,ma => VLMAX=16
+    check(!execute(m, vsetvl(0, 0, 2)),
+          "vsetvl rd=x0,rs1=x0 accepts same VLMAX at the upper vl boundary");
+    check(m.regs().v.csr.vtype == new_vtype && m.regs().v.csr.vl == 16,
+          "rd=x0,rs1=x0 retains vl=VLMAX and applies new vtype policy bits");
+}
+
 CVMT_CASE(rv32_and_v_gating) {
     vm32 m{0x4000};
     m.regs().x.st(1, 9);

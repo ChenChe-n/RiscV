@@ -1851,6 +1851,41 @@ CVMT_CASE(rva23u64_u_mode_zicclsm_misaligned_ld_sd) {
                    "U-mode Zicclsm completes a misaligned SD to PMP-allowed RAM");
 }
 
+CVMT_CASE(rva23u64_u_mode_supm_zicclsm_tagged_misaligned_ld_sd) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+
+    constexpr std::uint64_t data = 0x3001;
+    constexpr std::uint64_t tagged_data = 0xFE00'0000'0000'3001ull;
+    constexpr std::uint64_t initial = 0x1122334455667788ull;
+    constexpr std::uint64_t replacement = 0xA1B2C3D4E5F60718ull;
+    cvmtest::check(c.upm.set_pmlen(7),
+                   "profile enables Supm for U-mode misaligned Zicclsm accesses");
+    c.x.st(4, tagged_data);
+    c.x.st(6, replacement);
+    m.mem().template store<std::uint64_t>(data, initial);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, load_x(5, 4, 3)); // LD x5, 0(x4)
+    m.mem().template store<std::uint32_t>(user_code + 4, store_x(6, 4, 3)); // SD x6, 0(x4)
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "profile enters U mode with a tagged misaligned data pointer");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u &&
+                       c.pc == user_code + 4 && c.x.ld(5) == initial,
+                   "U-mode Zicclsm LD masks Supm tags before reading misaligned RAM");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 8 &&
+                       m.mem().template load<std::uint64_t>(data).value == replacement,
+                   "U-mode Zicclsm SD masks Supm tags before writing misaligned RAM");
+}
+
 CVMT_CASE(rva23u64_u_mode_supm_masks_cbo_zero_pointer) {
     profile_vm m{0x4000};
     auto& c = m.regs();
