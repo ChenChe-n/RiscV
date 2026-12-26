@@ -10,6 +10,7 @@ namespace {
     namespace isa = cvm::isa;
     using vm64_zvkt = cvm::vm<isa::rv64i, isa::v, isa::zvkt>;
     using vm64_v = cvm::vm<isa::rv64i, isa::v>;
+    using vm32_v = cvm::vm<isa::rv32i, isa::v>;
     using vm64_plain = cvm::vm<isa::rv64i>;
     constexpr std::uint64_t code = 0x1000;
     constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
@@ -174,6 +175,23 @@ CVMT_CASE(vector_compare_v_only_vmslt_vx_scalar_at_sew) {
               std::format("base-V vmslt.vx compares scalar at SEW={} got={:#x} want={:#x}",
                           sew, actual, expected_masks[width]));
     }
+}
+
+CVMT_CASE(vector_compare_rv32_scalar_sign_extends_to_sew64) {
+    vm32_v m{0x4000};
+    m.regs().x.st(1, ~std::uint32_t{0});
+    check(!execute(m, vsetvli(2, 1, 3u << 3)),
+          "RV32 configures SEW=64 for scalar comparison");
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0x8000'0000u);
+    put(m.regs().v.reg, vs2, 0, 64, 0xFFFF'FFFF'7FFF'FFFFull);
+    put(m.regs().v.reg, vs2, 1, 64, 0xFFFF'FFFF'8000'0000ull);
+
+    check(!execute(m, compare_inst(0x1B, 4, vd, 3, vs2)),
+          "RV32 vmslt.vx sign-extends its scalar to SEW=64");
+    check((m.regs().v.reg[vd][0] & 0x3u) == 0x1u,
+          "SEW=64 comparison distinguishes below from equal after scalar sign extension");
 }
 
 CVMT_CASE(vector_compare_zvkt_mask_vstart_and_tail_semantics) {

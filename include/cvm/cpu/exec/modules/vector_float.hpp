@@ -315,6 +315,7 @@ namespace cvm::detail::exec {
                 const auto sources = c.v; // vd may overlap vs1, vs2, and v0.
                 std::uint64_t result = vector::element(sources, vs1, 0, type.sew);
                 std::uint32_t flags = 0;
+                bool performed_addition = false;
 
                 for (std::uint64_t i = 0; i < vl; ++i) {
                     const bool active = vm ||
@@ -322,6 +323,7 @@ namespace cvm::detail::exec {
                     if (!active) continue;
 
                     const std::uint64_t operand = vector::element(sources, vs2, i, type.sew);
+                    performed_addition = true;
                     flags |= softfp::with_round(frm, [&] {
                         if (type.sew == 32u)
                             result = softfp::api<32>::add(static_cast<std::uint32_t>(result),
@@ -331,6 +333,12 @@ namespace cvm::detail::exec {
                     });
                 }
 
+                if (performed_addition) {
+                    if (type.sew == 32u && f::fp::is_nan<32>(static_cast<std::uint32_t>(result)))
+                        result = f::fp::value<32>::canonical;
+                    else if (type.sew == 64u && f::fp::is_nan<64>(result))
+                        result = f::fp::value<64>::canonical;
+                }
                 auto& v = c.v;
                 vector::set_element(v, vd, 0, type.sew, result);
                 if (vta) {
@@ -381,6 +389,7 @@ namespace cvm::detail::exec {
                 const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
                 const auto sources = c.v; // vd may overlap the seed, vs2, or v0 mask.
                 std::uint64_t result = vector::element(sources, vs1, 0, 64);
+                bool performed_addition = false;
                 const std::uint32_t flags = softfp::with_round(frm, [&] {
                     for (std::uint64_t i = 0; i < vl; ++i) {
                         const bool active = vm ||
@@ -390,9 +399,12 @@ namespace cvm::detail::exec {
                             vector::element(sources, vs2, i, 32));
                         const auto operand64 = softfp::convert<32, 64>(operand32);
                         result = softfp::api<64>::add(result, operand64);
+                        performed_addition = true;
                     }
                 });
 
+                if (performed_addition && f::fp::is_nan<64>(result))
+                    result = f::fp::value<64>::canonical;
                 vector::set_element(c.v, vd, 0, 64, result);
                 if (vta) {
                     const std::uint64_t tail_lanes =

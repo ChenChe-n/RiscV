@@ -3378,6 +3378,59 @@ CVMT_CASE(vector_float_vfwredsum_mask_nan_tail_and_overlap) {
           "vl=0 leaves the vector register file unchanged");
 }
 
+CVMT_CASE(vector_float_reductions_canonicalize_nan_after_active_addition) {
+    vm_vf m{code};
+    constexpr unsigned d = 8, seed = 9, src = 16;
+    for (const auto [sew_code, sew, one, qnan, snan, canonical] : {
+             std::array<std::uint64_t, 6>{2, 32, 0x3F800000u, 0xFFC12345u, 0xFF812345u, 0x7FC00000u},
+             std::array<std::uint64_t, 6>{3, 64, 0x3FF0000000000000ull,
+                 0xFFF8123456789ABCull, 0xFFF0000000000001ull, 0x7FF8000000000000ull}}) {
+        for (const unsigned funct6 : {0x03u, 0x01u}) { // ordered and unordered sums
+            configure_add(m, static_cast<unsigned>(sew_code));
+            m.regs().v.csr.vl = 1;
+            put(m, seed, 0, static_cast<unsigned>(sew), one);
+            put(m, src, 0, static_cast<unsigned>(sew), qnan);
+            m.regs().f.fcsr = 0x08u;
+            check(!execute(m, vfredosum_inst(d, seed, src, true, funct6)) &&
+                      get(m, d, 0, static_cast<unsigned>(sew)) == canonical &&
+                      (m.regs().f.fcsr & 0x1Fu) == 0x08u,
+                  "active qNaN sum returns canonical NaN without NV and preserves sticky flags");
+
+            configure_add(m, static_cast<unsigned>(sew_code));
+            m.regs().v.csr.vl = 1;
+            put(m, seed, 0, static_cast<unsigned>(sew), one);
+            put(m, src, 0, static_cast<unsigned>(sew), snan);
+            m.regs().f.fcsr = 0x08u;
+            check(!execute(m, vfredosum_inst(d, seed, src, true, funct6)) &&
+                      get(m, d, 0, static_cast<unsigned>(sew)) == canonical &&
+                      (m.regs().f.fcsr & 0x1Fu) == 0x18u,
+                  "active sNaN sum returns canonical NaN and accrues NV");
+        }
+    }
+
+    for (const unsigned funct6 : {0x33u, 0x31u}) {
+        configure_add(m, 2u);
+        m.regs().v.csr.vl = 1;
+        put(m, seed, 0, 64, 0x3FF0000000000000ull);
+        put(m, src, 0, 32, 0xFFC12345u);
+        m.regs().f.fcsr = 0x08u;
+        check(!execute(m, vfwredsum_inst(funct6, d, seed, src)) &&
+                  get(m, d, 0, 64) == 0x7FF8000000000000ull &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x08u,
+              "widening active qNaN sum returns canonical binary64 NaN");
+
+        configure_add(m, 2u);
+        m.regs().v.csr.vl = 1;
+        put(m, seed, 0, 64, 0x3FF0000000000000ull);
+        put(m, src, 0, 32, 0xFF812345u);
+        m.regs().f.fcsr = 0x08u;
+        check(!execute(m, vfwredsum_inst(funct6, d, seed, src)) &&
+                  get(m, d, 0, 64) == 0x7FF8000000000000ull &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x18u,
+              "widening active sNaN sum returns canonical NaN and accrues NV");
+    }
+}
+
 CVMT_CASE(vector_float_vfwredsum_legality_and_static_gating) {
     vm_vf m{code};
     configure_add(m, 3);

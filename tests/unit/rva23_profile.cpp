@@ -1970,6 +1970,31 @@ CVMT_CASE(rva23u64_u_mode_supm_masks_vector_load_store_pointers) {
                    "U-mode VSE8 applies Supm to its tagged scalar base pointer");
 }
 
+CVMT_CASE(rva23u64_u_mode_zba_sh1add_executes_and_retires) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+
+    constexpr std::uint32_t sh1add_x12_x10_x11 =
+        (0x10u << 25) | (11u << 20) | (10u << 15) | (2u << 12) | (12u << 7) | 0x33u;
+    c.x.st(10, 3);
+    c.x.st(11, 4);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, sh1add_x12_x10_x11);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "profile MRET enters U mode before the Zba runtime smoke");
+    cvmtest::check(!m.step() && c.pc == user_code + 4 && c.x.ld(12) == 10,
+                   "U-mode Zba SH1ADD computes (3 << 1) + 4 and retires normally");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }
