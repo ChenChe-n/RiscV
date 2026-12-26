@@ -4,32 +4,82 @@
 
 The audit starts from [RISC-V Scalar Cryptography Extensions v1.0.1, §31.6](https://docs.riscv.org/reference/isa/v20260120/unpriv/scalar-crypto.html), which defines a limited data-independent execution latency (DIEL) instruction subset. The subset covers only the listed instructions that a core implements; it does not imply full Zkt-list coverage. Conditional branches, loads/stores, and division/remainder are outside the Zkt guarantee. `orc.b` and Zicond `czero.*` are also not listed. Zcb's `c.mul`, `c.not`, and `c.zext.b` are listed.
 
-**Result:** CVM implements a partial overlap with the Zkt list. The source paths for the listed arithmetic operations audited below do not intentionally branch on operand values or use operand values as lookup-table indices. Branches and register-array indices do depend on instruction bits, and the VM's surrounding fetch/dispatch, memory system, host compiler, and host CPU remain outside any constant-time guarantee. The machine-code review is a bounded G++/x86-64 spot check, not a proof of host DIEL or universal constant-time behavior.
+**Result:** CVM registers a partial overlap with the Zkt list. The form matrix below distinguishes registration, handler/source inspection, and generated-code evidence. Only selected handlers have source-level observations, and only a few representative paths have been disassembled. This is not enough to establish DIEL for any complete instruction family. Guest instruction bits select decode paths and architectural register slots; VM fetch/dispatch, memory, the host compiler, and the host CPU are outside any guarantee made here.
 
 `isa::zkt` in `include/cvm/cpu/isa.hpp` is compile-time metadata only. CVM does not advertise a Zkt platform contract through device-tree/profile discovery. Implementing one of these instructions does not mean the VM claims Zkt conformance.
 
 The RVA23U64 profile bundle in `tests/unit/rva23_profile.cpp` includes `rv64i`, `m`, `c`, `zbb`, `zcb`, and `zkt`, matching the implemented overlap in the table below; it does not include scalar cryptographic K extensions.
 
-## Instruction-by-instruction implementation overlap
+## Normative forms and implementation matrix
 
-| Zkt-list family | Implemented here | Source and dispatch path | Audit notes |
+The matrix uses the instruction forms listed in the cited Scalar Cryptography Extensions §31.6 as its denominator. “Registered” means the form has a matching entry in the current compile-time instruction table (or, for Zcb, the compressed dispatcher predicate). “Source reviewed” records only what the named C++ handler does; it is not evidence of DIEL. No row below has exhaustive generated-code or latency evidence, so every implemented form remains **DIEL unverified**.
+
+### Base integer (`rv32i.hpp`, `rv64i.hpp`)
+
+| Normative form | RV32 registration and handler | RV64 registration and handler | Source review | Generated-code / timing evidence |
+| --- | --- | --- | --- | --- |
+| `LUI`, `AUIPC` | Registered: `rv32i::lui`, `rv32i::auipc` | Registered: `rv64i::lui`, `rv64i::auipc` | Handler bodies not audited in this pass | Not audited |
+| `ADDI`, `SLTI`, `SLTIU`, `XORI`, `ORI`, `ANDI` | Registered individually; handlers in `rv32i` use `exec_i` | Registered individually; RV64 aliases/handlers use `exec_i` | `exec_i` decode and register indexing derive from `raw`; operation lambdas are fixed arithmetic/logic/comparison. Operand-dependent code generation not exhaustively reviewed | Not audited per form |
+| `SLLI`, `SRLI`, `SRAI` | Registered individually in `rv32i` | Registered individually in `rv64i`, including RV64 shamt encodings | Shift amount derives from instruction bits; handler/helper generated code not fully reviewed | Not audited per form |
+| `ADD`, `SUB`, `SLL`, `SLT`, `SLTU`, `XOR`, `SRL`, `SRA`, `OR`, `AND` | Registered individually; `rv32i` R handlers | Registered individually; RV64 table uses RV64/aliased R handlers | `exec_r` source and operation bodies use instruction-derived register indices. `SLT*` is a value comparison; no source-level guest branch is implied. Full machine-code review absent | Not audited per form |
+| `ADDIW`, `SLLIW`, `SRLIW`, `SRAIW`, `ADDW`, `SUBW`, `SLLW`, `SRLW`, `SRAW` | Not registered (RV64-only normative forms) | Registered individually in `rv64i`; handlers use `exec_rw` where applicable | Fixed-width operation source; generated code not exhaustively reviewed | Not audited per form |
+| Listed I-form HINT encodings (including destination `rd=x0` where specified by the ISA) | Encodings may reach the listed handlers; normative DIEL requirement excludes HINT forms | Same | No separate HINT timing audit | Excluded by normative rule |
+
+### Multiply (`m.hpp`, `rv64i.hpp`)
+
+| Normative form | Registration and actual handler | Source review | Generated-code / timing evidence |
 | --- | --- | --- | --- |
-| RV32I/RV64I integer ALU | `ADD`, `ADDI`, `SUB`, `SLT`, `SLTU`, `SLTI`, `SLTIU`, `AND`, `ANDI`, `OR`, `ORI`, `XOR`, `XORI`, `SLL`, `SLLI`, `SRL`, `SRLI`, `SRA`, `SRAI`; `LUI`, `AUIPC` | `rv32i.hpp`; shared RV32 integer handlers are also registered for RV64 in `rv64i.hpp` | Comparisons produce a value; they are not guest conditional-branch handlers. Register selection comes from instruction fields. RV32/RV64 word-width behavior is selected at compile time. |
-| RV64 integer word ALU | `ADDW`, `ADDIW`, `SUBW`, `SLLW`, `SLLIW`, `SRLW`, `SRLIW`, `SRAW`, `SRAIW` | `rv64i.hpp` | Fixed-width operation and sign extension. No guest memory access in these ALU paths. |
-| M multiply | RV32/RV64 `MUL`, `MULH`, `MULHSU`, `MULHU`; RV64 `MULW` | `m.hpp`; RV64 word multiply uses `exec_rw` | `MUL`/`MULW` use native unsigned multiply. High-half multiply uses `mul_hi_uu`; signed forms apply sign-bit masks then AND/subtract in `mul_hi_ss`/`mul_hi_su`. Compile-time XLEN selection is not operand-dependent. **DIV/REM and RV64 DIVW/DIVUW/REMW/REMUW are excluded.** |
-| Zbb operations on the Zkt list | `ANDN`, `ORN`, `XNOR`, `ROL`, `ROR`, `RORI`, `REV8`; RV64 also `ROLW`, `RORW`, `RORIW` | `zbb.hpp`, registered in the RV32/RV64 Zbb instruction sets | Logical ops use bitwise expressions; rotates use `std::rotl`/`std::rotr`; `REV8` uses fixed byte reversal. **`ORC.B` is implemented by CVM but is outside the Zkt list and is excluded from this audit's coverage.** Other Zbkb/Zbkc/Zbkx list members, including `PACK*`, `BREV8`, `ZIP/UNZIP`, `CLMUL*`, and `XPERM*`, are not implemented as those extensions here. |
-| Base C arithmetic operations on the Zkt list | `C.NOP`, `C.ADDI`, RV64 `C.ADDIW`, `C.LUI`, `C.SRLI`, `C.SRAI`, `C.ANDI`, `C.SUB`, `C.XOR`, `C.OR`, `C.AND`, RV64 `C.SUBW`/`C.ADDW`, `C.SLLI`, `C.MV`, `C.ADD` | `rv32i.hpp` (`rv32i_c`); RV64 registrations in `rv64i.hpp` (`rv64i_c`). Encodings dispatch through the compressed instruction table. | Decoder/handler branches select by compressed instruction fields. Those fields also select architectural register indices; operand values are not used as register indices in these operations. Other C branches (for example `C.BEQZ`/`C.BNEZ`) are not included. |
-| Zcb operations on the Zkt list | `C.MUL`, `C.NOT`, `C.ZEXT.B` | `zcb.hpp`, `zcb::dispatcher<Xlen, HasZbb, HasZba, HasM>` reached through the compressed-instruction dispatch path | `C.MUL` is decoded only when the required C/Zcb/M configuration is enabled. For these arithmetic paths, operation selection uses the compressed instruction word and the register indices encoded in it. Other Zcb memory instructions are outside the Zkt list. |
+| RV32/RV64 `MUL` | `m_set`: `m::mul`; `exec_r` with unsigned native-width product | Fixed multiply expression; register slots selected from instruction fields | RV32 `MUL` was disassembled once and showed `imul`; RV64 and other operand/rd forms not exhaustively disassembled. Host multiply latency not measured/proven |
+| RV32/RV64 `MULH`, `MULHSU`, `MULHU` | `m_set`: `m::mulh`, `m::mulhsu`, `m::mulhu`; `exec_r` → `mul_hi_ss/su/uu` | Helpers inspected at source level: fixed partial products and sign-mask arithmetic, with no identified operand-dependent source branch/table lookup | One RV64 `MULH` path was spot-checked; remaining handlers, RV32 paths, encodings, compiler output and timing are unverified |
+| RV64 `MULW` | RV64 M table: `rv64m::mulw`; `exec_rw` → `mul_w_op` | Fixed low-word product and sign extension in source | Not audited in generated code; host multiply latency not proven |
+| `DIV*`, `REM*`, `DIVW*`, `REMW*` | Registered in M tables | Excluded by normative Zkt list (division/remainder) | Out of scope |
 
-This table is the implemented overlap, not the complete normative Zkt list. In particular, no claim is made for unimplemented Zbkb, Zbkc, or Zbkx operations. Zicond is not a substitute for the listed Zbb instructions, and `czero.eqz`/`czero.nez` are not included.
+### Compressed base (`C` / `Zca`, `rv32i.hpp`, `rv64i.hpp`)
 
-## Source dependency and secret-data review
+| Normative form | RV32 registration and actual handler | RV64 registration and actual handler | Source review | Generated-code / timing evidence |
+| --- | --- | --- | --- | --- |
+| `C.NOP`, `C.ADDI` | `rv32i_c::addi` | `rv64i_c::addi` (alias of shared implementation) | Same handler; `raw` provides immediate/register fields. `rd=x0` HINT encodings are normatively excluded | Not audited |
+| `C.ADDIW` | Not registered | `rv64i_c::addiw` | Instruction-derived fields; source path not exhaustively checked for all encodings | Not audited |
+| `C.LUI` | `rv32i_c::addi16sp_lui` | `rv64i_c::addi16sp_lui` | Shared handler branches on encoded `rd` to distinguish `C.ADDI16SP` from `C.LUI`; branch condition is instruction bits | Not audited |
+| `C.SRLI`, `C.SRAI`, `C.ANDI`, `C.SUB`, `C.XOR`, `C.OR`, `C.AND` | `rv32i_c::shift_logic` | `rv64i_c::shift_logic` | Shared handler switches on instruction fields, then applies fixed shifts/logic/arithmetic; source-level form selection reviewed, emitted code not | Not audited |
+| RV64 `C.SUBW`, `C.ADDW` | Not registered | `rv64i_c::shift_logic` | Same instruction-field dispatch; RV32 rejects the corresponding reserved encodings | Not audited |
+| `C.SLLI` | `rv32i_c::slli` | `rv64i_c::slli` | Instruction-derived immediate and register selection | Not audited |
+| `C.MV` | `rv32i_c::stack` | `rv64i_c::stack` | Handler branches on encoded bit 12 / `rs2` to distinguish compressed forms; `C.MV` data move itself has no source-level operand-dependent branch | Not audited |
+| `C.ADD` | `rv32i_c::stack` | `rv64i_c::stack` | Same dispatcher; arithmetic itself is fixed addition | Not audited |
+| Other compressed forms in shared handlers | Registered (e.g. branches, loads/stores, jumps) | Registered | Not on the normative Zkt list or otherwise outside this table | Out of scope |
 
-- `rv32i` and `rv64i` ALU handlers call the fixed helpers in `skeleton.hpp` (`exec_i`, `exec_r`, and `exec_rw`). They decode `rd`, `rs1`, `rs2`, and immediates from the instruction word, read/write the corresponding architectural register slots, and advance `pc`. The `SLT*` value comparison is data-dependent computation; it is not a C++ conditional selecting a guest control-flow target. The guest conditional branch handlers (`exec_b`, `C.BEQZ`, `C.BNEZ`, and similar) are outside the audited Zkt instruction set.
-- M multiply handlers call `exec_r`/`exec_rw`. `mul_hi_uu` has only compile-time XLEN selection; its RV64 path uses fixed partial products, shifts, and additions. `mul_hi_ss`/`mul_hi_su` derive masks from sign bits and use AND/subtraction. The source contains no operand-dependent `if`, loop, or table lookup in those multiply helpers. `div_*`/`rem_*` helpers contain data-dependent conditions and division operators, but they are explicitly excluded from the Zkt scope.
-- Zbb rotate/logical handlers operate on register values with fixed bitwise/rotate operations. `REV8` chooses its encoding/width path using `raw`; the byte-swap itself is fixed. `zbb::or_combine_byte` implements `orc.b`, but that instruction is excluded.
-- C arithmetic handlers and the Zcb dispatcher make decode decisions from `raw` (the guest instruction). For `C.MUL`, `C.NOT`, and `C.ZEXT.B`, register indexes come from instruction fields and the data operation is multiply, bitwise NOT, or mask. The Zcb dispatcher also implements loads/stores and has memory/fault paths; those paths are not evidence for the listed arithmetic subset and are not covered by this DIEL audit.
-- These handler-local observations do not cover data-dependent guest control flow in the program, cache/TLB behavior, instruction fetch/dispatch costs, host exception paths, interrupts, memory translation, or device behavior. Public instruction bits and instruction-derived register indexes can still affect VM control flow and memory locations. The C++ abstract machine gives no constant-time guarantee; another compiler, flags, LTO, or host target may introduce different branches, helper calls, or memory behavior.
+### Zcb compressed forms (`zcb.hpp`)
+
+| Normative form | Registration gate and actual handler | Source review | Generated-code / timing evidence |
+| --- | --- | --- | --- |
+| RV32/RV64 `C.MUL` | `zcb::is_encoding<Xlen, HasZbb, HasZba, HasM>` recognizes the encoding only when `HasM`; `zcb::dispatcher<...>::exec` executes `c.x.ld(rdp) * c.x.ld(rs2p)` | Predicate and dispatcher branch on compressed instruction fields; multiplication uses values from instruction-selected slots | RV32/RV64 VM-handler dispatcher was emitted and `C.MUL` paths showed `imul`; this is a spot check only. No timing proof |
+| RV32/RV64 `C.NOT` | `is_encoding` unconditional for Zcb; dispatcher `value = ~value` path | Instruction-field comparisons choose operation; NOT itself has no operand-dependent source branch | Not exhaustively disassembled; no timing proof |
+| RV32/RV64 `C.ZEXT.B` | `is_encoding` unconditional for Zcb; dispatcher `value &= 0xFF` path | Instruction-field comparisons choose operation; mask itself has no operand-dependent source branch | Not exhaustively disassembled; no timing proof |
+
+### Zbb forms included by the normative bitmanip list (`zbb.hpp`)
+
+| Normative form | RV32 registration and actual handler | RV64 registration and actual handler | Source review | Generated-code / timing evidence |
+| --- | --- | --- | --- | --- |
+| `ANDN`, `ORN`, `XNOR` | `zbb_set`: `zbb::andn`, `zbb::orn`, `zbb::xnor`; `exec_r` | Same shared registrations and handlers | Fixed bitwise expressions; register indices are instruction-derived | RV32 `ANDN` spot-checked; `ORN`/`XNOR` and RV64 forms not exhaustively disassembled; no latency proof |
+| `ROL`, `ROR` | `zbb_set`: `zbb::rotate_reg<true,false>` / `<false,false>` | Same base forms | `std::rotl`/`std::rotr`; rotate count is an operand and generated implementation has not been checked for all forms | One representative rotate was spot-checked; no latency proof |
+| `RORI` | `zbb_set`: `zbb::rotate_imm<false>` | Same base form | Immediate comes from instruction; handler includes an RV32-only reserved-shamt check selected at compile time | Not exhaustively disassembled; no latency proof |
+| RV64 `ROLW`, `RORW`, `RORIW` | Not registered | `zbb_rv64_set`: `rotate_reg<true,true>`, `<false,true>`, `rotate_imm<true>` | Fixed 32-bit rotate then sign extension in source | Not audited in generated code; no latency proof |
+| `REV8` | `zbb_rv32_set`: `zbb::rev8`, exact RV32 encoding | `zbb_rv64_set`: `zbb::rev8`, exact RV64 encoding | Handler checks `raw` against the XLEN-specific immediate then performs `std::byteswap`; check uses public instruction bits | RV32/RV64 fixed byte-swap spot check reported previously, but no exhaustive encoding/handler audit or timing proof |
+| Other Zbkb/Zbkc/Zbkx forms (`PACK*`, `BREV8`, `ZIP/UNZIP`, `CLMUL*`, `XPERM*`, etc.) | No corresponding registrations found in current Zbb/Zbkb/Zbkc/Zbkx module set | No corresponding registrations found | Not implemented as these extension instructions; therefore no CVM handler to audit | Not applicable |
+
+The C/Zcb/M/Zbb rows above identify current registrations and source handlers, not conformance. The old disassembly sample covered only selected RV32/RV64 `SLT`, multiply, Zbb and Zcb paths. It did not establish DIEL for any full instruction form or encoding. In particular, no timing measurements, taint-based analysis, compiler-output matrix, or exhaustive per-form disassembly is present. `C.MUL`, all compressed dispatcher paths, all RV64 word rotates, and the uninspected M/Zbb forms remain concrete evidence gaps.
+
+## Source dependency review and boundaries
+
+The source observations are limited to handlers named in the matrix:
+
+- Base integer forms share `exec_i`, `exec_r`, and `exec_rw` helpers in `skeleton.hpp`. Their decode fields and architectural register slots come from `raw`; individual helper instantiations and emitted code have not all been reviewed. A value-producing compare such as `SLT` must not be conflated with a guest conditional branch.
+- M multiplication handlers call `exec_r`/`exec_rw`. The `mul_hi_uu`, `mul_hi_ss`, and `mul_hi_su` helper source was inspected for operand-dependent branches and table lookups; no such source construct was identified. This says nothing about compiler lowering or host multiply latency.
+- Zbb `ANDN`/`ORN`/`XNOR` use fixed bitwise expressions; rotate handlers call `std::rotl`/`std::rotr`; `REV8` uses `std::byteswap` after checking the encoded immediate. These are source observations, not complete per-form compiler-output reviews. `ORC.B` is implemented but is not on the normative Zkt list.
+- Compressed C forms share handlers such as `shift_logic` and `stack`, which branch/switch on compressed instruction fields to select an operation. The Zcb dispatcher likewise selects operations from `raw`; it also contains memory/fault paths. The source-level operation descriptions in the matrix do not establish compiled DIEL.
+- Conditional branches, loads/stores, division/remainder, Zicond `CZERO.*`, and `ORC.B` are not part of the cited Zkt DIEL subset. This exclusion is about normative scope, not a CVM timing claim.
+
+The C++ abstract machine does not promise constant-time code generation. Public instruction bits can affect decode branches and register-array addresses. The matrix does not audit secret-dependent guest control flow, caches/TLBs, instruction fetch, translation, interrupts, host exceptions, or devices.
 
 ## G++ Release handler-context machine-code spot check
 
