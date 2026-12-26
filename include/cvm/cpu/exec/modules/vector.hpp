@@ -1650,21 +1650,31 @@ namespace cvm::detail::exec {
                 constexpr unsigned selector = Kind == mask_prefix_kind::before_first ? 1u :
                     Kind == mask_prefix_kind::including_first ? 2u : 3u;
                 if (((raw >> 26) & 0x3Fu) != 0x14u || ((raw >> 12) & 7u) != 2u ||
-                    ((raw >> 15) & 0x1Fu) != selector || ((raw >> 25) & 1u) == 0)
+                    ((raw >> 15) & 0x1Fu) != selector)
                     return make_trap(illegal_instruction{raw});
                 decoded_vtype type{};
                 if (!decode_vtype<Regs>(c.v.csr.vtype, type))
                     return make_trap(illegal_instruction{raw});
                 const unsigned vd = (raw >> 7) & 0x1Fu;
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (vd == vs2 || (!vm && vd == 0))
+                    return make_trap(illegal_instruction{raw});
                 const auto sources = c.v;
                 const std::uint64_t vl = c.v.csr.vl;
                 const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
+                if (vstart != 0) {
+                    c.v.csr.vstart = 0;
+                    return make_trap(illegal_instruction{raw});
+                }
                 std::uint64_t seen = 0;
                 std::uint64_t first = vl;
                 for (std::uint64_t i = 0; i < vl; ++i) {
-                    const std::uint64_t source_bit =
-                        (sources.reg[vs2][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u;
+                    const bool active = vm ||
+                        ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                    const std::uint64_t source_bit = active ?
+                        ((sources.reg[vs2][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) : 0u;
                     const std::uint64_t found = source_bit & (seen ^ 1u);
                     const std::uint64_t found_mask = std::uint64_t{0} - found;
                     first = (first & ~found_mask) | (i & found_mask);
@@ -1672,17 +1682,21 @@ namespace cvm::detail::exec {
                 }
                 if (vstart < vl) {
                     for (std::uint64_t i = vstart; i < vl; ++i) {
-                        std::uint64_t result = 0;
-                        if constexpr (Kind == mask_prefix_kind::before_first)
-                            result = static_cast<std::uint64_t>(i < first);
-                        else if constexpr (Kind == mask_prefix_kind::including_first)
-                            result = static_cast<std::uint64_t>(i <= first);
-                        else
-                            result = static_cast<std::uint64_t>(i == first);
                         const std::uint64_t bit = std::uint64_t{1} << (i % 64);
-                        const std::uint64_t result_bit = (std::uint64_t{0} - result) & bit;
                         auto& word = c.v.reg[vd][static_cast<unsigned>(i / 64)];
-                        word = (word & ~bit) | result_bit;
+                        if (!vm && ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) == 0) {
+                            if (vma) word |= bit;
+                        } else {
+                            std::uint64_t result = 0;
+                            if constexpr (Kind == mask_prefix_kind::before_first)
+                                result = static_cast<std::uint64_t>(i < first);
+                            else if constexpr (Kind == mask_prefix_kind::including_first)
+                                result = static_cast<std::uint64_t>(i <= first);
+                            else
+                                result = static_cast<std::uint64_t>(i == first);
+                            const std::uint64_t result_bit = (std::uint64_t{0} - result) & bit;
+                            word = (word & ~bit) | result_bit;
+                        }
                     }
                     for (std::uint64_t i = vl; i < type.vlmax; ++i)
                         c.v.reg[vd][static_cast<unsigned>(i / 64)] |=
@@ -1727,15 +1741,23 @@ namespace cvm::detail::exec {
                 if (selector == 0)
                     return vmv_x_s::exec(c, mem, io, raw);
                 if (((raw >> 26) & 0x3Fu) != 0x10u || ((raw >> 12) & 7u) != 2u ||
-                    ((raw >> 25) & 1u) == 0 || (selector != 16u && selector != 17u))
+                    (selector != 16u && selector != 17u))
                     return make_trap(illegal_instruction{raw});
                 const unsigned rd = (raw >> 7) & 0x1Fu;
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const std::uint64_t vl = c.v.csr.vl;
                 const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (vstart != 0) {
+                    c.v.csr.vstart = 0;
+                    return make_trap(illegal_instruction{raw});
+                }
                 std::uint64_t result = selector == 16u ? 0u : ~std::uint64_t{0};
                 for (std::uint64_t i = vstart; i < vl; ++i) {
-                    const bool bit = ((c.v.reg[vs2][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                    const bool active = vm ||
+                        ((c.v.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                    const bool bit = active &&
+                        ((c.v.reg[vs2][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
                     if (selector == 16u) result += static_cast<std::uint64_t>(bit);
                     else if (bit) { result = i; break; }
                 }

@@ -1478,27 +1478,19 @@ CVMT_CASE(vector_integer_zvkt_merge_forms_all_widths) {
 }
 
 
-CVMT_CASE(vector_integer_zvkt_vmsbf_in_place_mask_vstart_and_tail) {
+CVMT_CASE(vector_integer_zvkt_vmsbf_overlap_is_illegal) {
     vm64_zvkt m{0x4000};
-    configure_full(m, 0); // e8,m1, vta=0, VLMAX=16.
+    configure_full(m, 0);
     m.regs().v.csr.vl = 6;
-    m.regs().v.csr.vstart = 2;
-    m.regs().v.reg[0][0] = 1u << 4; // First source bit is lane 4.
+    m.regs().v.reg[0][0] = 1u << 4;
+    const auto before = m.regs().v.reg;
 
-    check(!execute(m, mask_unary_inst(1, 0, 0, 0x14)),
-          "Zvkt vmsbf.m executes in place with vd=vs2=v0");
-    check(get(m.regs().v.reg, 0, 0, 1) == 0 && get(m.regs().v.reg, 0, 1, 1) == 0,
-          "in-place vmsbf.m preserves prestart lanes 0 and 1");
-    check(get(m.regs().v.reg, 0, 2, 1) == 1 && get(m.regs().v.reg, 0, 3, 1) == 1,
-          "in-place vmsbf.m sets lanes before the first source bit");
-    check(get(m.regs().v.reg, 0, 4, 1) == 0 && get(m.regs().v.reg, 0, 5, 1) == 0,
-          "in-place vmsbf.m clears the first source bit and following active lane");
-    for (unsigned lane = 6; lane < 16; ++lane)
-        check(get(m.regs().v.reg, 0, lane, 1) == 1,
-              "vta=0 mask-result tail lanes are agnostic ones");
-    check(m.regs().v.csr.vstart == 0, "in-place vmsbf.m clears vstart after completion");
+    const auto rejected = execute(m, mask_unary_inst(1, 0, 0, 0x14));
+    check(rejected && std::holds_alternative<cvm::illegal_instruction>(*rejected),
+          "Zvkt vmsbf.m rejects vd overlapping vs2");
+    check(m.regs().v.reg == before && m.regs().v.csr.vstart == 0,
+          "overlapping Zvkt vmsbf.m leaves vector state unchanged");
 }
-
 CVMT_CASE(vector_integer_zvkt_copy_forms_all_widths) {
     vm64_zvkt m{0x4000};
     for (unsigned sew_code = 0; sew_code <= 3; ++sew_code) {
@@ -4211,29 +4203,47 @@ CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
     vm64 m{0x4000};
     configure_full(m, 0); // e8,m1, VLMAX=16
     m.regs().v.csr.vl = 8;
-    m.regs().v.csr.vstart = 2;
+    m.regs().v.csr.vstart = 0;
     m.regs().v.reg[4][0] = 0xB4; // set bits at 2,4,5,7
     check(!execute(m, mask_unary_inst(16, 5, 4, 0x10)), "vcpop.m executes");
     check(m.regs().x.ld(5) == 4 && m.regs().v.csr.vstart == 0,
-          "vcpop.m counts set mask elements from vstart to vl");
-    m.regs().v.csr.vstart = 3;
+          "vcpop.m counts set mask elements from zero to vl");
+    m.regs().v.csr.vstart = 0;
     check(!execute(m, mask_unary_inst(17, 6, 4, 0x10)), "vfirst.m executes");
-    check(m.regs().x.ld(6) == 4, "vfirst.m returns first set index at or after vstart");
+    check(m.regs().x.ld(6) == 2, "vfirst.m returns the first set index");
     m.regs().v.reg[4][0] = 0;
     check(!execute(m, mask_unary_inst(17, 6, 4, 0x10)), "vfirst.m executes with no set element");
     check(m.regs().x.ld(6) == ~std::uint64_t{0}, "vfirst.m returns XLEN all-ones when no bit is set");
-    const auto bad_scalar_vm = execute(m, mask_unary_inst(16, 5, 4, 0x10, 2, false));
-    check(bad_scalar_vm && std::holds_alternative<cvm::illegal_instruction>(*bad_scalar_vm),
-          "vcpop.m requires vm=1");
+    m.regs().v.reg[0][0] = (1u << 2) | (1u << 7);
+    m.regs().v.reg[4][0] = 0xB4;
+    check(!execute(m, mask_unary_inst(16, 5, 4, 0x10, 2, false)) && m.regs().x.ld(5) == 2,
+          "masked vcpop.m counts only set bits in active lanes");
+    check(!execute(m, mask_unary_inst(17, 6, 4, 0x10, 2, false)) && m.regs().x.ld(6) == 2,
+          "masked vfirst.m finds the first set bit in an active lane");
+
+    // These mask scalar operations cannot be restarted from a nonzero vstart.
+    for (const unsigned selector : {16u, 17u}) {
+        m.regs().v.csr.vstart = 1;
+        m.regs().x.st(5, 0x1234);
+        m.regs().x.st(6, 0x5678);
+        const auto before = m.regs().v.reg;
+        const auto rejected = execute(m, mask_unary_inst(selector, 5, 4, 0x10));
+        check(rejected && std::holds_alternative<cvm::illegal_instruction>(*rejected),
+              "vcpop.m and vfirst.m reject nonzero vstart");
+        check(m.regs().v.csr.vstart == 0 && m.regs().v.reg == before &&
+                  m.regs().x.ld(5) == 0x1234,
+              "rejected mask scalar instruction preserves architectural state");
+    }
+    m.regs().v.csr.vstart = 0;
 
     configure_full(m, 0); // tail undisturbed policy; mask-result tail bits are still agnostic.
     m.regs().v.csr.vl = 8;
-    m.regs().v.csr.vstart = 1;
+    m.regs().v.csr.vstart = 0;
     m.regs().v.reg[4][0] = (1u << 2) | (1u << 5);
-    m.regs().v.reg[8][0] = 1u; // prestart element must be preserved
-    check(!execute(m, mask_unary_inst(1, 8, 4, 0x14, 2, true)), "vmsbf.m resumes from vstart");
+    m.regs().v.reg[8][0] = 1u; // initial destination contents are overwritten for active lanes.
+    check(!execute(m, mask_unary_inst(1, 8, 4, 0x14, 2, true)), "vmsbf.m executes from vstart zero");
     check((m.regs().v.reg[8][0] & 0xFFFFu) == 0xFF03u,
-          "vmsbf.m sets prefix before first one, preserves prestart, and agnostic-fills tail");
+          "vmsbf.m sets prefix before first one and agnostic-fills tail");
     check(m.regs().v.csr.vstart == 0, "vmsbf.m clears vstart");
 
     m.regs().v.csr.vstart = 0;
@@ -4275,10 +4285,63 @@ CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
                   "mask prefix result matches first/late-bit lane and tail semantics");
         }
     }
-    const auto bad_prefix_vm = execute(m, mask_unary_inst(1, 8, 4, 0x14, 2, false));
-    check(bad_prefix_vm && std::holds_alternative<cvm::illegal_instruction>(*bad_prefix_vm),
-          "mask prefix instructions require vm=1");
+    // Masked prefix operations find the first set bit among active lanes only.
+    constexpr std::array masked_vma0{std::pair{1u, 0x07u}, std::pair{2u, 0x0Fu},
+                                     std::pair{3u, 0x0Du}};
+    for (const auto& [selector, active_result] : masked_vma0) {
+        configure_full(m, 0); // vma=0: masked-off destination lanes are undisturbed.
+        m.regs().v.csr.vl = 8;
+        m.regs().v.reg[0][0] = 0b10101010;
+        m.regs().v.reg[4][0] = (1u << 3) | (1u << 6); // lane 6 is masked off.
+        m.regs().v.reg[8][0] = 0xA5;
+        check(!execute(m, mask_unary_inst(selector, 8, 4, 0x14, 2, false)),
+              "masked prefix executes with vma=0");
+        check((m.regs().v.reg[8][0] & 0xFFu) == active_result,
+              "masked prefix ignores masked source bits and preserves masked-off lanes");
+    }
+
+    constexpr std::array masked_vma1{std::pair{1u, 0x57u}, std::pair{2u, 0x5Fu},
+                                     std::pair{3u, 0x5Du}};
+    for (const auto& [selector, active_result] : masked_vma1) {
+        configure_full(m, 1u << 7); // vma=1 makes masked-off body elements agnostic.
+        m.regs().v.csr.vl = 8;
+        m.regs().v.reg[0][0] = 0b10101010;
+        m.regs().v.reg[4][0] = 1u << 3;
+        m.regs().v.reg[8][0] = 0;
+        check(!execute(m, mask_unary_inst(selector, 8, 4, 0x14, 2, false)),
+              "masked prefix executes with vma=1");
+        check((m.regs().v.reg[8][0] & 0xFFu) == active_result,
+              "masked prefix sets masked-off lanes under vma");
+    }
     const auto bad_selector = execute(m, mask_unary_inst(4, 8, 4, 0x14));
     check(bad_selector && std::holds_alternative<cvm::illegal_instruction>(*bad_selector),
           "mask prefix dispatcher rejects reserved selectors");
+
+    for (const unsigned selector : {1u, 2u, 3u}) {
+        m.regs().v.csr.vstart = 1;
+        m.regs().v.reg[8][0] = 0x1357;
+        const auto before = m.regs().v.reg;
+        const auto rejected = execute(m, mask_unary_inst(selector, 8, 4, 0x14));
+        check(rejected && std::holds_alternative<cvm::illegal_instruction>(*rejected),
+              "vmsbf.m, vmsif.m, and vmsof.m reject nonzero vstart");
+        check(m.regs().v.csr.vstart == 0 && m.regs().v.reg == before,
+              "rejected mask prefix instruction reports vstart zero");
+    }
+
+    m.regs().v.csr.vstart = 0;
+    for (const unsigned selector : {1u, 2u, 3u}) {
+        const auto before = m.regs().v.reg;
+        const auto rejected = execute(m, mask_unary_inst(selector, 8, 8, 0x14));
+        check(rejected && std::holds_alternative<cvm::illegal_instruction>(*rejected),
+              "mask prefix instructions reject vd overlapping vs2");
+        check(m.regs().v.reg == before,
+              "overlapping mask prefix instruction preserves vector state");
+    }
+
+    const auto before_v0_destination = m.regs().v.reg;
+    const auto bad_mask_destination = execute(m, mask_unary_inst(1, 0, 4, 0x14, 2, false));
+    check(bad_mask_destination &&
+              std::holds_alternative<cvm::illegal_instruction>(*bad_mask_destination) &&
+              m.regs().v.reg == before_v0_destination,
+          "masked prefix instructions reject v0 as destination");
 }
