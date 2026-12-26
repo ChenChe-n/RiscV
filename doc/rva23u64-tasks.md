@@ -7,7 +7,6 @@
 ## 待办
 
 - [ ] **RVV 整数**：按 V 1.0 清点算术、比较、carry/borrow、移位、扩展、乘法、MAC、reduction、编码和 gating。
-- [ ] **RVV permutation 与 mask**：清点 mask、merge、slide、gather、compress、whole-register 指令及 overlap、mask、vstart 规则。
 - [ ] **RVV 浮点与 Zvfhmin**：核对 F/D、Zvfhmin 指令、舍入、flags、NaN boxing、SEW 和扩展依赖。
 - [ ] **RVV 配置与写回**：覆盖 vtype/SEW/LMUL、vl=0、mask/tail agnostic、undisturbed 和 vstart 行为。
 - [ ] **RVV EEW/EMUL 与 overlap**：完成 widening/narrowing、indexed/ordered-indexed、segment 和 mask overlap 的成对合法/非法测试。
@@ -27,7 +26,7 @@
 
 - Berkeley SoftFloat 已由 CMake 集成到标量和向量 F/D；不启用浮点的配置不链接 SoftFloat 运行时代码。标量舍入模式 rm/frm=5、6 会精确陷入 illegal，不提交结果或 flags。
 - 标量 `machine.step()` 覆盖 F/D 加减乘除、sqrt、四种 fused multiply-add、符号注入、min/max、比较、分类、W/WU/L/LU 转换边界及 FLW/FSW/FLD/FSD。修正 FCLASS.S 对非法 NaN-box 未 canonicalize 的问题；MinGW GCC `software_float` 11/11、`zfa` 6/6、`zfhmin` 3/3 通过。全指令矩阵仍待完成。
-- RVV ordered indexed load 覆盖 EI32,m4 高端合法 overlap 与非高端非法 overlap；indexed segment load 覆盖 disjoint EI16,m4 合法组及非法 overlap 的无副作用。修正四种浮点 sum reduction 在 `vl=0` 时跳过 reserved `frm=5/6` 校验；MinGW GCC `vector_float` 70/70、`vector_memory` 85/85 通过。EEW/EMUL 和 fault/restart 总清点仍待完成。
+- RVV V 1.0 permutation/mask 清点完成并从待办移除：mask Boolean 全八种操作现在覆盖 `vd==vs1` 与 `vd==vs2`，prestart、tail 和 vstart 语义；既有 gather、slide、compress、merge、mask unary、whole-register 组覆盖已复核。`vector_integer` 62/62、`vector_compare` 4/4、`vector_carry` 8/8 通过。RVV ordered indexed load 覆盖 EI32,m4 overlap；indexed segment load 覆盖 disjoint EI16,m4 与非法 overlap 无副作用。四种浮点 sum reduction 在 `vl=0` 时也校验 reserved `frm=5/6`；`vector_float` 70/70、`vector_memory` 85/85 通过。EEW/EMUL 与 fault/restart 总清点仍待完成。
 - 已验收的主要独立模块包括 RV64A/M/C、RV64I ALU/控制流/访存、Zba/Zbb/Zbs/Zicond、Zcb/Zimop/Zcmop、Zawrs、Zihintpause/Zihintntl、Zicbop、Zicbom/Zicboz/Zic64b、Zicclsm、Supm，以及 Zvbb 和向量 widening reductions。各模块测试和历史修复见 Git 提交。
 - Zkt、Zvkt 功能测试已有覆盖，但 DIEL 证据尚未完成，因此不能宣称 RVA23U64 最终验收完成。
-- 最近一次验证：MinGW GCC Release 全构建 114/114 成功；排除 benchmark 的 CTest 54 项中 50 项通过、4 项因外部环境/配置跳过，`difftest` 与 `fptest` 均通过。I-only 差分参考使用不含 C 的 assembler march，与被测 ISA 对齐。
+- 最近一次整体验证：MinGW GCC Release 全构建 114/114 成功；本轮变更的向量目标重编后，排除 benchmark 的 CTest 54 项中 50 项通过、4 项因外部环境/配置跳过，`difftest` 与 `fptest` 均通过。I-only 差分参考使用不含 C 的 assembler march，与被测 ISA 对齐。
