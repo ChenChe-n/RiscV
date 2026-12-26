@@ -25,6 +25,7 @@
 ## 已验证进展
 
 - Berkeley SoftFloat 由 CMake 构建并用于标量/向量 F/D；无浮点配置的 `rv64i` 不链接 SoftFloat 运行时代码。
+- 标量 SoftFloat 的 VM.step 集成测试已扩展并通过 `software_float`：FADD.S/D RNE/RUP 舍入和 NX、sNaN/qNaN、±0、FCVT.S.D/FCVT.D.S，以及 FS-Off illegal trap 的 mcause/mepc/mtval。F/D 全指令矩阵仍待核对。
 - RV64A 指令矩阵已通过 MinGW GCC `amo`：补齐保留 funct5/funct3、LR.D 的 rs2 保留字段、A 扩展 gating、AMO.W/LR.W 符号扩展和 D 宽度自然对齐；测试发现并修复 LR 非零 rs2 被接受的问题。
 - Zbb 标量指令及 RV64 word forms 已由 `zbb` 定向测试核对，覆盖 ANDN/ORN/XNOR、MIN/MAX、rotate、count/extension/ORC.B/REV8、RV64 W 变体和保留编码；word rotate 新增负结果符号扩展断言。
 - Zbs 的 BSET/BCLR/BINV/BEXT register 与 immediate forms、RV64/ RV32 最高位和 register index 截断已由 `zbs` 定向测试核对；扩展关闭和 RV32 超宽立即数保留位均验证非法。
