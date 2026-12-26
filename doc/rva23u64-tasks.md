@@ -35,5 +35,6 @@
 - 主要已验收独立模块包括 RV64A/M/C、RV64I、Zba/Zbb/Zbs/Zicond、Zcb/Zimop/Zcmop、Zawrs、Zihintpause/Zihintntl、Zicbop、Zicbom/Zicboz/Zic64b、Zicclsm、Supm、Zvbb 与向量 widening reductions。
 - 本轮补充 `FCVTMOD.W.D` 的模回绕、RTZ、NX/NV、NaN/Inf 与非法舍入编码测试；补充 Zvkt `vmadc`/`vmsbc` 在四种 SEW、vv/vx、带/不带 carry-in 下的边界矩阵；并补 U-mode 在 MIE=0 时接收已使能机器中断的回归测试。MinGW GCC Release 增量全构建成功；排除 7 个 benchmark 后 CTest 54/54 无失败，4 个 guest 测试因环境跳过。
 - 本轮修复 RV32 e64 饱和 `.vx` 标量操作数的 XLEN 符号扩展，补齐 `vsaddu/vsadd/vssubu/vssub` 与 `vxsat` 测试；Zvfhmin 下拒绝不属于其转换子集的 `vfncvt.rod.f.f.w`；另补 FMA 单次舍入判别、Zvfhmin narrowing 舍入/非法编码、以及 U-mode instret 读取与退休后中断交付的组合边界。GCC Release 全构建 112/112 成功；排除 7 个 benchmark 后 CTest 54/54 无失败（4 个 guest 项因环境跳过）。
+- 本轮额外补充 Zvfhmin widening/narrowing 对正负零、正负无穷及精确转换 flags 的测试；标量 FMA 融合单次舍入边界覆盖 S/D（分别精确得到 −2^-46、−2^-104）。`software_float` 与 `vector_float` 定向 CTest 均通过。RVV config 与 vector-memory 审计未发现有充分证据支持的新缺陷；因此没有添加猜测性实现改动。
 - Zkt/Zvkt 目前只有功能测试及有限源码/反汇编抽查。尚无完整操作形式逐项目标代码审查，也无宿主平台恒定时延证据；不能据此宣称 DIEL 已验收。
 - 最近 MinGW GCC Release 全构建 118/118 成功；最新排除 benchmark 的 CTest 54/54 无失败（48 pass、4 项环境跳过），`difftest` 与 `fptest` 通过。最近两批继续补充标量/向量 FP NaN 矩阵、Zicclsm 普通访存与原子对齐、CBO 权限、WRS reservation 往返，以及 DTB 的 V/Zvbb/Zvbc/Zvfhmin 报告。最近完整 CTest 61/61 无失败（5 项环境跳过，7 个 benchmark 通过）。I-only 差分参考使用不含 C 的 assembler march。

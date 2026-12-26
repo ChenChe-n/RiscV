@@ -1761,6 +1761,41 @@ CVMT_CASE(zvfhmin_vfwcvt_nan_subnormal_and_active_lane_flags) {
           "active vector source lane is converted while the signaling NaN lane is masked");
 }
 
+CVMT_CASE(zvfhmin_float_conversion_preserves_signed_zero_and_infinity) {
+    vm m{0x4000};
+    configure(m);
+    m.regs().v.csr.vl = 4;
+    put(m, vs2, 0, 16, 0x0000u); // +0
+    put(m, vs2, 1, 16, 0x8000u); // -0
+    put(m, vs2, 2, 16, 0x7C00u); // +infinity
+    put(m, vs2, 3, 16, 0xFC00u); // -infinity
+    check(!execute(m, convert_inst(0x0C)),
+          "Zvfhmin widening converts signed zeros and infinities exactly");
+    check(get(m, vd, 0, 32) == 0x00000000u &&
+              get(m, vd, 1, 32) == 0x80000000u &&
+              get(m, vd, 2, 32) == 0x7F800000u &&
+              get(m, vd, 3, 32) == 0xFF800000u,
+          "vfwcvt.f.f.v preserves zero signs and both infinity signs");
+    check((m.regs().f.fcsr & 0x1Fu) == 0,
+          "exact half-to-single widening adds no floating-point exception flags");
+
+    configure(m);
+    m.regs().v.csr.vl = 4;
+    put(m, vs2, 0, 32, 0x00000000u); // +0
+    put(m, vs2, 1, 32, 0x80000000u); // -0
+    put(m, vs2, 2, 32, 0x7F800000u); // +infinity
+    put(m, vs2, 3, 32, 0xFF800000u); // -infinity
+    check(!execute(m, convert_inst(0x14)),
+          "Zvfhmin narrowing converts signed zeros and infinities exactly");
+    check(get(m, vd, 0, 16) == 0x0000u &&
+              get(m, vd, 1, 16) == 0x8000u &&
+              get(m, vd, 2, 16) == 0x7C00u &&
+              get(m, vd, 3, 16) == 0xFC00u,
+          "vfncvt.f.f.w preserves zero signs and both infinity signs");
+    check((m.regs().f.fcsr & 0x1Fu) == 0,
+          "exact single-to-half narrowing adds no floating-point exception flags");
+}
+
 CVMT_CASE(zvfhmin_vfncvt_rounding_and_flag_accumulation) {
     vm m{0x4000};
     constexpr std::array<std::uint16_t, 5> positive{{
