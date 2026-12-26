@@ -1887,6 +1887,54 @@ CVMT_CASE(rva23u64_u_mode_supm_masks_cbo_zero_pointer) {
                    "Supm-masked CBO.ZERO clears the complete low-address cache block");
 }
 
+CVMT_CASE(rva23u64_u_mode_supm_masks_vector_load_store_pointers) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+
+    constexpr std::uint64_t source = 0x2800;
+    constexpr std::uint64_t destination = 0x2900;
+    constexpr std::uint64_t tagged_source = 0xFE00'0000'0000'2800ull;
+    constexpr std::uint64_t tagged_destination = 0xFE00'0000'0000'2900ull;
+    constexpr auto vsetvli_x2_x1_e8m1 = (1u << 15) | (7u << 12) | (2u << 7) | 0x57u;
+    constexpr auto vle8_v8_x4 = (1u << 25) | (4u << 15) | (8u << 7) | 0x07u;
+    constexpr auto vse8_v8_x5 = (1u << 25) | (5u << 15) | (8u << 7) | 0x27u;
+
+    m.mem().template store<std::uint8_t>(source, 0xA5);
+    m.mem().template store<std::uint8_t>(source + 1, 0x5A);
+    m.mem().template store<std::uint8_t>(destination, 0xCC);
+    m.mem().template store<std::uint8_t>(destination + 1, 0xCC);
+    c.x.st(1, 2);
+    c.x.st(4, tagged_source);
+    c.x.st(5, tagged_destination);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 9); // Enable VS.
+    cvmtest::check(c.upm.set_pmlen(7),
+                   "profile enables Supm pointer masking before U-mode vector memory access");
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, vsetvli_x2_x1_e8m1);
+    m.mem().template store<std::uint32_t>(user_code + 4, vle8_v8_x4);
+    m.mem().template store<std::uint32_t>(user_code + 8, vse8_v8_x5);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "complete profile enters U mode with VS enabled and tagged vector pointers");
+    cvmtest::check(!m.step() && c.v.csr.vl == 2,
+                   "U mode configures the vector length for the tagged memory transfer");
+    cvmtest::check(!m.step() && c.pc == user_code + 8 &&
+                       cvm::detail::exec::vector::element(c.v, 8, 0, 8) == 0xA5 &&
+                       cvm::detail::exec::vector::element(c.v, 8, 1, 8) == 0x5A,
+                   "U-mode VLE8 applies Supm to its tagged scalar base pointer");
+    cvmtest::check(!m.step() && c.pc == user_code + 12 &&
+                       m.mem().template load<std::uint8_t>(destination).value == 0xA5 &&
+                       m.mem().template load<std::uint8_t>(destination + 1).value == 0x5A,
+                   "U-mode VSE8 applies Supm to its tagged scalar base pointer");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

@@ -4922,6 +4922,7 @@ CVMT_CASE(supm_sv39_strided_segment_store_field_fault_and_restart) {
     store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint8_t{0xD1});
     store_sv39_pa(m, sv39_data0 + 0xFFE, std::uint8_t{0xD2});
     store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xD3});
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0xE0}); // Sentinel for the faulting field.
     const auto inst = strided_segment(8, 2, true, 8, 3, 4, false);
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "strided-segment store instruction is installed physically while MPRV is active");
@@ -4946,6 +4947,8 @@ CVMT_CASE(supm_sv39_strided_segment_store_field_fault_and_restart) {
                       std::uint8_t{0xA2}, "strided-segment store commits lane 0 field 1");
     cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
                       std::uint8_t{0xB1}, "strided-segment store commits lane 1 field 0 before field 1 faults");
+    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
+                      std::uint8_t{0xE0}, "strided-segment store leaves the faulting field unchanged");
 
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1 + 1, std::uint8_t{0xE1});
