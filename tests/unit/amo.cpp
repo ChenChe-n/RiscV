@@ -407,6 +407,22 @@ CVMT_CASE(amo_rejects_mmio_without_device_side_effects) {
           "AMO to a device window faults before forwarding a read or write");
 }
 
+CVMT_CASE(rv64_sc_without_reservation_still_checks_store_address) {
+    mem64 mem{mem_size};
+    cvm::vio io;
+    cpu64::regs_t regs{};
+    regs.x.st(5, mem_size); // aligned, but outside installed RAM
+    regs.x.st(6, 0x1122'3344'5566'7788ull);
+    regs.x.st(7, 0xA5A5'5A5A'DEAD'BEEFull);
+    regs.pc = 0x100;
+
+    const auto trap = exec1<cpu64>(regs, mem, io, amo_encode(f5_sc, d, 7, 5, 6));
+    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+          "SC.D without a reservation still raises a store access fault for out-of-range RAM");
+    check(regs.pc == 0x100 && regs.x.ld(7) == 0xA5A5'5A5A'DEAD'BEEFull,
+          "faulting SC.D does not retire or write rd");
+}
+
 CVMT_CASE(rv32_amo) {
     const int before = fails;
     mem32          mem{mem_size};

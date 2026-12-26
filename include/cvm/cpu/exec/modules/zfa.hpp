@@ -138,13 +138,18 @@ namespace cvm::detail::exec {
                 std::uint32_t rm = 0;
                 if (!resolve_rm(funct3_of(raw), r, rm))
                     return make_trap(illegal_instruction{raw});
+                const raw_t<Bits> input = V::load(r, d.rs1);
                 raw_t<Bits> result{};
                 const std::uint32_t flags = softfp::with_round(rm, [&] {
                     if constexpr (Bits == 32)
-                        result = softfp::api<32>::bits(f32_roundToInt(softfp::api<32>::value(V::load(r, d.rs1)), softfp::rounding_mode(rm), exact));
+                        result = softfp::api<32>::bits(f32_roundToInt(softfp::api<32>::value(input), softfp::rounding_mode(rm), exact));
                     else
-                        result = softfp::api<64>::bits(f64_roundToInt(softfp::api<64>::value(V::load(r, d.rs1)), softfp::rounding_mode(rm), exact));
+                        result = softfp::api<64>::bits(f64_roundToInt(softfp::api<64>::value(input), softfp::rounding_mode(rm), exact));
                 });
+                // RISC-V floating-point operations return the canonical NaN;
+                // SoftFloat payload propagation is not the architectural result.
+                if (f::fp::is_nan<Bits>(input))
+                    result = V::canonical;
                 r.fcsr |= flags;
                 V::store(r, d.rd, result);
                 c.pc += 4;

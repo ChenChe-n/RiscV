@@ -171,14 +171,9 @@ namespace cvm::detail::exec {
             if (auto e = require_aligned<U>(addr, true)) [[unlikely]]
                 return e;
 
-            // 没有活跃保留时不必翻译也不必碰内存，直接失败——规范允许伪失败
-            if (mem.resv().idle()) {
-                c.x.st(d.rd, 1);
-                c.pc += 4;
-                return nullptr;
-            }
-
-            phys_result p = mem.phys_of(addr, page_fault::access::store);
+            // SC must still perform store-side address and PMA checks when it
+            // will fail; otherwise an invalid target could retire silently.
+            phys_result p = mem.atomic_phys_of(addr, sizeof(U));
             if (p.err) [[unlikely]]
                 return std::move(p.err);
             const bool ok = mem.resv().commit(p.pa);

@@ -656,6 +656,31 @@ CVMT_CASE(vector_unit_stride_address_wraps_at_xlen_during_restart) {
           "wrapped unit-stride store writes address zero and retires");
 }
 
+CVMT_CASE(vector_indexed_address_wraps_at_xlen_during_restart) {
+    vm64 m{0x4000};
+    configure(m, 0, 2); // e8,m1; lane 1's one-byte offset wraps UINT64_MAX to address zero.
+    m.regs().x.st(3, ~std::uint64_t{0});
+    set_vector_element(m.regs().v.reg, 16, 1, 8, 1);
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[8][0] = 0x00A0;
+    m.mem().template store<std::uint8_t>(0, 0x5A);
+    check(!execute(m, indexed(8, false, 8, 3, 16)),
+          "indexed load resumes at a lane whose XLEN address addition wraps");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0xA0 &&
+              get_byte(m.regs().v.reg, 8, 1) == 0x5A &&
+              m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "wrapped indexed load preserves prestart data and retires");
+
+    m.regs().x.st(3, ~std::uint64_t{0});
+    m.regs().v.csr.vstart = 1;
+    set_vector_element(m.regs().v.reg, 8, 1, 8, 0xC7);
+    check(!execute(m, indexed(8, true, 8, 3, 16)),
+          "indexed store resumes at a lane whose XLEN address addition wraps");
+    check(m.mem().template load<std::uint8_t>(0).value == 0xC7 &&
+              m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "wrapped indexed store writes address zero and retires");
+}
+
 CVMT_CASE(unit_stride_vstart_at_or_past_vl_suppresses_all_access_and_writes) {
     vm64 m{0x4000};
     configure(m, (1u << 6), 3); // e8,m1, vta=1

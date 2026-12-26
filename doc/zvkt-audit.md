@@ -82,4 +82,5 @@ No row or family is marked DIEL-passing. The order above prioritizes evidence ga
 
 ## Limits and next work
 
+- Additional bounded GCC evidence: in the G++ 14.2 Windows x86-64 Release `vector_carry` object, the RV64+V+Zvkt `vmadc.vi` clone begins at object offset `0x16b90`. The inspected carry-result/writeback path (`0x16d80–0x16dfe`) uses shifts, masks, and bit selection; the loop back edge compares the lane counter. Surrounding legality, vtype, mask, and loop-control branches remain. This is one handler in one build and does not establish complete operand/form coverage or constant latency.
 No general Zvkt DIEL claim is made. The form-by-form matrix above records registration and bounded source observations; generated-code coverage remains partial, including an existing Zvbc dump from a build without Zvkt, and no host latency evaluation is recorded. The numbered gaps are the next audit order. DIEL remains unverified until the enabled handlers, inactive-lane paths, supported compiler/host targets, and applicable latency behavior have evidence. Do not infer DIEL from the presence of the `zvkt` tag or from absence of an obvious C++ branch.

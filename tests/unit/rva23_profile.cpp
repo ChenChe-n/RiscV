@@ -1851,6 +1851,42 @@ CVMT_CASE(rva23u64_u_mode_zicclsm_misaligned_ld_sd) {
                    "U-mode Zicclsm completes a misaligned SD to PMP-allowed RAM");
 }
 
+CVMT_CASE(rva23u64_u_mode_supm_masks_cbo_zero_pointer) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+
+    constexpr std::uint64_t block = 0x3000;
+    constexpr std::uint64_t tagged_block = 0xFE00'0000'0000'3000ull;
+    constexpr std::uint32_t cbo_zero_x5 = 0x0040200Fu | (5u << 15);
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        m.mem().template store<std::uint8_t>(block + offset, 0xA5u);
+
+    cvmtest::check(c.upm.set_pmlen(7), "profile enables Supm pointer masking for CBO.ZERO");
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg, 1ull << 7),
+                   "profile grants U-mode CBO.ZERO permission");
+    c.x.st(5, tagged_block);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, cbo_zero_x5);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "profile enters U mode with tagged CBO.ZERO operand");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 4,
+                   "Supm-masked U-mode CBO.ZERO retires against the low address");
+    bool block_zeroed = true;
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        block_zeroed &= m.mem().template load<std::uint8_t>(block + offset).value == 0;
+    cvmtest::check(block_zeroed,
+                   "Supm-masked CBO.ZERO clears the complete low-address cache block");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

@@ -217,6 +217,43 @@ CVMT_CASE(zfa_rounding_mode_matrix_and_dynamic_frm) {
           "FROUND.S rejects reserved dynamic frm");
 }
 
+CVMT_CASE(zfa_fround_nan_canonicalization) {
+    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    constexpr std::uint32_t qnan_s = 0xFFC12345u;
+    constexpr std::uint32_t snan_s = 0xFF812345u;
+    constexpr std::uint64_t qnan_d = 0xFFF8000000001234ull;
+    constexpr std::uint64_t snan_d = 0xFFF0000000001234ull;
+
+    auto check_s = [&](std::uint32_t input, std::uint8_t rs2, std::uint32_t expected_flags) {
+        m.regs().f.st(10, 0xFFFF'FFFF'0000'0000ull | input);
+        m.regs().f.fcsr = 0;
+        m.regs().pc = 0;
+        check(!run(m, r(12, 0, 10, rs2, 0x20)), "FROUND.S NaN executes");
+        check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x7FC00000u,
+              "FROUND.S NaN result is canonical");
+        check((m.regs().f.fcsr & 0x1Fu) == expected_flags,
+              "FROUND.S NaN exception flags follow signaling status");
+    };
+    auto check_d = [&](std::uint64_t input, std::uint8_t rs2, std::uint32_t expected_flags) {
+        m.regs().f.st(10, input);
+        m.regs().f.fcsr = 0;
+        m.regs().pc = 0;
+        check(!run(m, r(12, 0, 10, rs2, 0x21)), "FROUND.D NaN executes");
+        check(m.regs().f.ld(12) == 0x7FF8000000000000ull,
+              "FROUND.D NaN result is canonical");
+        check((m.regs().f.fcsr & 0x1Fu) == expected_flags,
+              "FROUND.D NaN exception flags follow signaling status");
+    };
+
+    check_s(qnan_s, 4, 0);
+    check_s(snan_s, 4, 0x10);
+    check_s(qnan_s, 5, 0);
+    check_s(snan_s, 5, 0x10);
+    check_d(qnan_d, 4, 0);
+    check_d(snan_d, 4, 0x10);
+    check_d(qnan_d, 5, 0);
+    check_d(snan_d, 5, 0x10);
+}
 CVMT_CASE(zfa_minmax_and_quiet_compare_ordering) {
     cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
     m.regs().f.st(10, 0xFFFF'FFFF'3F80'0000ull); // +1.0f

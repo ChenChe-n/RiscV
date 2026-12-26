@@ -243,6 +243,19 @@ CVMT_CASE(vector_widening_mac_signedness_restart_and_reserved_encodings) {
           "widening MAC instructions stay unavailable when V is disabled");
 }
 
+CVMT_CASE(vector_widening_mac_unsigned_accumulator_wraps_at_wide_sew) {
+    vm64 m{0x4000};
+    configure(m, 2u << 3); // e32,m1; vwmaccu destination is e64,m2.
+    m.regs().v.csr.vl = 1;
+    m.regs().x.st(3, 1);
+    put(m.regs().v.reg, 8, 0, 64, ~std::uint64_t{0});
+    put(m.regs().v.reg, 12, 0, 32, 1);
+
+    check(!execute(m, mac_inst(0x3C, true, 8, 3, 12)),
+          "vwmaccu.vx executes at the wide accumulator overflow boundary");
+    check(get(m.regs().v.reg, 8, 0, 64) == 0,
+          "vwmaccu accumulator addition wraps modulo the 64-bit destination width");
+}
 CVMT_CASE(vector_integer_zvkt_mac_all_widths_and_forms) {
     vm64_zvkt m{0x4000};
     constexpr unsigned vd = 8, rhs_reg = 10, vs2 = 12;
