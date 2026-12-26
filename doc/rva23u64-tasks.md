@@ -15,7 +15,6 @@
 - [ ] **浮点 profile 语义矩阵**：以 SoftFloat 为执行路径，核对 F/D、Zfa、Zfhmin 的舍入模式、异常标志、NaN/NaN-boxing、边界值和 U-mode 状态使能；补发现的差异。覆盖 `software_float`、`zfa`、`zfhmin`、`vector_float`、`rva23_profile`。
 - [ ] **U-mode precise trap delivery**：核对 U-mode ECALL/illegal/access fault 的委托、`mepc/mtval`、返回和副作用边界。覆盖 `envtrap`、`priv`、`rva23_profile`。
 - [ ] **RVA23U64 U-mode integration**：在无 S-mode 的精确 mandatory VM 组合核对 CSR 可见性、异常/中断交付、CBO 权限和 ISA/DTB 声明一致性。覆盖 `rva23_profile`、`cmo`、`dtb_isa`。
-- [ ] **Zicbom/Zicboz CBO semantics and permissions**：核对 64-byte block 写零、权限、译址和故障原子性。覆盖 `cmo`、`rva23_profile`。
 - [ ] **Profile 最终验收**：前述功能项和两项 DIEL 验收都完成后，用精确的 RVA23U64 mandatory VM 运行跨扩展集成矩阵；核对标签、ISA/DTB 声明、CSR 与运行时行为一致，并运行完整 unit suite。任何失败回到对应功能项修复。
 
 ## DIEL 验收（单独跟进，但属于最终 Profile 完成条件）
@@ -38,6 +37,7 @@
 - Ziccif/Ziccrse/Ziccamoa/Za64rs 契约已通过 `ziccif` 与 `amo`：取指访问与二段 fault、序列化 W/D AMO、受限 LR/SC progress、8-byte reservation set、自然对齐和成功写入失效均有测试证据；MMIO AMO 被拒绝。
 - Zicclsm misaligned RAM 契约已通过 `zicclsm` 与 `vector_memory`：scalar 16/32/64-bit unaligned access、跨页访问和 vector segment/index fault restart 有对应覆盖。
 - Supm U-mode/MPRV pointer-masking 契约已通过 `supm`：bare/translated address masking、MXR 关闭遮蔽、M-mode fetch 不遮蔽、RV32 不接受 PMLEN=7 及 masked/unmasked fault address 均有真实访存测试。
+- Zicbom/Zicboz CBO 语义与 U-mode 权限已通过 `cmo` 和 `rva23_profile`：CBO.ZERO 以 PA 64-byte block 为单位清零，越界失败不部分写入，重叠 reservation 失效，U-mode 权限按 profile CSR 控制。
 - Zba 的 RV32/RV64 指令集裁切和全部 8 条 RV64 操作已由 `zba` 定向测试核对：SH1/2/3ADD、ADD.UW、SH1/2/3ADD.UW、SLLI.UW；关闭扩展与 RV32 下全部 RV64 专属编码均不可分派。
 - Zcb 当前指令家族和依赖矩阵已通过 MinGW GCC `zcb`：覆盖压缩 byte/half 访存、ZEXT/SEXT/NOT、M 的 C.MUL、Zbb/Zba gating、RV32 裁切，并补了 Q0 保留操作码拒绝测试。
 - RV64C 的 Q0/Q1/Q2 整数和 D 压缩指令矩阵已补齐并通过 MinGW GCC `rv64c`：覆盖 ADDI4SPN/ADDIW/LUI/移位/ALU/跳转分支、LW/LD/SW/SD、栈访存、FLD/FSD 与 stack 形式、保留编码和无 D gating。测试发现并修复 ADDI4SPN 零立即数、ADDIW/LWSP/LDSP 零目的寄存器、JR x0 的非法编码处理。
