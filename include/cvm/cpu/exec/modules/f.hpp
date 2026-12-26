@@ -382,7 +382,9 @@ namespace cvm::detail::exec {
                     const enc::R::decoded d = enc::R::decode(raw);
                     regs_type&            r = regs_of(c);
 
-                    const auto b     = V::bits_of(r, d.rs1);
+                    // Computational S-format instructions consume an invalid NaN box
+                    // as the canonical quiet NaN; use load() so FCLASS observes that rule.
+                    const auto b     = V::load(r, d.rs1);
                     const auto exp   = static_cast<decltype(b)>(b & V::exp_mask);
                     const auto mant  = static_cast<decltype(b)>(b & V::mant_mask);
                     const bool sign  = (b & V::sign_mask) != 0;

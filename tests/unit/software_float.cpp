@@ -190,6 +190,15 @@ CVMT_CASE(softfloat_f_d_instruction_families_through_step) {
     check(!run_s(fma(0x43, 0, 12, 0, 10, 11, 14)) &&
               static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x40E0'0000u,
           "FMADD.S performs fused multiply-add");
+    check(!run_s(fma(0x47, 0, 12, 0, 10, 11, 14)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x40A0'0000u,
+          "FMSUB.S computes a*b-c");
+    check(!run_s(fma(0x4B, 0, 12, 0, 10, 11, 14)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0xC0A0'0000u,
+          "FNMSUB.S computes -(a*b)+c");
+    check(!run_s(fma(0x4F, 0, 12, 0, 10, 11, 14)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0xC0E0'0000u,
+          "FNMADD.S computes -(a*b)-c");
 
     s.regs().f.st(10, 0xFFFF'FFFF'4000'0000ull); // +2
     s.regs().f.st(11, 0xFFFF'FFFF'C040'0000ull); // -3
@@ -263,6 +272,15 @@ CVMT_CASE(softfloat_f_d_instruction_families_through_step) {
     check(!run_d(fma(0x43, 1, 12, 0, 10, 11, 14)) &&
               d.regs().f.ld(12) == 0x401C'0000'0000'0000ull,
           "FMADD.D performs fused multiply-add");
+    check(!run_d(fma(0x47, 1, 12, 0, 10, 11, 14)) &&
+              d.regs().f.ld(12) == 0x4014'0000'0000'0000ull,
+          "FMSUB.D computes a*b-c");
+    check(!run_d(fma(0x4B, 1, 12, 0, 10, 11, 14)) &&
+              d.regs().f.ld(12) == 0xC014'0000'0000'0000ull,
+          "FNMSUB.D computes -(a*b)+c");
+    check(!run_d(fma(0x4F, 1, 12, 0, 10, 11, 14)) &&
+              d.regs().f.ld(12) == 0xC01C'0000'0000'0000ull,
+          "FNMADD.D computes -(a*b)-c");
     d.regs().f.st(10, 0xC000'0000'0000'0000ull); // -2
     d.regs().f.st(11, 0x4008'0000'0000'0000ull); // +3
     check(!run_d(r_inst(12, 0, 10, 11, 0x11)) &&
@@ -439,6 +457,122 @@ CVMT_CASE(softfloat_underflow_and_invalid_conversion) {
           "RISC-V NaN-to-signed-integer conversion saturates to INT_MAX");
     check((m.regs().f.fcsr & 0x1Fu) == 0x13u,
           "invalid conversion must set NV while preserving accumulated flags");
+}
+
+
+CVMT_CASE(softfloat_integer_conversion_forms_boundaries_and_flags_through_step) {
+    machine s{0x4000};
+    const auto run_s = [&](std::uint32_t inst) {
+        s.regs().pc = 0;
+        s.mem().store<std::uint32_t>(0, inst);
+        return s.step();
+    };
+    machine_d d{0x4000};
+    const auto run_d = [&](std::uint32_t inst) {
+        d.regs().pc = 0;
+        d.mem().store<std::uint32_t>(0, inst);
+        return d.step();
+    };
+
+    // FCVT.{W,WU,L,LU}.S/D: rs2 selects the integer type; funct3 is rm.
+    s.regs().f.st(10, 0xFFFF'FFFF'4F00'0000ull); // 2^31
+    check(!run_s(r_inst(5, 0, 10, 1, 0x60)) && s.regs().x.ld(5) == 0xFFFF'FFFF'8000'0000ull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.WU.S sign-extends the exact 32-bit unsigned result on RV64");
+    s.regs().f.st(10, 0xFFFF'FFFF'CF00'0000ull); // -2^31
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(5, 0, 10, 2, 0x60)) && s.regs().x.ld(5) == 0xFFFF'FFFF'8000'0000ull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.L.S converts the signed 32-bit boundary exactly");
+    s.regs().f.st(10, 0xFFFF'FFFF'4F80'0000ull); // 2^32
+    check(!run_s(r_inst(5, 0, 10, 3, 0x60)) && s.regs().x.ld(5) == 0x1'0000'0000ull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.LU.S converts 2^32 exactly");
+
+    d.regs().f.st(10, 0x41EF'FFFF'FFE0'0000ull); // 2^32 - 1
+    check(!run_d(r_inst(5, 0, 10, 1, 0x61)) && d.regs().x.ld(5) == 0xFFFF'FFFF'FFFF'FFFFull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.WU.D sign-extends the exact UINT32_MAX result on RV64");
+    d.regs().f.st(10, 0xC3E0'0000'0000'0000ull); // -2^63
+    d.regs().f.fcsr = 0;
+    check(!run_d(r_inst(5, 0, 10, 2, 0x61)) && d.regs().x.ld(5) == 0x8000'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.L.D accepts INT64_MIN exactly");
+    d.regs().f.st(10, 0x43E0'0000'0000'0000ull); // 2^63
+    check(!run_d(r_inst(5, 0, 10, 3, 0x61)) && d.regs().x.ld(5) == 0x8000'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.LU.D converts 2^63 exactly");
+
+    s.regs().f.st(10, 0xFFFF'FFFF'7F80'0000ull); // +infinity
+    s.regs().f.fcsr = 0x02;
+    check(!run_s(r_inst(5, 0, 10, 1, 0x60)) && s.regs().x.ld(5) == 0xFFFF'FFFF'FFFF'FFFFull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x12,
+          "FCVT.WU.S saturates positive infinity and accumulates NV");
+    d.regs().f.st(10, 0x43F0'0000'0000'0000ull); // 2^64
+    d.regs().f.fcsr = 0;
+    check(!run_d(r_inst(5, 0, 10, 3, 0x61)) && d.regs().x.ld(5) == 0xFFFF'FFFF'FFFF'FFFFull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0x10,
+          "FCVT.LU.D saturates 2^64 and raises NV");
+
+    // FCVT.S/D.{W,WU,L,LU}; integer type is rs2 and rm remains funct3.
+    s.regs().x.st(6, 0xFFFF'FFFF'FFFF'FFFFull);
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(12, 0, 6, 1, 0x68)) &&
+              s.regs().f.ld(12) == 0xFFFF'FFFF'4F80'0000ull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x01,
+          "FCVT.S.WU rounds UINT32_MAX to 2^32 and raises NX");
+    s.regs().x.st(6, 0xFFFF'FFFF'FFFF'FFFDull);
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(12, 0, 6, 2, 0x68)) &&
+              s.regs().f.ld(12) == 0xFFFF'FFFF'C040'0000ull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.S.L converts a negative 64-bit integer");
+    s.regs().x.st(6, 0x1'0000'0001ull);
+    check(!run_s(r_inst(12, 0, 6, 3, 0x68)) &&
+              s.regs().f.ld(12) == 0xFFFF'FFFF'4F80'0000ull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x01,
+          "FCVT.S.LU rounds 2^32+1 to 2^32 and raises NX");
+
+    d.regs().x.st(6, 0xFFFF'FFFFull);
+    d.regs().f.fcsr = 0;
+    check(!run_d(r_inst(12, 0, 6, 1, 0x69)) &&
+              d.regs().f.ld(12) == 0x41EF'FFFF'FFE0'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.D.WU converts UINT32_MAX exactly");
+    d.regs().x.st(6, 0xFFFF'FFFF'FFFF'FFFDull);
+    check(!run_d(r_inst(12, 0, 6, 2, 0x69)) &&
+              d.regs().f.ld(12) == 0xC008'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.D.L converts -3 exactly");
+    d.regs().x.st(6, 0xFFFF'FFFF'FFFF'FFFFull);
+    check(!run_d(r_inst(12, 0, 6, 3, 0x69)) &&
+              d.regs().f.ld(12) == 0x43F0'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0x01,
+          "FCVT.D.LU rounds UINT64_MAX to 2^64 and raises NX");
+
+    s.regs().x.st(6, 0xFFFF'FFFF'FFFF'FFFFull);
+    s.regs().f.fcsr = 0x02;
+    check(!run_s(r_inst(12, 0, 6, 3, 0x68)) &&
+              s.regs().f.ld(12) == 0xFFFF'FFFF'5F80'0000ull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x03,
+          "FCVT.S.LU rounds UINT64_MAX and preserves accrued flags");
+}
+
+CVMT_CASE(softfloat_fclass_s_malformed_nan_box_is_canonical_qnan) {
+    machine m{0x4000};
+    m.regs().f.st(10, 0x0000'0000'7F80'0001ull); // sNaN payload, invalid NaN-box upper half
+    m.regs().f.fcsr = 0x02;
+    m.mem().store<std::uint32_t>(0, r_inst(5, 1, 10, 0, 0x70)); // FCLASS.S
+    check(!m.step(), "FCLASS.S executes on a malformed NaN-boxed register");
+    check(m.regs().x.ld(5) == (1ull << 9) && (m.regs().f.fcsr & 0x1Fu) == 0x02,
+          "FCLASS.S treats malformed single payload as canonical qNaN without changing flags");
+
+    m.regs().pc = 0;
+    m.regs().f.st(10, 0x1234'5678'3F80'0000ull); // finite payload, still invalid NaN-box
+    m.mem().store<std::uint32_t>(0, r_inst(5, 1, 10, 0, 0x70));
+    check(!m.step(), "FCLASS.S executes on a non-NaN-boxed finite payload");
+    check(m.regs().x.ld(5) == (1ull << 9) && (m.regs().f.fcsr & 0x1Fu) == 0x02,
+          "FCLASS.S classifies any malformed single payload as qNaN without flags");
 }
 
 int main(int argc, char** argv) {
