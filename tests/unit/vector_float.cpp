@@ -1737,31 +1737,51 @@ CVMT_CASE(zvfhmin_vfwcvt_nan_subnormal_and_active_lane_flags) {
 
 CVMT_CASE(zvfhmin_vfncvt_rounding_and_flag_accumulation) {
     vm m{0x4000};
-    configure(m);
-    m.regs().v.csr.vl = 2;
-    put(m, vs2, 0, 32, 0x3F801000u); // midpoint between 1.0h and next half
-    put(m, vs2, 1, 32, 0x33800000u); // exact minimum half subnormal
-    m.regs().f.fcsr = 0x02u; // retain an existing UF flag
-    check(!execute(m, convert_inst(0x14)), "vfncvt.f.f.w narrows binary32 values");
-    check(get(m, vd, 0, 16) == 0x3C00u && get(m, vd, 1, 16) == 0x0001u,
-          "RNE chooses even midpoint and preserves exact subnormal");
-    check((m.regs().f.fcsr & 0x1Fu) == 0x03u,
-          "NX accumulates while existing UF is preserved");
+    constexpr std::array<std::uint16_t, 5> positive{{
+        0x3C00u, // RNE: tie to even.
+        0x3C00u, // RTZ.
+        0x3C00u, // RDN for a positive value.
+        0x3C01u, // RUP.
+        0x3C01u  // RMM: tie away from zero.
+    }};
+    constexpr std::array<std::uint16_t, 5> negative{{
+        0xBC00u, // RNE: tie to even.
+        0xBC00u, // RTZ.
+        0xBC01u, // RDN.
+        0xBC00u, // RUP.
+        0xBC01u  // RMM: tie away from zero.
+    }};
+
+    for (unsigned frm = 0; frm < positive.size(); ++frm) {
+        configure(m);
+        m.regs().v.csr.vl = 2;
+        m.regs().f.fcsr = (frm << 5) | 0x08u; // Keep an existing DZ flag.
+        put(m, vs2, 0, 32, 0x3F801000u); // Midpoint above +1.0h.
+        put(m, vs2, 1, 32, 0xBF801000u); // Midpoint below -1.0h.
+        check(!execute(m, convert_inst(0x14)),
+              "vfncvt.f.f.w executes under every valid frm mode");
+        check(get(m, vd, 0, 16) == positive[frm] &&
+                  get(m, vd, 1, 16) == negative[frm],
+              "Zvfhmin narrowing rounds positive and negative ties according to frm");
+        check((m.regs().f.fcsr & 0x1Fu) == 0x09u &&
+                  ((m.regs().f.fcsr >> 5) & 7u) == frm,
+              "inexact half narrowing accrues NX, preserves prior flags, and leaves frm unchanged");
+    }
 
     configure(m);
     m.regs().v.csr.vl = 1;
-    m.regs().f.fcsr = 3u << 5; // RUP
-    put(m, vs2, 0, 32, 0x3F801000u);
-    check(!execute(m, convert_inst(0x14)), "vfncvt uses the frm rounding mode");
-    check(get(m, vd, 0, 16) == 0x3C01u && (m.regs().f.fcsr & 1u) != 0,
-          "RUP rounds midpoint upward and raises NX");
-
+    m.regs().f.fcsr = 0x02u; // Keep an existing UF flag.
+    put(m, vs2, 0, 32, 0x33800000u); // Exact minimum positive half subnormal.
+    check(!execute(m, convert_inst(0x14)) && get(m, vd, 0, 16) == 0x0001u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x02u,
+          "exact half-subnormal narrowing preserves existing UF without adding flags");
     configure(m);
     m.regs().v.csr.vl = 1;
     m.regs().f.fcsr = 5u << 5;
+    put(m, vs2, 0, 32, 0x3F801000u);
     const auto bad_frm = execute(m, convert_inst(0x14));
     check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
-          "reserved frm is rejected");
+          "reserved frm is rejected for Zvfhmin narrowing");
 }
 
 CVMT_CASE(zvfhmin_vector_mask_vstart_tail_and_encoding_validation) {

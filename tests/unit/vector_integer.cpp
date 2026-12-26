@@ -225,6 +225,26 @@ CVMT_CASE(all_supported_sew_lmul_and_register_groups) {
     }
 }
 
+CVMT_CASE(vsetvli_avl_zero_register_rules) {
+    vm64 m{0x4000};
+    constexpr unsigned vtype = (1u << 3) | 1u; // e16,m2
+    m.regs().x.st(3, 3);
+    check(!execute(m, vsetvli(0, 3, vtype)),
+          "vsetvli with rd=x0 accepts an explicit AVL");
+    check(m.regs().v.csr.vl == 3,
+          "vsetvli rd=x0 sets vl to min(AVL,VLMAX)");
+
+    check(!execute(m, vsetvli(0, 0, vtype)),
+          "vsetvli rd=x0,rs1=x0 accepts the current vtype");
+    check(m.regs().v.csr.vl == 3,
+          "vsetvli rd=x0,rs1=x0 preserves vl when vtype is unchanged");
+
+    check(!execute(m, vsetvli(4, 0, vtype)),
+          "vsetvli with rs1=x0 selects unbounded AVL");
+    check(m.regs().v.csr.vl == 16 && m.regs().x.ld(4) == 16,
+          "vsetvli rs1=x0, rd!=x0 selects VLMAX as the AVL");
+}
+
 CVMT_CASE(vstart_mask_and_agnostic_policies) {
     vm64 m{0x4000};
     const unsigned sew = 8;
@@ -2828,6 +2848,53 @@ CVMT_CASE(vector_integer_saturating_add_sub_and_vxsat) {
             check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
                   "saturating arithmetic remains illegal when isa::v is disabled");
         }
+    }
+}
+
+CVMT_CASE(vector_integer_saturating_add_same_width_overlap_sew_lmul) {
+    constexpr unsigned vd = 8, other = 16;
+    vm64 m{0x4000};
+    struct setting { unsigned sew_code; unsigned lmul_code; };
+    constexpr std::array<setting, 4> settings{{
+        {0, 7}, // e8,mf2
+        {1, 0}, // e16,m1
+        {2, 1}, // e32,m2
+        {3, 2}  // e64,m4
+    }};
+
+    for (const auto setting : settings) {
+        const unsigned sew = 8u << setting.sew_code;
+        const auto mask = mask_for(sew);
+        configure_full(m, (setting.sew_code << 3) | setting.lmul_code);
+        m.regs().v.csr.vl = 2;
+
+        // vd aliases vs2. The original source values must be read before writeback.
+        put(m.regs().v.reg, vd, 0, sew, mask);
+        put(m.regs().v.reg, vd, 1, sew, 7);
+        put(m.regs().v.reg, other, 0, sew, 1);
+        put(m.regs().v.reg, other, 1, sew, 9);
+        m.regs().v.csr.vxsat = 0;
+        check(!execute(m, widening_addsub_inst(0x20, 2, vd, other, vd)),
+              "vsaddu.vv permits vd=vs2 for each tested SEW/LMUL");
+        check(get(m.regs().v.reg, vd, 0, sew) == mask &&
+                  get(m.regs().v.reg, vd, 1, sew) == 16,
+              "saturating add computes from the original vd/vs2 source lanes");
+        check(m.regs().v.csr.vxsat == 1,
+              "overlapping saturating add sets vxsat on overflow");
+
+        // vd aliases vs1, independently exercising the other vector source.
+        put(m.regs().v.reg, vd, 0, sew, 1);
+        put(m.regs().v.reg, vd, 1, sew, 9);
+        put(m.regs().v.reg, other, 0, sew, mask);
+        put(m.regs().v.reg, other, 1, sew, 7);
+        m.regs().v.csr.vxsat = 0;
+        check(!execute(m, widening_addsub_inst(0x20, 2, vd, vd, other)),
+              "vsaddu.vv permits vd=vs1 for each tested SEW/LMUL");
+        check(get(m.regs().v.reg, vd, 0, sew) == mask &&
+                  get(m.regs().v.reg, vd, 1, sew) == 16,
+              "saturating add computes from the original vd/vs1 source lanes");
+        check(m.regs().v.csr.vxsat == 1,
+              "vs1-overlapping saturating add sets vxsat on overflow");
     }
 }
 
