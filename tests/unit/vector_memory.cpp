@@ -2634,6 +2634,52 @@ CVMT_CASE(zicclsm_sv39_indexed_access_cross_page_fault_and_restart) {
           "ordered indexed store writes cross-page bytes to the correct physical pages");
 }
 
+CVMT_CASE(zicclsm_sv39_indexed_store_cross_page_fault_and_restart) {
+    for (const bool ordered : {false, true}) {
+        vm64_zicclsm_sv39 m{0x40000};
+        init_sv39_vector_machine(m, false); // VPN 8 is mapped; VPN 9 is missing.
+        m.regs().v.csr.vtype = 1u << 3; // e16,m1; index EEW=16.
+        m.regs().v.csr.vl = 2;
+        m.regs().v.csr.vstart = 0;
+        m.regs().x.st(3, sv39_va1 - 6); // lane 0 at 8FFA; lane 1 starts at 8FFF.
+        set_vector_element(m.regs().v.reg, 16, 0, 16, 0);
+        set_vector_element(m.regs().v.reg, 16, 1, 16, 5);
+        set_vector_element(m.regs().v.reg, 8, 0, 16, 0xA1B2);
+        set_vector_element(m.regs().v.reg, 8, 1, 16, 0xC3D4);
+        store_sv39_pa(m, sv39_data0 + 0xFFA, std::uint16_t{0xEEEE});
+        store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xEE});
+
+        const auto inst = ordered ? ordered_indexed(16, true, 8, 3, 16)
+                                  : indexed(16, true, 8, 3, 16);
+        auto trap = execute_vector_handler(m, inst);
+        check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
+                  std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::store &&
+                  std::get<cvm::page_fault>(*trap).vaddr == sv39_va1,
+              ordered ? "ordered indexed store faults on the second byte across an unmapped page"
+                      : "unordered indexed store faults on the second byte across an unmapped page");
+        check(m.regs().v.csr.vstart == 1 && m.regs().pc == code &&
+                  load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFFA).value ==
+                      0xA1B2 &&
+                  load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value ==
+                      0xD4,
+              ordered ? "ordered indexed store preserves lane 0 and the first byte of faulting lane 1"
+                      : "unordered indexed store preserves lane 0 and the first byte of faulting lane 1");
+
+        set_sv39_page(m, 9, sv39_data1);
+        check(!execute_vector_handler(m, inst),
+              ordered ? "ordered indexed store restarts after mapping the missing page"
+                      : "unordered indexed store restarts after mapping the missing page");
+        check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+                  load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFFA).value ==
+                      0xA1B2 &&
+                  load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value ==
+                      0xD4 &&
+                  load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1).value == 0xC3,
+              ordered ? "ordered indexed restart completes the crossing store and retires"
+                      : "unordered indexed restart completes the crossing store and retires");
+    }
+}
+
 CVMT_CASE(zicclsm_sv39_vector_cross_page_and_restart) {
     vm64_zicclsm_sv39 m{0x40000};
     init_sv39_vector_machine(m, true);
