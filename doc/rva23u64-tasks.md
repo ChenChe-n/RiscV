@@ -20,7 +20,6 @@
 - [ ] **Zicclsm misaligned RAM access**：核对 scalar/vector RAM 跨页非对齐访存及精确故障和 restart。覆盖 `zicclsm`、`vector_memory`。
 - [ ] **Za64rs reservation contract**：核对 8-byte reservation set、自然对齐和 overlap invalidation。覆盖 `amo`、reservation 单测。
 - [ ] **Zicbom/Zicboz CBO semantics and permissions**：核对 64-byte block 写零、权限、译址和故障原子性。覆盖 `cmo`、`rva23_profile`。
-- [ ] **Zicbop non-faulting hints**：核对 U-mode 不可访问地址上的 PREFETCH 不陷入且无内存访问。覆盖 `zicbop`、`rva23_profile`。
 - [ ] **Profile 最终验收**：前述功能项和两项 DIEL 验收都完成后，用精确的 RVA23U64 mandatory VM 运行跨扩展集成矩阵；核对标签、ISA/DTB 声明、CSR 与运行时行为一致，并运行完整 unit suite。任何失败回到对应功能项修复。
 
 ## DIEL 验收（单独跟进，但属于最终 Profile 完成条件）
@@ -39,6 +38,7 @@
 - Zimop 与 Zcmop 的扩展功能测试已通过 `zimop`/`zcmop`：MOP.R 全 32 selector、MOP.RR 全 8 selector、C.MOP.N 全 8 编码，关闭时非法、启用后 MOP.R 写零且 C.MOP.N 保持状态不变。
 - Zawrs、Zihintpause、Zihintntl 定向测试均通过：WRS 保留 active reservation 并拒绝保留字段；PAUSE/NTL 在扩展开关下保持规范提示行为，覆盖普通与压缩 NTL 编码。
 - Zic64b cache-block 大小契约由 `cmo` 与 `dtb_isa` 定向测试核对并通过：CBO.ZERO 清零 PA 对齐的完整 64-byte block，设备树声明一致。
+- Zicbop non-faulting hint 契约已通过 `zicbop` 与 `rva23_profile`：I/R/W exact encoding、保留编码拒绝、dispatch 无内存/I/O 副作用，U-mode 不可访问地址测试通过。
 - Zba 的 RV32/RV64 指令集裁切和全部 8 条 RV64 操作已由 `zba` 定向测试核对：SH1/2/3ADD、ADD.UW、SH1/2/3ADD.UW、SLLI.UW；关闭扩展与 RV32 下全部 RV64 专属编码均不可分派。
 - Zcb 当前指令家族和依赖矩阵已通过 MinGW GCC `zcb`：覆盖压缩 byte/half 访存、ZEXT/SEXT/NOT、M 的 C.MUL、Zbb/Zba gating、RV32 裁切，并补了 Q0 保留操作码拒绝测试。
 - RV64C 的 Q0/Q1/Q2 整数和 D 压缩指令矩阵已补齐并通过 MinGW GCC `rv64c`：覆盖 ADDI4SPN/ADDIW/LUI/移位/ALU/跳转分支、LW/LD/SW/SD、栈访存、FLD/FSD 与 stack 形式、保留编码和无 D gating。测试发现并修复 ADDI4SPN 零立即数、ADDIW/LWSP/LDSP 零目的寄存器、JR x0 的非法编码处理。
