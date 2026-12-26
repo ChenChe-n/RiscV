@@ -800,6 +800,56 @@ CVMT_CASE(softfloat_integer_conversion_forms_boundaries_and_flags_through_step) 
               (s.regs().f.fcsr & 0x1Fu) == 0x10u,
           "FCVT.W.S saturates +2^31 to INT32_MAX and raises NV");
 
+    // The exact signed lower endpoint is valid; the adjacent more-negative
+    // FP value saturates with NV for both W source formats.
+    s.regs().f.st(10, 0xFFFF'FFFF'CF00'0000ull); // INT32_MIN
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(5, 0, 10, 0, 0x60)) &&
+              s.regs().x.ld(5) == 0xFFFF'FFFF'8000'0000ull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.W.S accepts INT32_MIN exactly without flags");
+    s.regs().f.st(10, 0xFFFF'FFFF'CF00'0001ull); // next f32 below INT32_MIN
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(5, 0, 10, 0, 0x60)) &&
+              s.regs().x.ld(5) == 0xFFFF'FFFF'8000'0000ull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FCVT.W.S saturates below INT32_MIN and raises NV");
+    d.regs().f.st(10, 0xC1E0'0000'0000'0000ull); // INT32_MIN
+    d.regs().f.fcsr = 0;
+    check(!run_d(r_inst(5, 0, 10, 0, 0x61)) &&
+              d.regs().x.ld(5) == 0xFFFF'FFFF'8000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.W.D accepts INT32_MIN exactly without flags");
+    d.regs().f.st(10, 0xC1E0'0000'0000'0001ull); // next f64 below INT32_MIN
+    d.regs().f.fcsr = 0;
+    check(!run_d(r_inst(5, 0, 10, 0, 0x61)) &&
+              d.regs().x.ld(5) == 0xFFFF'FFFF'8000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FCVT.W.D rounds adjacent value below INT32_MIN to the endpoint with NX");
+
+    // WU's lower endpoint is zero: negative zero is exact, while the nearest
+    // negative values (minimum subnormals) round to zero under RNE with NX.
+    s.regs().f.st(10, 0xFFFF'FFFF'8000'0000ull); // -0.0f
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(5, 0, 10, 1, 0x60)) && s.regs().x.ld(5) == 0 &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.WU.S accepts negative zero exactly without flags");
+    s.regs().f.st(10, 0xFFFF'FFFF'8000'0001ull); // -minimum f32 subnormal
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(5, 0, 10, 1, 0x60)) && s.regs().x.ld(5) == 0 &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FCVT.WU.S rounds negative minsub to zero and raises NX only");
+    d.regs().f.st(10, 0x8000'0000'0000'0000ull); // -0.0
+    d.regs().f.fcsr = 0;
+    check(!run_d(r_inst(5, 0, 10, 1, 0x61)) && d.regs().x.ld(5) == 0 &&
+              (d.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.WU.D accepts negative zero exactly without flags");
+    d.regs().f.st(10, 0x8000'0000'0000'0001ull); // -minimum f64 subnormal
+    d.regs().f.fcsr = 0;
+    check(!run_d(r_inst(5, 0, 10, 1, 0x61)) && d.regs().x.ld(5) == 0 &&
+              (d.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FCVT.WU.D rounds negative minsub to zero and raises NX only");
+
     s.regs().f.st(10, 0xFFFF'FFFF'7F80'0000ull); // +infinity
     s.regs().f.fcsr = 0x02;
     check(!run_s(r_inst(5, 0, 10, 1, 0x60)) && s.regs().x.ld(5) == 0xFFFF'FFFF'FFFF'FFFFull &&
