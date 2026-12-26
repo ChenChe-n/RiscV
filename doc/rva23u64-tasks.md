@@ -47,4 +47,4 @@
 - RV64M 的 13 条指令已补真实 VM 执行覆盖：MUL/MULH/MULHSU/MULHU、DIV/DIVU/REM/REMU 与 RV64 的 MULW/DIVW/DIVUW/REMW/REMUW；测试覆盖乘积高半部、符号、除零和有符号除法溢出，MinGW GCC 定向测试 `m` 通过。
 - 本轮补上 V 1.0 的 `vwredsumu.vs`、`vwredsum.vs`，覆盖 SEW 8/16/32、全部合法 LMUL、扩展和回绕、mask、overlap、非法 EEW/组边界/`vstart` 及扩展关闭；单宽 reduction 增加 SEW=16 覆盖，并修正 LMUL>1 时 scalar reduction tail 不应越过单寄存器写入的问题。 浮点单宽和 widening reduction 的非零 `vstart` 非法陷阱现在也会按规范清零并由测试检查。
 - 近期已验证的改动还包括 CSR `rd=x0` 读取优化及计数测试、indexed load EEW overlap 修复、M/MPRV/Supm/CBO 精确异常覆盖、Zvkt gather 与算术边界、`vfmv.v.f` 广播、Zfa signaling NaN 标志，以及完整 profile VM 中 U-mode 执行 Zvbb `vbrev.v` 和 `vwredsumu.vs`；`Zvkt` 标签由 profile 编译期断言核对，其 DIEL 证据仍未完成。历史记录见 Git 提交。
-- MinGW GCC Release unit suite 最近一次为 47/47 通过，包含新增的 `m`、`rv64c` 目标；`zcb` 定向测试也通过。
+- MinGW GCC Release unit suite 最近一次为 48/48 通过，包含新增的 `m`、`rv64c` 目标；`zcb` 定向测试也通过。
