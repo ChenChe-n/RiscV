@@ -14,11 +14,7 @@
 - [ ] **RV64F/D 指令矩阵**：逐条覆盖标量浮点算术、比较、转换、访存、舍入模式和异常标志；单独覆盖 Zfa、Zfhmin 及关闭扩展时的非法编码。覆盖 `software_float`、`zfa`、`zfhmin`、`rva23_profile`。
 - [ ] **浮点 profile 语义矩阵**：以 SoftFloat 为执行路径，核对 F/D、Zfa、Zfhmin 的舍入模式、异常标志、NaN/NaN-boxing、边界值和 U-mode 状态使能；补发现的差异。覆盖 `software_float`、`zfa`、`zfhmin`、`vector_float`、`rva23_profile`。
 - [ ] **U-mode、Supm 与精确陷阱验收**：按不启用 S-mode 的 RVA23U64 组合核对 CSR 可见性、异常/中断交付、MPRV、指针遮蔽、CBO 权限和取指；为组合边界检查 `mepc/mtval`、访存副作用与状态提交。覆盖 `supm`、`priv`、`envtrap`、`cmo`、`rva23_profile`。
-- [ ] **Ziccif instruction fetch contract**：核对 aligned word fetch、C 扩展半对齐 32-bit fetch、跨页第二段 fault。覆盖 `ziccif`、`rva23_profile`。
-- [ ] **Ziccrse reservation progress**：核对无竞争 LR/SC progress 与成功写入对 reservation 的失效规则。覆盖 `amo`、reservation 单测、`rva23_profile`。
-- [ ] **Ziccamoa serialized AMO**：核对 W/D AMO 指令的读改写顺序、MMIO 拒绝和异常副作用。覆盖 `amo`、`rva23_profile`。
 - [ ] **Zicclsm misaligned RAM access**：核对 scalar/vector RAM 跨页非对齐访存及精确故障和 restart。覆盖 `zicclsm`、`vector_memory`。
-- [ ] **Za64rs reservation contract**：核对 8-byte reservation set、自然对齐和 overlap invalidation。覆盖 `amo`、reservation 单测。
 - [ ] **Zicbom/Zicboz CBO semantics and permissions**：核对 64-byte block 写零、权限、译址和故障原子性。覆盖 `cmo`、`rva23_profile`。
 - [ ] **Profile 最终验收**：前述功能项和两项 DIEL 验收都完成后，用精确的 RVA23U64 mandatory VM 运行跨扩展集成矩阵；核对标签、ISA/DTB 声明、CSR 与运行时行为一致，并运行完整 unit suite。任何失败回到对应功能项修复。
 
@@ -39,6 +35,7 @@
 - Zawrs、Zihintpause、Zihintntl 定向测试均通过：WRS 保留 active reservation 并拒绝保留字段；PAUSE/NTL 在扩展开关下保持规范提示行为，覆盖普通与压缩 NTL 编码。
 - Zic64b cache-block 大小契约由 `cmo` 与 `dtb_isa` 定向测试核对并通过：CBO.ZERO 清零 PA 对齐的完整 64-byte block，设备树声明一致。
 - Zicbop non-faulting hint 契约已通过 `zicbop` 与 `rva23_profile`：I/R/W exact encoding、保留编码拒绝、dispatch 无内存/I/O 副作用，U-mode 不可访问地址测试通过。
+- Ziccif/Ziccrse/Ziccamoa/Za64rs 契约已通过 `ziccif` 与 `amo`：取指访问与二段 fault、序列化 W/D AMO、受限 LR/SC progress、8-byte reservation set、自然对齐和成功写入失效均有测试证据；MMIO AMO 被拒绝。
 - Zba 的 RV32/RV64 指令集裁切和全部 8 条 RV64 操作已由 `zba` 定向测试核对：SH1/2/3ADD、ADD.UW、SH1/2/3ADD.UW、SLLI.UW；关闭扩展与 RV32 下全部 RV64 专属编码均不可分派。
 - Zcb 当前指令家族和依赖矩阵已通过 MinGW GCC `zcb`：覆盖压缩 byte/half 访存、ZEXT/SEXT/NOT、M 的 C.MUL、Zbb/Zba gating、RV32 裁切，并补了 Q0 保留操作码拒绝测试。
 - RV64C 的 Q0/Q1/Q2 整数和 D 压缩指令矩阵已补齐并通过 MinGW GCC `rv64c`：覆盖 ADDI4SPN/ADDIW/LUI/移位/ALU/跳转分支、LW/LD/SW/SD、栈访存、FLD/FSD 与 stack 形式、保留编码和无 D gating。测试发现并修复 ADDI4SPN 零立即数、ADDIW/LWSP/LDSP 零目的寄存器、JR x0 的非法编码处理。
