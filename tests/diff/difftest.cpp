@@ -1103,9 +1103,9 @@ int main() {
     };
 
     std::array<Job, 6> jobs = {{
-        {"rv32i", "rv32ic_zifencei", "ilp32", "qemu-riscv32", cases_rv32i(), layout_of(4)},
+        {"rv32i", "rv32i_zifencei", "ilp32", "qemu-riscv32", cases_rv32i(), layout_of(4)},
         {"rv32c", "rv32ic_zifencei", "ilp32", "qemu-riscv32", cases_rv32c(), layout_of(4)},
-        {"rv64i", "rv64ic_zifencei", "lp64", "qemu-riscv64", cases_rv64i(), layout_of(8)},
+        {"rv64i", "rv64i_zifencei", "lp64", "qemu-riscv64", cases_rv64i(), layout_of(8)},
         {"rv64c", "rv64ic_zifencei", "lp64", "qemu-riscv64", cases_rv64c(), layout_of(8)},
         {"rv32m", "rv32imc_zifencei", "ilp32", "qemu-riscv32", cases_rv32m(), layout_of(4)},
         {"rv64m", "rv64imc_zifencei", "lp64", "qemu-riscv64", cases_rv64m(), layout_of(8)},
