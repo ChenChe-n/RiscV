@@ -24,7 +24,7 @@
 
 ## 已验证进展
 
-- Berkeley SoftFloat 已由 CMake 集成到标量和向量 F/D。MinGW GCC 产物中，no-F/D 的 `rv64i_alu.exe` 不含 `f32_add`、`f64_add` 或 SoftFloat flags 符号；`software_float.exe` 含 F32/F64 SoftFloat 运算符号。标量非法 `rm/frm=5/6` 精确陷入且不提交 flags/结果。
+- Berkeley SoftFloat 已由 CMake 集成到标量和向量 F/D。SoftFloat archive 当前会被默认全构建并作为 `cvm` 的 INTERFACE 静态链接输入；MinGW GCC 产物中，no-F/D 的 `rv64i_alu.exe` 没有任何 `softfloat`、`f16_`、`f32_` 或 `f64_` 符号，而 `software_float.exe` 含 F32/F64 SoftFloat 运算符号。这证明该 no-F/D 样本没有带入 SoftFloat 运行时代码，不代表构建期零成本或所有配置的穷尽证明。标量非法 `rm/frm=5/6` 精确陷入且不提交 flags/结果。
 - 标量 F/D 已覆盖主要算术、FMA、比较、分类、转换和 FLW/FSW/FLD/FSD；近期补了 conversion 舍入/NaN/溢出、访存对齐和边界 fault、D gating。全指令与完整边界矩阵仍待完成。
 - RVV permutation/mask 测试清点已完成。其他近期补测包括 vmul 的四种 SEW、widening MAC signedness/overlap/policy、vtype/AVL、饱和操作 overlap、ordered indexed segment 顺序、跨页 fault/restart，以及 F/D vector flags 和 Zvfhmin 舍入。对应定向套件通过；RVV 整数、浮点、EEW/EMUL 和 fault/restart 总清点仍待完成。
 - RVA23U64 profile 已覆盖 mandatory VM 执行、U-mode CSR/counter/system、异常/中断、FP/vector 状态和 CBO 权限交互。DTB 可见性与精确组合核对仍待补齐。

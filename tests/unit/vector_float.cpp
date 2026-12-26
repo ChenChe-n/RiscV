@@ -1600,6 +1600,32 @@ CVMT_CASE(zvfhmin_vector_conversion_dispatch_and_compile_time_gating) {
           "vector half conversion is illegal without V");
 }
 
+CVMT_CASE(zvfhmin_half_conversions_reject_sew64_without_side_effects) {
+    vm m{code}; // V+F+D+Zvfhmin.
+    constexpr unsigned sew64_vtype = 3u << 3;
+
+    for (const unsigned selector : {0x0Cu, 0x14u}) {
+        m.regs().v.csr.vtype = sew64_vtype;
+        m.regs().v.csr.vl = 2;
+        m.regs().v.csr.vstart = 0;
+        m.regs().f.fcsr = 0x68u; // Existing DZ flag and RUP.
+        m.regs().v.reg[vd] = {0x0123456789ABCDEFull, 0xFEDCBA9876543210ull};
+        m.regs().v.reg[vs2] = {0x3FF0000000000000ull, 0x4000000000000000ull};
+        const auto vector_before = m.regs().v.reg;
+        const auto fcsr_before = m.regs().f.fcsr;
+        const auto pc_before = m.regs().pc;
+
+        const auto trap = execute(m, convert_inst(selector));
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+              selector == 0x0Cu
+                  ? "Zvfhmin vfwcvt.f.f.v encoding is illegal at SEW=64"
+                  : "Zvfhmin vfncvt.f.f.w encoding is illegal at SEW=64");
+        check(m.regs().v.reg == vector_before && m.regs().f.fcsr == fcsr_before &&
+                  m.regs().pc == pc_before,
+              "illegal SEW=64 half conversion preserves vector state, flags, and pc");
+    }
+}
+
 CVMT_CASE(base_vector_float_width_conversions_require_d_and_handle_flags) {
     vm_vf m{0x4000};
     m.regs().v.csr.vtype = 2u << 3; // SEW=32, LMUL=1

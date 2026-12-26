@@ -745,6 +745,56 @@ CVMT_CASE(softfloat_f_d_conversion_rounding_boundaries_and_nan) {
               (m.regs().f.fcsr & 0x1Fu) == 0x01u,
           "FCVT.S.D positive halfway uses RUP and raises NX");
 
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 4, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x3F80'0001u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FCVT.S.D positive halfway uses RMM away from zero and raises NX");
+
+    m.regs().f.st(10, 0xBFF0'0000'1000'0000ull); // -(1 + half an f32 ulp)
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 4, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0xBF80'0001u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FCVT.S.D negative halfway uses RMM away from zero and raises NX");
+
+    // Around 2^-150 (half of the minimum f32 subnormal), adjacent f64 values
+    // straddle the RNE/RMM tie; also check the exact minimum subnormal boundary.
+    m.regs().f.st(10, 0x368F'FFFF'FFFF'FFFFull); // immediately below 2^-150
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 0, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0 &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x03u,
+          "FCVT.S.D just below half-minsub rounds to zero with UF|NX");
+    m.regs().f.st(10, 0x3690'0000'0000'0000ull); // exactly 2^-150
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 0, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0 &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x03u,
+          "FCVT.S.D half-minsub tie uses RNE zero with UF|NX");
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 4, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 1 &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x03u,
+          "FCVT.S.D half-minsub tie uses RMM minsub with UF|NX");
+    m.regs().f.st(10, 0x3690'0000'0000'0001ull); // immediately above 2^-150
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 0, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 1 &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x03u,
+          "FCVT.S.D just above half-minsub rounds to minsub with UF|NX");
+    m.regs().f.st(10, 0x369F'FFFF'FFFF'FFFFull); // immediately below 2^-149
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 0, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 1 &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x03u,
+          "FCVT.S.D just below minsub rounds to minsub with UF|NX");
+    m.regs().f.st(10, 0x36A0'0000'0000'0000ull); // exactly 2^-149
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 0, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 1 &&
+              (m.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.S.D exact minsub conversion raises neither UF nor NX");
     m.regs().f.st(10, 0xBFF0'0000'1000'0000ull); // -(1 + half an f32 ulp)
     m.regs().f.fcsr = 0;
     check(!run(r_inst(12, 2, 10, 1, 0x20)) &&
