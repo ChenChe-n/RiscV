@@ -1,22 +1,31 @@
-# RVA23U64 进度
+# RVA23U64 实施与验收任务
 
-目标：逐步补齐 `RVA23U64`，扩展关闭时保持编译期零运行时开销。`Zifencei` 可选；不实现 H/S-mode；Zihpm 满足规范最低要求。
+目标：逐步实现并验收 RVA23U64 强制扩展。扩展关闭时保持编译期零运行时开销；F/D 使用 Berkeley SoftFloat。`Zifencei` 和 `Zvbc` 是项目额外支持，不作为 RVA23U64 完成门槛；U64 不要求 S-mode，H 不在本目标内。每项完成并通过对应测试后，从待办区删除，Git 历史保留实现记录。
 
 ## 待办
 
-- [ ] **RVV overlap/EEW**：完成 widening、mask overlap、非法 EEW/EMUL、agnostic 写回的剩余组合审查。已修复普通 indexed load 的跨 EEW overlap，覆盖 indexed load 非法 fractional/低端与合法高端/低端 overlap，并补了 ordered EI16、m8/m2 的高端/低端对照；其他测试覆盖多类整数/浮点 widening 与 narrowing、比较写回 v0、carry、gather 和 segment overlap。
-- [ ] **Profile acceptance**：逐项核对 mandatory 扩展的指令、CSR、特权和边界语义；已覆盖 M 扩展除零/溢出、MPRV/MRET、MPRV+Supm+Zicclsm 非对齐 LD/SD、Supm tagged instruction fetch 精确 fault、CBCFE、Zicclsm U-mode misalignment、授权 U-mode CBO.ZERO 成功清零及 PMP 拒绝时的精确 store fault，仍不是完整验收矩阵。
+- [ ] **RVV 整数指令清点**：按 V 1.0 指令表核对 `vector.hpp` 中整数算术、比较、carry/borrow、移位、扩展、乘法、MAC、reduction 与合法编码；补缺项及非法编码、compile-time gating 测试。覆盖 `vector_integer`、`vector_compare`、`vector_carry`、`vector_mac`。
+- [ ] **RVV permutation 与 mask 清点**：逐项对照 mask、merge、slide、gather、compress、whole-register 指令的编码与行为；补缺项及 source/destination overlap、mask/vstart 测试。覆盖 `vector_integer`。
+- [ ] **RVV 浮点与 Zvfhmin 清点**：逐项对照 vector F/D 与强制 `Zvfhmin` 转换/访存指令；核对 SEW、舍入、异常标志、NaN boxing 和 gating，补缺项。覆盖 `vector_float`、`zfhmin`、`rva23_profile`。
+- [ ] **强制 Zvbb 指令清点**：逐条核对规范指令及其合法 EEW/operand forms、mask/tail 和 gating；补缺项。覆盖 `zvbb`、`rva23_profile`。
+- [ ] **RVV 配置和写回策略**：逐类核对 `vtype`/SEW/LMUL、mask、tail、`vstart`、`vl=0`、agnostic/undisturbed 行为；覆盖多 LMUL 和边界条件。覆盖 `vector_state`、`vector_config`、`vector_integer`、`vector_compare`、`vector_carry`、`vector_mac`、`vector_float`。
+- [ ] **RVV EEW/EMUL 与 overlap 矩阵**：完成 widening/narrowing、mask overlap、indexed/ordered-indexed、segment、非法 EEW/EMUL 的合法/非法成对覆盖。覆盖 `vector_integer`、`vector_mac`、`vector_memory`。
+- [ ] **RVV 访存 fault 与 restart**：核对普通/有序/索引/segment load-store 的跨页 fault、精确 `vstart`、部分完成状态、mask 与非对齐访问；确保失败时只提交规范允许的部分状态。覆盖 `vector_memory`、`zicclsm`、`rva23_profile`。
+- [ ] **Zvbb/Zvkt profile 集成**：在完整 RVA23U64 VM 的 U-mode profile 测试中分别执行一条 `Zvbb` 指令和一条 Zvkt-enabled RVV 指令，核对 tag、dispatch、VS 状态和结果组合。
+- [ ] **强制标量指令与裁切矩阵**：逐项对照 profile mandatory 扩展的 RV64I/M/A/C、F/D、B、Zicond、Zcb、Zcmop/Zimop、Zfa/Zfhmin、Zawrs、提示指令与计数器；核对保留编码、扩展依赖和关闭扩展后的非法指令/零成本。覆盖对应单元测试、`gating`、`rva23_profile`。
+- [ ] **浮点 profile 语义矩阵**：以 SoftFloat 为执行路径，核对 F/D、Zfa、Zfhmin 的舍入模式、异常标志、NaN/NaN-boxing、边界值和 U-mode 状态使能；补发现的差异。覆盖 `software_float`、`zfa`、`zfhmin`、`vector_float`、`rva23_profile`。
+- [ ] **U-mode、Supm 与精确陷阱验收**：按不启用 S-mode 的 RVA23U64 组合核对 CSR 可见性、异常/中断交付、MPRV、指针遮蔽、CBO 权限和取指；为组合边界检查 `mepc/mtval`、访存副作用与状态提交。覆盖 `supm`、`priv`、`envtrap`、`cmo`、`rva23_profile`。
+- [ ] **强制内存/平台契约核验**：逐行复核 [平台契约表](rva23u64-platform-contracts.md) 中 Ziccif、Ziccrse、Ziccamoa、Zicclsm、Zic64b、Za64rs、Zicbom/Zicbop/Zicboz 的实现与测试证据；缺项先修代码再更新契约表。覆盖 `ziccif`、`zicclsm`、`amo`、`cmo`、`zicbop`、`rva23_profile`。
+- [ ] **Profile 最终验收**：前述功能项完成后，用精确的 RVA23U64 mandatory VM 运行跨扩展集成矩阵；核对标签、ISA/DTB 声明、CSR 与运行时行为一致，并运行完整 unit suite。任何失败回到对应功能项修复。
 
-## DIEL 证据跟进（不阻塞功能验收）
+## DIEL 证据跟进（独立于功能验收）
 
-- [ ] **Zkt scalar DIEL**：盘点 RVA23U64 中已实现且被 Zkt 点名的 RV64I/RVM multiply/RVC/Zcb/RVB 指令，审查支持编译器生成码并补目标平台时延证据。范围和证据见 [zkt-audit.md](zkt-audit.md)。
-- [ ] **Zvkt DIEL**：逐项审查规范列出的操作数（含 inactive lanes）和支持编译器生成码，并补目标平台时延证据。代码形态 spot check 与功能测试都不能单独证明 DIEL；范围和已有证据见 [zvkt-audit.md](zvkt-audit.md)。
+- [ ] **Zkt scalar DIEL**：按 [Zkt 审计](zkt-audit.md) 的规范指令列表审查源代码与受支持目标代码，并补适用平台的时延证据。标签、功能测试或单个反汇编样本不能单独证明 DIEL。
+- [ ] **Zvkt DIEL**：按 [Zvkt 审计](zvkt-audit.md) 的完整规范指令及操作数列表（含 inactive lanes）审查实现和目标代码，并补适用平台的时延证据。它不阻塞功能验收结论。
 
-## 已完成
+## 已验证进展
 
-- Berkeley SoftFloat 通过 CMake 提供标量和向量 F/D 软件浮点；`rv64i` 无浮点配置的构建不链接 SoftFloat 运行时代码。
-- 本轮 `CSRRW[I] rd=x0` 跳过旧 CSR 读取但保留写入；新增 CSR 读写计数测试。CSRRSI/CSRRCI 零立即数仍读 CSR 且不写。
-- 新增 Zvkt gather 多数据模式、`.vv/.vx/.vi/ei16`、mask、`vstart` 与 tail 功能覆盖；实现并覆盖 RVV `vfmv.v.f` 广播（SEW 32/64、`vstart`、tail、`vl=0`）；新增 `vfwmacc` fractional-EMUL accumulator overlap 拒绝测试、普通/有序 indexed load EEW overlap 规则和 profile M 除零/溢出边界覆盖，以及授权 U-mode `CBO.ZERO` 未对齐地址覆盖。Zfa `FMINM/FMAXM` 补充 signaling NaN canonical NaN 与 NV 测试。这些不构成 DIEL 时延证据。
-- 验证：GCC 全量 unit 46/46；Clang 定向 `vector_memory`、`vector_float`、`rva23_profile` 均通过（各 1/1）。本轮新增 MPRV+Supm+Zicclsm 组合用例及 ordered indexed EI16 overlap 对照；MinGW GCC `vector_memory` 1/1、`rva23_profile` 1/1，完整 unit 46/46 通过。
-
-平台约束见 [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md)。
+- Berkeley SoftFloat 由 CMake 构建并用于标量/向量 F/D；无浮点配置的 `rv64i` 不链接 SoftFloat 运行时代码。
+- 本轮补上 V 1.0 的 `vwredsumu.vs`、`vwredsum.vs`，覆盖 SEW 8/16/32、扩展和回绕、mask、overlap、非法 SEW/`vstart` 及扩展关闭；单宽 reduction 增加 SEW=16 覆盖，并修正 LMUL>1 时 scalar reduction tail 不应越过单寄存器写入的问题。
+- 近期已验证的改动还包括 CSR `rd=x0` 读取优化及计数测试、indexed load EEW overlap 修复、M/MPRV/Supm/CBO 精确异常覆盖、Zvkt gather 与算术边界、`vfmv.v.f` 广播和 Zfa signaling NaN 标志测试；历史记录见 Git 提交。
+- 本轮 MinGW GCC Release 全量重编后 unit suite 为 46/46 通过；新增 reduction 所在的 `vector_integer` 定向测试也通过。

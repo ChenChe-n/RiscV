@@ -3268,8 +3268,12 @@ namespace cvm::detail::exec {
                     return make_trap(illegal_instruction{raw});
 
                 decoded_vtype type{};
-                if (!decode_vtype<Regs>(c.v.csr.vtype, type) || c.v.csr.vstart != 0)
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type))
                     return make_trap(illegal_instruction{raw});
+                if (c.v.csr.vstart != 0) {
+                    c.v.csr.vstart = 0;
+                    return make_trap(illegal_instruction{raw});
+                }
                 const unsigned vd = (raw >> 7) & 0x1Fu;
                 const unsigned seed_reg = (raw >> 15) & 0x1Fu;
                 const unsigned source_reg = (raw >> 20) & 0x1Fu;
@@ -3313,9 +3317,8 @@ namespace cvm::detail::exec {
                     }
                     set_element(c.v, vd, 0, type.sew, result);
                     if (((c.v.csr.vtype >> 6) & 1u) != 0) {
-                        const std::uint64_t tail_end = std::max(
-                            type.vlmax,
-                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        const std::uint64_t tail_end =
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew);
                         for (std::uint64_t i = 1; i < tail_end; ++i)
                             set_element(c.v, vd, i, type.sew, mask);
                     }
@@ -3335,6 +3338,77 @@ namespace cvm::detail::exec {
         using vredmin = reduction<reduction_kind::min_signed>;
         using vredmaxu = reduction<reduction_kind::max_unsigned>;
         using vredmax = reduction<reduction_kind::max_signed>;
+
+        template <bool Signed>
+        struct widening_reduction {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                constexpr unsigned funct6 = Signed ? 0x31u : 0x30u;
+                if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != 0u)
+                    return make_trap(illegal_instruction{raw});
+
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    type.sew * 2u > ::cvm::detail::reg::vector_elen_bits) {
+                    if (c.v.csr.vstart != 0)
+                        c.v.csr.vstart = 0;
+                    return make_trap(illegal_instruction{raw});
+                }
+                if (c.v.csr.vstart != 0) {
+                    c.v.csr.vstart = 0;
+                    return make_trap(illegal_instruction{raw});
+                }
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                const unsigned seed_reg = (raw >> 15) & 0x1Fu;
+                const unsigned source_reg = (raw >> 20) & 0x1Fu;
+                const bool vm = ((raw >> 25) & 1u) != 0;
+                if (!valid_group(source_reg, type) ||
+                    (!vm && (seed_reg == 0 || source_reg == 0)))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned source_span = type.lmul_den == 1 ? type.lmul_num : 1u;
+                if (seed_reg >= source_reg && seed_reg < source_reg + source_span)
+                    return make_trap(illegal_instruction{raw});
+
+                const std::uint64_t vl = c.v.csr.vl;
+                if (vl != 0) {
+                    const auto sources = c.v;
+                    const unsigned wide_sew = type.sew * 2u;
+                    const std::uint64_t wide_mask = element_mask(wide_sew);
+                    const std::uint64_t narrow_mask = element_mask(type.sew);
+                    std::uint64_t result = element(sources, seed_reg, 0, wide_sew) & wide_mask;
+                    for (std::uint64_t i = 0; i < vl; ++i) {
+                        const bool active = vm ||
+                            ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
+                        if (!active)
+                            continue;
+                        std::uint64_t value = element(sources, source_reg, i, type.sew) & narrow_mask;
+                        if constexpr (Signed) {
+                            const std::uint64_t sign_bit = std::uint64_t{1} << (type.sew - 1u);
+                            if ((value & sign_bit) != 0)
+                                value |= ~narrow_mask;
+                        }
+                        result = (result + value) & wide_mask;
+                    }
+
+                    set_element(c.v, vd, 0, wide_sew, result);
+                    if (((c.v.csr.vtype >> 6) & 1u) != 0) {
+                        const std::uint64_t tail_end =
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / wide_sew);
+                        for (std::uint64_t i = 1; i < tail_end; ++i)
+                            set_element(c.v, vd, i, wide_sew, wide_mask);
+                    }
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+        using vwredsumu = widening_reduction<false>;
+        using vwredsum = widening_reduction<true>;
 
         enum class saturating_arith_kind : std::uint8_t { add_unsigned, add_signed, sub_unsigned, sub_signed };
         enum class saturating_arith_form : std::uint8_t { vv, vx, vi };
@@ -4491,6 +4565,8 @@ namespace cvm::detail::exec {
         register_function<vector::vredmin, inst_info{0x57, 0x2, 0x0A, 0x7E}>(),
         register_function<vector::vredmaxu, inst_info{0x57, 0x2, 0x0C, 0x7E}>(),
         register_function<vector::vredmax, inst_info{0x57, 0x2, 0x0E, 0x7E}>(),
+        register_function<vector::vwredsumu, inst_info{0x57, 0x0, 0x60, 0x7E}>(),
+        register_function<vector::vwredsum, inst_info{0x57, 0x0, 0x62, 0x7E}>(),
         register_function<vector::vsaddu_vv, inst_info{0x57, 0x2, 0x40, 0x7E}>(),
         register_function<vector::vsaddu_vx, inst_info{0x57, 0x6, 0x40, 0x7E}>(),
         register_function<vector::vsaddu_vi, inst_info{0x57, 0x3, 0x40, 0x7E}>(),

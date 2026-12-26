@@ -1512,7 +1512,7 @@ CVMT_CASE(vector_integer_widening_addsub_raw_encodings_and_legality) {
           "widening add rejects destination EMUL greater than eight");
 
     configure_full(m, 0);
-    for (const unsigned reserved_funct3 : {0u, 4u}) {
+    for (const unsigned reserved_funct3 : {4u}) {
         const auto bad_form = execute(
             m, widening_addsub_inst(0x30, reserved_funct3, vd, vs1, vs2));
         check(bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form),
@@ -2744,7 +2744,7 @@ CVMT_CASE(vector_integer_reductions_seed_mask_and_overlap) {
     }};
     constexpr unsigned vd = 8, seed_reg = 12, source_reg = 16;
     vm64 m{0x4000};
-    for (const unsigned sew_code : {0u, 2u, 3u}) {
+    for (const unsigned sew_code : {0u, 1u, 2u, 3u}) {
         const unsigned sew = 8u << sew_code;
         const std::uint64_t mask = mask_for(sew);
         const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
@@ -2850,11 +2850,24 @@ CVMT_CASE(vector_integer_reductions_seed_mask_and_overlap) {
     m.regs().v.csr.vl = 2;
     m.regs().v.csr.vstart = 1;
     const auto bad_vstart = execute(m, widening_addsub_inst(0, 2, vd, seed_reg, source_reg));
-    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart),
-          "integer reduction rejects nonzero vstart");
+    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart) &&
+              m.regs().v.csr.vstart == 0,
+          "integer reduction rejects nonzero vstart and reports it cleared");
     const auto bad_funct3 = execute(m, widening_addsub_inst(0x02, 1, vd, seed_reg, source_reg));
     check(bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
           "integer reduction rejects non-OPMVV funct3");
+
+    // A reduction's scalar destination is one register even when source LMUL>1.
+    configure_full(m, (1u << 6) | 1u); // e8,m2,vta=1
+    m.regs().v.csr.vl = 1;
+    put(m.regs().v.reg, seed_reg, 0, 8, 1);
+    put(m.regs().v.reg, source_reg, 0, 8, 2);
+    m.regs().v.reg[vd + 1] = {0x1122334455667788ull, 0x8877665544332211ull};
+    const auto next_register_before = m.regs().v.reg[vd + 1];
+    check(!execute(m, widening_addsub_inst(0, 2, vd, seed_reg, source_reg)),
+          "single-width reduction executes with LMUL=m2");
+    check(m.regs().v.reg[vd + 1] == next_register_before,
+          "single-width reduction tail policy does not overwrite the adjacent register");
 
     vm_plain plain{0x4000};
     for (const auto op : operations) {
@@ -2863,6 +2876,137 @@ CVMT_CASE(vector_integer_reductions_seed_mask_and_overlap) {
         check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
               "integer reduction remains illegal when isa::v is disabled");
     }
+}
+
+CVMT_CASE(vector_integer_widening_reductions_sign_mask_overlap_and_gating) {
+    constexpr unsigned vd = 8, seed_reg = 12, source_reg = 16;
+    vm64 m{0x4000};
+    for (const unsigned sew_code : {0u, 1u, 2u}) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned wide_sew = sew * 2u;
+        const std::uint64_t narrow_mask = mask_for(sew);
+        const std::uint64_t wide_mask = mask_for(wide_sew);
+        const std::uint64_t sign = std::uint64_t{1} << (sew - 1u);
+        const std::array<std::uint64_t, 4> values{{sign, narrow_mask, 1, sign - 1u}};
+        const std::uint64_t seed = wide_mask - 3u;
+        configure_full(m, (sew_code << 3) | (1u << 6)); // eSEW,m1,vta=1
+        m.regs().v.csr.vl = 4;
+        m.regs().v.csr.vstart = 0;
+        m.regs().v.reg[0] = {0b1011, 0}; // lanes 0, 1, and 3 participate
+        put(m.regs().v.reg, seed_reg, 0, wide_sew, seed);
+        for (unsigned i = 0; i < values.size(); ++i) {
+            put(m.regs().v.reg, source_reg, i, sew, values[i]);
+            put(m.regs().v.reg, vd, i, wide_sew, 0x55u);
+        }
+
+        std::uint64_t expected_unsigned = seed;
+        std::uint64_t expected_signed = seed;
+        for (const unsigned i : {0u, 1u, 3u}) {
+            const std::uint64_t value = values[i] & narrow_mask;
+            expected_unsigned = (expected_unsigned + value) & wide_mask;
+            const std::uint64_t extended = (value & sign) != 0 ? value | ~narrow_mask : value;
+            expected_signed = (expected_signed + extended) & wide_mask;
+        }
+        check(!execute(m, widening_addsub_inst(0x30, 0, vd, seed_reg, source_reg, false)),
+              "vwredsumu.vs executes with mask and widening accumulator");
+        cvmtest::check_eq(get(m.regs().v.reg, vd, 0, wide_sew), expected_unsigned,
+                          "vwredsumu.vs zero-extends active elements and wraps at 2*SEW");
+        for (unsigned i = 1; i < 128u / wide_sew; ++i)
+            cvmtest::check_eq(get(m.regs().v.reg, vd, i, wide_sew), wide_mask,
+                              "vwredsumu.vs applies tail-agnostic policy to wide elements");
+
+        put(m.regs().v.reg, vd, 0, wide_sew, 0x55u);
+        check(!execute(m, widening_addsub_inst(0x31, 0, vd, seed_reg, source_reg, false)),
+              "vwredsum.vs executes with mask and widening accumulator");
+        cvmtest::check_eq(get(m.regs().v.reg, vd, 0, wide_sew), expected_signed,
+                          "vwredsum.vs sign-extends active elements and wraps at 2*SEW");
+    }
+
+    // vl=0 suppresses both the scalar result and tail-agnostic writes.
+    configure_full(m, (1u << 6) | (1u << 3)); // e16,m1,vta=1
+    m.regs().v.csr.vl = 0;
+    m.regs().v.csr.vstart = 0;
+    for (unsigned i = 0; i < 8; ++i) put(m.regs().v.reg, vd, i, 32, 0x12340000u + i);
+    const auto before = m.regs().v.reg[vd];
+    check(!execute(m, widening_addsub_inst(0x30, 0, vd, seed_reg, source_reg)),
+          "widening reduction accepts vl=0");
+    check(m.regs().v.reg[vd] == before,
+          "widening reduction with vl=0 leaves scalar result and tails unchanged");
+
+    // With vl>0, a fully masked reduction still writes the seed.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.reg[0] = {0, 0};
+    put(m.regs().v.reg, seed_reg, 0, 32, 0x12345678u);
+    check(!execute(m, widening_addsub_inst(0x30, 0, vd, seed_reg, source_reg, false)),
+          "fully masked vwredsumu.vs executes");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 32), 0x12345678u,
+                      "fully masked widening reduction returns its seed");
+
+    // Reduction destinations may overlap either source and the mask register.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.reg[0] = {0b11, 0};
+    put(m.regs().v.reg, seed_reg, 0, 16, 10);
+    put(m.regs().v.reg, source_reg, 0, 8, 1);
+    put(m.regs().v.reg, source_reg, 1, 8, 2);
+    check(!execute(m, widening_addsub_inst(0x30, 0, seed_reg, seed_reg, source_reg)),
+          "widening reduction permits vd=vs1");
+    cvmtest::check_eq(get(m.regs().v.reg, seed_reg, 0, 16), 13u,
+                      "widening reduction reads an aliased seed before writing vd");
+    put(m.regs().v.reg, source_reg, 0, 8, 1);
+    put(m.regs().v.reg, source_reg, 1, 8, 2);
+    put(m.regs().v.reg, seed_reg, 0, 16, 10);
+    check(!execute(m, widening_addsub_inst(0x30, 0, source_reg, seed_reg, source_reg)),
+          "widening reduction permits vd=vs2");
+    cvmtest::check_eq(get(m.regs().v.reg, source_reg, 0, 16), 13u,
+                      "widening reduction snapshots the aliased vector source");
+    put(m.regs().v.reg, seed_reg, 0, 16, 10);
+    put(m.regs().v.reg, source_reg, 0, 8, 1);
+    put(m.regs().v.reg, source_reg, 1, 8, 2);
+    m.regs().v.reg[0] = {0b11, 0};
+    check(!execute(m, widening_addsub_inst(0x30, 0, 0, seed_reg, source_reg, false)),
+          "masked widening reduction permits scalar result in v0");
+    cvmtest::check_eq(get(m.regs().v.reg, 0, 0, 16), 13u,
+                      "masked widening reduction snapshots v0 before writing its result");
+
+    // Source operands cannot read one physical register at different EEWs.
+    configure_full(m, 1u << 3 | 1u); // e16,m2; vs2 v8 occupies v8-v9
+    m.regs().v.csr.vl = 1;
+    put(m.regs().v.reg, 9, 0, 32, 1);
+    put(m.regs().v.reg, 10, 0, 32, 2);
+    const auto source_overlap = execute(m, widening_addsub_inst(0x30, 0, vd, 9, 8));
+    check(source_overlap && std::holds_alternative<cvm::illegal_instruction>(*source_overlap),
+          "widening reduction rejects vs1 inside the vs2 group at another EEW");
+    check(!execute(m, widening_addsub_inst(0x30, 0, vd, 10, 8)),
+          "widening reduction accepts non-overlapping wide scalar seed");
+
+    const auto masked_seed_v0 = execute(m, widening_addsub_inst(0x30, 0, vd, 0, 8, false));
+    const auto masked_source_v0 = execute(m, widening_addsub_inst(0x30, 0, vd, 10, 0, false));
+    check(masked_seed_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_seed_v0) &&
+              masked_source_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_source_v0),
+          "masked widening reduction rejects v0 as a wide or narrow data source");
+
+    const auto bad_sew = [&] {
+        m.regs().v.csr.vtype = 3u << 3; // e64 would require unsupported e128 result.
+        return execute(m, widening_addsub_inst(0x30, 0, vd, 10, 8));
+    }();
+    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+          "widening reduction rejects e64 when ELEN=64");
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 1;
+    const auto bad_vstart = execute(m, widening_addsub_inst(0x30, 0, vd, seed_reg, source_reg));
+    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart) &&
+              m.regs().v.csr.vstart == 0,
+          "widening reduction rejects nonzero vstart and reports it cleared");
+    const auto bad_funct3 = execute(m, widening_addsub_inst(0x30, 4, vd, seed_reg, source_reg));
+    check(bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+          "widening reduction rejects the single-width reduction encoding");
+
+    vm_plain plain{0x4000};
+    const auto disabled = execute(plain, widening_addsub_inst(0x30, 0, vd, seed_reg, source_reg));
+    check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+          "widening reductions remain illegal when isa::v is disabled");
 }
 
 CVMT_CASE(vsmul_vv_vx_rounding_saturation_and_policies) {
