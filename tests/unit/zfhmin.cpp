@@ -84,6 +84,31 @@ CVMT_CASE(zfhmin_moves_and_s_conversions) {
           "FCVT.H.S rejects a reserved rounding mode");
 }
 
+CVMT_CASE(zfhmin_s_to_h_all_rounding_modes_and_accrued_flags) {
+    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
+    constexpr std::uint8_t modes[] = {0, 1, 2, 3, 4}; // RNE, RTZ, RDN, RUP, RMM
+    constexpr std::uint16_t positive_tie[] = {0x3C00, 0x3C00, 0x3C00, 0x3C01, 0x3C01};
+    constexpr std::uint16_t negative_tie[] = {0xBC00, 0xBC00, 0xBC01, 0xBC00, 0xBC01};
+
+    for (std::size_t i = 0; i < 5; ++i) {
+        m.regs().f.st(10, 0xFFFF'FFFF'3F80'1000ull); // positive midpoint: 1 + 1/2048
+        m.regs().f.fcsr = 0x08; // Preserve accrued DZ while conversion raises NX.
+        m.regs().pc = 0;
+        check(!run(m, r(15, modes[i], 10, 0, 0x22)), "FCVT.H.S accepts each legal rounding mode");
+        check(m.regs().f.ld(15) == (0xFFFF'FFFF'FFFF'0000ull | positive_tie[i]) &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x09,
+              "positive FCVT.H.S midpoint follows rounding mode and accrues NX");
+
+        m.regs().f.st(10, 0xFFFF'FFFF'BF80'1000ull); // negative midpoint: -(1 + 1/2048)
+        m.regs().f.fcsr = 0x08;
+        m.regs().pc = 0;
+        check(!run(m, r(15, modes[i], 10, 0, 0x22)), "FCVT.H.S accepts each legal rounding mode for negative input");
+        check(m.regs().f.ld(15) == (0xFFFF'FFFF'FFFF'0000ull | negative_tie[i]) &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x09,
+              "negative FCVT.H.S midpoint follows rounding mode and accrues NX");
+    }
+}
+
 CVMT_CASE(zfhmin_d_conversions_and_boxing) {
     cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfhmin> m{0x4000};
     m.regs().f.st(10, 0xFFFFFFFFFFFF3E00ull); // 1.5h

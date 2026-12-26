@@ -1152,6 +1152,46 @@ CVMT_CASE(rva23u64_u_mode_counters_follow_mcounteren_without_s_mode) {
                            "U-mode mcountinhibit write traps precisely");
 }
 
+CVMT_CASE(rva23u64_u_mode_user_counter_reads_return_exact_values) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+
+    constexpr auto read_cycle = (0xC00u << 20) | (2u << 12) | (5u << 7) | 0x73u;
+    constexpr auto read_time = (0xC01u << 20) | (2u << 12) | (6u << 7) | 0x73u;
+    constexpr auto read_instret = (0xC02u << 20) | (2u << 12) | (7u << 7) | 0x73u;
+    constexpr std::uint64_t expected_cycle = 0x1234'5678'9ABC'DEF0ull;
+    constexpr std::uint64_t expected_time = 0x0FED'CBA9'8765'4321ull;
+    constexpr std::uint64_t expected_instret = 0x7654'3210'FEDC'BA98ull;
+
+    c.csr.write(cvm::detail::reg::csr_addr::mcounteren, 0b111);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, read_cycle);
+    m.mem().template store<std::uint32_t>(user_code + 4, read_time);
+    m.mem().template store<std::uint32_t>(user_code + 8, read_instret);
+    c.ctr.time_frozen = true;
+    c.ctr.time_base = expected_time;
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile enters U mode with CY, TM, and IR enabled");
+    c.ctr.cycle = expected_cycle - 1;
+    cvmtest::check(!m.step() && c.x.ld(5) == expected_cycle,
+                   "U-mode cycle reads the cycle counter after this instruction's cycle tick");
+    cvmtest::check(!m.step() && c.x.ld(6) == expected_time,
+                   "U-mode time reads the exact frozen platform time base");
+    c.ctr.instret = expected_instret;
+    cvmtest::check(!m.step() && c.x.ld(7) == expected_instret &&
+                       c.ctr.instret == expected_instret + 1,
+                   "U-mode instret reads the pre-retirement value and then retires once");
+}
+
 CVMT_CASE(zicntr_machine_counters_are_writable_and_share_read_only_views) {
     using ctr64_vm = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr>;
     ctr64_vm m{0x4000};

@@ -247,6 +247,25 @@ CVMT_CASE(mprv_tagged_load_trap_reports_masked_va) {
     check(mepc == code, "mepc records the faulting load instruction");
 }
 
+CVMT_CASE(mprv_tagged_misaligned_load_uses_masked_address) {
+    bare_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr std::uint64_t misaligned_va = va + 1;
+    constexpr std::uint64_t expected = 0xA1B2'C3D4'E5F6'0718ull;
+
+    c.upm.set_pmlen(7);
+    c.x.st(1, tag | misaligned_va);
+    m.mem().template store<std::uint64_t>(misaligned_va, expected);
+    m.mem().template store<std::uint32_t>(code, ld(2, 1));
+    // MPRV with MPP=U applies pointer masking before the supported unaligned LD.
+    c.csr.write(reg::csr_addr::mstatus, reg::status_bits::mprv);
+    c.pc = code;
+
+    check(!m.step(), "MPRV executes a tagged unaligned load through pointer masking");
+    check(c.x.ld(2) == expected && m.pc() == code + 4,
+          "MPRV load reads the masked unaligned address and retires");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }
