@@ -41,5 +41,6 @@
 - 本轮 RVV 专项继续补齐：修正 Zvfhmin widening/narrowing 转换对 qNaN/sNaN 的结果为 canonical NaN，同时保留 sNaN 的 NV；新增 `vdivu/vdiv/vremu/vrem` 的 e64 除零、INT64_MIN/−1 商余边界；增加 RV64 Supm 拒绝 PMLEN=8 后继续使用 PMLEN=7 的 U-mode 检查。`vector_float`、`vector_integer`、`supm` 定向测试通过。
 - 另外补充有 S-mode 时 U-mode `CBO.CLEAN/FLUSH` 必须同时通过 `menvcfg.CBCFE` 和 `senvcfg.CBCFE` 的回归，以及标量 `FSGNJ.S/D` 对 qNaN/sNaN payload 和既有 flags 的保持测试。定向 `cmo` 与 `software_float` 通过。
 - U-mode profile 又补上向量 `VLE8/VSE8` 经 Supm tagged base pointer 的端到端读写；RVV fault/restart 测试补查 segment store 在 faulting field 上保持原值，并由已有重启用例验证之后可重放提交。`rva23_profile`、`vector_memory` 定向测试通过。
+- 标量和向量 SoftFloat 浮点回归在 GCC 与 Clang 19.1.1 Release 配置下均通过；Clang 定向 `software_float`、`vector_float` 2/2。
 - Zkt/Zvkt 目前只有功能测试及有限源码/反汇编抽查。尚无完整操作形式逐项目标代码审查，也无宿主平台恒定时延证据；不能据此宣称 DIEL 已验收。
 - 最近 MinGW GCC Release 全构建 118/118 成功；最新排除 benchmark 的 CTest 54/54 无失败（48 pass、4 项环境跳过），`difftest` 与 `fptest` 通过。最近两批继续补充标量/向量 FP NaN 矩阵、Zicclsm 普通访存与原子对齐、CBO 权限、WRS reservation 往返，以及 DTB 的 V/Zvbb/Zvbc/Zvfhmin 报告。最近完整 CTest 61/61 无失败（5 项环境跳过，7 个 benchmark 通过）。I-only 差分参考使用不含 C 的 assembler march。
