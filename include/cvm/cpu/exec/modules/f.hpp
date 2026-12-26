@@ -157,6 +157,10 @@ namespace cvm::detail::exec {
                 return rm == 7u ? ((r.fcsr >> 5) & 7u) : rm;
             }
 
+            inline constexpr bool valid_round_mode(std::uint32_t rm) noexcept {
+                return rm <= 4u;
+            }
+
             inline constexpr std::uint32_t rm_rmm = 4;
 
             template <int Bits, class I>
@@ -190,6 +194,8 @@ namespace cvm::detail::exec {
                     const float_t<Bits> a = V::load(r, d.rs1);
                     const float_t<Bits> b = V::load(r, d.rs2);
                     const std::uint32_t rm = round_mode(raw, r);
+                    if (!valid_round_mode(rm))
+                        return make_trap(illegal_instruction{raw});
                     float_t<Bits> out{};
                     const std::uint32_t fl = softfp::with_round(rm, [&] {
                         if constexpr (A == arith::add)
@@ -220,6 +226,8 @@ namespace cvm::detail::exec {
                     regs_type& r = regs_of(c);
                     const float_t<Bits> a = V::load(r, d.rs1);
                     const std::uint32_t rm = round_mode(raw, r);
+                    if (!valid_round_mode(rm))
+                        return make_trap(illegal_instruction{raw});
                     float_t<Bits> out{};
                     const std::uint32_t fl = softfp::with_round(rm, [&] {
                         out = softfp::api<Bits>::sqrt(a);
@@ -253,6 +261,8 @@ namespace cvm::detail::exec {
                         a ^= V::sign_mask;
                     U out{};
                     const std::uint32_t rm = round_mode(raw, r);
+                    if (!valid_round_mode(rm))
+                        return make_trap(illegal_instruction{raw});
                     const std::uint32_t fl = softfp::with_round(rm, [&] {
                         out = softfp::api<Bits>::mul_add(a, b, cc);
                     });
@@ -411,6 +421,8 @@ namespace cvm::detail::exec {
 
                     const float_t<Bits> v = V::load(r, d.rs1);
                     const std::uint32_t rm = round_mode(raw, r);
+                    if (!valid_round_mode(rm))
+                        return make_trap(illegal_instruction{raw});
                     std::uint32_t       fl = 0;
                     xreg_t<Regs>        out{};
 
@@ -457,6 +469,8 @@ namespace cvm::detail::exec {
                     float_t<Bits>      out{};
 
                     const std::uint32_t rm = round_mode(raw, r);
+                    if (!valid_round_mode(rm))
+                        return make_trap(illegal_instruction{raw});
                     std::uint32_t       fl = 0;
                     switch (d.rs2) {
                     case 0: fl = from_integer<Bits>(static_cast<std::int32_t>(src), rm, out); break;
@@ -498,6 +512,8 @@ namespace cvm::detail::exec {
                     const float_t<From> a = VFrom::load(r, d.rs1);
                     float_t<To> out{};
                     const std::uint32_t rm = round_mode(raw, r);
+                    if (!valid_round_mode(rm))
+                        return make_trap(illegal_instruction{raw});
                     const std::uint32_t fl = softfp::with_round(rm, [&] {
                         out = softfp::convert<From, To>(a);
                     });

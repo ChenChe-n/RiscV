@@ -166,6 +166,35 @@ CVMT_CASE(softfloat_fs_off_fadd_traps_through_step) {
           "FS-Off FADD.D records illegal-instruction cause and exact trap PC/value");
 }
 
+CVMT_CASE(softfloat_reserved_rounding_modes_trap_through_step) {
+    machine s{0x4000};
+    s.regs().f.st(10, 0xFFFF'FFFF'3F80'0000ull);
+    s.regs().f.st(11, 0xFFFF'FFFF'4000'0000ull);
+    s.regs().f.st(12, 0xFFFF'FFFF'4120'0000ull); // Preserve destination on trap.
+    s.mem().store<std::uint32_t>(0, r_inst(12, 5, 10, 11, 0x00)); // FADD.S rm=5.
+    auto trap = s.step();
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) && s.pc() == 0 &&
+              s.regs().f.ld(12) == 0xFFFF'FFFF'4120'0000ull && s.regs().f.fcsr == 0,
+          "reserved static rounding mode traps before changing FP state");
+
+    machine_d d{0x4000};
+    d.regs().f.st(10, 0x3FF0'0000'0000'0000ull);
+    d.regs().f.st(11, 0x4000'0000'0000'0000ull);
+    d.regs().f.st(12, 0x4008'0000'0000'0000ull);
+    d.regs().f.fcsr = 6u << 5; // Reserved dynamic frm=6.
+    d.mem().store<std::uint32_t>(0, r_inst(12, 7, 10, 11, 0x01)); // FADD.D, dyn.
+    trap = d.step();
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) && d.pc() == 0 &&
+              d.regs().f.ld(12) == 0x4008'0000'0000'0000ull && d.regs().f.fcsr == (6u << 5),
+          "reserved dynamic frm traps without changing destination or accrued flags");
+
+    d.regs().f.fcsr = 0;
+    d.mem().store<std::uint32_t>(0, r_inst(12, 5, 10, 1, 0x20)); // FCVT.S.D rm=5.
+    trap = d.step();
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) && d.pc() == 0,
+          "format conversion rejects reserved rounding mode");
+}
+
 CVMT_CASE(softfloat_f16_raw_conversions_and_rounding) {
     const auto [single_one, f16_to_f32_flags] = convert_with_flags<16, 32>(0x3C00);
     check(single_one == 0x3F80'0000u && f16_to_f32_flags == 0,

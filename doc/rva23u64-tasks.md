@@ -24,7 +24,7 @@
 ## 已验证进展
 
 - Berkeley SoftFloat 由 CMake 构建并用于标量/向量 F/D；无浮点配置的 `rv64i` 不链接 SoftFloat 运行时代码。
-- 标量 SoftFloat 的 VM.step 集成测试已扩展并通过 `software_float`：FADD.S/D RNE/RUP 舍入和 NX、sNaN/qNaN、±0、FCVT.S.D/FCVT.D.S，以及 FS-Off illegal trap 的 mcause/mepc/mtval。F/D 全指令矩阵仍待核对。
+- 标量 SoftFloat 的 VM.step 集成测试已扩展并通过 `software_float`：FADD.S/D RNE/RUP 舍入和 NX、sNaN/qNaN、±0、FCVT.S.D/FCVT.D.S、FS-Off trap，以及静态 rm=5/6 和动态 frm=5/6 的 illegal trap；修复了 scalar arithmetic/sqrt/FMA/conversion 以前把保留舍入模式默认为 RNE 的问题，陷阱不提交结果或 flags。MinGW GCC `software_float` 8/8、`zfa` 6/6、`zfhmin` 3/3 通过。F/D 全指令矩阵仍待核对；RVV dynamic frm 还需独立审计。
 - RV64A 指令矩阵已通过 MinGW GCC `amo`：补齐保留 funct5/funct3、LR.D 的 rs2 保留字段、A 扩展 gating、AMO.W/LR.W 符号扩展和 D 宽度自然对齐；测试发现并修复 LR 非零 rs2 被接受的问题。
 - RV64I 基础整数 ALU 与 W 运算部分已由新建的 `rv64i_alu` VM 测试通过：寄存器/立即数算术、逻辑、比较、移位、W 结果符号扩展和保留移位编码均覆盖；控制流、访存和 CSR/system 仍待核对。
 - Zbb 标量指令及 RV64 word forms 已由 `zbb` 定向测试核对，覆盖 ANDN/ORN/XNOR、MIN/MAX、rotate、count/extension/ORC.B/REV8、RV64 W 变体和保留编码；word rotate 新增负结果符号扩展断言。
