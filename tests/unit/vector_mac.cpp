@@ -171,6 +171,76 @@ CVMT_CASE(vector_integer_mac_vd_source_alias_rv32_and_static_gating) {
           "integer MAC instructions stay unavailable when V is disabled");
 }
 
+CVMT_CASE(vector_widening_mac_signedness_restart_and_reserved_encodings) {
+    const auto check_mixed_signedness = [](auto& m) {
+        configure(m, 0); // e8,m1; widening destination uses an aligned m2 group.
+        m.regs().v.csr.vl = 1;
+        m.regs().x.st(3, static_cast<decltype(m.regs().x.ld(3))>(-2));
+
+        // vwmaccsu.vx = signed scalar * unsigned vs2.
+        put(m.regs().v.reg, 8, 0, 16, 5);
+        put(m.regs().v.reg, 12, 0, 8, 0x80);
+        check(!execute(m, mac_inst(0x3F, true, 8, 3, 12)),
+              "vwmaccsu.vx executes with negative signed scalar");
+        check(get(m.regs().v.reg, 8, 0, 16) == 0xFF05,
+              "vwmaccsu.vx signs scalar and zero-extends vector source");
+
+        // vwmaccus.vx = unsigned scalar * signed vs2.
+        m.regs().x.st(3, 0xFE);
+        put(m.regs().v.reg, 8, 0, 16, 5);
+        put(m.regs().v.reg, 12, 0, 8, 0x80);
+        check(!execute(m, mac_inst(0x3E, true, 8, 3, 12)),
+              "vwmaccus.vx executes with high-bit unsigned scalar");
+        check(get(m.regs().v.reg, 8, 0, 16) == 33029,
+              "vwmaccus.vx zero-extends scalar and signs vector source");
+
+        // vwmaccsu.vv = signed vs1 * unsigned vs2.
+        put(m.regs().v.reg, 8, 0, 16, 5);
+        put(m.regs().v.reg, 10, 0, 8, 0xFE);
+        put(m.regs().v.reg, 12, 0, 8, 0x80);
+        check(!execute(m, mac_inst(0x3F, false, 8, 10, 12)),
+              "vwmaccsu.vv executes with mixed-sign vector operands");
+        check(get(m.regs().v.reg, 8, 0, 16) == 0xFF05,
+              "vwmaccsu.vv signs vs1 and zero-extends vs2");
+    };
+
+    vm64 m{0x4000};
+    vm64_zvkt m_zvkt{0x4000};
+    check_mixed_signedness(m);
+    check_mixed_signedness(m_zvkt);
+
+    configure(m, (1u << 7) | (1u << 6)); // e8,m1, vma/vta
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0][0] = 0b1010;
+    m.regs().x.st(3, 2);
+    for (unsigned i = 0; i < 8; ++i) {
+        put(m.regs().v.reg, 8, i, 16, 10);
+        put(m.regs().v.reg, 12, i, 8, 3);
+    }
+    check(!execute(m, mac_inst(0x3C, true, 8, 3, 12, false)),
+          "masked widening MAC executes from nonzero vstart");
+    check(get(m.regs().v.reg, 8, 0, 16) == 10 &&
+              get(m.regs().v.reg, 8, 1, 16) == 16 &&
+              get(m.regs().v.reg, 8, 2, 16) == 0xFFFF &&
+              get(m.regs().v.reg, 8, 3, 16) == 16 &&
+              get(m.regs().v.reg, 8, 4, 16) == 0xFFFF &&
+              m.regs().v.csr.vstart == 0,
+          "widening MAC applies prestart, mask, tail, and vstart reset");
+
+    check(illegal(execute(m, mac_inst(0x3E, false, 8, 10, 12))),
+          "reserved vwmaccus.vv encoding traps");
+    check(illegal(execute(m, mac_inst(0x3C, false, 8, 10, 9))),
+          "widening destination overlap with narrow source traps");
+    configure(m, 3u << 3); // e64, where widening MAC is reserved.
+    check(illegal(execute(m, mac_inst(0x3C, true, 8, 3, 12))),
+          "widening MAC rejects SEW 64");
+
+    vm_plain plain{0x4000};
+    check(illegal(execute(plain, mac_inst(0x3C, true, 8, 3, 12))),
+          "widening MAC instructions stay unavailable when V is disabled");
+}
+
 CVMT_CASE(vector_integer_zvkt_mac_all_widths_and_forms) {
     vm64_zvkt m{0x4000};
     constexpr unsigned vd = 8, rhs_reg = 10, vs2 = 12;

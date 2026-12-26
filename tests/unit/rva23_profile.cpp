@@ -498,6 +498,44 @@ CVMT_CASE(rva23u64_u_mode_ecall_traps_in_profile_configuration) {
                    "profile ECALL records precise trap CSRs and redirects to mtvec");
 }
 
+CVMT_CASE(rva23u64_u_mode_interrupt_enters_machine_mode) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    constexpr std::uint64_t meip = cvm::detail::reg::irq_bits::meip;
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mie, meip);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, (1ull << 3) | (1ull << 7));
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, addi_x3_5);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "profile enters U mode before the machine interrupt check");
+    c.csr.set_pending(meip, true);
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100 && c.x.ld(3) == 5,
+                   "enabled machine external interrupt is delivered after the U instruction retires");
+    std::uint64_t mcause = 0, mepc = 0, mtval = ~std::uint64_t{0}, mstatus = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    c.csr.read(cvm::detail::reg::csr_addr::mstatus, mstatus);
+    cvmtest::check(mcause == ((1ull << 63) | 11) && mepc == user_code + 4 && mtval == 0,
+                   "U-mode interrupt records the machine-external cause and precise boundary PC");
+    cvmtest::check(((mstatus >> 11) & 3u) == 0,
+                   std::format("interrupt entry records U in MPP (mstatus={:#x})", mstatus));
+    cvmtest::check((mstatus & (1ull << 7)) != 0,
+                   std::format("interrupt entry saves MIE in MPIE (mstatus={:#x})", mstatus));
+    cvmtest::check((mstatus & (1ull << 3)) == 0,
+                   std::format("interrupt entry clears MIE (mstatus={:#x})", mstatus));
+}
+
 CVMT_CASE(rva23u64_u_mode_fs_off_traps_fp_and_fcsr_access) {
     profile_vm m{0x4000};
     auto& c = m.regs();

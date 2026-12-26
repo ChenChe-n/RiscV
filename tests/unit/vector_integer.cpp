@@ -1827,6 +1827,37 @@ CVMT_CASE(vector_integer_zvkt_multiply_width_and_signedness_boundaries) {
           "Zvkt multiply preserves prestart, applies vma, and computes active lanes");
 }
 
+CVMT_CASE(vector_integer_low_multiply_is_available_with_v_without_zvkt) {
+    constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
+    constexpr std::array<unsigned, 4> sew_codes{{0, 1, 2, 3}};
+    vm64 m{0x4000}; // V only; deliberately no Zvkt.
+
+    for (const unsigned sew_code : sew_codes) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t mask = mask_for(sew);
+        configure_full(m, sew_code << 3);
+        m.regs().v.csr.vl = 3;
+        const std::array<std::uint64_t, 3> lhs{{mask, mask >> 1, 3}};
+        const std::array<std::uint64_t, 3> rhs{{2, 3, mask}};
+        for (unsigned i = 0; i < lhs.size(); ++i) {
+            put(m.regs().v.reg, vs2, i, sew, lhs[i]);
+            put(m.regs().v.reg, vs1, i, sew, rhs[i]);
+        }
+        m.regs().x.st(1, 3);
+
+        check(!execute(m, average_inst(0x25, false, vd, vs1, vs2)),
+              "base V vmul.vv executes without Zvkt");
+        for (unsigned i = 0; i < lhs.size(); ++i)
+            cvmtest::check_eq(get(m.regs().v.reg, vd, i, sew), (lhs[i] * rhs[i]) & mask,
+                              "base V vmul.vv returns the low SEW product bits");
+
+        check(!execute(m, average_inst(0x25, true, vd, 1, vs2)),
+              "base V vmul.vx executes without Zvkt");
+        for (unsigned i = 0; i < lhs.size(); ++i)
+            cvmtest::check_eq(get(m.regs().v.reg, vd, i, sew), (lhs[i] * 3u) & mask,
+                              "base V vmul.vx returns the low SEW product bits");
+    }
+}
 CVMT_CASE(vector_integer_widening_multiply_forms_and_overlap) {
     struct operation {
         unsigned funct6;
