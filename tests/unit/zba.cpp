@@ -38,14 +38,19 @@ CVMT_CASE(zba_gating) {
     using rv64_zba = cvm::vcpu<isa::rv64i, isa::zba>;
     const auto sh1add = r(0x33, 0x2, 0x10);
     const auto add_uw = r(0x3B, 0x0, 0x04);
+    const auto sh1add_uw = r(0x3B, 0x2, 0x10);
+    const auto sh2add_uw = r(0x3B, 0x4, 0x10);
+    const auto sh3add_uw = r(0x3B, 0x6, 0x10);
+    const auto slli_uw = enc::I::encode(0x1B, 5, 0x1, 6, ((2 << 6) | 40));
     check(sizeof(typename rv64_plain::regs_t) == sizeof(typename rv64_zba::regs_t),
           "Zba 不应增加寄存器状态");
     check(sizeof(rv64_zba::inst_map) > sizeof(rv64_plain::inst_map),
           "启用 Zba 后应只增加对应的指令表项");
     check(cvm::detail::exec::lookup(rv64_plain::inst_map, sh1add) == nullptr,
           "未启用 Zba 时 SH1ADD 不应注册");
-    check(cvm::detail::exec::lookup(rv64_plain::inst_map, add_uw) == nullptr,
-          "未启用 Zba 时 ADD.UW 不应注册");
+    for (const auto inst : {add_uw, sh1add_uw, sh2add_uw, sh3add_uw, slli_uw})
+        check(cvm::detail::exec::lookup(rv64_plain::inst_map, inst) == nullptr,
+              "未启用 Zba 时 RV64 专属指令不应注册");
     check(run<isa::rv64i, isa::zba>(sh1add, 9, 3) == 21,
           "SH1ADD 应计算 (rs1 << 1) + rs2");
 }
@@ -85,11 +90,15 @@ CVMT_CASE(zba_rv64) {
 CVMT_CASE(zba_rv32_subset) {
     using rv32_zba = cvm::vcpu<isa::rv32i, isa::zba>;
     const auto sh3add = r(0x33, 0x6, 0x10);
-    const auto add_uw = r(0x3B, 0x0, 0x04);
+    const std::uint32_t rv64_only[] = {
+        r(0x3B, 0x0, 0x04), r(0x3B, 0x2, 0x10), r(0x3B, 0x4, 0x10),
+        r(0x3B, 0x6, 0x10), enc::I::encode(0x1B, 5, 0x1, 6, ((2 << 6) | 40)),
+    };
     check(cvm::detail::exec::lookup(rv32_zba::inst_map, sh3add) != nullptr,
           "RV32 Zba 应提供 SH3ADD");
-    check(cvm::detail::exec::lookup(rv32_zba::inst_map, add_uw) == nullptr,
-          "RV32 不应注册 RV64 专属 ADD.UW");
+    for (const auto inst : rv64_only)
+        check(cvm::detail::exec::lookup(rv32_zba::inst_map, inst) == nullptr,
+              "RV32 不应注册任何 RV64 专属 Zba 指令");
     check(run<isa::rv32i, isa::zba>(sh3add, 0xFFFF'FFFFu, 2) == 0xFFFF'FFFAu,
           "RV32 SH3ADD 应按 32 位回绕");
 }
