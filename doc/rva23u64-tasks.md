@@ -49,3 +49,4 @@
 - 近期已验证的改动还包括 CSR `rd=x0` 读取优化及计数测试、indexed load EEW overlap 修复、M/MPRV/Supm/CBO 精确异常覆盖、Zvkt gather 与算术边界、`vfmv.v.f` 广播、Zfa signaling NaN 标志，以及完整 profile VM 中 U-mode 执行 Zvbb `vbrev.v` 和 `vwredsumu.vs`；`Zvkt` 标签由 profile 编译期断言核对，其 DIEL 证据仍未完成。历史记录见 Git 提交。
 - MinGW GCC Release unit suite 最近一次为 48/48 通过，包含新增的 `m`、`rv64c` 目标；`zcb` 定向测试也通过。
 - RVV indexed store 跨页 fault/restart 新增有序与无序测试：lane 0 已提交，lane 1 从 0x8FFF 跨到未映射页时报告精确 store fault 并令 `vstart=1`；映射第二页后重放完成。MinGW GCC 下 `vector_memory` 全部 84/84 通过。RVV 访存完整清点仍待完成。
+- RV64I 控制流/访存新增 `machine.step()` 覆盖：六种分支的正反向 taken/not-taken 与 signed/unsigned 比较、JAL/JALR 链接和 bit0 清零、LB/LBU/LH/LHU/LW/LWU/LD 符号扩展及 SB/SH/SW/SD 数据宽度和保留 funct3。MinGW GCC `rv64i_alu` 7/7 通过；故障副作用、完整保留编码和 fence 语义仍待核对。

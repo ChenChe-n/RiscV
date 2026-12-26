@@ -112,6 +112,124 @@ CVMT_CASE(rv64i_alu_reserved_encodings) {
     check(illegal<rv64i>(r(0x3B, 1, 0x01)), "RV64I 不支持 MULW 编码");
 }
 
+CVMT_CASE(rv64i_control_flow_branches) {
+    using rv64i = isa::rv64i;
+    const auto branch = [](std::uint8_t funct3, std::uint64_t lhs, std::uint64_t rhs,
+                           std::int32_t offset, bool taken) {
+        cvm::vm<rv64i> machine{0x4000};
+        machine.regs().pc = base;
+        machine.regs().x.st(6, lhs);
+        machine.regs().x.st(7, rhs);
+        const auto inst = enc::B::encode(0x63, funct3, 6, 7, offset);
+        machine.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = machine.step();
+        check(!trap, std::format("branch funct3={} should execute", funct3));
+        check(machine.pc() == base + (taken ? offset : 4),
+              std::format("branch funct3={} selects the expected signed PC offset", funct3));
+    };
+
+    branch(0, 5, 5, 12, true);                           // BEQ taken
+    branch(0, 5, 6, -4, false);                          // BEQ not taken
+    branch(1, 5, 6, -8, true);                           // BNE backward
+    branch(1, 5, 5, 8, false);                           // BNE not taken
+    branch(4, UINT64_MAX, 1, 8, true);                   // BLT signed
+    branch(5, UINT64_MAX, 1, -4, false);                 // BGE signed
+    branch(5, 1, UINT64_MAX, -8, true);                  // BGE signed backward
+    branch(6, UINT64_MAX, 1, 12, false);                 // BLTU unsigned
+    branch(7, UINT64_MAX, 1, 8, true);                   // BGEU unsigned
+    branch(7, 1, UINT64_MAX, -4, false);                 // BGEU unsigned backward
+    check(illegal<rv64i>(enc::B::encode(0x63, 2, 6, 7, 8)), "branch funct3=2 is reserved");
+    check(illegal<rv64i>(enc::B::encode(0x63, 3, 6, 7, 8)), "branch funct3=3 is reserved");
+}
+
+CVMT_CASE(rv64i_control_flow_jumps) {
+    using rv64i = isa::rv64i;
+    {
+        cvm::vm<rv64i> machine{0x4000};
+        machine.regs().pc = base;
+        const auto inst = enc::J::encode(0x6F, 5, 20);
+        machine.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = machine.step();
+        check(!trap && machine.pc() == base + 20 && machine.regs().x.ld(5) == base + 4,
+              "JAL takes positive offset and writes sequential link address");
+    }
+    {
+        cvm::vm<rv64i> machine{0x4000};
+        machine.regs().pc = base;
+        const auto inst = enc::J::encode(0x6F, 0, -12);
+        machine.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = machine.step();
+        check(!trap && machine.pc() == base - 12 && machine.regs().x.ld(0) == 0,
+              "JAL supports backward offset and discards link to x0");
+    }
+    {
+        cvm::vm<rv64i> machine{0x4000};
+        machine.regs().pc = base;
+        machine.regs().x.st(6, base + 0x21);
+        const auto inst = enc::I::encode(0x67, 5, 0, 6, 0);
+        machine.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = machine.step();
+        check(!trap && machine.pc() == base + 0x20 && machine.regs().x.ld(5) == base + 4,
+              "JALR clears target bit 0 and writes sequential link address");
+    }
+    {
+        cvm::vm<rv64i> machine{0x4000};
+        machine.regs().pc = base;
+        machine.regs().x.st(6, base + 0x40);
+        const auto inst = enc::I::encode(0x67, 0, 0, 6, 0);
+        machine.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = machine.step();
+        check(!trap && machine.pc() == base + 0x40 && machine.regs().x.ld(0) == 0,
+              "JALR with rd=x0 jumps without writing a link");
+    }
+    check(illegal<rv64i>(enc::I::encode(0x67, 5, 1, 6, 0)), "JALR funct3 must be zero");
+}
+
+CVMT_CASE(rv64i_memory_load_store) {
+    using rv64i = isa::rv64i;
+    cvm::vm<rv64i> machine{0x4000};
+    constexpr std::uint64_t data = 0x3000;
+    machine.regs().pc = base;
+    machine.regs().x.st(6, data);
+    machine.mem().template store<std::uint64_t>(data, 0x80FF'7F01'FE02'03AAull);
+
+    const auto load = [&](std::uint8_t funct3) {
+        const auto inst = enc::I::encode(0x03, 5, funct3, 6, 0);
+        machine.mem().template store<std::uint32_t>(machine.pc(), inst);
+        const auto trap = machine.step();
+        check(!trap, std::format("load funct3={} executes", funct3));
+        return machine.regs().x.ld(5);
+    };
+    check(load(0) == 0xFFFF'FFFF'FFFF'FFAAull, "LB sign extends byte");
+    check(load(4) == 0xAA, "LBU zero extends byte");
+    check(load(1) == 0x03AA, "LH sign extends positive halfword");
+    check(load(5) == 0x03AA, "LHU zero extends halfword");
+    check(load(2) == 0xFFFF'FFFF'FE02'03AAull, "LW sign extends word");
+    check(load(6) == 0x0000'0000'FE02'03AAull, "LWU zero extends word");
+    check(load(3) == 0x80FF'7F01'FE02'03AAull, "LD reads full doubleword");
+    check(illegal<rv64i>(enc::I::encode(0x03, 5, 7, 6, 0)), "load funct3=7 is reserved");
+
+    machine.regs().pc = base + 0x100;
+    machine.regs().x.st(7, 0x1122'3344'5566'7788ull);
+    const auto store = [&](std::uint8_t funct3, std::int32_t offset) {
+        const auto inst = enc::S::encode(0x23, funct3, 6, 7, offset);
+        machine.mem().template store<std::uint32_t>(machine.pc(), inst);
+        const auto trap = machine.step();
+        check(!trap, std::format("store funct3={} executes", funct3));
+    };
+    store(0, 1);
+    check(machine.mem().template load<std::uint8_t>(data + 1).value == 0x88, "SB stores low byte");
+    store(1, 2);
+    check(machine.mem().template load<std::uint16_t>(data + 2).value == 0x7788, "SH stores low halfword");
+    store(2, 4);
+    check(machine.mem().template load<std::uint32_t>(data + 4).value == 0x5566'7788,
+          "SW stores low word");
+    store(3, 8);
+    check(machine.mem().template load<std::uint64_t>(data + 8).value == 0x1122'3344'5566'7788ull,
+          "SD stores full doubleword");
+    check(illegal<rv64i>(enc::S::encode(0x23, 4, 6, 7, 0)), "store funct3=4 is reserved");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }
