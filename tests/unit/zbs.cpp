@@ -95,6 +95,8 @@ CVMT_CASE(zbs_rv32) {
           "RV32 BINVI");
     check(run<isa::rv32i, isa::zbs>(i(5, 0x12, 31), 0x8000'0000u) == 1,
           "RV32 BEXTI");
+    check(run<isa::rv32i, isa::zbs>(r(1, 0x14), 0, 32) == 1,
+          "RV32 register index uses only the low five bits");
 }
 
 CVMT_CASE(zbs_reserved_encodings) {
