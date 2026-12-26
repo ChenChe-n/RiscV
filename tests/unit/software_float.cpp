@@ -883,6 +883,12 @@ CVMT_CASE(softfloat_zfa_round_aliases_and_zfhmin_conversion_matrix) {
               static_cast<std::uint32_t>(zs.regs().f.ld(12)) == 0x7FC0'0000u &&
               (zs.regs().f.fcsr & 0x1Fu) == 0,
           "FROUNDNX.S canonicalizes qNaN without NX");
+    zs.regs().f.st(10, 0xFFFF'FFFF'7F80'0000ull); // +infinity
+    zs.regs().f.fcsr = 0;
+    check(!run_zs(r_inst(12, 0, 10, 5, 0x20)) &&
+              static_cast<std::uint32_t>(zs.regs().f.ld(12)) == 0x7F80'0000u &&
+              (zs.regs().f.fcsr & 0x1Fu) == 0,
+          "FROUNDNX.S copies infinity unchanged without flags");
 
     machine_zfa_d zd{0x4000};
     const auto run_zd = [&](std::uint32_t inst) {
@@ -895,6 +901,12 @@ CVMT_CASE(softfloat_zfa_round_aliases_and_zfhmin_conversion_matrix) {
               zd.regs().f.ld(12) == 0x4008'0000'0000'0000ull &&
               (zd.regs().f.fcsr & 0x1Fu) == 0x01u,
           "FROUNDNX.D applies RMM and raises NX");
+    zd.regs().f.st(10, 0xFFF0'0000'0000'0000ull); // -infinity
+    zd.regs().f.fcsr = 0;
+    check(!run_zd(r_inst(12, 4, 10, 5, 0x21)) &&
+              zd.regs().f.ld(12) == 0xFFF0'0000'0000'0000ull &&
+              (zd.regs().f.fcsr & 0x1Fu) == 0,
+          "FROUNDNX.D copies infinity unchanged without flags");
     zd.regs().f.fcsr = 6u << 5;
     zd.regs().f.st(12, 0x4008'0000'0000'0000ull);
     const auto bad_dynamic = run_zd(r_inst(12, 7, 10, 4, 0x21));

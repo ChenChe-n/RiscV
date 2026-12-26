@@ -225,6 +225,24 @@ CVMT_CASE(vsetvl_and_invalid_vtype) {
     check(m.regs().x.ld(3) == 0x1234, "vsetvl rd=x0 preserves its old integer value");
 }
 
+CVMT_CASE(vsetvl_rd_rs1_x0_keeps_vl_when_vlmax_is_unchanged) {
+    vm64 m{0x4000};
+    m.regs().x.st(1, 9);
+    m.regs().x.st(2, 0); // e8,m1 => VLMAX=16
+    check(!execute(m, vsetvl(3, 1, 2)), "vsetvl establishes a non-maximal current vl");
+    check(m.regs().v.csr.vl == 9, "initial vsetvl sets vl to 9");
+
+    m.regs().x.st(2, (1u << 3) | 1u); // e16,m2 => VLMAX=16
+    m.regs().v.csr.vstart = 6;
+    m.regs().x.st(3, 0x1234);
+    check(!execute(m, vsetvl(0, 0, 2)),
+          "vsetvl rd=x0,rs1=x0 accepts a new vtype with unchanged VLMAX");
+    check(m.regs().v.csr.vtype == ((1u << 3) | 1u) && m.regs().v.csr.vl == 9,
+          "vsetvl uses current vl as AVL and retains it when VLMAX is unchanged");
+    check(m.regs().x.ld(3) == 0x1234 && m.regs().v.csr.vstart == 0,
+          "vsetvl rd=x0 suppresses GPR writeback and clears vstart");
+}
+
 CVMT_CASE(rv32_and_v_gating) {
     vm32 m{0x4000};
     m.regs().x.st(1, 9);
