@@ -1660,25 +1660,29 @@ namespace cvm::detail::exec {
                 const auto sources = c.v;
                 const std::uint64_t vl = c.v.csr.vl;
                 const std::uint64_t vstart = c.v.csr.vstart;
-                bool seen = false;
+                std::uint64_t seen = 0;
                 std::uint64_t first = vl;
                 for (std::uint64_t i = 0; i < vl; ++i) {
-                    const bool bit = ((sources.reg[vs2][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
-                    if (!seen && bit) first = i;
-                    seen = seen || bit;
+                    const std::uint64_t source_bit =
+                        (sources.reg[vs2][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u;
+                    const std::uint64_t found = source_bit & (seen ^ 1u);
+                    const std::uint64_t found_mask = std::uint64_t{0} - found;
+                    first = (first & ~found_mask) | (i & found_mask);
+                    seen |= source_bit;
                 }
                 if (vstart < vl) {
                     for (std::uint64_t i = vstart; i < vl; ++i) {
-                        bool result = false;
+                        std::uint64_t result = 0;
                         if constexpr (Kind == mask_prefix_kind::before_first)
-                            result = i < first;
+                            result = static_cast<std::uint64_t>(i < first);
                         else if constexpr (Kind == mask_prefix_kind::including_first)
-                            result = i <= first;
+                            result = static_cast<std::uint64_t>(i <= first);
                         else
-                            result = i == first;
+                            result = static_cast<std::uint64_t>(i == first);
                         const std::uint64_t bit = std::uint64_t{1} << (i % 64);
+                        const std::uint64_t result_bit = (std::uint64_t{0} - result) & bit;
                         auto& word = c.v.reg[vd][static_cast<unsigned>(i / 64)];
-                        word = result ? (word | bit) : (word & ~bit);
+                        word = (word & ~bit) | result_bit;
                     }
                     for (std::uint64_t i = vl; i < type.vlmax; ++i)
                         c.v.reg[vd][static_cast<unsigned>(i / 64)] |=
@@ -2748,6 +2752,57 @@ namespace cvm::detail::exec {
                         const std::uint64_t tail_end =
                             std::max(type.vlmax,
                                      static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            set_element(v, vd, i, type.sew, element_mask(type.sew));
+                    }
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
+        struct vrsub_vx {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1F;
+                const unsigned rs1 = (raw >> 15) & 0x1F;
+                const unsigned vs2 = (raw >> 20) & 0x1F;
+                const bool vm = ((raw >> 25) & 1) != 0;
+                if (!valid_group(vd, type) || !valid_group(vs2, type) ||
+                    (!vm && (vd == 0 || vs2 == 0)))
+                    return make_trap(illegal_instruction{raw});
+
+                std::uint64_t scalar = static_cast<std::uint64_t>(c.x.ld(rs1));
+                scalar = sign_extend_scalar<Regs>(scalar, type.sew);
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1) != 0;
+                auto& v = c.v;
+
+                if (vstart < vl) {
+                    for (std::uint64_t i = vstart; i < vl; ++i) {
+                        const bool active = vm ||
+                            ((v.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1) != 0;
+                        if (active) {
+                            const std::uint64_t value = element(v, vs2, i, type.sew);
+                            set_element(v, vd, i, type.sew,
+                                        (scalar - value) & element_mask(type.sew));
+                        } else if (vma) {
+                            set_element(v, vd, i, type.sew, element_mask(type.sew));
+                        }
+                    }
+
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
                         for (std::uint64_t i = vl; i < tail_end; ++i)
                             set_element(v, vd, i, type.sew, element_mask(type.sew));
                     }
@@ -4660,6 +4715,7 @@ namespace cvm::detail::exec {
         register_function<vector::vadd_vi, inst_info{0x57, 0x3, 0x00, 0x7E}>(),
         register_function<vector::vsub_vv, inst_info{0x57, 0x0, 0x04, 0x7E}>(),
         register_function<vector::vsub_vx, inst_info{0x57, 0x4, 0x04, 0x7E}>(),
+        register_function<vector::vrsub_vx, inst_info{0x57, 0x4, 0x06, 0x7E}>(),
         register_function<vector::vminu_vv, inst_info{0x57, 0x0, 0x08, 0x7E}>(),
         register_function<vector::vminu_vx, inst_info{0x57, 0x4, 0x08, 0x7E}>(),
         register_function<vector::vmin_vv, inst_info{0x57, 0x0, 0x0A, 0x7E}>(),

@@ -5,6 +5,8 @@
 #include <bit>
 #include <cstdint>
 #include <cstdio>
+#include <tuple>
+#include <utility>
 #include <variant>
 
 #include "cvm/cvm.hpp"
@@ -71,6 +73,12 @@ namespace {
 
     constexpr std::uint32_t vsub_vx(unsigned vd, unsigned rs1, unsigned vs2, bool vm = true) {
         return (0x02u << 26) | ((vs2 & 31u) << 20) | ((rs1 & 31u) << 15) | (4u << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) |
+               ((vd & 31u) << 7) | 0x57u;
+    }
+
+    constexpr std::uint32_t vrsub_vx(unsigned vd, unsigned rs1, unsigned vs2, bool vm = true) {
+        return (0x03u << 26) | ((vs2 & 31u) << 20) | ((rs1 & 31u) << 15) | (4u << 12) |
                (static_cast<std::uint32_t>(vm) << 25) |
                ((vd & 31u) << 7) | 0x57u;
     }
@@ -499,6 +507,46 @@ CVMT_CASE(vsub_vx_scalar_extension_mask_and_vstart) {
     check(!execute(m32, vsub_vx(6, 1, 4)), "RV32 e64 vsub.vx executes");
     check(get(m32.regs().v.reg, 6, 0, 64) == 3,
           "RV32 scalar sign-extends from XLEN when SEW is wider");
+}
+
+CVMT_CASE(vrsub_vx_sew_operand_order_mask_and_vstart) {
+    vm64 m{0x4000};
+    for (const unsigned sew : {8u, 16u, 32u, 64u}) {
+        const unsigned sew_code = sew == 8 ? 0u : sew == 16 ? 1u : sew == 32 ? 2u : 3u;
+        const unsigned lmul_code = sew == 64 ? 1u : 0u; // Keep VLMAX >= 4 at e64.
+        const unsigned vtype = (sew_code << 3) | lmul_code | (1u << 6) | (1u << 7);
+        configure_full(m, vtype); // vma=1, vta=1
+        m.regs().v.csr.vl = 3;
+        m.regs().v.csr.vstart = 1;
+        m.regs().v.reg[0] = {0b101, 0}; // lane 1 masked, lane 2 active
+        m.regs().x.st(1, 3);
+        put(m.regs().v.reg, 8, 0, sew, 0x55);
+        put(m.regs().v.reg, 8, 1, sew, 5);
+        put(m.regs().v.reg, 8, 2, sew, 7);
+        put(m.regs().v.reg, 8, 3, sew, 0x12);
+
+        check(!execute(m, vrsub_vx(8, 1, 8, false)),
+              "vrsub.vx executes at every SEW with masking and nonzero vstart");
+        check(get(m.regs().v.reg, 8, 0, sew) == 0x55,
+              "vrsub.vx preserves elements before vstart");
+        check(get(m.regs().v.reg, 8, 1, sew) == mask_for(sew),
+              "vrsub.vx applies vma to the masked lane after vstart");
+        check(get(m.regs().v.reg, 8, 2, sew) == ((std::uint64_t{3} - std::uint64_t{7}) & mask_for(sew)),
+              "vrsub.vx computes scalar minus vector element with SEW wrapping");
+        check(get(m.regs().v.reg, 8, 3, sew) == mask_for(sew),
+              "vrsub.vx applies vta to the tail");
+        check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+              "vrsub.vx clears vstart and retires");
+    }
+
+    vm32 m32{0x4000};
+    m32.regs().x.st(1, 0xFFFF'FFFEu);
+    check(!execute(m32, vsetvli(2, 0, (3u << 3) | 1u)), "RV32 configures e64,m2 for vrsub.vx");
+    m32.regs().v.csr.vl = 1;
+    put(m32.regs().v.reg, 4, 0, 64, 1);
+    check(!execute(m32, vrsub_vx(6, 1, 4)), "RV32 e64 vrsub.vx executes");
+    check(get(m32.regs().v.reg, 6, 0, 64) == (std::uint64_t{0} - 3),
+          "RV32 scalar sign-extends from XLEN before reversing and subtracting");
 }
 
 CVMT_CASE(vadd_vi_signed_immediate_mask_tail_and_vstart) {
@@ -4201,6 +4249,32 @@ CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
     check(!execute(m, mask_unary_inst(1, 8, 4, 0x14)), "vmsbf.m executes with empty source mask");
     check((m.regs().v.reg[8][0] & 0xFFFFu) == 0xFFFFu,
           "vmsbf.m fills active and tail prefix bits when no bit is set");
+    // With no source bit, vmsif marks all active lanes; vmsof marks none.
+    m.regs().v.reg[4][0] = 0;
+    for (const auto& [selector, expected] : {std::pair{2u, 0xFFFFu}, std::pair{3u, 0xFF00u}}) {
+        m.regs().v.reg[8][0] = 0;
+        check(!execute(m, mask_unary_inst(selector, 8, 4, 0x14)),
+              "mask prefix executes with no source bit");
+        check((m.regs().v.reg[8][0] & 0xFFFFu) == expected,
+              "no-bit vmsif sets active lanes while vmsof leaves them clear");
+    }
+
+    // Exercise the first and last active positions for all three forms.
+    for (const auto& [source, expected_before, expected_including, expected_only] : {
+             std::tuple{std::uint64_t{1} << 0, 0xFF00u, 0xFF01u, 0xFF01u},
+             std::tuple{std::uint64_t{1} << 7, 0xFF7Fu, 0xFFFFu, 0xFF80u}}) {
+        m.regs().v.reg[4][0] = source;
+        const std::array cases{std::pair{1u, expected_before},
+                               std::pair{2u, expected_including},
+                               std::pair{3u, expected_only}};
+        for (const auto& [selector, expected] : cases) {
+            m.regs().v.reg[8][0] = 0;
+            check(!execute(m, mask_unary_inst(selector, 8, 4, 0x14)),
+                  "mask prefix executes with first/late source bit");
+            check((m.regs().v.reg[8][0] & 0xFFFFu) == expected,
+                  "mask prefix result matches first/late-bit lane and tail semantics");
+        }
+    }
     const auto bad_prefix_vm = execute(m, mask_unary_inst(1, 8, 4, 0x14, 2, false));
     check(bad_prefix_vm && std::holds_alternative<cvm::illegal_instruction>(*bad_prefix_vm),
           "mask prefix instructions require vm=1");
