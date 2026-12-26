@@ -10,7 +10,8 @@
 - [ ] **RVV 配置和写回策略**：逐类核对 `vtype`/SEW/LMUL、mask、tail、`vstart`、`vl=0`、agnostic/undisturbed 行为；覆盖多 LMUL 和边界条件。覆盖 `vector_state`、`vector_config`、`vector_integer`、`vector_compare`、`vector_carry`、`vector_mac`、`vector_float`。
 - [ ] **RVV EEW/EMUL 与 overlap 矩阵**：完成 widening/narrowing、mask overlap、indexed/ordered-indexed、segment、非法 EEW/EMUL 的合法/非法成对覆盖。覆盖 `vector_integer`、`vector_mac`、`vector_memory`。
 - [ ] **RVV 访存 fault 与 restart**：核对普通/有序/索引/segment load-store 的跨页 fault、精确 `vstart`、部分完成状态、mask 与非对齐访问；确保失败时只提交规范允许的部分状态。覆盖 `vector_memory`、`zicclsm`、`rva23_profile`。
-- [ ] **RV64I 与特权基础指令**：核对 RVA23U64 强制的 RV64I、CSR/计数器、系统指令和提示指令编码、异常边界及扩展开关。覆盖 `gating`、`priv`、`rva23_profile`。
+- [ ] **RV64I control-flow 与 memory 指令**：逐项核对 branches/jumps/load-store/fence 合法与保留编码、XLEN 和故障副作用。覆盖 `rv64i` 测试、`zicclsm`、`rva23_profile`。
+- [ ] **CSR/counter/system 指令与 gating**：核对强制 CSR/计数器、ECALL/EBREAK/MRET/WFI、扩展依赖和 U-mode 可见性。覆盖 `gating`、`priv`、`envtrap`、`rva23_profile`。
 - [ ] **RV64F/D 指令矩阵**：逐条覆盖标量浮点算术、比较、转换、访存、舍入模式和异常标志；单独覆盖 Zfa、Zfhmin 及关闭扩展时的非法编码。覆盖 `software_float`、`zfa`、`zfhmin`、`rva23_profile`。
 - [ ] **浮点 profile 语义矩阵**：以 SoftFloat 为执行路径，核对 F/D、Zfa、Zfhmin 的舍入模式、异常标志、NaN/NaN-boxing、边界值和 U-mode 状态使能；补发现的差异。覆盖 `software_float`、`zfa`、`zfhmin`、`vector_float`、`rva23_profile`。
 - [ ] **RVA23U64 U-mode integration**：在无 S-mode 的精确 mandatory VM 组合核对 CSR 可见性、异常/中断交付、CBO 权限和 ISA/DTB 声明一致性。覆盖 `rva23_profile`、`cmo`、`dtb_isa`。
@@ -26,6 +27,7 @@
 - Berkeley SoftFloat 由 CMake 构建并用于标量/向量 F/D；无浮点配置的 `rv64i` 不链接 SoftFloat 运行时代码。
 - 标量 SoftFloat 的 VM.step 集成测试已扩展并通过 `software_float`：FADD.S/D RNE/RUP 舍入和 NX、sNaN/qNaN、±0、FCVT.S.D/FCVT.D.S，以及 FS-Off illegal trap 的 mcause/mepc/mtval。F/D 全指令矩阵仍待核对。
 - RV64A 指令矩阵已通过 MinGW GCC `amo`：补齐保留 funct5/funct3、LR.D 的 rs2 保留字段、A 扩展 gating、AMO.W/LR.W 符号扩展和 D 宽度自然对齐；测试发现并修复 LR 非零 rs2 被接受的问题。
+- RV64I 基础整数 ALU 与 W 运算部分已由新建的 `rv64i_alu` VM 测试通过：寄存器/立即数算术、逻辑、比较、移位、W 结果符号扩展和保留移位编码均覆盖；控制流、访存和 CSR/system 仍待核对。
 - Zbb 标量指令及 RV64 word forms 已由 `zbb` 定向测试核对，覆盖 ANDN/ORN/XNOR、MIN/MAX、rotate、count/extension/ORC.B/REV8、RV64 W 变体和保留编码；word rotate 新增负结果符号扩展断言。
 - Zbs 的 BSET/BCLR/BINV/BEXT register 与 immediate forms、RV64/ RV32 最高位和 register index 截断已由 `zbs` 定向测试核对；扩展关闭和 RV32 超宽立即数保留位均验证非法。
 - Zicond 两条指令已通过 `zicond` 定向测试：RV32/RV64 对零与非零条件分别核对 CZERO.EQZ/NEZ，扩展关闭时两条编码均未注册，且寄存器状态不增长。
