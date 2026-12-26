@@ -346,6 +346,42 @@ CVMT_CASE(softfloat_f_d_instruction_families_through_step) {
           "FSD stores a double-precision value");
 }
 
+CVMT_CASE(softfloat_fsgnj_preserves_nan_payloads_without_flags) {
+    machine s{0x4000};
+    s.regs().f.st(11, 0xFFFF'FFFF'BF80'0000ull); // Negative sign source.
+    const auto run_s = [&](std::uint32_t input) {
+        s.regs().f.st(10, 0xFFFF'FFFF'0000'0000ull | input);
+        s.regs().f.fcsr = 0x03;
+        s.regs().pc = 0;
+        s.mem().store<std::uint32_t>(0, r_inst(12, 0, 10, 11, 0x10)); // FSGNJ.S
+        return s.step();
+    };
+    check(!run_s(0x7FC1'2345u), "FSGNJ.S executes with a quiet NaN payload");
+    check(static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0xFFC1'2345u &&
+              s.regs().f.fcsr == 0x03,
+          "FSGNJ.S injects sign without canonicalizing qNaN payload or changing flags");
+    check(!run_s(0x7F81'2345u), "FSGNJ.S executes with a signaling NaN payload");
+    check(static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0xFF81'2345u &&
+              s.regs().f.fcsr == 0x03,
+          "FSGNJ.S preserves sNaN payload and does not raise NV");
+
+    machine_d d{0x4000};
+    d.regs().f.st(11, 0xBFF0'0000'0000'0000ull); // Negative sign source.
+    const auto run_d = [&](std::uint64_t input) {
+        d.regs().f.st(10, input);
+        d.regs().f.fcsr = 0x03;
+        d.regs().pc = 0;
+        d.mem().store<std::uint32_t>(0, r_inst(12, 0, 10, 11, 0x11)); // FSGNJ.D
+        return d.step();
+    };
+    check(!run_d(0x7FF8'0000'0000'1234ull), "FSGNJ.D executes with a quiet NaN payload");
+    check(d.regs().f.ld(12) == 0xFFF8'0000'0000'1234ull && d.regs().f.fcsr == 0x03,
+          "FSGNJ.D injects sign without canonicalizing qNaN payload or changing flags");
+    check(!run_d(0x7FF0'0000'0000'1234ull), "FSGNJ.D executes with a signaling NaN payload");
+    check(d.regs().f.ld(12) == 0xFFF0'0000'0000'1234ull && d.regs().f.fcsr == 0x03,
+          "FSGNJ.D preserves sNaN payload and does not raise NV");
+}
+
 CVMT_CASE(softfloat_fma_single_rounding_distinguishes_separate_product_rounding) {
     machine m{0x4000};
     m.regs().f.st(10, 0xFFFF'FFFF'3F80'0001ull); // 1 + 2^-23

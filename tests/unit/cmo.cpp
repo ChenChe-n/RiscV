@@ -164,6 +164,38 @@ CVMT_CASE(cbo_permission_is_controlled_by_envcfg) {
     check(!trap, "permitted M-mode/S-mode CBO.CLEAN reaches physical management validation");
 }
 
+CVMT_CASE(cbo_clean_flush_u_mode_requires_both_environment_permissions) {
+    constexpr std::uint64_t pc = 0x1000;
+    constexpr std::uint64_t target = 0x1807;
+    constexpr std::uint64_t cbcfe = 1ull << 6;
+    using privileged_vm = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicbom>;
+    privileged_vm machine{0x4000};
+    machine.regs().pc = pc;
+    machine.regs().x.st(5, target);
+
+    machine.regs().csr.set_level(cvm::mode_m);
+    machine.regs().csr.write(cvm::detail::reg::csr_addr::menvcfg, cbcfe);
+    machine.regs().csr.set_level(cvm::mode_u);
+    for (const auto inst : {op(0x0010200Fu, 5), op(0x0020200Fu, 5)}) {
+        const auto trap = cmo::dispatcher::exec<true, false>(
+            machine.regs(), machine.mem(), machine.io(), inst);
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+                  machine.regs().pc == pc,
+              "U-mode CBO.CLEAN/FLUSH traps when senvcfg.CBCFE is clear");
+    }
+
+    machine.regs().csr.set_level(cvm::mode_m);
+    machine.regs().csr.write(cvm::detail::reg::csr_addr::senvcfg, cbcfe);
+    machine.regs().csr.set_level(cvm::mode_u);
+    for (const auto inst : {op(0x0010200Fu, 5), op(0x0020200Fu, 5)}) {
+        const auto trap = cmo::dispatcher::exec<true, false>(
+            machine.regs(), machine.mem(), machine.io(), inst);
+        check(!trap, "U-mode CBO.CLEAN/FLUSH executes when both CBCFE gates are set");
+    }
+    check(machine.regs().pc == pc + 8,
+          "permitted U-mode CBO.CLEAN and CBO.FLUSH each retire once");
+}
+
 CVMT_CASE(cbo_zero_u_mode_requires_both_environment_permissions) {
     constexpr std::uint64_t pc = 0x1000;
     constexpr std::uint64_t target = 0x1807;
