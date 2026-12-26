@@ -150,6 +150,179 @@ CVMT_CASE(softfloat_f_d_conversions_through_step) {
           "FCVT.D.S exactly widens 1.0 without flags");
 }
 
+CVMT_CASE(softfloat_f_d_instruction_families_through_step) {
+    const auto fma = [](std::uint8_t opcode, std::uint8_t fmt, std::uint8_t rd,
+                        std::uint8_t rm, std::uint8_t rs1, std::uint8_t rs2,
+                        std::uint8_t rs3) {
+        return (static_cast<std::uint32_t>(rs3) << 27) |
+               (static_cast<std::uint32_t>(fmt) << 25) |
+               (static_cast<std::uint32_t>(rs2) << 20) |
+               (static_cast<std::uint32_t>(rs1) << 15) |
+               (static_cast<std::uint32_t>(rm) << 12) |
+               (static_cast<std::uint32_t>(rd) << 7) | opcode;
+    };
+    machine s{0x4000};
+    s.regs().f.st(10, 0xFFFF'FFFF'4040'0000ull); // 3.0f
+    s.regs().f.st(11, 0xFFFF'FFFF'3F80'0000ull); // 1.0f
+    const auto run_s = [&](std::uint32_t inst) {
+        s.regs().pc = 0;
+        s.mem().store<std::uint32_t>(0, inst);
+        return s.step();
+    };
+    check(!run_s(r_inst(12, 0, 10, 11, 0x04)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x4000'0000u,
+          "FSUB.S subtracts through machine.step()");
+    check(!run_s(r_inst(12, 0, 10, 11, 0x08)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x4040'0000u,
+          "FMUL.S multiplies through SoftFloat");
+    s.regs().f.st(10, 0xFFFF'FFFF'40C0'0000ull); // 6.0f
+    s.regs().f.st(11, 0xFFFF'FFFF'4000'0000ull); // 2.0f
+    check(!run_s(r_inst(12, 0, 10, 11, 0x0C)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x4040'0000u,
+          "FDIV.S divides through SoftFloat");
+    s.regs().f.st(10, 0xFFFF'FFFF'4080'0000ull); // 4.0f
+    check(!run_s(r_inst(12, 0, 10, 0, 0x2C)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x4000'0000u,
+          "FSQRT.S executes with rs2=0");
+    s.regs().f.st(10, 0xFFFF'FFFF'4000'0000ull); // 2.0f
+    s.regs().f.st(11, 0xFFFF'FFFF'4040'0000ull); // 3.0f
+    s.regs().f.st(14, 0xFFFF'FFFF'3F80'0000ull); // 1.0f
+    check(!run_s(fma(0x43, 0, 12, 0, 10, 11, 14)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x40E0'0000u,
+          "FMADD.S performs fused multiply-add");
+
+    s.regs().f.st(10, 0xFFFF'FFFF'4000'0000ull); // +2
+    s.regs().f.st(11, 0xFFFF'FFFF'C040'0000ull); // -3
+    check(!run_s(r_inst(12, 0, 10, 11, 0x10)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0xC000'0000u,
+          "FSGNJ.S copies the second operand sign");
+    check(!run_s(r_inst(12, 1, 10, 11, 0x10)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x4000'0000u,
+          "FSGNJN.S negates the second operand sign");
+    check(!run_s(r_inst(12, 2, 10, 11, 0x10)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0xC000'0000u,
+          "FSGNJX.S xors operand signs");
+    check(!run_s(r_inst(12, 0, 10, 11, 0x14)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0xC040'0000u,
+          "FMIN.S selects the numeric minimum");
+    check(!run_s(r_inst(12, 1, 10, 11, 0x14)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x4000'0000u,
+          "FMAX.S selects the numeric maximum");
+    s.regs().f.st(10, 0xFFFF'FFFF'4000'0000ull); // +2
+    s.regs().f.st(11, 0xFFFF'FFFF'4040'0000ull); // +3
+    check(!run_s(r_inst(5, 0, 10, 11, 0x50)) && s.regs().x.ld(5) == 1,
+          "FLE.S writes integer true for an ordered less-or-equal comparison");
+    check(!run_s(r_inst(5, 1, 10, 11, 0x50)) && s.regs().x.ld(5) == 1,
+          "FLT.S writes integer true for a less-than comparison");
+    check(!run_s(r_inst(5, 2, 10, 10, 0x50)) && s.regs().x.ld(5) == 1,
+          "FEQ.S writes integer true for equal operands");
+    s.regs().f.st(10, 0xFFFF'FFFF'FF80'0000ull); // -infinity
+    check(!run_s(r_inst(5, 1, 10, 0, 0x70)) && s.regs().x.ld(5) == 1,
+          "FCLASS.S classifies negative infinity");
+    check(!run_s(r_inst(5, 0, 10, 0, 0x70)) && s.regs().x.ld(5) == 0xFFFF'FFFF'FF80'0000ull,
+          "FMV.X.W sign extends the raw single-precision payload");
+    s.regs().x.st(6, 0x3F80'0000u);
+    check(!run_s(r_inst(12, 0, 6, 0, 0x78)) &&
+              s.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull,
+          "FMV.W.X NaN-boxes the single-precision payload");
+
+    s.regs().f.st(10, 0xFFFF'FFFF'4020'0000ull); // 2.5
+    check(!run_s(r_inst(5, 0, 10, 0, 0x60)) && s.regs().x.ld(5) == 2,
+          "FCVT.W.S uses RNE for positive halfway conversion");
+    s.regs().x.st(6, 0xFFFF'FFFF'FFFF'FFFDull); // -3
+    check(!run_s(r_inst(12, 0, 6, 0, 0x68)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0xC040'0000u,
+          "FCVT.S.W converts signed word to float");
+
+    machine_d d{0x4000};
+    d.regs().f.st(10, 0x4008'0000'0000'0000ull); // 3.0
+    d.regs().f.st(11, 0x3FF0'0000'0000'0000ull); // 1.0
+    const auto run_d = [&](std::uint32_t inst) {
+        d.regs().pc = 0;
+        d.mem().store<std::uint32_t>(0, inst);
+        return d.step();
+    };
+    check(!run_d(r_inst(12, 0, 10, 11, 0x05)) &&
+              d.regs().f.ld(12) == 0x4000'0000'0000'0000ull,
+          "FSUB.D subtracts through SoftFloat");
+    check(!run_d(r_inst(12, 0, 10, 11, 0x09)) &&
+              d.regs().f.ld(12) == 0x4008'0000'0000'0000ull,
+          "FMUL.D multiplies through SoftFloat");
+    d.regs().f.st(10, 0x4018'0000'0000'0000ull); // 6.0
+    d.regs().f.st(11, 0x4000'0000'0000'0000ull); // 2.0
+    check(!run_d(r_inst(12, 0, 10, 11, 0x0D)) &&
+              d.regs().f.ld(12) == 0x4008'0000'0000'0000ull,
+          "FDIV.D divides through SoftFloat");
+    d.regs().f.st(10, 0x4010'0000'0000'0000ull); // 4.0
+    check(!run_d(r_inst(12, 0, 10, 0, 0x2D)) &&
+              d.regs().f.ld(12) == 0x4000'0000'0000'0000ull,
+          "FSQRT.D executes with rs2=0");
+    d.regs().f.st(10, 0x4000'0000'0000'0000ull); // 2.0
+    d.regs().f.st(11, 0x4008'0000'0000'0000ull); // 3.0
+    d.regs().f.st(14, 0x3FF0'0000'0000'0000ull); // 1.0
+    check(!run_d(fma(0x43, 1, 12, 0, 10, 11, 14)) &&
+              d.regs().f.ld(12) == 0x401C'0000'0000'0000ull,
+          "FMADD.D performs fused multiply-add");
+    d.regs().f.st(10, 0xC000'0000'0000'0000ull); // -2
+    d.regs().f.st(11, 0x4008'0000'0000'0000ull); // +3
+    check(!run_d(r_inst(12, 0, 10, 11, 0x11)) &&
+              d.regs().f.ld(12) == 0x4000'0000'0000'0000ull,
+          "FSGNJ.D injects the source sign");
+    check(!run_d(r_inst(12, 1, 10, 11, 0x11)) &&
+              d.regs().f.ld(12) == 0xC000'0000'0000'0000ull,
+          "FSGNJN.D negates the source sign");
+    check(!run_d(r_inst(12, 2, 10, 11, 0x11)) &&
+              d.regs().f.ld(12) == 0xC000'0000'0000'0000ull,
+          "FSGNJX.D xors the source sign");
+    check(!run_d(r_inst(12, 0, 10, 11, 0x15)) &&
+              d.regs().f.ld(12) == 0xC000'0000'0000'0000ull,
+          "FMIN.D selects the numeric minimum");
+    check(!run_d(r_inst(12, 1, 10, 11, 0x15)) &&
+              d.regs().f.ld(12) == 0x4008'0000'0000'0000ull,
+          "FMAX.D selects the numeric maximum");
+    check(!run_d(r_inst(5, 0, 10, 11, 0x51)) && d.regs().x.ld(5) == 1,
+          "FLE.D compares ordered operands");
+    check(!run_d(r_inst(5, 1, 10, 11, 0x51)) && d.regs().x.ld(5) == 1,
+          "FLT.D compares ordered operands");
+    check(!run_d(r_inst(5, 2, 10, 10, 0x51)) && d.regs().x.ld(5) == 1,
+          "FEQ.D compares equal operands");
+    d.regs().f.st(10, 0xFFF0'0000'0000'0000ull); // -infinity
+    check(!run_d(r_inst(5, 1, 10, 0, 0x71)) && d.regs().x.ld(5) == 1,
+          "FCLASS.D classifies negative infinity");
+    check(!run_d(r_inst(5, 0, 10, 0, 0x71)) &&
+              d.regs().x.ld(5) == 0xFFF0'0000'0000'0000ull,
+          "FMV.X.D copies raw double-precision bits");
+    d.regs().x.st(6, 0x3FF0'0000'0000'0000ull);
+    check(!run_d(r_inst(12, 0, 6, 0, 0x79)) &&
+              d.regs().f.ld(12) == 0x3FF0'0000'0000'0000ull,
+          "FMV.D.X copies raw integer bits");
+
+    d.regs().f.st(10, 0x4004'0000'0000'0000ull); // 2.5
+    check(!run_d(r_inst(5, 0, 10, 0, 0x61)) && d.regs().x.ld(5) == 2,
+          "FCVT.W.D uses RNE");
+    d.regs().x.st(6, 0xFFFF'FFFF'FFFF'FFFDull); // -3
+    check(!run_d(r_inst(12, 0, 6, 0, 0x69)) &&
+              d.regs().f.ld(12) == 0xC008'0000'0000'0000ull,
+          "FCVT.D.W converts signed word to double");
+
+    s.regs().x.st(6, 0x100);
+    s.mem().store<std::uint32_t>(0x100, 0x3F80'0000u);
+    check(!run_s(cvm::detail::decode::I::encode(0x07, 12, 2, 6, 0)) &&
+              s.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull,
+          "FLW loads and NaN-boxes a single-precision value");
+    check(!run_s(cvm::detail::decode::S::encode(0x27, 2, 6, 12, 4)) &&
+              s.mem().load<std::uint32_t>(0x104).value == 0x3F80'0000u,
+          "FSW stores the low single-precision payload");
+    d.regs().x.st(6, 0x108);
+    d.mem().store<std::uint64_t>(0x108, 0x4008'0000'0000'0000ull);
+    check(!run_d(cvm::detail::decode::I::encode(0x07, 12, 3, 6, 0)) &&
+              d.regs().f.ld(12) == 0x4008'0000'0000'0000ull,
+          "FLD loads a double-precision value");
+    check(!run_d(cvm::detail::decode::S::encode(0x27, 3, 6, 12, 8)) &&
+              d.mem().load<std::uint64_t>(0x110).value == 0x4008'0000'0000'0000ull,
+          "FSD stores a double-precision value");
+}
+
 CVMT_CASE(softfloat_fs_off_fadd_traps_through_step) {
     privileged_machine m{0x4000};
     constexpr std::uint32_t fadd_d = r_inst(12, 0, 10, 11, 0x01);
