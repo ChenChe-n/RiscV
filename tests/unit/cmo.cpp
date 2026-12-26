@@ -164,6 +164,39 @@ CVMT_CASE(cbo_permission_is_controlled_by_envcfg) {
     check(!trap, "permitted M-mode/S-mode CBO.CLEAN reaches physical management validation");
 }
 
+CVMT_CASE(cbo_zero_u_mode_requires_both_environment_permissions) {
+    constexpr std::uint64_t pc = 0x1000;
+    constexpr std::uint64_t target = 0x1807;
+    constexpr std::uint64_t cbze = 1ull << 7;
+    using privileged_vm = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicboz>;
+    privileged_vm machine{0x4000};
+    machine.regs().pc = pc;
+    machine.regs().x.st(5, target);
+    machine.mem().template store<std::uint32_t>(pc, op(0x0040200Fu, 5));
+    machine.mem().template store<std::uint64_t>(0x1800, 0xDEADBEEFCAFEBABEull);
+
+    machine.regs().csr.set_level(cvm::mode_m);
+    machine.regs().csr.write(cvm::detail::reg::csr_addr::menvcfg, cbze);
+    machine.regs().csr.set_level(cvm::mode_u);
+    check(!machine.regs().csr.cbo_can_zero(), "U-mode CBO.ZERO also requires senvcfg.CBZE");
+    auto trap = cmo::dispatcher::exec<false, true>(machine.regs(), machine.mem(), machine.io(),
+                                                    op(0x0040200Fu, 5));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "U-mode CBO.ZERO is illegal when senvcfg.CBZE is clear");
+    check(machine.mem().template load<std::uint64_t>(0x1800).value == 0xDEADBEEFCAFEBABEull,
+          "denied U-mode CBO.ZERO leaves its target block unchanged");
+
+    machine.regs().csr.set_level(cvm::mode_m);
+    machine.regs().csr.write(cvm::detail::reg::csr_addr::senvcfg, cbze);
+    machine.regs().csr.set_level(cvm::mode_u);
+    check(machine.regs().csr.cbo_can_zero(), "U-mode CBO.ZERO is permitted when both CBZE gates are set");
+    trap = cmo::dispatcher::exec<false, true>(machine.regs(), machine.mem(), machine.io(),
+                                               op(0x0040200Fu, 5));
+    check(!trap, "permitted U-mode CBO.ZERO completes on an unaligned address within its block");
+    check(machine.mem().template load<std::uint64_t>(0x1800).value == 0,
+          "permitted U-mode CBO.ZERO clears the aligned physical block");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

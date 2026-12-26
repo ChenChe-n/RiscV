@@ -53,6 +53,22 @@ CVMT_CASE(zawrs_encodings_and_semantics) {
     }
 }
 
+CVMT_CASE(zawrs_keeps_reservation_consumable_by_sc) {
+    test_regs regs{};
+    test_mem mem{};
+
+    for (const auto raw : {zawrs::wrs_nto_encoding, zawrs::wrs_sto_encoding}) {
+        regs.pc = start_pc;
+        mem.state.arm(0x2348);
+
+        const auto trap = run(regs, mem, raw);
+        check(!trap, "WRS completes while an LR reservation is active");
+        check(regs.pc == start_pc + 4, "WRS advances PC before the matching SC");
+        check(mem.state.commit(0x2348), "same-block SC still succeeds after WRS");
+        check(!mem.state.valid(), "successful SC consumes the preserved reservation");
+    }
+}
+
 CVMT_CASE(zawrs_rejects_reserved_fields) {
     test_regs regs{};
     test_mem mem{};
