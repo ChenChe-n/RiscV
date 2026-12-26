@@ -25,7 +25,7 @@
 ## 已验证进展
 
 - Berkeley SoftFloat 已由 CMake 集成到标量和向量 F/D。SoftFloat archive 当前会被默认全构建并作为 `cvm` 的 INTERFACE 静态链接输入；MinGW GCC 产物中，no-F/D 的 `rv64i_alu.exe` 没有任何 `softfloat`、`f16_`、`f32_` 或 `f64_` 符号，而 `software_float.exe` 含 F32/F64 SoftFloat 运算符号。这证明该 no-F/D 样本没有带入 SoftFloat 运行时代码，不代表构建期零成本或所有配置的穷尽证明。标量非法 `rm/frm=5/6` 精确陷入且不提交 flags/结果。
-- 标量 F/D 已覆盖主要算术、FMA、比较、分类、转换和 FLW/FSW/FLD/FSD；近期补了 conversion 舍入/NaN/溢出、访存对齐和边界 fault、D gating。全指令与完整边界矩阵仍待完成。
+- 标量 F/D 已覆盖主要算术、FMA、比较、分类、转换和 FLW/FSW/FLD/FSD；近期补了 conversion 舍入/NaN/溢出、访存对齐和边界 fault、D gating。全指令与完整边界矩阵仍待完成。本批并行补充 Zfa FROUND.S/D 五模式与动态 frm、FMINM/FMAXM/FLTQ/FLEQ 的 NaN 与有序语义，Zvfhmin 窄化溢出和微小非正规舍入/flags，以及 indexed segment 的 index EMUL 上限边界；全套 CTest 通过。
 - RVV permutation/mask 测试清点已完成。其他近期补测包括 vmul 的四种 SEW、widening MAC signedness/overlap/policy、vtype/AVL、饱和操作 overlap、ordered indexed segment 顺序、跨页 fault/restart，以及 F/D vector flags 和 Zvfhmin 舍入。对应定向套件通过；RVV 整数、浮点、EEW/EMUL 和 fault/restart 总清点仍待完成。
 - RVA23U64 profile 已覆盖 mandatory VM 执行、U-mode CSR/counter/system、异常/中断、FP/vector 状态和 CBO 权限交互。DTB 现在会在扩展启用时同时报告 Zicclsm 的现代/legacy ISA 属性；其余未完成扩展仍需按完整实现与测试证据逐项加入。
 - 主要已验收独立模块包括 RV64A/M/C、RV64I、Zba/Zbb/Zbs/Zicond、Zcb/Zimop/Zcmop、Zawrs、Zihintpause/Zihintntl、Zicbop、Zicbom/Zicboz/Zic64b、Zicclsm、Supm、Zvbb 与向量 widening reductions。

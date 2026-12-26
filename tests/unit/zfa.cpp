@@ -179,6 +179,105 @@ CVMT_CASE(zfa_fround_s_d) {
     check(static_cast<bool>(run(m, r(12, 5, 11, 5, 0x21))), "reserved FROUND.D rm is illegal");
 }
 
+CVMT_CASE(zfa_rounding_mode_matrix_and_dynamic_frm) {
+    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    // Halfway values distinguish all five architectural rounding modes.
+    m.regs().f.st(10, 0xFFFF'FFFF'4020'0000ull); // +2.5f
+    m.regs().f.st(11, 0xC004000000000000ull);    // -2.5
+    constexpr std::uint32_t positive[5] = {
+        0x40000000u, 0x40000000u, 0x40000000u, 0x40400000u, 0x40400000u};
+    constexpr std::uint64_t negative[5] = {
+        0xC000000000000000ull, 0xC000000000000000ull, 0xC008000000000000ull,
+        0xC000000000000000ull, 0xC008000000000000ull};
+    for (std::uint8_t rm = 0; rm < 5; ++rm) {
+        m.regs().f.fcsr = 0;
+        m.regs().pc = 0;
+        check(!run(m, r(12, rm, 10, 4, 0x20)), "FROUND.S accepts each rounding mode");
+        check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == positive[rm],
+              "FROUND.S halfway result follows rounding mode");
+        check((m.regs().f.fcsr & 0x1Fu) == 0, "FROUND.S suppresses NX in every mode");
+
+        m.regs().pc = 0;
+        check(!run(m, r(12, rm, 11, 4, 0x21)), "FROUND.D accepts each rounding mode");
+        check(m.regs().f.ld(12) == negative[rm],
+              "FROUND.D negative halfway result follows rounding mode");
+        check((m.regs().f.fcsr & 0x1Fu) == 0, "FROUND.D suppresses NX in every mode");
+    }
+
+    // rm=111 takes frm from fcsr[7:5]; RUP rounds +2.25 upward to +3.
+    m.regs().f.st(10, 0xFFFF'FFFF'4010'0000ull);
+    m.regs().f.fcsr = 3u << 5;
+    m.regs().pc = 0;
+    check(!run(m, r(12, 7, 10, 4, 0x20)), "FROUND.S accepts dynamic rounding mode");
+    check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x40400000u,
+          "FROUND.S uses frm from fcsr");
+    m.regs().f.fcsr = 5u << 5; // reserved frm
+    m.regs().pc = 0;
+    check(static_cast<bool>(run(m, r(12, 7, 10, 4, 0x20))),
+          "FROUND.S rejects reserved dynamic frm");
+}
+
+CVMT_CASE(zfa_minmax_and_quiet_compare_ordering) {
+    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    m.regs().f.st(10, 0xFFFF'FFFF'3F80'0000ull); // +1.0f
+    m.regs().f.st(11, 0xFFFF'FFFF'4000'0000ull); // +2.0f
+    check(!run(m, r(12, 2, 11, 10, 0x14)), "FMINM.S executes for finite operands");
+    check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x3F800000u,
+          "FMINM.S selects the smaller finite operand");
+    m.regs().pc = 0;
+    check(!run(m, r(12, 3, 10, 11, 0x14)), "FMAXM.S executes for finite operands");
+    check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x40000000u,
+          "FMAXM.S selects the larger finite operand");
+    m.regs().f.st(11, 0xFFFF'FFFF'7FC0'0042ull); // qNaN as rs2
+    m.regs().f.fcsr = 0;
+    m.regs().pc = 0;
+    check(!run(m, r(12, 2, 10, 11, 0x14)), "FMINM.S executes for qNaN in rs2");
+    check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x7FC00000u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0,
+          "FMINM.S canonicalizes rs2 qNaN without raising NV");
+    m.regs().f.st(10, 0x3FF0000000000000ull); // +1.0
+    m.regs().f.st(11, 0x4000000000000000ull); // +2.0
+    m.regs().pc = 0;
+    check(!run(m, r(12, 2, 11, 10, 0x15)), "FMINM.D executes for finite operands");
+    check(m.regs().f.ld(12) == 0x3FF0000000000000ull,
+          "FMINM.D selects the smaller finite operand");
+    m.regs().pc = 0;
+    check(!run(m, r(12, 3, 10, 11, 0x15)), "FMAXM.D executes for finite operands");
+    check(m.regs().f.ld(12) == 0x4000000000000000ull,
+          "FMAXM.D selects the larger finite operand");
+    m.regs().f.st(10, 0x3FF0000000000000ull);
+    m.regs().f.st(11, 0x7FF8000000000042ull); // qNaN as rs2
+    m.regs().f.fcsr = 0;
+    m.regs().pc = 0;
+    check(!run(m, r(12, 3, 10, 11, 0x15)), "FMAXM.D executes for qNaN in rs2");
+    check(m.regs().f.ld(12) == 0x7FF8000000000000ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0,
+          "FMAXM.D canonicalizes rs2 qNaN without raising NV");
+
+    m.regs().f.st(10, 0xFFFF'FFFF'3F80'0000ull); // +1.0f
+    m.regs().f.st(11, 0xFFFF'FFFF'4000'0000ull); // +2.0f
+    check(!run(m, r(12, 5, 10, 11, 0x50)), "FLTQ.S executes for ordered operands");
+    check(m.regs().x.ld(12) == 1, "FLTQ.S reports strict less-than");
+    m.regs().pc = 0;
+    check(!run(m, r(12, 4, 11, 10, 0x50)), "FLEQ.S executes for reversed operands");
+    check(m.regs().x.ld(12) == 0, "FLEQ.S reports false when left operand is greater");
+
+    m.regs().f.st(10, 0x3FF0000000000000ull); // +1.0
+    m.regs().f.st(11, 0x3FF0000000000000ull);
+    m.regs().f.fcsr = 0;
+    m.regs().pc = 0;
+    check(!run(m, r(12, 4, 10, 11, 0x51)), "FLEQ.D executes for equal operands");
+    check(m.regs().x.ld(12) == 1, "FLEQ.D includes equality");
+
+    m.regs().f.st(10, 0x7FF8000000000042ull); // qNaN
+    m.regs().f.st(11, 0x3FF0000000000000ull);
+    m.regs().f.fcsr = 0;
+    m.regs().pc = 0;
+    check(!run(m, r(12, 5, 10, 11, 0x51)), "FLTQ.D executes for qNaN");
+    check(m.regs().x.ld(12) == 0 && (m.regs().f.fcsr & 0x1Fu) == 0,
+          "FLTQ.D returns false for qNaN without raising NV");
+}
+
 CVMT_CASE(zfa_fcvtmod_w_d) {
     cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
     auto run_mod = [&](std::uint64_t input) {

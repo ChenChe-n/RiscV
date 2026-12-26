@@ -1810,6 +1810,72 @@ CVMT_CASE(zvfhmin_vfncvt_rounding_and_flag_accumulation) {
           "reserved frm is rejected for Zvfhmin narrowing");
 }
 
+CVMT_CASE(zvfhmin_narrowing_overflow_and_tiny_inexact_flags) {
+    vm m{0x4000};
+    constexpr std::array<std::uint16_t, 5> positive_overflow{{
+        0x7C00u, // RNE -> +infinity.
+        0x7BFFu, // RTZ -> max finite.
+        0x7BFFu, // RDN -> max finite for a positive value.
+        0x7C00u, // RUP -> +infinity.
+        0x7C00u  // RMM -> +infinity at the overflow midpoint.
+    }};
+    constexpr std::array<std::uint16_t, 5> negative_overflow{{
+        0xFC00u, // RNE -> -infinity.
+        0xFBFFu, // RTZ -> negative max finite.
+        0xFC00u, // RDN -> -infinity.
+        0xFBFFu, // RUP -> negative max finite.
+        0xFC00u  // RMM -> -infinity at the overflow midpoint.
+    }};
+    constexpr std::array<std::uint16_t, 5> positive_tiny{{
+        0x0000u, // RNE: halfway between zero and min subnormal, tie to even.
+        0x0000u, // RTZ.
+        0x0000u, // RDN for a positive value.
+        0x0001u, // RUP.
+        0x0001u  // RMM: halfway rounds away from zero.
+    }};
+    constexpr std::array<std::uint16_t, 5> negative_tiny{{
+        0x8000u, // RNE: halfway tie to even zero.
+        0x8000u, // RTZ.
+        0x8001u, // RDN.
+        0x8000u, // RUP.
+        0x8001u  // RMM: halfway rounds away from zero.
+    }};
+
+    for (unsigned frm = 0; frm < positive_overflow.size(); ++frm) {
+        m.regs().v.csr.vtype = 1u << 3; // SEW=16; vfncvt narrows binary32 to binary16.
+        m.regs().v.csr.vl = 2;
+        m.regs().v.csr.vstart = 0;
+        m.regs().f.fcsr = (frm << 5) | 0x08u; // Preserve an accrued DZ flag.
+        put(m, vs2, 0, 32, 0x47800000u); // +65536, beyond the binary16 range.
+        put(m, vs2, 1, 32, 0xC7800000u); // -65536.
+        check(!execute(m, convert_inst(0x14)),
+              "Zvfhmin narrowing executes at the binary16 overflow boundary for each frm");
+        check(get(m, vd, 0, 16) == positive_overflow[frm] &&
+                  get(m, vd, 1, 16) == negative_overflow[frm],
+              std::format("overflow result frm={} got={:#06x}/{:#06x} expected={:#06x}/{:#06x}",
+                          frm, get(m, vd, 0, 16), get(m, vd, 1, 16),
+                          positive_overflow[frm], negative_overflow[frm]));
+        check((m.regs().f.fcsr & 0x1Fu) == 0x0Du &&
+                  ((m.regs().f.fcsr >> 5) & 7u) == frm,
+              std::format("overflow flags frm={} got={:#x} expected_flags=0xd",
+                          frm, m.regs().f.fcsr));
+
+        m.regs().v.csr.vtype = 1u << 3; // SEW=16; source elements are binary32.
+        m.regs().v.csr.vl = 2;
+        m.regs().v.csr.vstart = 0;
+        m.regs().f.fcsr = (frm << 5) | 0x08u;
+        put(m, vs2, 0, 32, 0x33000000u); // +2^-25, halfway to min half subnormal.
+        put(m, vs2, 1, 32, 0xB3000000u); // -2^-25.
+        check(!execute(m, convert_inst(0x14)),
+              "Zvfhmin narrowing executes at the binary16 subnormal midpoint for each frm");
+        check(get(m, vd, 0, 16) == positive_tiny[frm] &&
+                  get(m, vd, 1, 16) == negative_tiny[frm],
+              "tiny inexact result follows directed and nearest rounding for both signs");
+        check((m.regs().f.fcsr & 0x1Fu) == 0x0Bu &&
+                  ((m.regs().f.fcsr >> 5) & 7u) == frm,
+              "tiny inexact conversion raises UF|NX, preserves accrued DZ, and leaves frm unchanged");
+    }
+}
 CVMT_CASE(zvfhmin_vector_mask_vstart_tail_and_encoding_validation) {
     vm m{0x4000};
     configure(m, 0, 1, 1); // vta=vma=1

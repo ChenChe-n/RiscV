@@ -4928,16 +4928,27 @@ CVMT_CASE(vector_indexed_segment_register_group_boundary_matrix) {
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "ordered indexed segment rejects an eight-field group extending beyond v31");
 
-    // Data EEW is SEW for indexed forms: at e8,m2, NF=4 reaches
-    // NF times data EMUL=8, while NF=5 is reserved. EI64 independently has
-    // index EMUL=16 here and is illegal even when data groups fit.
-    configure(m, 1u, 1);
+    // EI64 reaches the exact index EMUL=8 limit at e8,m1. The adjacent
+    // e8,m2 configuration makes index EMUL=16 and must be rejected, even
+    // though its one-field data group is otherwise legal.
+    configure(m, 0, 1); // e8,m1; data EMUL=1 and EI64 index EMUL=8.
+    m.regs().x.st(3, 0x2300);
+    set_vector_element(m.regs().v.reg, 16, 0, 64, 0);
+    m.mem().template store<std::uint8_t>(0x2300, 0xA7);
+    trap = execute(m, indexed_segment(64, 1, false, false, 8, 3, 16));
+    check(!trap, "indexed segment accepts index EMUL equal to the maximum legal value eight");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0xA7,
+          "indexed segment at index EMUL eight loads its selected data field");
+
+    configure(m, 1u, 1); // e8,m2; data EMUL=2, index EMUL=16.
+    trap = execute(m, indexed_segment(64, 1, false, false, 8, 3, 16));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "indexed segment rejects index EMUL above eight independently of data EMUL");
+
+    // At e8,m2, NF=4 reaches data NF*EMUL=8 while NF=5 is reserved.
     trap = execute(m, indexed_segment(8, 4, false, false, 8, 3, 16));
     check(!trap, "indexed segment accepts NF times data EMUL equal to eight");
     trap = execute(m, indexed_segment(8, 5, false, false, 8, 3, 16));
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "indexed segment rejects NF times data EMUL above eight");
-    trap = execute(m, indexed_segment(64, 2, false, false, 8, 3, 16));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
-          "indexed segment rejects index EMUL above eight independently of data EMUL");
 }
