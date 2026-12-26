@@ -230,6 +230,59 @@ CVMT_CASE(rv64i_memory_load_store) {
     check(illegal<rv64i>(enc::S::encode(0x23, 4, 6, 7, 0)), "store funct3=4 is reserved");
 }
 
+CVMT_CASE(rv64i_memory_access_faults_preserve_architectural_state) {
+    using rv64i = isa::rv64i;
+    cvm::vm<rv64i> machine{0x4000};
+    machine.regs().pc = base;
+    machine.regs().x.st(5, 0xCAFE'BABE'DEAD'1234ull);
+    machine.regs().x.st(6, 0x4000); // First byte beyond the allocated RAM.
+    auto load_inst = enc::I::encode(0x03, 5, 3, 6, 0); // LD x5, 0(x6)
+    machine.mem().template store<std::uint32_t>(base, load_inst);
+    auto trap = machine.step();
+    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+          "out-of-range LD returns a memory access fault");
+    if (trap && std::holds_alternative<cvm::memory_fault>(*trap)) {
+        const auto& fault = std::get<cvm::memory_fault>(*trap);
+        check(fault.addr == 0x4000 && fault.len == 8 &&
+                  fault.kind == cvm::memory_fault::access::load,
+              "LD fault reports exact address, width, and access kind");
+    }
+    check(machine.pc() == base && machine.regs().x.ld(5) == 0xCAFE'BABE'DEAD'1234ull,
+          "faulting LD leaves PC and destination register unchanged");
+
+    machine.regs().pc = base + 4;
+    machine.regs().x.st(7, 0x1122'3344'5566'7788ull);
+    const auto store_inst = enc::S::encode(0x23, 3, 6, 7, 0); // SD x7, 0(x6)
+    machine.mem().template store<std::uint32_t>(base + 4, store_inst);
+    trap = machine.step();
+    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+          "out-of-range SD returns a memory access fault");
+    if (trap && std::holds_alternative<cvm::memory_fault>(*trap)) {
+        const auto& fault = std::get<cvm::memory_fault>(*trap);
+        check(fault.addr == 0x4000 && fault.len == 8 &&
+                  fault.kind == cvm::memory_fault::access::store,
+              "SD fault reports exact address, width, and access kind");
+    }
+    check(machine.pc() == base + 4,
+          "faulting SD leaves PC on the faulting instruction");
+}
+
+CVMT_CASE(rv64i_fence_reserved_configurations) {
+    using rv64i = isa::rv64i;
+    for (const std::uint32_t inst : {0x0330'000Fu, // FENCE RW,RW
+                                     0x8330'000Fu, // FENCE.TSO
+                                     0x1330'000Fu, // Reserved fm is treated as fm=0
+                                     0x0000'808Fu  // Reserved rd/rs1 fields are ignored
+                                     }) {
+        cvm::vm<rv64i> machine{0x4000};
+        machine.regs().pc = base;
+        machine.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = machine.step();
+        check(!trap && machine.pc() == base + 4,
+              std::format("FENCE configuration {:#010x} executes and retires", inst));
+    }
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }
