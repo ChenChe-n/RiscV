@@ -124,6 +124,43 @@ CVMT_CASE(csr_access_and_aliases) {
           "writing vcsr updates vxrm");
 }
 
+CVMT_CASE(vector_status_vill_traps_preserve_vstart_then_completion_clears_it) {
+    vm_vector m{0x4000};
+    constexpr std::uint32_t vadd_vv = (1u << 25) | (2u << 20) | (1u << 15) | (1u << 7) | 0x57u;
+
+    m.mem().template store<std::uint32_t>(code, vadd_vv);
+    m.regs().v.csr.vtype = 0; // legal e8,m1
+    m.regs().v.csr.vl = 0;
+    m.regs().v.csr.vstart = 3;
+    m.regs().x.st(1, 0);
+    execute(m, csrrw(0, cvm::detail::reg::csr_addr::mstatus, 1)); // VS=Off
+    m.mem().template store<std::uint32_t>(code, vadd_vv);
+
+    m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
+    auto trap = m.step();
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "valid vector instruction traps when VS is Off");
+    check(m.regs().v.csr.vtype == 0 && m.regs().v.csr.vstart == 3,
+          "VS-Off trap preserves valid vtype and vstart");
+
+    m.regs().v.csr.vtype = std::uint64_t{1} << 63; // vill
+    m.regs().x.st(2, cvm::detail::reg::status_bits::vs);
+    execute(m, csrrw(0, cvm::detail::reg::csr_addr::mstatus, 2)); // VS=Dirty
+    m.mem().template store<std::uint32_t>(code, vadd_vv);
+    m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
+    trap = m.step();
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "vector instruction traps with VS enabled while vill is set");
+    check(m.regs().v.csr.vstart == 3,
+          "vill trap preserves a nonzero vstart");
+
+    m.regs().v.csr.vtype = 0; // legal e8,m1
+    m.regs().v.csr.vl = 0;
+    m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
+    check(!m.step(), "legal zero-length vector instruction completes");
+    check(m.regs().v.csr.vstart == 0,
+          "completed zero-length vector instruction clears vstart");
+}
 CVMT_CASE(read_only_csrs_and_absence) {
     vm_vector m{0x4000};
     std::uint64_t value = 0;

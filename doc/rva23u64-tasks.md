@@ -26,7 +26,7 @@
 
 - **SoftFloat 与零运行时开销**：标量和向量 F/D 走 Berkeley SoftFloat，并经 CMake 传递链接。GCC Release 样本中，no-F/D 的 `rv64i_alu.exe` 不含 SoftFloat/F16/F32/F64 符号；`software_float.exe` 含 SoftFloat 符号。此为已检查样本的运行时证据，不是所有构建配置的穷尽证明。
 - **标量浮点**：已覆盖主要 F/D 算术、FMA、比较、分类、转换、访存、Zfa 和 Zfhmin 边界；近期补充了 NaN payload、canonical NaN、舍入、flags、无穷、FCVTMOD 有符号边界、FCVT.W.S 正范围端点相邻值和保留编码。逐条完整矩阵及全部状态交互仍待审计。
-- **RVV**：已有广泛整数、浮点、配置、重叠、EEW/EMUL、Zvfhmin 和 fault/restart 测试。近期补充 widening/narrowing 与浮点 reduction NaN canonicalization、除法边界、RV32→SEW64 比较标量扩展、indexed 地址回绕、segment store fault 部分提交，以及 `vsetvl`/mask/vstart 边界（含 `rd=x0,rs1=x0` 且 `vl=VLMAX` 时更新策略位）和 Zvkt `vmadc.vi` 的 vstart/carry/tail 写回。完整指令与非法编码矩阵尚未逐项验收。
-- **RVA23U64 U-mode**：已有精确 profile VM 的 CSR/counter、异常/中断、LR/SC/AMO、FP/vector、CBO 权限和 Supm 交互覆盖。近期增加 Supm tagged pointer 下的 U-mode CBO.ZERO、VLE8/VSE8、Zicclsm misaligned LD/SD，以及 Zba SH1ADD 端到端检查。profile 的完整跨扩展矩阵仍待审计。
+- **RVV**：已有广泛整数、浮点、配置、重叠、EEW/EMUL、Zvfhmin 和 fault/restart 测试。近期补充 widening/narrowing 与浮点 reduction NaN canonicalization、除法边界、RV32→SEW64 比较标量扩展、indexed 地址回绕、segment store fault 部分提交，以及 `vsetvl`/mask/vstart 边界（含 `rd=x0,rs1=x0` 且 `vl=VLMAX` 时更新策略位）、VS Off/vill trap 状态保持和零长度指令清除 vstart，以及 Zvkt `vmadc.vi` 的 vstart/carry/tail 写回。完整指令与非法编码矩阵尚未逐项验收。
+- **RVA23U64 U-mode**：已有精确 profile VM 的 CSR/counter、异常/中断、LR/SC/AMO、FP/vector、CBO 权限和 Supm 交互覆盖。近期增加 Supm tagged pointer 下的 U-mode CBO.ZERO、VLE8/VSE8、Zicclsm misaligned LD/SD，以及 Zba SH1ADD 端到端检查。profile 近期又补充 HPM3 访问拒绝不退休、授权后重试，以及 Zba SH1ADD U-mode 执行；完整跨扩展矩阵仍待审计。
 - **最近构建与测试**：GCC Release 全构建 112/112；非 benchmark CTest 54/54 无失败，其中 4 个 guest 项因环境条件跳过。Clang 19.1.1 Release 下 `software_float` 和 `vector_float` 定向测试 2/2 通过。
 - **DIEL**：Zkt 和 Zvkt 仍只有有限源码/反汇编抽查；操作形式与目标代码审查未完整，缺少适用平台恒定时延证据。两项 DIEL 门槛保持未完成。

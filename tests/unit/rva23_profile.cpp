@@ -1246,6 +1246,51 @@ CVMT_CASE(rva23u64_u_mode_counters_follow_mcounteren_without_s_mode) {
                            "U-mode mcountinhibit write traps precisely");
 }
 
+CVMT_CASE(rva23u64_u_mode_hpm_denial_does_not_retire_and_retries_after_enable) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+
+    constexpr std::uint32_t read_hpm3_x5 = (0xC03u << 20) | (2u << 12) | (5u << 7) | 0x73u;
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mcounteren, 0);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, read_hpm3_x5);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "profile enters U mode before the HPM permission and retirement check");
+    const auto instret_before_denied_read = c.ctr.instret;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100,
+                   "mcounteren.HPM3 denial traps the U-mode HPM read to M mode");
+    std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(mcause == 2 && mepc == user_code && mtval == read_hpm3_x5,
+                   "denied HPM3 access records the exact illegal instruction and retry PC");
+    cvmtest::check(c.ctr.instret == instret_before_denied_read,
+                   "trapped U-mode HPM3 read does not increment instret");
+
+    c.csr.write(cvm::detail::reg::csr_addr::mcounteren, 1u << 3);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code &&
+                       c.ctr.instret == instret_before_denied_read + 1,
+                   "MRET retries the denied HPM3 instruction after enabling its U-mode access");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u &&
+                       c.pc == user_code + 4 && c.x.ld(5) == 0 &&
+                       c.ctr.instret == instret_before_denied_read + 2,
+                   "enabled U-mode HPM3 read returns zero and retires exactly once");
+}
+
 CVMT_CASE(rva23u64_u_mode_user_counter_reads_return_exact_values) {
     profile_vm m{0x4000};
     auto& c = m.regs();
