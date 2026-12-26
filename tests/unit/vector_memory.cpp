@@ -1308,6 +1308,33 @@ CVMT_CASE(vector_ordered_indexed_width_mask_vstart_overlap_and_gating) {
 }
 
 
+CVMT_CASE(vector_ordered_indexed_load_ei32_high_end_overlap) {
+    vm64 m{0x4000};
+    configure(m, (3u << 3) | 3u, 16); // e64,m8; EI32 has EMUL=m4.
+    m.regs().x.st(3, 0x2800);
+    for (unsigned lane = 0; lane < 16; ++lane) {
+        set_vector_element(m.regs().v.reg, 12, lane, 32, lane * 8u);
+        m.mem().template store<std::uint64_t>(0x2800 + lane * 8u,
+                                               0xD000'0000'0000'0000ull + lane);
+    }
+    check(!execute(m, ordered_indexed(32, false, 8, 3, 12)),
+          "ordered indexed load accepts EI32 m4 overlap at the destination high end");
+    bool loaded = true;
+    for (unsigned lane = 0; lane < 16; ++lane)
+        loaded &= get_vector_element(m.regs().v.reg, 8, lane, 64) ==
+                  0xD000'0000'0000'0000ull + lane;
+    check(loaded, "ordered EI32 high-end overlap loads using the original index group");
+
+    // v8-v11 is aligned and overlaps the destination, but ends before vd's
+    // high end (v15), so the encoding is illegal and must not write any lane.
+    const auto before = m.regs().v.reg;
+    const auto trap = execute(m, ordered_indexed(32, false, 8, 3, 8));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+              m.regs().v.reg == before,
+          "ordered indexed load rejects non-high-end overlap without partial write");
+}
+
+
 CVMT_CASE(vector_indexed_segment_ordered_unordered_load_store_layout) {
     vm64 m{0x4000};
     for (const bool ordered : {false, true}) {

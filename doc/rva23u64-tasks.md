@@ -24,7 +24,7 @@
 ## 已验证进展
 
 - Berkeley SoftFloat 由 CMake 构建并用于标量/向量 F/D；无浮点配置的 `rv64i` 不链接 SoftFloat 运行时代码。
-- 标量 SoftFloat 的 VM.step 集成测试已扩展并通过 `software_float`：FADD.S/D RNE/RUP 舍入和 NX、sNaN/qNaN、±0、FCVT.S.D/FCVT.D.S、FS-Off trap，以及静态 rm=5/6 和动态 frm=5/6 的 illegal trap；修复了 scalar arithmetic/sqrt/FMA/conversion 以前把保留舍入模式默认为 RNE 的问题，陷阱不提交结果或 flags。MinGW GCC `software_float` 8/8、`zfa` 6/6、`zfhmin` 3/3 通过。F/D 全指令矩阵仍待核对；RVV dynamic frm 还需独立审计。
+- 标量 SoftFloat 的 VM.step 测试覆盖 F/D 加减乘除、sqrt、FMADD、符号注入、min/max、比较、分类、部分转换与 FLW/FSW/FLD/FSD；另覆盖 RNE/RUP、异常标志、NaN/±0、FS-Off 和保留舍入模式陷阱。MinGW GCC `software_float` 9/9、`zfa` 6/6、`zfhmin` 3/3 通过。完整 F/D 编码与语义矩阵仍待核对；RVV dynamic frm 仍需独立审计。
 - RV64A 指令矩阵已通过 MinGW GCC `amo`：补齐保留 funct5/funct3、LR.D 的 rs2 保留字段、A 扩展 gating、AMO.W/LR.W 符号扩展和 D 宽度自然对齐；测试发现并修复 LR 非零 rs2 被接受的问题。
 - RV64I 基础整数 ALU 与 W 运算部分已由新建的 `rv64i_alu` VM 测试通过：寄存器/立即数算术、逻辑、比较、移位、W 结果符号扩展和保留移位编码均覆盖；控制流、访存和 CSR/system 仍待核对。
 - Zbb 标量指令及 RV64 word forms 已由 `zbb` 定向测试核对，覆盖 ANDN/ORN/XNOR、MIN/MAX、rotate、count/extension/ORC.B/REV8、RV64 W 变体和保留编码；word rotate 新增负结果符号扩展断言。
@@ -47,5 +47,5 @@
 - 本轮补上 V 1.0 的 `vwredsumu.vs`、`vwredsum.vs`，覆盖 SEW 8/16/32、全部合法 LMUL、扩展和回绕、mask、overlap、非法 EEW/组边界/`vstart` 及扩展关闭；单宽 reduction 增加 SEW=16 覆盖，并修正 LMUL>1 时 scalar reduction tail 不应越过单寄存器写入的问题。 浮点单宽和 widening reduction 的非零 `vstart` 非法陷阱现在也会按规范清零并由测试检查。
 - 近期已验证的改动还包括 CSR `rd=x0` 读取优化及计数测试、indexed load EEW overlap 修复、M/MPRV/Supm/CBO 精确异常覆盖、Zvkt gather 与算术边界、`vfmv.v.f` 广播、Zfa signaling NaN 标志，以及完整 profile VM 中 U-mode 执行 Zvbb `vbrev.v` 和 `vwredsumu.vs`；`Zvkt` 标签由 profile 编译期断言核对，其 DIEL 证据仍未完成。历史记录见 Git 提交。
 - MinGW GCC Release unit suite 最近一次为 48/48 通过，包含新增的 `m`、`rv64c` 目标；`zcb` 定向测试也通过。
-- RVV indexed store 跨页 fault/restart 新增有序与无序测试：lane 0 已提交，lane 1 从 0x8FFF 跨到未映射页时报告精确 store fault 并令 `vstart=1`；映射第二页后重放完成。MinGW GCC 下 `vector_memory` 全部 84/84 通过。RVV 访存完整清点仍待完成。
+- RVV indexed store 跨页 fault/restart 覆盖有序与无序形式；另新增 EI32,m4 ordered indexed load 的高端合法 overlap 与非高端非法 overlap 对照，非法编码不改写向量状态。MinGW GCC `vector_memory` 85/85 通过。RVV 访存与 EEW/EMUL 完整清点仍待完成。
 - RV64I 控制流/访存新增 `machine.step()` 覆盖：六种分支的正反向 taken/not-taken 与 signed/unsigned 比较、JAL/JALR 链接和 bit0 清零、LB/LBU/LH/LHU/LW/LWU/LD 符号扩展及 SB/SH/SW/SD 数据宽度；out-of-range LD/SD 精确报告地址/宽度/类型并保持 PC 与目的寄存器状态；FENCE 普通、TSO、保留 fm 和非零 rd/rs1 编码均退休。发现并修复 IALIGN=32 下 taken branch/JAL/JALR 的半字目标未在控制转移指令上陷入、链接寄存器可能先写入的问题；陷阱携带目标地址，`mepc` 保留控制转移指令地址，`mtval` 记录目标，普通取指对齐陷阱仍记录自身 pc。IALIGN=16 接受半字目标，not-taken branch 忽略编码目标。新增 bank 静态 ISA 属性，仅供 `if constexpr` 使用；MinGW GCC `rv64i_alu` 12/12、`gating` 2/2、`rva23_profile` 27/27 通过；已覆盖 RV64I 控制流/访存矩阵、RV32 对 RV64 专属访存/W 编码的拒绝、保留字段、故障副作用和 IALIGN 差异，该清单项已完成。
