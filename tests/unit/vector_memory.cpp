@@ -3026,6 +3026,70 @@ CVMT_CASE(sv39_vlm_vsm_fault_and_restart_across_page_boundary) {
           "vsm restart completes remaining packed bytes in address order");
 }
 
+CVMT_CASE(sv39_whole_register_nonzero_vstart_cross_page_element_fault_restart) {
+    vm64_zicclsm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().x.st(3, sv39_va1 - 10); // Lane 2 starts at VA1-2 and crosses into VPN 9.
+    m.regs().v.csr.vstart = 2;
+    for (unsigned lane = 0; lane < 4; ++lane)
+        set_vector_element(m.regs().v.reg, 8, lane, 32, 0xA0A00000u + lane);
+    store_sv39_pa(m, sv39_data0 + 0xFFE, std::uint8_t{0xD4});
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xC3});
+
+    auto trap = execute_vector_handler(m, whole_register(32, 1, false, 8, 3));
+    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
+              std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::load &&
+              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1 &&
+              m.regs().v.csr.vstart == 2 && m.regs().pc == code,
+          "whole-register load reports the second-page fault VA at nonzero vstart");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 32) == 0xA0A00000u &&
+              get_vector_element(m.regs().v.reg, 8, 1, 32) == 0xA0A00001u &&
+              get_vector_element(m.regs().v.reg, 8, 2, 32) == 0xA0A00002u,
+          "cross-page load fault preserves prestart lanes and does not partially write its element");
+
+    set_sv39_page(m, 9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint16_t{0xB2A1});
+    check(!execute_vector_handler(m, whole_register(32, 1, false, 8, 3)),
+          "whole-register load restarts the cross-page element after mapping its second page");
+    check(m.regs().v.csr.vstart == 0 &&
+              get_vector_element(m.regs().v.reg, 8, 0, 32) == 0xA0A00000u &&
+              get_vector_element(m.regs().v.reg, 8, 1, 32) == 0xA0A00001u &&
+              get_vector_element(m.regs().v.reg, 8, 2, 32) == 0xB2A1C3D4u,
+          "restarted cross-page load preserves prestart lanes and assembles the full element");
+
+    init_sv39_vector_machine(m, false);
+    m.regs().x.st(3, sv39_va1 - 10);
+    m.regs().v.csr.vstart = 2;
+    for (unsigned lane = 0; lane < 4; ++lane)
+        set_vector_element(m.regs().v.reg, 8, lane, 32, 0x11223340u + lane);
+    store_sv39_pa(m, sv39_data0 + 0xFFE, std::uint8_t{0x55});
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x66});
+    store_sv39_pa(m, sv39_data1, std::uint16_t{0x8877});
+
+    trap = execute_vector_handler(m, whole_register(32, 1, true, 8, 3));
+    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
+              std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::store &&
+              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1 &&
+              m.regs().v.csr.vstart == 2 && m.regs().pc == code,
+          "whole-register store reports the second-page fault VA at nonzero vstart");
+    cvmtest::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value,
+                      std::uint8_t{0x42}, "cross-page store commits the first byte before the page fault");
+    cvmtest::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+                      std::uint8_t{0x33}, "cross-page store commits the second byte before the page fault");
+    cvmtest::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data1).value,
+                      std::uint16_t{0x8877}, "cross-page store preserves mapped second-page bytes");
+
+    set_sv39_page(m, 9, sv39_data1);
+    check(!execute_vector_handler(m, whole_register(32, 1, true, 8, 3)),
+          "whole-register store restarts the cross-page element after mapping its second page");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value == 0x42 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value == 0x33 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1).value == 0x22 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1 + 1).value == 0x11,
+          "restarted cross-page store writes every byte of the element and retires");
+}
+
 CVMT_CASE(sv39_whole_register_fault_and_restart_across_page_boundary) {
     vm64_zicclsm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false);
