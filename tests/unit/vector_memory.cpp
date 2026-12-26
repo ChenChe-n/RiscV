@@ -1369,6 +1369,28 @@ CVMT_CASE(vector_indexed_segment_ordered_unordered_load_store_layout) {
     }
 }
 
+CVMT_CASE(vector_ordered_indexed_segment_store_duplicate_addresses_follow_lane_order) {
+    vm64 m{0x4000};
+    configure(m, (1u << 6) | (1u << 7), 3); // e8,m1; vta/vma; vl=3.
+    m.regs().x.st(3, 0x2400);
+    for (unsigned lane = 0; lane < 3; ++lane) {
+        set_vector_element(m.regs().v.reg, 16, lane, 8, 0);
+        set_vector_element(m.regs().v.reg, 8, lane, 8, 0x30u + lane);
+        set_vector_element(m.regs().v.reg, 9, lane, 8, 0x60u + lane);
+    }
+    m.regs().v.reg[0] = {0b011, 0}; // lanes 0 and 1 active; lane 2 masked.
+    m.mem().template store<std::uint8_t>(0x2400, 0xA0);
+    m.mem().template store<std::uint8_t>(0x2401, 0xA1);
+
+    check(!execute(m, indexed_segment(8, 2, true, true, 8, 3, 16, false)),
+          "ordered indexed segment store accepts repeated segment addresses with masking");
+    check(m.mem().template load<std::uint8_t>(0x2400).value == 0x31 &&
+              m.mem().template load<std::uint8_t>(0x2401).value == 0x61,
+          "ordered indexed segment store lets the later active segment overwrite each field address");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "ordered indexed segment store retires and clears vstart");
+}
+
 CVMT_CASE(vector_indexed_segment_index_eew_independent_of_data_sew) {
     vm64 m{0x4000};
     m.regs().x.st(3, 0x2300);

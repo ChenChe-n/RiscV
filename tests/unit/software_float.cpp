@@ -341,6 +341,144 @@ CVMT_CASE(softfloat_f_d_instruction_families_through_step) {
           "FSD stores a double-precision value");
 }
 
+CVMT_CASE(softfloat_flags_nan_rules_and_malformed_box_through_step) {
+    machine s{0x4000};
+    const auto run_s = [&](std::uint32_t inst) {
+        s.regs().pc = 0;
+        s.mem().store<std::uint32_t>(0, inst);
+        return s.step();
+    };
+    s.regs().f.st(10, 0xFFFF'FFFF'3F80'0000ull); // 1.0
+    s.regs().f.st(11, 0xFFFF'FFFF'3380'0000ull); // half an ulp
+    check(!run_s(r_inst(12, 4, 10, 11, 0x00)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x3F80'0001u &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FADD.S RMM rounds a halfway result away from zero and raises NX");
+    s.regs().f.fcsr = 0;
+    s.regs().f.st(11, 0xFFFF'FFFF'0000'0000ull); // +0.0
+    check(!run_s(r_inst(12, 0, 10, 11, 0x0C)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x7F80'0000u &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x08u,
+          "FDIV.S finite nonzero divided by zero returns infinity and raises DZ");
+    s.regs().f.st(10, 0xFFFF'FFFF'7F7F'FFFFull);
+    s.regs().f.st(11, 0xFFFF'FFFF'7F7F'FFFFull);
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(12, 0, 10, 11, 0x00)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x7F80'0000u &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x05u,
+          "FADD.S overflow returns infinity and raises OF|NX");
+    s.regs().f.st(10, 0xFFFF'FFFF'BF80'0000ull); // -1.0
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(12, 0, 10, 0, 0x2C)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x7FC0'0000u &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FSQRT.S of a negative finite value returns canonical NaN and raises NV");
+    s.regs().f.st(10, 0x0000'0000'3F80'0000ull); // malformed box is consumed as qNaN
+    s.regs().f.st(11, 0xFFFF'FFFF'3F80'0000ull);
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(12, 0, 10, 11, 0x00)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x7FC0'0000u &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "arithmetic consumes malformed NaN-box as canonical qNaN without NV");
+    s.regs().f.st(10, 0xFFFF'FFFF'7FC0'1234ull); // qNaN
+    s.regs().f.st(11, 0xFFFF'FFFF'3F80'0000ull);
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(5, 2, 10, 11, 0x50)) && s.regs().x.ld(5) == 0 &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FEQ.S with qNaN returns false without NV");
+    check(!run_s(r_inst(5, 1, 10, 11, 0x50)) && s.regs().x.ld(5) == 0 &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FLT.S with qNaN returns false and raises NV");
+    s.regs().f.st(10, 0xFFFF'FFFF'7F80'0001ull); // sNaN
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(5, 2, 10, 11, 0x50)) && s.regs().x.ld(5) == 0 &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FEQ.S with sNaN returns false and raises NV");
+    s.regs().f.st(10, 0xFFFF'FFFF'7FC0'1234ull);
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(12, 0, 10, 11, 0x14)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x3F80'0000u &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FMIN.S with one qNaN returns the number without NV");
+    s.regs().f.st(10, 0xFFFF'FFFF'7F80'0001ull);
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(12, 0, 10, 11, 0x14)) &&
+              static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x3F80'0000u &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FMIN.S with one sNaN returns the number and raises NV");
+
+    machine_d d{0x4000};
+    const auto run_d = [&](std::uint32_t inst) {
+        d.regs().pc = 0;
+        d.mem().store<std::uint32_t>(0, inst);
+        return d.step();
+    };
+    d.regs().f.st(10, 0x3FF0'0000'0000'0000ull);
+    d.regs().f.st(11, 0);
+    check(!run_d(r_inst(12, 0, 10, 11, 0x0D)) &&
+              d.regs().f.ld(12) == 0x7FF0'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0x08u,
+          "FDIV.D finite nonzero divided by zero returns infinity and raises DZ");
+    d.regs().f.st(10, 0x7FEF'FFFF'FFFF'FFFFull);
+    d.regs().f.st(11, 0x7FEF'FFFF'FFFF'FFFFull);
+    d.regs().f.fcsr = 0;
+    check(!run_d(r_inst(12, 0, 10, 11, 0x01)) &&
+              d.regs().f.ld(12) == 0x7FF0'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0x05u,
+          "FADD.D overflow returns infinity and raises OF|NX");
+    d.regs().f.st(10, 0xBFF0'0000'0000'0000ull);
+    d.regs().f.fcsr = 0;
+    check(!run_d(r_inst(12, 0, 10, 0, 0x2D)) &&
+              d.regs().f.ld(12) == 0x7FF8'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FSQRT.D of a negative finite value returns canonical NaN and raises NV");
+    d.regs().f.st(10, 0x7FF8'0000'0000'1234ull);
+    d.regs().f.st(11, 0x3FF0'0000'0000'0000ull);
+    d.regs().f.fcsr = 0;
+    check(!run_d(r_inst(5, 2, 10, 11, 0x51)) && d.regs().x.ld(5) == 0 &&
+              (d.regs().f.fcsr & 0x1Fu) == 0,
+          "FEQ.D with qNaN returns false without NV");
+    check(!run_d(r_inst(5, 0, 10, 11, 0x51)) && d.regs().x.ld(5) == 0 &&
+              (d.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FLE.D with qNaN returns false and raises NV");
+    d.regs().f.st(10, 0x7FF0'0000'0000'0001ull); // sNaN
+    d.regs().f.fcsr = 0;
+    check(!run_d(r_inst(12, 0, 10, 11, 0x15)) &&
+              d.regs().f.ld(12) == 0x3FF0'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FMAX.D with one sNaN returns the number and raises NV");
+}
+
+CVMT_CASE(softfloat_d_gating_and_reserved_scalar_encodings) {
+    machine f_only{0x4000};
+    f_only.regs().f.st(10, 0xFFFF'FFFF'3F80'0000ull);
+    f_only.regs().f.st(12, 0xFFFF'FFFF'4120'0000ull);
+    constexpr std::uint32_t fadd_d = r_inst(12, 0, 10, 11, 0x01);
+    f_only.mem().store<std::uint32_t>(0, fadd_d);
+    auto trap = f_only.step();
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+              f_only.regs().pc == 0 && f_only.regs().f.ld(12) == 0xFFFF'FFFF'4120'0000ull,
+          "D-format arithmetic traps when the D extension is absent");
+
+    machine_d d{0x4000};
+    d.regs().f.st(10, 0x3FF0'0000'0000'0000ull);
+    d.regs().f.st(12, 0x4008'0000'0000'0000ull);
+    d.regs().f.fcsr = 0x02;
+    const auto run_d = [&](std::uint32_t inst) {
+        d.regs().pc = 0;
+        d.mem().store<std::uint32_t>(0, inst);
+        return d.step();
+    };
+    trap = run_d(r_inst(12, 0, 10, 1, 0x2D)); // FSQRT.D requires rs2=0.
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) && d.regs().pc == 0 &&
+              d.regs().f.ld(12) == 0x4008'0000'0000'0000ull && d.regs().f.fcsr == 0x02,
+          "FSQRT.D rejects nonzero rs2 without changing destination or flags");
+    trap = run_d(r_inst(12, 0, 10, 0, 0x20)); // FCVT.S.D requires rs2=1.
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) && d.regs().pc == 0 &&
+              d.regs().f.ld(12) == 0x4008'0000'0000'0000ull && d.regs().f.fcsr == 0x02,
+          "FCVT.S.D rejects a reserved source-format field before writeback");
+}
+
 CVMT_CASE(softfloat_fs_off_fadd_traps_through_step) {
     privileged_machine m{0x4000};
     constexpr std::uint32_t fadd_d = r_inst(12, 0, 10, 11, 0x01);

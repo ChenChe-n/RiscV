@@ -105,6 +105,45 @@ CVMT_CASE(vsetivli_and_vlmax) {
     check(m.regs().v.csr.vl == 2, "e8,mf8 VLMAX is 2");
 }
 
+CVMT_CASE(vtype_lmul_sew_legality_and_vlmax) {
+    vm64 m{0x4000};
+    m.regs().v.csr.vstart = 5;
+
+    // VLEN=128, ELEN=64. Entries are VLMAX for LMUL encodings
+    // m1,m2,m4,m8,reserved,mf8,mf4,mf2; zero marks a vtype unsupported here.
+    constexpr std::uint64_t expected_vlmax[4][8] = {
+        {16, 32, 64, 128, 0, 2, 4, 8},
+        {8, 16, 32, 64, 0, 0, 2, 4},
+        {4, 8, 16, 32, 0, 0, 0, 2},
+        {2, 4, 8, 16, 0, 0, 0, 0},
+    };
+
+    for (unsigned sew_code = 0; sew_code < 4; ++sew_code) {
+        for (unsigned lmul_code = 0; lmul_code < 8; ++lmul_code) {
+            const auto want_vlmax = expected_vlmax[sew_code][lmul_code];
+            const unsigned vtype = (sew_code << 3) | lmul_code | (3u << 6);
+            check(!execute(m, vsetvli(5, 0, vtype)), "vsetvli checks every SEW/LMUL combination");
+            const auto want_type = want_vlmax == 0
+                ? (std::uint64_t{1} << 63) : static_cast<std::uint64_t>(vtype);
+            check(m.regs().v.csr.vtype == want_type,
+                  "vtype legality and vta/vma bits match the SEW/LMUL matrix");
+            check(m.regs().v.csr.vl == want_vlmax && m.regs().x.ld(5) == want_vlmax,
+                  "rs1=x0 selects VLMAX or zero for every SEW/LMUL combination");
+            check(m.regs().v.csr.vstart == 0, "vsetvli matrix case resets vstart");
+        }
+    }
+
+    // vtype[9:8] are reserved in both XLEN modes; the bit-10 case is
+    // already checked in vsetvli_avl_and_rd_rules.
+    for (unsigned reserved = 8; reserved <= 9; ++reserved) {
+        check(!execute(m, vsetvli(5, 1, 1u << reserved)),
+              "vsetvli reserved vtype bit completes with vill");
+        check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63) &&
+                  m.regs().v.csr.vl == 0 && m.regs().x.ld(5) == 0,
+              "vsetvli reserved vtype bits set vill and clear vl");
+    }
+}
+
 CVMT_CASE(vsetvl_and_invalid_vtype) {
     vm64 m{0x4000};
     m.regs().x.st(1, 12);
