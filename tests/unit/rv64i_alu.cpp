@@ -182,7 +182,9 @@ CVMT_CASE(rv64i_control_flow_jumps) {
         check(!trap && machine.pc() == base + 0x40 && machine.regs().x.ld(0) == 0,
               "JALR with rd=x0 jumps without writing a link");
     }
-    check(illegal<rv64i>(enc::I::encode(0x67, 5, 1, 6, 0)), "JALR funct3 must be zero");
+    for (std::uint8_t funct3 = 1; funct3 < 8; ++funct3)
+        check(illegal<rv64i>(enc::I::encode(0x67, 5, funct3, 6, 0)),
+              std::format("JALR funct3={} is reserved", funct3));
 }
 
 CVMT_CASE(rv64i_memory_load_store) {
@@ -227,7 +229,26 @@ CVMT_CASE(rv64i_memory_load_store) {
     store(3, 8);
     check(machine.mem().template load<std::uint64_t>(data + 8).value == 0x1122'3344'5566'7788ull,
           "SD stores full doubleword");
-    check(illegal<rv64i>(enc::S::encode(0x23, 4, 6, 7, 0)), "store funct3=4 is reserved");
+    for (std::uint8_t funct3 = 4; funct3 < 8; ++funct3)
+        check(illegal<rv64i>(enc::S::encode(0x23, funct3, 6, 7, 0)),
+              std::format("store funct3={} is reserved", funct3));
+}
+
+CVMT_CASE(rv64i_xlen_specific_memory_and_word_encodings) {
+    using rv32i = isa::rv32i;
+    using rv64i = isa::rv64i;
+
+    check(illegal<rv32i>(enc::I::encode(0x03, 5, 3, 6, 0)), "RV32 rejects LD");
+    check(illegal<rv32i>(enc::I::encode(0x03, 5, 6, 6, 0)), "RV32 rejects LWU");
+    check(illegal<rv32i>(enc::S::encode(0x23, 3, 6, 7, 0)), "RV32 rejects SD");
+    check(illegal<rv32i>(enc::I::encode(0x1B, 5, 0, 6, 1)), "RV32 rejects ADDIW opcode");
+    check(illegal<rv32i>(enc::R::encode(0x3B, 5, 0, 6, 7, 0)), "RV32 rejects ADDW opcode");
+    check(illegal<rv32i>(enc::R::encode(0x3B, 5, 5, 6, 7, 0x20)), "RV32 rejects SRAW opcode");
+
+    check(illegal<rv64i>(enc::I::encode(0x03, 5, 7, 6, 0)), "RV64 rejects load funct3=7");
+    for (std::uint8_t funct3 = 4; funct3 < 8; ++funct3)
+        check(illegal<rv64i>(enc::S::encode(0x23, funct3, 6, 7, 0)),
+              std::format("RV64 rejects store funct3={}", funct3));
 }
 
 CVMT_CASE(rv64i_control_transfer_misaligned_target) {
