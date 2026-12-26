@@ -130,6 +130,12 @@ CVMT_CASE(zcb_bit_ops_and_dependencies) {
           "无 M 时 C.MUL 编码应非法");
     check(illegal<isa::rv32i, isa::c, isa::zcb, isa::zba>(0x9C71 | reg_field),
           "RV32 不提供 C.ZEXT.W");
+    for (std::uint16_t op = 4; op < 8; ++op) {
+        const auto reserved = static_cast<std::uint16_t>((0x8000 | reg_field | dst_field) |
+                                                         (op << 10));
+        check(illegal<isa::rv64i, isa::c, isa::zcb>(reserved),
+              "Zcb Q0 保留操作码不得分派或写寄存器");
+    }
     auto rv32 = run<isa::rv32i, isa::c, isa::zcb>(0x9C61 | reg_field, 0x1234'56FFu);
     check(rv32.regs().x.ld(10) == 0xFF, "RV32 C.ZEXT.B");
 }
