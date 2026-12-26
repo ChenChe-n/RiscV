@@ -243,6 +243,30 @@ CVMT_CASE(vector_compare_v0_destination_restarts_with_old_predicate) {
           "v0 comparison preserves bits above VLMAX and clears vstart");
 }
 
+CVMT_CASE(vector_compare_vstart_at_or_past_vl_preserves_destination) {
+    constexpr unsigned sew = 8;
+    constexpr unsigned vl = 4;
+    vm64_zvkt m{0x4000};
+    configure(m, (1u << 6) | (1u << 7)); // e8,m1, vta=1, vma=1
+    m.regs().v.csr.vl = vl;
+    m.regs().x.st(3, 0);
+    for (std::uint64_t lane = 0; lane < vl; ++lane)
+        put(m.regs().v.reg, vs2, lane, sew, lane + 1);
+
+    constexpr std::array<std::uint64_t, 2> starts{vl, vl + 2};
+    for (const std::uint64_t start : starts) {
+        m.regs().v.csr.vstart = start;
+        m.regs().v.reg[vd] = {0xA55A'0123'FEDC'BA98ull, 0x1357'9BDF'2468'ACE0ull};
+        const auto before = m.regs().v.reg[vd];
+        check(!execute(m, compare_inst(0x18, 6, vd, 3, vs2, false)),
+              "comparison with vstart at or past vl completes");
+        check(m.regs().v.reg[vd] == before,
+              "comparison with no body elements preserves the full mask destination");
+        check(m.regs().v.csr.vstart == 0,
+              "comparison with vstart at or past vl clears vstart");
+    }
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

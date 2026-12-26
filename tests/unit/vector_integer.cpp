@@ -4283,6 +4283,43 @@ CVMT_CASE(vector_integer_zvkt_extend_signedness_boundaries) {
     }
 }
 
+CVMT_CASE(vector_integer_carry_mask_alias_restart_and_encoding) {
+    constexpr unsigned vd = 0, vs2 = 8;
+    constexpr auto carry_inst = [](unsigned funct6, unsigned funct3, unsigned vd,
+                                   unsigned operand, unsigned source, bool vm) {
+        return ((funct6 & 0x3Fu) << 26) | ((source & 31u) << 20) |
+               ((operand & 31u) << 15) | ((funct3 & 7u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) |
+               ((vd & 31u) << 7) | 0x57u;
+    };
+
+    vm64 m{0x4000};
+    configure_full(m, 0); // e8,m1; mask-result tails are agnostic.
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    // vm=0 supplies carry-in from v0; it does not predicate execution.
+    // Destination v0 aliases that carry-in source and must use the snapshot.
+    m.regs().v.reg[0][0] = 0b1011; // prestart=1, lane1 carry=1, lane2=0, lane3=1.
+    for (unsigned lane = 0; lane < 4; ++lane)
+        put(m.regs().v.reg, vs2, lane, 8, 0xFF);
+    const auto vmadc_vi_v0 = carry_inst(0x11, 3, vd, 0, vs2, false);
+    check(!execute(m, vmadc_vi_v0), "vmadc.vi uses v0 as carry-in while writing v0");
+    check((m.regs().v.reg[0][0] & 0xFFFFu) == 0xFFFBu,
+          "vmadc.vi snapshots aliased carry-in, resumes at vstart, and agnostic-fills mask tails");
+    check(m.regs().v.csr.vstart == 0,
+          "vmadc.vi clears vstart after completing the restarted mask result");
+
+    // Carry-in instructions reserve vm=1; accepting it would silently change
+    // the encoded operation into an instruction with no carry-in.
+    m.regs().v.csr.vstart = 0;
+    const auto before = m.regs().v.reg;
+    const auto bad_vadc_vm = execute(m, carry_inst(0x10, 0, 8, 12, vs2, true));
+    check(bad_vadc_vm && std::holds_alternative<cvm::illegal_instruction>(*bad_vadc_vm),
+          "vadc.vv rejects the reserved vm=1 encoding");
+    check(m.regs().v.reg == before && m.regs().v.csr.vstart == 0,
+          "reserved vadc encoding leaves vector state unchanged");
+}
+
 CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
     vm64 m{0x4000};
     configure_full(m, 0); // e8,m1, VLMAX=16

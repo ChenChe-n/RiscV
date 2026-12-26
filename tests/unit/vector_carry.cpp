@@ -445,6 +445,29 @@ CVMT_CASE(vector_carry_data_destination_exact_source_overlap) {
 }
 
 
+CVMT_CASE(vector_carry_zvkt_vmsbc_vx_vstart_preserves_prestart_and_uses_old_v0) {
+    constexpr unsigned vd = 8, vs2 = 12;
+    vm64_zvkt m{0x4000};
+    configure(m, 0); // e8,m1; vta=0
+    m.regs().v.csr.vl = 5;
+    m.regs().v.csr.vstart = 2;
+    m.regs().x.st(3, 5);
+    m.regs().v.reg[0][0] = 0b00100; // Borrow-in only on lane 2.
+    m.regs().v.reg[vd][0] = 0b00001; // Preserve lane 0; lane 1 is zero.
+    put(m.regs().v.reg, vs2, 2, 8, 5); // Equal plus borrow-in => borrow.
+    put(m.regs().v.reg, vs2, 3, 8, 4); // Less than scalar => borrow.
+    put(m.regs().v.reg, vs2, 4, 8, 5); // Equal without borrow-in => no borrow.
+
+    check(!execute(m, carry_inst(0x13, 4, vd, 3, vs2, false)),
+          "Zvkt vmsbc.vx resumes at vstart using v0 borrow-in");
+    check((m.regs().v.reg[vd][0] & 0x1Fu) == 0b01101,
+          "vmsbc.vx preserves prestart bits and computes resumed borrow-outs");
+    check((m.regs().v.reg[vd][0] & 0xFFFFu) == 0xFFEDu,
+          "vmsbc.vx sets mask-result tail bits agnostic through VLMAX");
+    check(m.regs().v.csr.vstart == 0,
+          "Zvkt vmsbc.vx clears vstart after resumed execution");
+}
+
 CVMT_CASE(vector_carry_zvkt_mask_results_all_widths_and_forms) {
     constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
     constexpr std::array<unsigned, 4> sew_bits{8, 16, 32, 64};
