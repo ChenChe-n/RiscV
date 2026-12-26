@@ -423,6 +423,66 @@ CVMT_CASE(vector_carry_data_destination_exact_source_overlap) {
 }
 
 
+CVMT_CASE(vector_carry_zvkt_mask_results_all_widths_and_forms) {
+    constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
+    constexpr std::array<unsigned, 4> sew_bits{8, 16, 32, 64};
+    constexpr std::array<unsigned, 4> vtype_sew{0, 1u << 3, 2u << 3, 3u << 3};
+    vm64_zvkt m{0x4000};
+
+    for (std::size_t width = 0; width < sew_bits.size(); ++width) {
+        const unsigned sew = sew_bits[width];
+        const auto all_ones = mask_for(sew);
+        configure(m, vtype_sew[width]); // eSEW,m1
+        m.regs().v.csr.vl = 4;
+        m.regs().v.reg[0][0] = 0b0101; // carry/borrow-in on lanes 0 and 2
+        m.regs().x.st(3, 1);
+        const std::array<std::uint64_t, 4> a{0, 1, all_ones, all_ones - 1};
+        const std::array<std::uint64_t, 4> b{all_ones, all_ones, 0, 1};
+        for (std::uint64_t lane = 0; lane < 4; ++lane) {
+            put(m.regs().v.reg, vs1, lane, sew, a[lane]);
+            put(m.regs().v.reg, vs2, lane, sew, b[lane]);
+        }
+
+        for (const auto [form, operand, funct3] :
+             {std::array<unsigned, 3>{0, vs1, 0}, std::array<unsigned, 3>{1, 3, 4}}) {
+            for (const bool vm : {false, true}) {
+                check(!execute(m, carry_inst(0x11, funct3, vd, operand, vs2, vm)),
+                      std::format("Zvkt vmadc form={} vm={} executes at SEW={}", form, vm, sew));
+                for (std::uint64_t lane = 0; lane < 4; ++lane) {
+                    const auto lhs = form == 0 ? a[lane] : std::uint64_t{1};
+                    const auto carry_in = !vm && ((0b0101u >> lane) & 1u);
+                    const bool expected = lhs > all_ones - b[lane] ||
+                        (carry_in && lhs == all_ones - b[lane]);
+                    check(((m.regs().v.reg[vd][0] >> lane) & 1u) == expected,
+                          std::format("Zvkt vmadc form={} vm={} SEW={} lane={} boundary", form, vm, sew, lane));
+                }
+            }
+        }
+
+        // vmsbc.vv/vx: verify mask writeback for both carry-in modes, including
+        // equality and underflow boundaries at every supported element width.
+        for (std::uint64_t lane = 0; lane < 4; ++lane) {
+            put(m.regs().v.reg, vs1, lane, sew, a[lane]);
+            put(m.regs().v.reg, vs2, lane, sew, b[lane]);
+        }
+        for (const auto [form, operand, funct3] :
+             {std::array<unsigned, 3>{0, vs1, 0}, std::array<unsigned, 3>{1, 3, 4}}) {
+            for (const bool vm : {false, true}) {
+                check(!execute(m, carry_inst(0x13, funct3, vd, operand, vs2, vm)),
+                      std::format("Zvkt vmsbc form={} vm={} executes at SEW={}", form, vm, sew));
+                for (std::uint64_t lane = 0; lane < 4; ++lane) {
+                    const auto lhs = form == 0 ? a[lane] : std::uint64_t{1};
+                    const auto borrow_in = !vm && ((0b0101u >> lane) & 1u);
+                    const bool expected = b[lane] < lhs || (borrow_in && b[lane] == lhs);
+                    check(((m.regs().v.reg[vd][0] >> lane) & 1u) == expected,
+                          std::format("Zvkt vmsbc form={} vm={} SEW={} lane={} boundary", form, vm, sew, lane));
+                }
+            }
+        }
+    }
+}
+
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

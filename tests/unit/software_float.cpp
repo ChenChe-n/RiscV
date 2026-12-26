@@ -788,6 +788,49 @@ CVMT_CASE(softfloat_integer_conversion_forms_boundaries_and_flags_through_step) 
           "FCVT.S.LU rounds UINT64_MAX and preserves accrued flags");
 }
 
+CVMT_CASE(softfloat_zfa_fcvtmod_w_d_modulo_and_flags) {
+    machine_zfa_d m{0x4000};
+    const auto run = [&](std::uint32_t inst) {
+        m.regs().pc = 0;
+        m.mem().store<std::uint32_t>(0, inst);
+        return m.step();
+    };
+    const auto fcvtmod = [](std::uint8_t rd = 5) {
+        return r_inst(rd, 1, 10, 8, 0x61); // FCVTMOD.W.D, fixed RTZ
+    };
+
+    m.regs().f.st(10, 0x41F0'0000'0010'0000ull); // 2^32 + 1
+    check(!run(fcvtmod()) && m.regs().x.ld(5) == 1 &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FCVTMOD.W.D keeps low 32 bits of an out-of-range positive result and raises NV");
+
+    m.regs().f.st(10, 0xC1E0'0000'0010'0000ull); // -(2^31 + 0.5)
+    m.regs().f.fcsr = 0;
+    check(!run(fcvtmod()) && m.regs().x.ld(5) == 0xFFFF'FFFF'8000'0000ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FCVTMOD.W.D truncates toward zero before modulo and raises NX for an in-range rounded result");
+
+    m.regs().f.st(10, 0x41E0'0000'0000'0000ull); // +2^31
+    m.regs().f.fcsr = 0;
+    check(!run(fcvtmod()) && m.regs().x.ld(5) == 0xFFFF'FFFF'8000'0000ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FCVTMOD.W.D returns the modulo result for +2^31 and raises NV like FCVT.W.D");
+
+    for (const auto value : {0x7FF0'0000'0000'0000ull, 0x7FF8'0000'0000'1234ull}) {
+        m.regs().f.st(10, value); // +infinity or qNaN
+        m.regs().f.fcsr = 0;
+        check(!run(fcvtmod()) && m.regs().x.ld(5) == 0 &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x10u,
+              "FCVTMOD.W.D converts infinity and NaN to zero and raises NV");
+    }
+
+    m.regs().f.st(10, 0x3FF8'0000'0000'0000ull); // 1.5
+    m.regs().f.fcsr = 0;
+    const auto bad_rm = run(r_inst(5, 0, 10, 8, 0x61));
+    check(bad_rm && std::holds_alternative<cvm::illegal_instruction>(*bad_rm) &&
+              m.regs().pc == 0 && m.regs().f.fcsr == 0,
+          "FCVTMOD.W.D rejects any encoding other than fixed RTZ without changing state");
+}
 CVMT_CASE(softfloat_zfa_round_aliases_and_zfhmin_conversion_matrix) {
     machine_zfa_s zs{0x4000};
     const auto run_zs = [&](std::uint32_t inst) {

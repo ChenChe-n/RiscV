@@ -534,6 +534,29 @@ CVMT_CASE(rva23u64_u_mode_interrupt_enters_machine_mode) {
                    std::format("interrupt entry saves MIE in MPIE (mstatus={:#x})", mstatus));
     cvmtest::check((mstatus & (1ull << 3)) == 0,
                    std::format("interrupt entry clears MIE (mstatus={:#x})", mstatus));
+
+    // In U mode, M-mode interrupts are globally enabled regardless of mstatus.MIE.
+    profile_vm mie_off{0x4000};
+    auto& u = mie_off.regs();
+    mie_off.mem().pmp().set_addr(0, 0x4000 >> 2);
+    mie_off.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                      cvm::detail::vram::pmp_file::w |
+                                      cvm::detail::vram::pmp_file::x |
+                                      cvm::detail::vram::pmp_file::a_tor);
+    u.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    u.csr.write(cvm::detail::reg::csr_addr::mie, meip);
+    u.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    u.csr.write(cvm::detail::reg::csr_addr::mstatus, 0); // MRET leaves MIE=0 in U mode.
+    mie_off.mem().template store<std::uint32_t>(machine_code, mret);
+    mie_off.mem().template store<std::uint32_t>(user_code, addi_x3_5);
+    u.pc = machine_code;
+    cvmtest::check(!mie_off.step() && u.csr.level() == cvm::mode_u &&
+                       (u.csr.mstatus() & (1ull << 3)) == 0,
+                   "profile enters U mode with MIE clear");
+    u.csr.set_pending(meip, true);
+    cvmtest::check(!mie_off.step() && u.csr.level() == cvm::mode_m &&
+                       u.pc == machine_code + 0x100 && u.x.ld(3) == 5,
+                   "U-mode receives an enabled M interrupt while MIE is clear");
 }
 
 CVMT_CASE(rva23u64_u_mode_fs_off_traps_fp_and_fcsr_access) {
