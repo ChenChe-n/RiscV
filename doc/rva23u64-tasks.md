@@ -11,7 +11,6 @@
 - [ ] **RVV 配置和写回策略**：逐类核对 `vtype`/SEW/LMUL、mask、tail、`vstart`、`vl=0`、agnostic/undisturbed 行为；覆盖多 LMUL 和边界条件。覆盖 `vector_state`、`vector_config`、`vector_integer`、`vector_compare`、`vector_carry`、`vector_mac`、`vector_float`。
 - [ ] **RVV EEW/EMUL 与 overlap 矩阵**：完成 widening/narrowing、mask overlap、indexed/ordered-indexed、segment、非法 EEW/EMUL 的合法/非法成对覆盖。覆盖 `vector_integer`、`vector_mac`、`vector_memory`。
 - [ ] **RVV 访存 fault 与 restart**：核对普通/有序/索引/segment load-store 的跨页 fault、精确 `vstart`、部分完成状态、mask 与非对齐访问；确保失败时只提交规范允许的部分状态。覆盖 `vector_memory`、`zicclsm`、`rva23_profile`。
-- [ ] **Zvbb/Zvkt profile 集成**：在完整 RVA23U64 VM 的 U-mode profile 测试中分别执行一条 `Zvbb` 指令和一条 Zvkt-enabled RVV 指令，核对 tag、dispatch、VS 状态和结果组合。
 - [ ] **强制标量指令与裁切矩阵**：逐项对照 profile mandatory 扩展的 RV64I/M/A/C、F/D、B、Zicond、Zcb、Zcmop/Zimop、Zfa/Zfhmin、Zawrs、提示指令与计数器；核对保留编码、扩展依赖和关闭扩展后的非法指令/零成本。覆盖对应单元测试、`gating`、`rva23_profile`。
 - [ ] **浮点 profile 语义矩阵**：以 SoftFloat 为执行路径，核对 F/D、Zfa、Zfhmin 的舍入模式、异常标志、NaN/NaN-boxing、边界值和 U-mode 状态使能；补发现的差异。覆盖 `software_float`、`zfa`、`zfhmin`、`vector_float`、`rva23_profile`。
 - [ ] **U-mode、Supm 与精确陷阱验收**：按不启用 S-mode 的 RVA23U64 组合核对 CSR 可见性、异常/中断交付、MPRV、指针遮蔽、CBO 权限和取指；为组合边界检查 `mepc/mtval`、访存副作用与状态提交。覆盖 `supm`、`priv`、`envtrap`、`cmo`、`rva23_profile`。
@@ -27,5 +26,5 @@
 
 - Berkeley SoftFloat 由 CMake 构建并用于标量/向量 F/D；无浮点配置的 `rv64i` 不链接 SoftFloat 运行时代码。
 - 本轮补上 V 1.0 的 `vwredsumu.vs`、`vwredsum.vs`，覆盖 SEW 8/16/32、扩展和回绕、mask、overlap、非法 SEW/`vstart` 及扩展关闭；单宽 reduction 增加 SEW=16 覆盖，并修正 LMUL>1 时 scalar reduction tail 不应越过单寄存器写入的问题。
-- 近期已验证的改动还包括 CSR `rd=x0` 读取优化及计数测试、indexed load EEW overlap 修复、M/MPRV/Supm/CBO 精确异常覆盖、Zvkt gather 与算术边界、`vfmv.v.f` 广播和 Zfa signaling NaN 标志测试；历史记录见 Git 提交。
+- 近期已验证的改动还包括 CSR `rd=x0` 读取优化及计数测试、indexed load EEW overlap 修复、M/MPRV/Supm/CBO 精确异常覆盖、Zvkt gather 与算术边界、`vfmv.v.f` 广播、Zfa signaling NaN 标志，以及完整 profile VM 中 U-mode 执行 Zvbb `vbrev.v` 和 Zvkt-list vector arithmetic；历史记录见 Git 提交。
 - 本轮 MinGW GCC Release 全量重编后 unit suite 为 46/46 通过；新增 reduction 所在的 `vector_integer` 定向测试也通过。

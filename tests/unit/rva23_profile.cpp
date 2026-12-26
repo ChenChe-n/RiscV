@@ -834,6 +834,8 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
     constexpr auto vsetvli_x2_x1_e8m1 = (1u << 15) | (7u << 12) | (2u << 7) | 0x57u;
     constexpr auto vadd_vv_x8_x9_x10 = (1u << 25) | (9u << 20) | (10u << 15) |
                                        (8u << 7) | 0x57u;
+    constexpr auto vbrev_v_x8_x9 = (0x12u << 26) | (1u << 25) | (9u << 20) |
+                                    (10u << 15) | (2u << 12) | (8u << 7) | 0x57u;
     constexpr auto csrrs_x5_vl = (0xC20u << 20) | (2u << 12) | (5u << 7) | 0x73u;
     constexpr auto csrrs_x6_vtype = (0xC21u << 20) | (2u << 12) | (6u << 7) | 0x73u;
     constexpr auto csrrs_x7_vlenb = (0xC22u << 20) | (2u << 12) | (7u << 7) | 0x73u;
@@ -858,11 +860,12 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
     m.mem().template store<std::uint32_t>(machine_code, mret);
     m.mem().template store<std::uint32_t>(entry, vsetvli_x2_x1_e8m1);
     m.mem().template store<std::uint32_t>(entry + 4, vadd_vv_x8_x9_x10);
-    m.mem().template store<std::uint32_t>(entry + 8, csrrs_x5_vl);
-    m.mem().template store<std::uint32_t>(entry + 12, csrrs_x6_vtype);
-    m.mem().template store<std::uint32_t>(entry + 16, csrrs_x7_vlenb);
-    m.mem().template store<std::uint32_t>(entry + 20, csrrw_x0_vstart_x11);
-    m.mem().template store<std::uint32_t>(entry + 24, csrrs_x12_vstart);
+    m.mem().template store<std::uint32_t>(entry + 8, vbrev_v_x8_x9);
+    m.mem().template store<std::uint32_t>(entry + 12, csrrs_x5_vl);
+    m.mem().template store<std::uint32_t>(entry + 16, csrrs_x6_vtype);
+    m.mem().template store<std::uint32_t>(entry + 20, csrrs_x7_vlenb);
+    m.mem().template store<std::uint32_t>(entry + 24, csrrw_x0_vstart_x11);
+    m.mem().template store<std::uint32_t>(entry + 28, csrrs_x12_vstart);
 
     c.pc = machine_code;
     cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
@@ -872,23 +875,27 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
     cvmtest::check(!m.step() && c.pc == entry + 8 &&
                        cvm::detail::exec::vector::element(c.v, 8, 0, 8) == 12 &&
                        cvm::detail::exec::vector::element(c.v, 8, 1, 8) == 42,
-                   "U mode executes vector arithmetic with the configured vector state");
-    cvmtest::check(!m.step() && c.pc == entry + 12 && c.x.ld(5) == 2,
+                   "U mode executes a Zvkt-listed vector arithmetic operation");
+    cvmtest::check(!m.step() && c.pc == entry + 12 &&
+                       cvm::detail::exec::vector::element(c.v, 8, 0, 8) == 0xE0 &&
+                       cvm::detail::exec::vector::element(c.v, 8, 1, 8) == 0xC8,
+                   "U mode executes Zvbb vbrev.v through the mandatory profile dispatch");
+    cvmtest::check(!m.step() && c.pc == entry + 16 && c.x.ld(5) == 2,
                    "U mode reads the read-only vl vector CSR");
-    cvmtest::check(!m.step() && c.pc == entry + 16 && c.x.ld(6) == 0,
+    cvmtest::check(!m.step() && c.pc == entry + 20 && c.x.ld(6) == 0,
                    "U mode reads the read-only vtype vector CSR");
-    cvmtest::check(!m.step() && c.pc == entry + 20 && c.x.ld(7) == 16,
+    cvmtest::check(!m.step() && c.pc == entry + 24 && c.x.ld(7) == 16,
                    "U mode reads the read-only vlenb vector CSR");
-    cvmtest::check(!m.step() && c.pc == entry + 24 && c.v.csr.vstart == 1,
+    cvmtest::check(!m.step() && c.pc == entry + 28 && c.v.csr.vstart == 1,
                    "U mode writes the user-accessible vstart vector CSR");
-    cvmtest::check(!m.step() && c.pc == entry + 28 && c.x.ld(12) == 1,
+    cvmtest::check(!m.step() && c.pc == entry + 32 && c.x.ld(12) == 1,
                    "U mode reads back vstart after writing it");
 
     c.x.st(13, 5); // vxrm=2, vxsat=1 through the packed vcsr alias.
-    m.mem().template store<std::uint32_t>(entry + 28, csrrw_x0_vcsr_x13);
-    m.mem().template store<std::uint32_t>(entry + 32, csrrs_x14_vxrm);
-    m.mem().template store<std::uint32_t>(entry + 36, csrrs_x15_vxsat);
-    c.pc = entry + 28;
+    m.mem().template store<std::uint32_t>(entry + 32, csrrw_x0_vcsr_x13);
+    m.mem().template store<std::uint32_t>(entry + 36, csrrs_x14_vxrm);
+    m.mem().template store<std::uint32_t>(entry + 40, csrrs_x15_vxsat);
+    c.pc = entry + 32;
     cvmtest::check(!m.step() && c.v.csr.vxrm == 2 && c.v.csr.vxsat == 1,
                    "U mode writes the packed vcsr alias");
     cvmtest::check(!m.step() && c.x.ld(14) == 2,
@@ -901,7 +908,7 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
     };
     const std::array<std::uint16_t, 3> readonly_csrs{0xC20u, 0xC21u, 0xC22u};
     for (unsigned index = 0; index < readonly_writes.size(); ++index) {
-        const std::uint64_t fault_pc = entry + 40 + index * 4;
+        const std::uint64_t fault_pc = entry + 44 + index * 4;
         m.mem().template store<std::uint32_t>(fault_pc, readonly_writes[index]);
         if (index != 0) {
             c.csr.write(cvm::detail::reg::csr_addr::mepc, fault_pc);
