@@ -56,6 +56,12 @@ namespace {
                ((vd & 31u) << 7) | 0x57u;
     }
 
+    constexpr std::uint32_t divide_inst(unsigned funct6, bool vx, unsigned vd,
+                                        unsigned operand, unsigned vs2, bool vm = true) {
+        return ((funct6 & 0x3Fu) << 26) | ((vs2 & 31u) << 20) |
+               ((operand & 31u) << 15) | ((vx ? 4u : 0u) << 12) |
+               (static_cast<std::uint32_t>(vm) << 25) | ((vd & 31u) << 7) | 0x57u;
+    }
     constexpr std::uint32_t vsmul_inst(bool vx, unsigned vd, unsigned operand,
                                        unsigned vs2, bool vm = true) {
         return (0x27u << 26) | ((vs2 & 31u) << 20) | ((operand & 31u) << 15) |
@@ -3313,6 +3319,57 @@ CVMT_CASE(vector_integer_widening_reductions_sign_mask_overlap_and_gating) {
           "widening reductions remain illegal when isa::v is disabled");
 }
 
+CVMT_CASE(vector_integer_divide_zero_and_signed_overflow_edges) {
+    constexpr unsigned vd = 8, divisor_reg = 12, dividend_reg = 16;
+    constexpr std::array<unsigned, 4> funct6{{0x20, 0x21, 0x22, 0x23}};
+    constexpr std::uint64_t sign = std::uint64_t{1} << 63;
+    constexpr std::uint64_t mask = ~std::uint64_t{0};
+    vm64 m{0x4000};
+    configure_full(m, 3u << 3); // e64,m1
+    m.regs().v.csr.vl = 3;
+    const std::array<std::uint64_t, 3> dividends{{sign, sign, 7}};
+    const std::array<std::uint64_t, 3> divisors{{0, mask, 3}};
+    for (unsigned lane = 0; lane < dividends.size(); ++lane) {
+        put(m.regs().v.reg, dividend_reg, lane, 64, dividends[lane]);
+        put(m.regs().v.reg, divisor_reg, lane, 64, divisors[lane]);
+    }
+
+    for (const unsigned op : funct6) {
+        check(!execute(m, divide_inst(op, false, vd, divisor_reg, dividend_reg)),
+              std::format("vector divide/remainder funct6={:02x} handles extreme operands", op));
+        const std::array<std::uint64_t, 3> expected = op == 0x20
+            ? std::array<std::uint64_t, 3>{{mask, 0, 2}}
+            : op == 0x21
+                ? std::array<std::uint64_t, 3>{{mask, sign, 2}}
+                : op == 0x22
+                    ? std::array<std::uint64_t, 3>{{sign, sign, 1}}
+                    : std::array<std::uint64_t, 3>{{sign, 0, 1}};
+        for (unsigned lane = 0; lane < expected.size(); ++lane)
+            cvmtest::check_eq(get(m.regs().v.reg, vd, lane, 64), expected[lane],
+                              std::format("divide/remainder funct6={:02x} lane={}", op, lane));
+    }
+
+    // Scalar forms share the same extreme cases: divisor zero, then -1 for INT64_MIN.
+    m.regs().x.st(1, 0);
+    for (const unsigned op : funct6) {
+        check(!execute(m, divide_inst(op, true, vd, 1, dividend_reg)),
+              std::format("vector-scalar divide/remainder funct6={:02x} accepts zero divisor", op));
+        for (unsigned lane = 0; lane < dividends.size(); ++lane) {
+            const std::uint64_t expected = op == 0x20 || op == 0x21 ? mask : dividends[lane];
+            cvmtest::check_eq(get(m.regs().v.reg, vd, lane, 64), expected,
+                              std::format("zero-divisor funct6={:02x} lane={}", op, lane));
+        }
+    }
+    m.regs().x.st(1, mask);
+    check(!execute(m, divide_inst(0x21, true, vd, 1, dividend_reg)),
+          "vdiv.vx handles INT64_MIN divided by -1");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 64), sign,
+                      "signed quotient overflow returns the dividend bit pattern");
+    check(!execute(m, divide_inst(0x23, true, vd, 1, dividend_reg)),
+          "vrem.vx handles INT64_MIN remainder -1");
+    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 64), std::uint64_t{0},
+                      "signed remainder overflow case returns zero");
+}
 CVMT_CASE(vsmul_vv_vx_rounding_saturation_and_policies) {
     constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
     vm64 m{0x4000};

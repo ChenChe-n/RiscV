@@ -1617,15 +1617,28 @@ namespace cvm::detail::exec {
                         const std::uint64_t input = source[static_cast<std::size_t>(i)];
                         std::uint64_t result = 0;
                         if constexpr (Widen) {
-                            if (type.sew == 16u)
-                                result = softfp::convert<16, 32>(static_cast<std::uint16_t>(input));
-                            else
-                                result = softfp::convert<32, 64>(static_cast<std::uint32_t>(input));
+                            if (type.sew == 16u) {
+                                const auto half = static_cast<std::uint16_t>(input);
+                                result = softfp::convert<16, 32>(half);
+                                if (f::fp::is_nan<16>(half))
+                                    result = f::fp::value<32>::canonical;
+                            } else {
+                                const auto single = static_cast<std::uint32_t>(input);
+                                result = softfp::convert<32, 64>(single);
+                                if (f::fp::is_nan<32>(single))
+                                    result = f::fp::value<64>::canonical;
+                            }
                         } else {
-                            if (type.sew == 16u)
-                                result = softfp::convert<32, 16>(static_cast<std::uint32_t>(input));
-                            else
+                            if (type.sew == 16u) {
+                                const auto single = static_cast<std::uint32_t>(input);
+                                result = softfp::convert<32, 16>(single);
+                                if (f::fp::is_nan<32>(single))
+                                    result = f::fp::value<16>::canonical;
+                            } else {
                                 result = softfp::convert<64, 32>(input);
+                                if (f::fp::is_nan<64>(input))
+                                    result = f::fp::value<32>::canonical;
+                            }
                         }
                         vector::set_element(c.v, vd, i, dest_eew, result);
                     }

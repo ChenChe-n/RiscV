@@ -1741,11 +1741,10 @@ CVMT_CASE(zvfhmin_vfwcvt_nan_subnormal_and_active_lane_flags) {
     check(!execute(m, convert_inst(0x0C)), "vfwcvt.f.f.v converts special half values");
     check(get(m, vd, 0, 32) == 0x33800000u,
           "minimum half subnormal widens exactly to binary32");
-    check((get(m, vd, 1, 32) & 0x7F800000u) == 0x7F800000u &&
-              (get(m, vd, 1, 32) & 0x007FFFFFu) != 0,
-          "quiet NaN remains NaN when widened");
-    check((m.regs().f.fcsr & 0x10u) != 0,
-          "active signaling NaN raises NV during widening conversion");
+    check(get(m, vd, 1, 32) == 0x7FC00000u,
+          "quiet half NaN widens to the canonical single NaN");
+    check(get(m, vd, 2, 32) == 0x7FC00000u && (m.regs().f.fcsr & 0x10u) != 0,
+          "signaling half NaN widens to canonical NaN and raises NV");
 
     configure(m);
     m.regs().v.csr.vl = 2;
@@ -1759,6 +1758,17 @@ CVMT_CASE(zvfhmin_vfwcvt_nan_subnormal_and_active_lane_flags) {
           "masked signaling NaN does not contribute NV");
     check(get(m, vd, 0, 32) == 0x3F802000u,
           "active vector source lane is converted while the signaling NaN lane is masked");
+
+    configure(m);
+    m.regs().v.csr.vl = 2;
+    m.regs().f.fcsr = 0;
+    put(m, vs2, 0, 32, 0xFFC12345u); // negative qNaN with payload
+    put(m, vs2, 1, 32, 0xFF812345u); // negative sNaN with payload
+    check(!execute(m, convert_inst(0x14)), "vfncvt.f.f.w narrows NaN inputs");
+    check(get(m, vd, 0, 16) == 0x7E00u && get(m, vd, 1, 16) == 0x7E00u,
+          "quiet and signaling single NaNs narrow to canonical half NaN");
+    check((m.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "only signaling NaN narrowing raises NV");
 }
 
 CVMT_CASE(zvfhmin_float_conversion_preserves_signed_zero_and_infinity) {

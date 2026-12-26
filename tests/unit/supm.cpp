@@ -85,6 +85,19 @@ CVMT_CASE(pmlen_zero_leaves_tagged_load_address_untouched) {
     check(mtval == tagged, "PMLEN=0 fault reports the original tagged address");
 }
 
+CVMT_CASE(rv64_invalid_pmlen_update_preserves_enabled_masking) {
+    bare_vm m{0x4000};
+    auto& c = m.regs();
+    c.csr.set_level(cvm::mode_u);
+    constexpr std::uint64_t tagged = tag | va;
+
+    check(c.upm.set_pmlen(7) && c.upm.pmlen() == 7,
+          "RV64 enables the supported seven-bit pointer mask");
+    check(!c.upm.set_pmlen(8), "RV64 rejects an unsupported PMLEN above seven bits");
+    check(c.upm.pmlen() == 7 && exec::mask_user_data_pointer(c, tagged) == va,
+          "rejected PMLEN update preserves the active mask and tagged-address result");
+}
+
 CVMT_CASE(atomic_load_uses_masked_address) {
     atomic_vm m{0x4000};
     m.regs().upm.set_pmlen(7);

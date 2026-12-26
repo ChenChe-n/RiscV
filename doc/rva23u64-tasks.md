@@ -38,5 +38,6 @@
 - 本轮额外补充 Zvfhmin widening/narrowing 对正负零、正负无穷及精确转换 flags 的测试；标量 FMA 融合单次舍入边界覆盖 S/D（分别精确得到 −2^-46、−2^-104）。`software_float` 与 `vector_float` 定向 CTest 均通过。RVV config 与 vector-memory 审计未发现有充分证据支持的新缺陷；因此没有添加猜测性实现改动。
 - 本轮补充 SC.D 在无 reservation 时仍对目标地址执行 store/PMA 检查的 fault 回归，以及 Zfa FROUND/FROUNDNX 的 S/D qNaN、sNaN canonical NaN 与 NV 测试；另覆盖 e64 `vwmaccu.vx` 累加回绕。新增 U-mode Supm+CBO.ZERO tagged-pointer 集成测试及 indexed RVV load/store 在 XLEN 地址回绕下从非零 `vstart` 重启的测试。GCC Release 全构建 112/112 成功；排除 benchmark 的 CTest 54/54 无失败（4 个 guest 项因环境跳过）。
 - 随后并行补充 `FROUNDNX.S/D` 对正负无穷保持原位型且不置 flags，以及 `vsetvl rd=x0,rs1=x0` 在新旧 VLMAX 相等时沿用当前 `vl`、更新 `vtype` 并清除 `vstart`。定向 `software_float` 和 `vector_config` 均通过。
+- 本轮 RVV 专项继续补齐：修正 Zvfhmin widening/narrowing 转换对 qNaN/sNaN 的结果为 canonical NaN，同时保留 sNaN 的 NV；新增 `vdivu/vdiv/vremu/vrem` 的 e64 除零、INT64_MIN/−1 商余边界；增加 RV64 Supm 拒绝 PMLEN=8 后继续使用 PMLEN=7 的 U-mode 检查。`vector_float`、`vector_integer`、`supm` 定向测试通过。
 - Zkt/Zvkt 目前只有功能测试及有限源码/反汇编抽查。尚无完整操作形式逐项目标代码审查，也无宿主平台恒定时延证据；不能据此宣称 DIEL 已验收。
 - 最近 MinGW GCC Release 全构建 118/118 成功；最新排除 benchmark 的 CTest 54/54 无失败（48 pass、4 项环境跳过），`difftest` 与 `fptest` 通过。最近两批继续补充标量/向量 FP NaN 矩阵、Zicclsm 普通访存与原子对齐、CBO 权限、WRS reservation 往返，以及 DTB 的 V/Zvbb/Zvbc/Zvfhmin 报告。最近完整 CTest 61/61 无失败（5 项环境跳过，7 个 benchmark 通过）。I-only 差分参考使用不含 C 的 assembler march。
