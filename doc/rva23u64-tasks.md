@@ -5,7 +5,7 @@
 ## 待办
 
 - [ ] **RVV overlap/EEW**：完成 widening、mask overlap、非法 EEW/EMUL、agnostic 写回的剩余组合审查。已修复普通 indexed load 的跨 EEW overlap，覆盖 indexed load 非法 fractional/低端与合法高端/低端 overlap，并补了 ordered EI16、m8/m2 的高端/低端对照；其他测试覆盖多类整数/浮点 widening 与 narrowing、比较写回 v0、carry、gather 和 segment overlap。
-- [ ] **Profile acceptance**：逐项核对 mandatory 扩展的指令、CSR、特权和边界语义；已覆盖 M 扩展除零/溢出、MPRV/MRET、MPRV+Supm+Zicclsm 非对齐 LD/SD、CBCFE、Zicclsm U-mode misalignment 和授权 U-mode CBO.ZERO 未对齐地址，仍不是完整验收矩阵。
+- [ ] **Profile acceptance**：逐项核对 mandatory 扩展的指令、CSR、特权和边界语义；已覆盖 M 扩展除零/溢出、MPRV/MRET、MPRV+Supm+Zicclsm 非对齐 LD/SD、CBCFE、Zicclsm U-mode misalignment、授权 U-mode CBO.ZERO 成功清零及 PMP 拒绝时的精确 store fault，仍不是完整验收矩阵。
 
 ## DIEL 证据跟进（不阻塞功能验收）
 

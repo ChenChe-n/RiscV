@@ -1313,6 +1313,45 @@ CVMT_CASE(rva23u64_u_mode_cbo_permissions_follow_menvcfg_without_s_mode) {
         block_zeroed &= m.mem().template load<std::uint8_t>(block + offset).value == 0;
     cvmtest::check(block_zeroed,
                    "U-mode CBO.ZERO with an unaligned address clears the complete configured cache block");
+
+    // The environment grants CBO.ZERO, but PMP denies writes to the block.
+    // A failed whole-block permission check must trap precisely and write nothing.
+    m.mem().template store<std::uint32_t>(user_code, 0x00000073u); // ECALL returns to M.
+    c.pc = user_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m,
+                   "U-mode ECALL returns to M before reconfiguring PMP");
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        m.mem().template store<std::uint8_t>(block + offset, 0xA5u);
+    m.mem().pmp().set_addr(0, 0x2800 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_addr(1, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(1, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.x.st(5, block + 0x21);
+    const std::uint64_t denied_op_pc = user_code + 12;
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, denied_op_pc);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "PMP-denied CBO.ZERO test enters U mode while environment permission stays enabled");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100,
+                   "PMP denial of an authorized U-mode CBO.ZERO is delivered to M mode");
+    std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(mcause == 7 && mepc == denied_op_pc && mtval == block + 0x21,
+                   "PMP-denied CBO.ZERO reports precise store access fault and operand address");
+    bool denied_block_unchanged = true;
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        denied_block_unchanged &= m.mem().template load<std::uint8_t>(block + offset).value == 0xA5u;
+    cvmtest::check(denied_block_unchanged,
+                   "PMP-denied CBO.ZERO leaves every byte of the cache block unchanged");
 }
 
 CVMT_CASE(rva23u64_mprv_data_access_and_mret_clear) {
