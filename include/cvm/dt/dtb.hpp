@@ -197,6 +197,7 @@ namespace cvm::dt {
             add(isa::has<isa::zicboz, Ext...>, "zicboz");
             add(isa::has<isa::zic64b, Ext...>, "zic64b");
             add(isa::has<isa::ziccif, Ext...>, "ziccif");
+            add(isa::has<isa::zicclsm, Ext...>, "zicclsm");
             add(isa::has<isa::ziccrse, Ext...>, "ziccrse");
             add(isa::has<isa::ziccamoa, Ext...>, "ziccamoa");
             add(isa::has<isa::za64rs, Ext...>, "za64rs");

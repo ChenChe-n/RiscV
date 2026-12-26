@@ -98,18 +98,18 @@ CVMT_CASE(dtb_isa_exact_extensions_and_omissions) {
     const std::vector<std::string> expected{
         "i", "m", "a", "f", "d", "c", "b", "svade", "za64rs", "zawrs",
         "zba", "zbb", "zbs", "zcb", "zcmop", "zfa", "zfhmin", "zic64b",
-        "zicbom", "zicbop", "zicboz", "ziccamoa", "ziccif", "ziccrse",
+        "zicbom", "zicbop", "zicboz", "ziccamoa", "ziccif", "zicclsm", "ziccrse",
         "zicntr", "zicond", "zicsr", "zifencei", "zihintntl", "zihintpause",
         "zihpm", "zimop", "zvbc"};
     check(p.string("riscv,isa-base") == "rv64i", "isa-base exact RV64 base");
     const std::string expected_legacy =
-        "rv64imafdcb_svade_za64rs_zawrs_zba_zbb_zbs_zcb_zcmop_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_zvbc";
+        "rv64imafdcb_svade_za64rs_zawrs_zba_zbb_zbs_zcb_zcmop_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_zvbc";
     check(p.string("riscv,isa") == expected_legacy,
           (std::string("legacy ISA format: ") + p.string("riscv,isa")).c_str());
     check(p.stringlist("riscv,isa-extensions") == expected,
           "modern ISA extension stringlist contains only supported registered names");
     const auto actual = p.stringlist("riscv,isa-extensions");
-    for (const char* omitted : {"v", "zkt", "zicclsm", "zvfhmin", "zvbb", "zvkt",
+    for (const char* omitted : {"v", "zkt", "zvfhmin", "zvbb", "zvkt",
                                 "supm", "svpbmt", "smstateen", "sstc", "za128rs", "s", "u"}) {
         check(std::find(actual.begin(), actual.end(), omitted) == actual.end(),
               std::string("extension omitted: ") + omitted);
@@ -119,6 +119,20 @@ CVMT_CASE(dtb_isa_exact_extensions_and_omissions) {
     }
 }
 
+CVMT_CASE(dtb_zicclsm_is_reported_only_when_enabled) {
+    const auto without = props_for<isa::rv64i>();
+    const auto with = props_for<isa::rv64i, isa::zicclsm>();
+    const auto without_extensions = without.stringlist("riscv,isa-extensions");
+    const auto with_extensions = with.stringlist("riscv,isa-extensions");
+    check(std::find(without_extensions.begin(), without_extensions.end(), "zicclsm") ==
+              without_extensions.end() && without.string("riscv,isa").find("_zicclsm") ==
+              std::string::npos,
+          "DTB does not claim Zicclsm when the tag is absent");
+    check(std::find(with_extensions.begin(), with_extensions.end(), "zicclsm") !=
+              with_extensions.end() && with.string("riscv,isa").find("_zicclsm") !=
+              std::string::npos,
+          "DTB reports Zicclsm in modern and legacy ISA properties when enabled");
+}
 CVMT_CASE(dtb_omits_zvbc_when_not_enabled) {
     const auto p = props_for<isa::rv64i, isa::v>();
     const auto actual = p.stringlist("riscv,isa-extensions");
