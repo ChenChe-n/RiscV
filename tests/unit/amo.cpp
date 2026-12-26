@@ -26,6 +26,7 @@ namespace {
 
     using cpu32 = cvm::vcpu<isa::rv32i, isa::a>;
     using cpu64 = cvm::vcpu<isa::rv64i, isa::a>;
+    using cpu64_noa = cvm::vcpu<isa::rv64i>;
     using cpu64_za64rs = cvm::vcpu<isa::rv64i, isa::a, isa::za64rs>;
     using mem32 = cpu32::vram_t;
     using mem64 = cpu64::vram_t;
@@ -292,6 +293,86 @@ namespace {
               "rv32 上的 amo*.d 抛 illegal_instruction");
     }
 
+    /// RV64A 编码边界：所有保留 funct5 / funct3、LR 的 rs2 保留字段，以及 A 扩展门控
+    void encoding_and_extension_gating(mem64& mem, cvm::vio& io) {
+        cpu64::regs_t h{};
+        h.x.st(5, base);
+        h.x.st(6, 1);
+        mem.template store<std::uint64_t>(base, 0x1234);
+
+        constexpr std::uint32_t valid_funct5[] = {
+            f5_amoadd, f5_amoswap, f5_lr, f5_sc, f5_amoxor, f5_amoor,
+            f5_amoand, f5_amomin, f5_amomax, f5_amominu, f5_amomaxu,
+        };
+        for (std::uint32_t funct5 = 0; funct5 < 32; ++funct5) {
+            bool valid = false;
+            for (const auto candidate : valid_funct5)
+                valid = valid || funct5 == candidate;
+            if (!valid) {
+                check(throws<cvm::illegal_instruction>([&] {
+                          return exec1<cpu64>(h, mem, io, amo_encode(funct5, d, 7, 5, 6));
+                      }),
+                      "RV64A 保留 funct5 必须非法");
+            }
+        }
+        for (std::uint8_t width = 0; width < 8; ++width) {
+            if (width != w && width != d)
+                check(throws<cvm::illegal_instruction>([&] {
+                          return exec1<cpu64>(h, mem, io, amo_encode(f5_amoadd, width, 7, 5, 6));
+                      }),
+                      "RV64A 保留 funct3 必须非法");
+        }
+
+        check(throws<cvm::illegal_instruction>([&] {
+                  return exec1<cpu64>(h, mem, io, amo_encode(f5_lr, d, 7, 5, 6));
+              }),
+              "LR.D 的 rs2 非零保留编码必须非法");
+
+        cpu64_noa::regs_t no_a_regs{};
+        cpu64_noa::vram_t no_a_mem{mem_size};
+        no_a_regs.x.st(5, base);
+        check(throws<cvm::illegal_instruction>([&] {
+                  return exec1<cpu64_noa>(no_a_regs, no_a_mem, io, amo_encode(f5_amoadd, d, 7, 5, 6));
+              }),
+              "未启用 A 扩展时 RV64 AMO.D 必须非法");
+    }
+
+    /// RV64 的 .W 结果（AMO 旧值与 LR 值）必须符号扩展到 XLEN
+    void word_results_sign_extend(mem64& mem, cvm::vio& io) {
+        cpu64::regs_t h{};
+        h.x.st(5, base);
+        h.x.st(6, 1);
+        mem.template store<std::uint32_t>(base, 0x8000'0000u);
+        exec1<cpu64>(h, mem, io, amo_encode(f5_amoadd, w, 7, 5, 6));
+        check(h.x.ld(7) == 0xFFFF'FFFF'8000'0000ull,
+              "AMO.W 将高位为 1 的旧值符号扩展到 XLEN");
+        check(mem.template load<std::uint32_t>(base).value == 0x8000'0001u,
+              "AMO.W 仍按 32 位写回截断结果");
+
+        exec1<cpu64>(h, mem, io, amo_encode(f5_lr, w, 8, 5, 0));
+        check(h.x.ld(8) == 0xFFFF'FFFF'8000'0001ull,
+              "LR.W 将高位为 1 的值符号扩展到 XLEN");
+    }
+
+    /// RV64 .D 的 LR / SC / AMO 都按 8 字节自然对齐检查
+    void dword_alignment(mem64& mem, cvm::vio& io) {
+        cpu64::regs_t h{};
+        h.x.st(5, base + 4);
+        h.x.st(6, 1);
+        check(throws<cvm::misaligned_access>([&] {
+                  return exec1<cpu64>(h, mem, io, amo_encode(f5_lr, d, 7, 5, 0));
+              }),
+              "LR.D 未对齐抛 misaligned_access");
+        check(throws<cvm::misaligned_access>([&] {
+                  return exec1<cpu64>(h, mem, io, amo_encode(f5_sc, d, 7, 5, 6));
+              }),
+              "SC.D 未对齐抛 misaligned_access");
+        check(throws<cvm::misaligned_access>([&] {
+                  return exec1<cpu64>(h, mem, io, amo_encode(f5_amoadd, d, 7, 5, 6));
+              }),
+              "AMO.D 未对齐抛 misaligned_access");
+    }
+
     /// aq / rl 只加屏障，不改结果
     void aq_rl_same_result(mem32& mem, cvm::vio& io) {
         for (bool aq : {false, true}) {
@@ -421,6 +502,9 @@ CVMT_CASE(rv64_amo) {
     cvm::vio       io;
     amo_ops<cpu64>(mem, io, w, 0xFFFF'FFFFull, 'W');
     amo_ops<cpu64>(mem, io, d, ~0ull, 'D');
+    encoding_and_extension_gating(mem, io);
+    word_results_sign_extend(mem, io);
+    dword_alignment(mem, io);
     cvmtest::check(fails == before, "rv64 字与双字 AMO 组内应无失败项");
 }
 

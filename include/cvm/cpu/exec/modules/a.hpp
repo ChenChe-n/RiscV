@@ -140,8 +140,10 @@ namespace cvm::detail::exec {
         /// 顺序不能反——读失败（越界、不对齐）不该留下活跃保留
         template <class Regs, class Mem, class Io, class U>
         trap_ptr load_reserved(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
-            const enc::R::decoded d    = enc::R::decode(raw);
-            const std::uint64_t   addr = address_of(c, d.rs1, 0);
+            const enc::R::decoded d = enc::R::decode(raw);
+            if (d.rs2 != 0)
+                return make_trap(illegal_instruction{raw});
+            const std::uint64_t addr = address_of(c, d.rs1, 0);
             if (auto e = require_aligned<U>(addr, false)) [[unlikely]]
                 return e;
 

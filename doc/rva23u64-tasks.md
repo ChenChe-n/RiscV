@@ -12,7 +12,6 @@
 - [ ] **RVV EEW/EMUL 与 overlap 矩阵**：完成 widening/narrowing、mask overlap、indexed/ordered-indexed、segment、非法 EEW/EMUL 的合法/非法成对覆盖。覆盖 `vector_integer`、`vector_mac`、`vector_memory`。
 - [ ] **RVV 访存 fault 与 restart**：核对普通/有序/索引/segment load-store 的跨页 fault、精确 `vstart`、部分完成状态、mask 与非对齐访问；确保失败时只提交规范允许的部分状态。覆盖 `vector_memory`、`zicclsm`、`rva23_profile`。
 - [ ] **RV64I 与特权基础指令**：核对 RVA23U64 强制的 RV64I、CSR/计数器、系统指令和提示指令编码、异常边界及扩展开关。覆盖 `gating`、`priv`、`rva23_profile`。
-- [ ] **RV64A 原子指令矩阵**：逐项核对 AMO/LR/SC 的宽度、序列化、保留编码及 Za64rs 对齐契约。覆盖 `amo`、`rva23_profile`。
 - [ ] **RV64B 与 bit-manipulation 子扩展**：逐项核对 RVA23U64 强制 B 子扩展指令、合法操作数和非法编码。覆盖 `zba`、`zbb`、`zbs`、`zicond`、`zvbb`、`rva23_profile`。
 - [ ] **RV64F/D 指令矩阵**：逐条覆盖标量浮点算术、比较、转换、访存、舍入模式和异常标志；单独覆盖 Zfa、Zfhmin 及关闭扩展时的非法编码。覆盖 `software_float`、`zfa`、`zfhmin`、`rva23_profile`。
 - [ ] **Zimop/Zcmop/Zawrs 与提示指令**：核对 mandatory 编码、保留行为和扩展裁切。覆盖 `zimop`、`zcmop`、`zawrs`、`zihintpause`、`zihintntl`、`gating`。
@@ -29,6 +28,7 @@
 ## 已验证进展
 
 - Berkeley SoftFloat 由 CMake 构建并用于标量/向量 F/D；无浮点配置的 `rv64i` 不链接 SoftFloat 运行时代码。
+- RV64A 指令矩阵已通过 MinGW GCC `amo`：补齐保留 funct5/funct3、LR.D 的 rs2 保留字段、A 扩展 gating、AMO.W/LR.W 符号扩展和 D 宽度自然对齐；测试发现并修复 LR 非零 rs2 被接受的问题。
 - Zcb 当前指令家族和依赖矩阵已通过 MinGW GCC `zcb`：覆盖压缩 byte/half 访存、ZEXT/SEXT/NOT、M 的 C.MUL、Zbb/Zba gating、RV32 裁切，并补了 Q0 保留操作码拒绝测试。
 - RV64C 的 Q0/Q1/Q2 整数和 D 压缩指令矩阵已补齐并通过 MinGW GCC `rv64c`：覆盖 ADDI4SPN/ADDIW/LUI/移位/ALU/跳转分支、LW/LD/SW/SD、栈访存、FLD/FSD 与 stack 形式、保留编码和无 D gating。测试发现并修复 ADDI4SPN 零立即数、ADDIW/LWSP/LDSP 零目的寄存器、JR x0 的非法编码处理。
 - RV64M 的 13 条指令已补真实 VM 执行覆盖：MUL/MULH/MULHSU/MULHU、DIV/DIVU/REM/REMU 与 RV64 的 MULW/DIVW/DIVUW/REMW/REMUW；测试覆盖乘积高半部、符号、除零和有符号除法溢出，MinGW GCC 定向测试 `m` 通过。
