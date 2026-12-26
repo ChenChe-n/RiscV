@@ -1246,6 +1246,85 @@ CVMT_CASE(rva23u64_u_mode_counters_follow_mcounteren_without_s_mode) {
                            "U-mode mcountinhibit write traps precisely");
 }
 
+CVMT_CASE(rva23u64_u_mode_mcounteren_denies_each_base_counter_independently) {
+    constexpr std::array<const char*, 3> names{"cycle", "time", "instret"};
+    for (unsigned index = 0; index < names.size(); ++index) {
+        profile_vm m{0x4000};
+        auto& c = m.regs();
+        m.mem().pmp().set_addr(0, 0x4000 >> 2);
+        m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                    cvm::detail::vram::pmp_file::w |
+                                    cvm::detail::vram::pmp_file::x |
+                                    cvm::detail::vram::pmp_file::a_tor);
+
+        const auto instruction = csr(0xC00u + index, 2, 5, 0); // CSRRS rd, counter, x0
+        c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+        c.csr.write(cvm::detail::reg::csr_addr::mcounteren, 0b111u & ~(1u << index));
+        c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+        c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+        m.mem().template store<std::uint32_t>(machine_code, mret);
+        m.mem().template store<std::uint32_t>(user_code, instruction);
+        c.pc = machine_code;
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                       "MRET enters U mode for an independent base-counter denial case");
+
+        constexpr std::uint64_t instret_before = 0x1234'5678'9ABC'DEF0ull;
+        c.ctr.instret = instret_before;
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                           c.pc == machine_code + 0x100,
+                       std::format("mcounteren denial traps U-mode {} read", names[index]));
+        std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+        c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+        c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+        cvmtest::check(mcause == 2 && mepc == user_code && mtval == instruction,
+                       std::format("{} denial records precise illegal-instruction trap state", names[index]));
+        cvmtest::check(c.ctr.instret == instret_before,
+                       std::format("trapped U-mode {} read does not retire", names[index]));
+    }
+}
+
+CVMT_CASE(rva23u64_no_s_profile_omits_machine_delegation_csrs) {
+    constexpr std::array<std::uint16_t, 2> addresses{
+        cvm::detail::reg::csr_addr::medeleg,
+        cvm::detail::reg::csr_addr::mideleg};
+    constexpr std::array<const char*, 2> names{"medeleg", "mideleg"};
+
+    for (std::size_t index = 0; index < addresses.size(); ++index) {
+        profile_vm m{0x4000};
+        auto& c = m.regs();
+        const auto instruction = csr(addresses[index], 2, 5, 0); // CSRRS x5, csr, x0
+        c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+        c.x.st(5, 0xA55A'1234'FEDC'9876ull);
+        m.mem().template store<std::uint32_t>(machine_code, instruction);
+        c.pc = machine_code;
+
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                           c.pc == machine_code + 0x100,
+                       std::format("M-mode read of absent {} traps to mtvec", names[index]));
+        std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+        c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+        c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+        cvmtest::check(mcause == 2 && mepc == machine_code && mtval == instruction,
+                       std::format("absent {} read reports precise illegal-instruction state", names[index]));
+        cvmtest::check(c.x.ld(5) == 0xA55A'1234'FEDC'9876ull,
+                       std::format("absent {} read preserves rd on trap", names[index]));
+
+        const auto write_instruction = csr(addresses[index], 1, 0, 0); // CSRRW x0, csr, x0
+        m.mem().template store<std::uint32_t>(machine_code, write_instruction);
+        c.pc = machine_code;
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                           c.pc == machine_code + 0x100,
+                       std::format("M-mode write to absent {} traps to mtvec", names[index]));
+        c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+        c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+        cvmtest::check(mcause == 2 && mepc == machine_code && mtval == write_instruction,
+                       std::format("absent {} write reports precise illegal-instruction state", names[index]));
+    }
+}
+
 CVMT_CASE(rva23u64_u_mode_hpm_denial_does_not_retire_and_retries_after_enable) {
     profile_vm m{0x4000};
     auto& c = m.regs();

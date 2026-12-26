@@ -157,6 +157,10 @@ namespace cvm::detail::exec {
             /// 读：特权文件 → 物理内存保护 → 机器/只读计数器 → 浮点
             template <class Regs, class Mem, class Io>
             bool csr_read(Regs& c, Mem& mem, Io& io, std::uint16_t addr, std::uint64_t& out) {
+                if constexpr (!::cvm::detail::deliver::csr_t<Regs>::has_s) {
+                    if (addr == ca::medeleg || addr == ca::mideleg)
+                        return false;
+                }
                 if constexpr (::cvm::detail::reg::has_freg<Regs>::value) {
                     if (!fp_csr_access_enabled(c, addr))
                         return false;
@@ -220,6 +224,10 @@ namespace cvm::detail::exec {
 
             template <class Regs, class Mem>
             bool csr_write(Regs& c, Mem& mem, std::uint16_t addr, std::uint64_t v) {
+                if constexpr (!::cvm::detail::deliver::csr_t<Regs>::has_s) {
+                    if (addr == ca::medeleg || addr == ca::mideleg)
+                        return false;
+                }
                 if constexpr (::cvm::detail::reg::has_freg<Regs>::value) {
                     if (!fp_csr_access_enabled(c, addr))
                         return false;
