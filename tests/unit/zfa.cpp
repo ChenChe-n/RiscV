@@ -346,6 +346,15 @@ CVMT_CASE(zfa_fcvtmod_w_d) {
     check(m.regs().x.ld(12) == 0 && (m.regs().f.fcsr & 0x1Fu) == 0x10, "infinity returns zero and raises NV");
     check(!run_mod(0x7FF8000000000000ull), "FCVTMOD handles NaN");
     check(m.regs().x.ld(12) == 0 && (m.regs().f.fcsr & 0x1Fu) == 0x10, "NaN returns zero and raises NV");
+    check(!run_mod(0x8000000000000000ull), "FCVTMOD preserves negative zero conversion");
+    check(m.regs().x.ld(12) == 0 && (m.regs().f.fcsr & 0x1Fu) == 0,
+          "negative zero converts exactly without NX");
+    check(!run_mod(0x0000000000000001ull), "FCVTMOD handles the least positive subnormal");
+    check(m.regs().x.ld(12) == 0 && (m.regs().f.fcsr & 0x1Fu) == 1,
+          "least positive subnormal truncates to zero and raises NX");
+    check(!run_mod(0x8000000000000001ull), "FCVTMOD handles the least negative subnormal");
+    check(m.regs().x.ld(12) == 0 && (m.regs().f.fcsr & 0x1Fu) == 1,
+          "least negative subnormal truncates to zero and raises NX");
     m.regs().pc = 0;
     check(static_cast<bool>(run(m, r(12, 0, 10, 8, 0x61))), "FCVTMOD rejects non-RTZ rm");
     m.regs().pc = 0;
