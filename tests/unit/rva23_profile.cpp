@@ -875,7 +875,7 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
     cvmtest::check(!m.step() && c.pc == entry + 8 &&
                        cvm::detail::exec::vector::element(c.v, 8, 0, 8) == 12 &&
                        cvm::detail::exec::vector::element(c.v, 8, 1, 8) == 42,
-                   "U mode executes a Zvkt-listed vector arithmetic operation");
+                   "U mode executes vector arithmetic with the configured vector state");
     cvmtest::check(!m.step() && c.pc == entry + 12 &&
                        cvm::detail::exec::vector::element(c.v, 8, 0, 8) == 0xE0 &&
                        cvm::detail::exec::vector::element(c.v, 8, 1, 8) == 0xC8,
@@ -929,6 +929,39 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
                        std::format("read-only vector CSR {:#x} reports precise illegal-instruction state",
                                    readonly_csrs[index]));
     }
+}
+
+CVMT_CASE(rva23u64_u_mode_executes_widening_reduction) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    constexpr std::uint64_t entry = user_code + 0x100;
+    constexpr auto vsetvli_x2_x1_e8m1 = (1u << 15) | (7u << 12) | (2u << 7) | 0x57u;
+    constexpr auto vwredsumu_v8_v10_v9 = (0x30u << 26) | (1u << 25) | (10u << 20) |
+                                         (9u << 15) | (8u << 7) | 0x57u;
+    c.x.st(1, 2);
+    cvm::detail::exec::vector::set_element(c.v, 9, 0, 16, 10);
+    cvm::detail::exec::vector::set_element(c.v, 10, 0, 8, 1);
+    cvm::detail::exec::vector::set_element(c.v, 10, 1, 8, 2);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, entry);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 9); // Enable VS.
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(entry, vsetvli_x2_x1_e8m1);
+    m.mem().template store<std::uint32_t>(entry + 4, vwredsumu_v8_v10_v9);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "RVA23U64 profile enters U mode before widening reduction");
+    cvmtest::check(!m.step() && c.pc == entry + 4 && c.v.csr.vl == 2,
+                   "RVA23U64 profile configures vector state in U mode");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == entry + 8 &&
+                       cvm::detail::exec::vector::element(c.v, 8, 0, 16) == 13,
+                   "RVA23U64 profile dispatches vwredsumu.vs in U mode");
 }
 
 CVMT_CASE(rva23u64_vs_off_traps_vector_instruction_and_csr_access) {

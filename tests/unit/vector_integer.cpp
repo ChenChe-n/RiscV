@@ -2907,19 +2907,30 @@ CVMT_CASE(vector_integer_widening_reductions_sign_mask_overlap_and_gating) {
             const std::uint64_t extended = (value & sign) != 0 ? value | ~narrow_mask : value;
             expected_signed = (expected_signed + extended) & wide_mask;
         }
+        const auto unsigned_destination_before = m.regs().v.reg;
         check(!execute(m, widening_addsub_inst(0x30, 0, vd, seed_reg, source_reg, false)),
               "vwredsumu.vs executes with mask and widening accumulator");
         cvmtest::check_eq(get(m.regs().v.reg, vd, 0, wide_sew), expected_unsigned,
                           "vwredsumu.vs zero-extends active elements and wraps at 2*SEW");
-        for (unsigned i = 1; i < 128u / wide_sew; ++i)
-            cvmtest::check_eq(get(m.regs().v.reg, vd, i, wide_sew), wide_mask,
-                              "vwredsumu.vs applies tail-agnostic policy to wide elements");
+        for (unsigned i = 1; i < 128u / wide_sew; ++i) {
+            const auto tail = get(m.regs().v.reg, vd, i, wide_sew);
+            const auto old_tail = get(unsigned_destination_before, vd, i, wide_sew);
+            check(tail == wide_mask || tail == old_tail,
+                  "vwredsumu.vs tail-agnostic elements may be all ones or undisturbed");
+        }
 
         put(m.regs().v.reg, vd, 0, wide_sew, 0x55u);
+        const auto signed_destination_before = m.regs().v.reg;
         check(!execute(m, widening_addsub_inst(0x31, 0, vd, seed_reg, source_reg, false)),
               "vwredsum.vs executes with mask and widening accumulator");
         cvmtest::check_eq(get(m.regs().v.reg, vd, 0, wide_sew), expected_signed,
                           "vwredsum.vs sign-extends active elements and wraps at 2*SEW");
+        for (unsigned i = 1; i < 128u / wide_sew; ++i) {
+            const auto tail = get(m.regs().v.reg, vd, i, wide_sew);
+            const auto old_tail = get(signed_destination_before, vd, i, wide_sew);
+            check(tail == wide_mask || tail == old_tail,
+                  "vwredsum.vs tail-agnostic elements may be all ones or undisturbed");
+        }
     }
 
     // vl=0 suppresses both the scalar result and tail-agnostic writes.
@@ -2968,6 +2979,28 @@ CVMT_CASE(vector_integer_widening_reductions_sign_mask_overlap_and_gating) {
           "masked widening reduction permits scalar result in v0");
     cvmtest::check_eq(get(m.regs().v.reg, 0, 0, 16), 13u,
                       "masked widening reduction snapshots v0 before writing its result");
+
+    // Exercise every supported source LMUL with e8 (VLEN=128, ELEN=64).
+    for (const unsigned lmul_code : {0u, 1u, 2u, 3u, 5u, 6u, 7u}) {
+        configure_full(m, lmul_code);
+        m.regs().v.csr.vl = 1;
+        put(m.regs().v.reg, 20, 0, 16, 1);
+        put(m.regs().v.reg, 8, 0, 8, 0xFF);
+        check(!execute(m, widening_addsub_inst(0x30, 0, 24, 20, 8)),
+              std::format("vwredsumu.vs accepts e8 LMUL encoding {}", lmul_code));
+        cvmtest::check_eq(get(m.regs().v.reg, 24, 0, 16), 0x100u,
+                          "widening scalar result uses EMUL=1 for every source LMUL");
+    }
+    configure_full(m, 1u); // e8,m2
+    m.regs().v.csr.vl = 1;
+    const auto misaligned_source_group = execute(m, widening_addsub_inst(0x30, 0, 8, 20, 9));
+    check(misaligned_source_group &&
+              std::holds_alternative<cvm::illegal_instruction>(*misaligned_source_group),
+          "widening reduction rejects a misaligned m2 vs2 group");
+    const auto overflowing_source_group = execute(m, widening_addsub_inst(0x30, 0, 8, 20, 31));
+    check(overflowing_source_group &&
+              std::holds_alternative<cvm::illegal_instruction>(*overflowing_source_group),
+          "widening reduction rejects a vs2 group extending past v31");
 
     // Source operands cannot read one physical register at different EEWs.
     configure_full(m, 1u << 3 | 1u); // e16,m2; vs2 v8 occupies v8-v9
