@@ -11,7 +11,6 @@
 - [ ] **RVV EEW/EMUL 与 overlap 矩阵**：完成 widening/narrowing、mask overlap、indexed/ordered-indexed、segment、非法 EEW/EMUL 的合法/非法成对覆盖。覆盖 `vector_integer`、`vector_mac`、`vector_memory`。
 - [ ] **RVV 访存 fault 与 restart**：核对普通/有序/索引/segment load-store 的跨页 fault、精确 `vstart`、部分完成状态、mask 与非对齐访问；确保失败时只提交规范允许的部分状态。覆盖 `vector_memory`、`zicclsm`、`rva23_profile`。
 - [ ] **RV64I 与特权基础指令**：核对 RVA23U64 强制的 RV64I、CSR/计数器、系统指令和提示指令编码、异常边界及扩展开关。覆盖 `gating`、`priv`、`rva23_profile`。
-- [ ] **Zbb 指令矩阵**：逐项核对 RVA23U64 强制 Zbb scalar 指令、合法操作数和非法编码。覆盖 `zbb`、`rva23_profile`。
 - [ ] **Zbs 指令矩阵**：核对 bit set/clear/invert/extract 的 RV64 forms、保留编码及 gating。覆盖 `zbs`、`gating`、`rva23_profile`。
 - [ ] **Zicond 指令矩阵**：核对 CZERO.EQZ/NEZ 的 operand forms、XLEN 回绕和非法编码。覆盖 `zicond`、`rva23_profile`。
 - [ ] **Zvbb 指令矩阵**：逐条核对强制 Zvbb 指令、合法 EEW/operand forms、mask/tail 和 gating。覆盖 `zvbb`、`rva23_profile`。
@@ -31,6 +30,7 @@
 
 - Berkeley SoftFloat 由 CMake 构建并用于标量/向量 F/D；无浮点配置的 `rv64i` 不链接 SoftFloat 运行时代码。
 - RV64A 指令矩阵已通过 MinGW GCC `amo`：补齐保留 funct5/funct3、LR.D 的 rs2 保留字段、A 扩展 gating、AMO.W/LR.W 符号扩展和 D 宽度自然对齐；测试发现并修复 LR 非零 rs2 被接受的问题。
+- Zbb 标量指令及 RV64 word forms 已由 `zbb` 定向测试核对，覆盖 ANDN/ORN/XNOR、MIN/MAX、rotate、count/extension/ORC.B/REV8、RV64 W 变体和保留编码；word rotate 新增负结果符号扩展断言。
 - Zba 的 RV32/RV64 指令集裁切和全部 8 条 RV64 操作已由 `zba` 定向测试核对：SH1/2/3ADD、ADD.UW、SH1/2/3ADD.UW、SLLI.UW；关闭扩展与 RV32 下全部 RV64 专属编码均不可分派。
 - Zcb 当前指令家族和依赖矩阵已通过 MinGW GCC `zcb`：覆盖压缩 byte/half 访存、ZEXT/SEXT/NOT、M 的 C.MUL、Zbb/Zba gating、RV32 裁切，并补了 Q0 保留操作码拒绝测试。
 - RV64C 的 Q0/Q1/Q2 整数和 D 压缩指令矩阵已补齐并通过 MinGW GCC `rv64c`：覆盖 ADDI4SPN/ADDIW/LUI/移位/ALU/跳转分支、LW/LD/SW/SD、栈访存、FLD/FSD 与 stack 形式、保留编码和无 D gating。测试发现并修复 ADDI4SPN 零立即数、ADDIW/LWSP/LDSP 零目的寄存器、JR x0 的非法编码处理。

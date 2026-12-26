@@ -113,13 +113,15 @@ CVMT_CASE(zbb_rv64_integer) {
 }
 
 CVMT_CASE(zbb_rv64_word) {
-    check(run<isa::rv64i, isa::zbb>(r(0x3B, 0x1, 0x30), 0x8000'0001, 1) == 3,
-          "ROLW 符号扩展结果");
-    check(run<isa::rv64i, isa::zbb>(r(0x3B, 0x5, 0x30), 0x1234'5678, 8) == 0x7812'3456,
-          "RORW 符号扩展结果");
-    check(run<isa::rv64i, isa::zbb>(i(0x1B, 0x5, (0x18 << 6) | 8), 0x1234'5678) ==
-              0x7812'3456,
-          "RORIW");
+    check(run<isa::rv64i, isa::zbb>(r(0x3B, 0x1, 0x30), 0x4000'0000, 1) ==
+              0xFFFF'FFFF'8000'0000ull,
+          "ROLW 符号扩展负的 word 结果");
+    check(run<isa::rv64i, isa::zbb>(r(0x3B, 0x5, 0x30), 1, 1) ==
+              0xFFFF'FFFF'8000'0000ull,
+          "RORW 符号扩展负的 word 结果");
+    check(run<isa::rv64i, isa::zbb>(i(0x1B, 0x5, (0x18 << 6) | 1), 1) ==
+              0xFFFF'FFFF'8000'0000ull,
+          "RORIW 符号扩展负的 word 结果");
     check(run<isa::rv64i, isa::zbb>(i(0x1B, 0x1, 0x600), 0x8000'0000) == 0,
           "CLZW");
     check(run<isa::rv64i, isa::zbb>(i(0x1B, 0x1, 0x601), 0) == 32,
