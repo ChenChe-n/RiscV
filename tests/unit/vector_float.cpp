@@ -2724,8 +2724,8 @@ CVMT_CASE(vector_float_vfredosum_overlap_vstart_legality_and_gating) {
     m.regs().v.csr.vstart = 1;
     const auto bad_vstart = execute(m, vfredosum_inst(8, 9, 16));
     check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart) &&
-              m.regs().pc == code,
-          "vfredosum traps when vstart is nonzero");
+              m.regs().pc == code && m.regs().v.csr.vstart == 0,
+          "vfredosum traps with vstart reset to zero");
 
     configure_add(m, 2);
     m.regs().v.csr.vtype = 0; // Unsupported SEW=8 for FP reduction.
@@ -2855,8 +2855,9 @@ CVMT_CASE(vector_float_vfredusum_legality_vstart_and_static_gating) {
     m.regs().v.csr.vl = 2;
     m.regs().v.csr.vstart = 1;
     const auto bad_vstart = execute(m, vfredusum_inst(8, 9, 16));
-    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart),
-          "vfredusum traps when vstart is nonzero");
+    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart) &&
+              m.regs().v.csr.vstart == 0,
+          "vfredusum traps with vstart reset to zero");
 
     configure_add(m, 2);
     m.regs().v.csr.vtype = 0;
@@ -2988,8 +2989,9 @@ CVMT_CASE(vector_float_vfredminmax_legality_and_static_gating) {
     m.regs().v.csr.vl = 2;
     m.regs().v.csr.vstart = 1;
     const auto bad_vstart = execute(m, vfredminmax_inst(false, 8, 9, 16));
-    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart),
-          "vfredmin/max trap when vstart is nonzero");
+    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart) &&
+              m.regs().v.csr.vstart == 0,
+          "vfredmin/max trap with vstart reset to zero");
     configure_add(m, 1);
     const auto bad_sew = execute(m, vfredminmax_inst(false, 8, 9, 16));
     configure_add(m, 2);
@@ -3128,8 +3130,9 @@ CVMT_CASE(vector_float_vfwredsum_legality_and_static_gating) {
     const auto bad_funct3 = execute(m, vfwredsum_inst(0x33, 8, 9, 16, true, 0));
     check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
           "widening reductions reject SEW=64");
-    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart),
-          "widening reductions require vstart=0");
+    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart) &&
+              m.regs().v.csr.vstart == 0,
+          "widening reductions trap with vstart reset to zero");
     check(bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct),
           "widening reductions reject unallocated funct6");
     check(bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),

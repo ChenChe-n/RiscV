@@ -206,6 +206,10 @@ namespace cvm::detail::exec {
                 constexpr unsigned funct6 = Max ? 0x07u : 0x05u;
                 if (((raw >> 26) & 0x3Fu) != funct6 || ((raw >> 12) & 7u) != 1u)
                     return make_trap(illegal_instruction{raw});
+                if (c.v.csr.vstart != 0) {
+                    c.v.csr.vstart = 0;
+                    return make_trap(illegal_instruction{raw});
+                }
                 vector::decoded_vtype type{};
                 if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
                     (type.sew != 32u && type.sew != 64u))
@@ -215,7 +219,7 @@ namespace cvm::detail::exec {
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vs2, type) ||
-                    (!vm && (vs1 == 0 || vs2 == 0)) || c.v.csr.vstart != 0)
+                    (!vm && (vs1 == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
                 const std::uint64_t vl = c.v.csr.vl;
                 if (vl == 0) {
@@ -280,6 +284,10 @@ namespace cvm::detail::exec {
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 if (((raw >> 26) & 0x3Fu) != Funct6 || ((raw >> 12) & 7u) != 1u)
                     return make_trap(illegal_instruction{raw});
+                if (c.v.csr.vstart != 0) {
+                    c.v.csr.vstart = 0;
+                    return make_trap(illegal_instruction{raw});
+                }
 
                 vector::decoded_vtype type{};
                 if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
@@ -291,7 +299,7 @@ namespace cvm::detail::exec {
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vs2, type) ||
-                    (!vm && (vs1 == 0 || vs2 == 0)) || c.v.csr.vstart != 0)
+                    (!vm && (vs1 == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t vl = c.v.csr.vl;
@@ -344,6 +352,10 @@ namespace cvm::detail::exec {
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 if (((raw >> 26) & 0x3Fu) != Funct6 || ((raw >> 12) & 7u) != 1u)
                     return make_trap(illegal_instruction{raw});
+                if (c.v.csr.vstart != 0) {
+                    c.v.csr.vstart = 0;
+                    return make_trap(illegal_instruction{raw});
+                }
 
                 vector::decoded_vtype type{};
                 if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) || type.sew != 32u)
@@ -354,7 +366,7 @@ namespace cvm::detail::exec {
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!vector::valid_group(vs2, type) ||
-                    (!vm && (vs1 == 0 || vs2 == 0)) || c.v.csr.vstart != 0)
+                    (!vm && (vs1 == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
 
                 const std::uint64_t vl = c.v.csr.vl;
