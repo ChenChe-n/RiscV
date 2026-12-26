@@ -11,7 +11,6 @@
 - [ ] **RVV EEW/EMUL 与 overlap 矩阵**：完成 widening/narrowing、mask overlap、indexed/ordered-indexed、segment、非法 EEW/EMUL 的合法/非法成对覆盖。覆盖 `vector_integer`、`vector_mac`、`vector_memory`。
 - [ ] **RVV 访存 fault 与 restart**：核对普通/有序/索引/segment load-store 的跨页 fault、精确 `vstart`、部分完成状态、mask 与非对齐访问；确保失败时只提交规范允许的部分状态。覆盖 `vector_memory`、`zicclsm`、`rva23_profile`。
 - [ ] **RV64I 与特权基础指令**：核对 RVA23U64 强制的 RV64I、CSR/计数器、系统指令和提示指令编码、异常边界及扩展开关。覆盖 `gating`、`priv`、`rva23_profile`。
-- [ ] **Zvbb 指令矩阵**：逐条核对强制 Zvbb 指令、合法 EEW/operand forms、mask/tail 和 gating。覆盖 `zvbb`、`rva23_profile`。
 - [ ] **RV64F/D 指令矩阵**：逐条覆盖标量浮点算术、比较、转换、访存、舍入模式和异常标志；单独覆盖 Zfa、Zfhmin 及关闭扩展时的非法编码。覆盖 `software_float`、`zfa`、`zfhmin`、`rva23_profile`。
 - [ ] **Zimop/Zcmop/Zawrs 与提示指令**：核对 mandatory 编码、保留行为和扩展裁切。覆盖 `zimop`、`zcmop`、`zawrs`、`zihintpause`、`zihintntl`、`gating`。
 - [ ] **浮点 profile 语义矩阵**：以 SoftFloat 为执行路径，核对 F/D、Zfa、Zfhmin 的舍入模式、异常标志、NaN/NaN-boxing、边界值和 U-mode 状态使能；补发现的差异。覆盖 `software_float`、`zfa`、`zfhmin`、`vector_float`、`rva23_profile`。
@@ -31,6 +30,7 @@
 - Zbb 标量指令及 RV64 word forms 已由 `zbb` 定向测试核对，覆盖 ANDN/ORN/XNOR、MIN/MAX、rotate、count/extension/ORC.B/REV8、RV64 W 变体和保留编码；word rotate 新增负结果符号扩展断言。
 - Zbs 的 BSET/BCLR/BINV/BEXT register 与 immediate forms、RV64/ RV32 最高位和 register index 截断已由 `zbs` 定向测试核对；扩展关闭和 RV32 超宽立即数保留位均验证非法。
 - Zicond 两条指令已通过 `zicond` 定向测试：RV32/RV64 对零与非零条件分别核对 CZERO.EQZ/NEZ，扩展关闭时两条编码均未注册，且寄存器状态不增长。
+- Zvbb 指令表与 operand forms 已由 `zvbb` 和 `rva23_profile` 定向测试核对：vandn、vrol/vror、vwsll、vbrev/vbrev8/vrev8、vclz/vctz/vcpop；覆盖 SEW 8–64、mask/vstart/overlap、非法选择器和 V-only gating。Zvkt DIEL 证据仍独立待办。
 - Zba 的 RV32/RV64 指令集裁切和全部 8 条 RV64 操作已由 `zba` 定向测试核对：SH1/2/3ADD、ADD.UW、SH1/2/3ADD.UW、SLLI.UW；关闭扩展与 RV32 下全部 RV64 专属编码均不可分派。
 - Zcb 当前指令家族和依赖矩阵已通过 MinGW GCC `zcb`：覆盖压缩 byte/half 访存、ZEXT/SEXT/NOT、M 的 C.MUL、Zbb/Zba gating、RV32 裁切，并补了 Q0 保留操作码拒绝测试。
 - RV64C 的 Q0/Q1/Q2 整数和 D 压缩指令矩阵已补齐并通过 MinGW GCC `rv64c`：覆盖 ADDI4SPN/ADDIW/LUI/移位/ALU/跳转分支、LW/LD/SW/SD、栈访存、FLD/FSD 与 stack 形式、保留编码和无 D gating。测试发现并修复 ADDI4SPN 零立即数、ADDIW/LWSP/LDSP 零目的寄存器、JR x0 的非法编码处理。
