@@ -1429,6 +1429,38 @@ CVMT_CASE(rva23u64_mprv_supm_misaligned_load_store) {
                    "profile SD masks the tagged pointer before a misaligned U-mode write");
 }
 
+CVMT_CASE(rva23u64_supm_does_not_mask_instruction_fetch) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    constexpr std::uint64_t tagged_pc = 0xFE00'0000'0000'2000ull;
+    cvmtest::check(c.upm.set_pmlen(7), "profile enables Supm pointer masking for fetch-boundary check");
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, addi_x3_5);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, tagged_pc);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == tagged_pc,
+                   "MRET retains the tagged U-mode instruction address");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100,
+                   "Supm does not mask a tagged U-mode instruction fetch to low RAM");
+    std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(mcause == 1 && mepc == tagged_pc && mtval == tagged_pc,
+                   "tagged instruction fetch reports a precise instruction access fault");
+    cvmtest::check(c.x.ld(3) == 0,
+                   "tagged instruction fetch does not execute the untagged low-address instruction");
+}
+
 CVMT_CASE(rva23u64_u_mode_cbo_clean_flush_follow_cbcfe) {
     profile_vm m{0x4000};
     auto& c = m.regs();
