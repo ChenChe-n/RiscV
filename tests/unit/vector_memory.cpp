@@ -2747,6 +2747,94 @@ CVMT_CASE(zicclsm_sv39_indexed_store_cross_page_fault_and_restart) {
     }
 }
 
+CVMT_CASE(zicclsm_sv39_indexed_segment_field_cross_page_fault_restart_and_mask) {
+    for (const bool ordered : {false, true}) {
+        for (const bool store : {false, true}) {
+            vm64_zicclsm_sv39 m{0x40000};
+            init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 and VPN 10 missing.
+            m.regs().v.csr.vtype = 1u << 3; // e16,m1; index EEW=16.
+            m.regs().v.csr.vl = 3;
+            m.regs().v.csr.vstart = 0;
+            m.regs().v.reg[0] = {0b011, 0}; // lanes 0 and 1 active; lane 2 targets VPN 10 but is masked.
+            m.regs().x.st(3, sv39_va1 - 7); // lane 1 field 1 starts at 0x8FFF and crosses pages.
+            set_vector_element(m.regs().v.reg, 16, 0, 16, 0);
+            set_vector_element(m.regs().v.reg, 16, 1, 16, 4);
+            set_vector_element(m.regs().v.reg, 16, 2, 16, 0x2000);
+            store_sv39_pa(m, sv39_data0 + 0xFF9, std::uint16_t{0x1122});
+            store_sv39_pa(m, sv39_data0 + 0xFFB, std::uint16_t{0x3344});
+            store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint16_t{0x5566});
+            store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x77});
+            if (store) {
+                set_vector_element(m.regs().v.reg, 8, 0, 16, 0xA1A2);
+                set_vector_element(m.regs().v.reg, 9, 0, 16, 0xA3A4);
+                set_vector_element(m.regs().v.reg, 8, 1, 16, 0xB1B2);
+                set_vector_element(m.regs().v.reg, 9, 1, 16, 0xB3B4);
+                store_sv39_pa(m, sv39_data0 + 0xFF9, std::uint16_t{0xEEEE});
+                store_sv39_pa(m, sv39_data0 + 0xFFB, std::uint16_t{0xEEEE});
+                store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint16_t{0xEEEE});
+                store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xEE});
+            } else {
+                set_vector_element(m.regs().v.reg, 8, 0, 16, 0xCCCC);
+                set_vector_element(m.regs().v.reg, 9, 0, 16, 0xDDDD);
+                set_vector_element(m.regs().v.reg, 8, 1, 16, 0xEEEE);
+                set_vector_element(m.regs().v.reg, 9, 1, 16, 0xFFFF);
+            }
+
+            const auto inst = indexed_segment(16, 2, store, ordered, 8, 3, 16, false);
+            auto trap = execute_vector_handler(m, inst);
+            check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
+                      std::get<cvm::page_fault>(*trap).vaddr == sv39_va1,
+                  store ? "indexed segment store faults on the second page of a field"
+                        : "indexed segment load faults on the second page of a field");
+            check(m.regs().v.csr.vstart == 1 && m.regs().pc == code,
+                  store ? "indexed segment store records the faulting lane and keeps PC"
+                        : "indexed segment load records the faulting lane and keeps PC");
+            if (store) {
+                const auto lane0_field0 = load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFF9).value;
+                const auto lane0_field1 = load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFFB).value;
+                const auto lane1_field0 = load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFFD).value;
+                const auto lane1_field1_low = load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value;
+                check(lane0_field0 == 0xA1A2 && lane0_field1 == 0xA3A4 &&
+                          lane1_field0 == 0xB1B2 && lane1_field1_low == 0xB4,
+                      std::format("ordered={} store partial values {:04x} {:04x} {:04x} {:02x}",
+                                  ordered, lane0_field0, lane0_field1, lane1_field0, lane1_field1_low));
+            } else {
+                check(get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1122 &&
+                          get_vector_element(m.regs().v.reg, 9, 0, 16) == 0x3344 &&
+                          get_vector_element(m.regs().v.reg, 8, 1, 16) == 0x5566 &&
+                          get_vector_element(m.regs().v.reg, 9, 1, 16) == 0xFFFF,
+                      "indexed segment load commits earlier fields and preserves the faulting field");
+            }
+
+            set_sv39_page(m, 9, sv39_data1);
+            store_sv39_pa(m, sv39_data1, static_cast<std::uint8_t>(store ? 0xB4 : 0x88));
+            store_sv39_pa(m, sv39_data1 + 1, static_cast<std::uint8_t>(store ? 0xB3 : 0x99));
+            check(!execute_vector_handler(m, inst),
+                  store ? "indexed segment store restarts after mapping the crossing field"
+                        : "indexed segment load restarts after mapping the crossing field");
+            check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+                  store ? "indexed segment store restart clears vstart and retires"
+                        : "indexed segment load restart clears vstart and retires");
+            if (store) {
+                check(load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFFD).value ==
+                          0xB1B2 &&
+                          load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value ==
+                          0xB4 &&
+                          load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1).value == 0xB3,
+                      "indexed segment store replays the faulting lane across both pages");
+            } else {
+                check(get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1122 &&
+                          get_vector_element(m.regs().v.reg, 9, 0, 16) == 0x3344 &&
+                          get_vector_element(m.regs().v.reg, 8, 1, 16) == 0x5566 &&
+                          get_vector_element(m.regs().v.reg, 9, 1, 16) == 0x8877,
+                      "indexed segment load replays the whole faulting lane across both pages");
+            }
+            check(m.mem().template load_phys<std::uint64_t>(
+                      sv39_l0 + 10 * sizeof(std::uint64_t)).value == 0,
+                  "masked indexed segment lane remains unmapped through fault and restart");
+        }
+    }
+}
 CVMT_CASE(zicclsm_sv39_vector_cross_page_and_restart) {
     vm64_zicclsm_sv39 m{0x40000};
     init_sv39_vector_machine(m, true);

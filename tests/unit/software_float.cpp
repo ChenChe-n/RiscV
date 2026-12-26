@@ -3,6 +3,8 @@
 #include <cfenv>
 #include <cstdint>
 #include <cstdio>
+#include <format>
+#include <tuple>
 #include <utility>
 
 #include "../framework/framework.hpp"
@@ -711,6 +713,148 @@ CVMT_CASE(softfloat_fclass_s_malformed_nan_box_is_canonical_qnan) {
     check(!m.step(), "FCLASS.S executes on a non-NaN-boxed finite payload");
     check(m.regs().x.ld(5) == (1ull << 9) && (m.regs().f.fcsr & 0x1Fu) == 0x02,
           "FCLASS.S classifies any malformed single payload as qNaN without flags");
+}
+
+CVMT_CASE(softfloat_f_d_conversion_rounding_boundaries_and_nan) {
+    machine_d m{0x4000};
+    const auto run = [&](std::uint32_t inst) {
+        m.regs().pc = 0;
+        m.mem().store<std::uint32_t>(0, inst);
+        return m.step();
+    };
+
+    // FCVT.S.D of 1 + 1/2 ulp: exercise all non-RMM directions and signed behavior.
+    m.regs().f.st(10, 0x3FF0'0000'1000'0000ull);
+    check(!run(r_inst(12, 0, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x3F80'0000u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FCVT.S.D positive halfway uses RNE and raises NX");
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 1, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x3F80'0000u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FCVT.S.D positive halfway uses RTZ and raises NX");
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 2, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x3F80'0000u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FCVT.S.D positive halfway uses RDN and raises NX");
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 3, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x3F80'0001u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FCVT.S.D positive halfway uses RUP and raises NX");
+
+    m.regs().f.st(10, 0xBFF0'0000'1000'0000ull); // -(1 + half an f32 ulp)
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 2, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0xBF80'0001u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FCVT.S.D negative halfway uses RDN away from zero and raises NX");
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 3, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0xBF80'0000u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x01u,
+          "FCVT.S.D negative halfway uses RUP toward zero and raises NX");
+
+    m.regs().f.st(10, 0x47F0'0000'0000'0000ull); // finite, above f32 range
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 0, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x7F80'0000u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x05u,
+          "FCVT.S.D overflow returns infinity and raises OF|NX");
+    m.regs().f.st(10, 0x7FF0'0000'0000'0001ull); // signaling NaN
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 0, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x7FC0'0000u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FCVT.S.D canonicalizes signaling NaN and raises NV");
+    m.regs().f.st(10, 0x7FF8'0000'0000'1234ull); // quiet NaN
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 0, 10, 1, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x7FC0'0000u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.S.D canonicalizes quiet NaN without NV");
+    m.regs().f.st(10, 0xFFFF'FFFF'7F80'0001ull); // signaling f32 NaN
+    m.regs().f.fcsr = 0;
+    check(!run(r_inst(12, 0, 10, 0, 0x21)) &&
+              m.regs().f.ld(12) == 0x7FF8'0000'0000'0000ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FCVT.D.S canonicalizes signaling NaN and raises NV");
+}
+
+CVMT_CASE(softfloat_fp_load_store_alignment_fault_precision_and_d_gating) {
+    machine_d d{0x4000};
+    const auto run_d = [&](std::uint32_t inst) {
+        d.regs().pc = 0;
+        d.mem().store<std::uint32_t>(0, inst);
+        return d.step();
+    };
+
+    // Misaligned ordinary FP accesses are supported and transfer their full payload.
+    d.regs().x.st(6, 0x101);
+    d.mem().store<std::uint32_t>(0x101, 0x3F80'0000u);
+    check(!run_d(cvm::detail::decode::I::encode(0x07, 12, 2, 6, 0)) &&
+              d.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull,
+          "misaligned FLW loads and NaN-boxes all four bytes");
+    d.regs().f.st(12, 0xFFFF'FFFF'4040'0000ull);
+    check(!run_d(cvm::detail::decode::S::encode(0x27, 2, 6, 12, 0)) &&
+              d.mem().load<std::uint32_t>(0x101).value == 0x4040'0000u,
+          "misaligned FSW stores all four payload bytes");
+    d.regs().x.st(6, 0x109);
+    d.mem().store<std::uint64_t>(0x109, 0x4008'0000'0000'0000ull);
+    check(!run_d(cvm::detail::decode::I::encode(0x07, 12, 3, 6, 0)) &&
+              d.regs().f.ld(12) == 0x4008'0000'0000'0000ull,
+          "misaligned FLD loads all eight bytes");
+    d.regs().f.st(12, 0xC008'0000'0000'0000ull);
+    check(!run_d(cvm::detail::decode::S::encode(0x27, 3, 6, 12, 0)) &&
+              d.mem().load<std::uint64_t>(0x109).value == 0xC008'0000'0000'0000ull,
+          "misaligned FSD stores all eight payload bytes");
+
+    // Faulting accesses cross the RAM boundary and report their full width without writeback.
+    d.regs().f.st(12, 0x0123'4567'89AB'CDEFull);
+    for (const auto& [inst, addr, width, label] : {
+             std::tuple{cvm::detail::decode::I::encode(0x07, 12, 2, 6, 0), 0x3FFDu, 4ull, "FLW"},
+             std::tuple{cvm::detail::decode::I::encode(0x07, 12, 3, 6, 0), 0x3FF9u, 8ull, "FLD"}}) {
+        d.regs().x.st(6, addr);
+        const auto trap = run_d(inst);
+        const auto* fault = trap ? std::get_if<cvm::memory_fault>(trap.get()) : nullptr;
+        check(fault && fault->addr == addr && fault->len == width &&
+                  fault->kind == cvm::memory_fault::access::load &&
+                  d.regs().pc == 0 && d.regs().f.ld(12) == 0x0123'4567'89AB'CDEFull,
+              std::format("{} fault reports exact address/width/kind and preserves PC/destination", label));
+    }
+    d.regs().f.st(12, 0xA1B2'C3D4'E5F6'0718ull);
+    for (const auto& [inst, addr, width, label] : {
+             std::tuple{cvm::detail::decode::S::encode(0x27, 2, 6, 12, 0), 0x3FFDu, 4ull, "FSW"},
+             std::tuple{cvm::detail::decode::S::encode(0x27, 3, 6, 12, 0), 0x3FF9u, 8ull, "FSD"}}) {
+        d.regs().x.st(6, addr);
+        d.mem().store<std::uint64_t>(0x3FF8, 0xDEAD'BEEF'1234'5678ull);
+        const auto trap = run_d(inst);
+        const auto* fault = trap ? std::get_if<cvm::memory_fault>(trap.get()) : nullptr;
+        check(fault && fault->addr == addr && fault->len == width &&
+                  fault->kind == cvm::memory_fault::access::store && d.regs().pc == 0 &&
+                  d.mem().load<std::uint64_t>(0x3FF8).value == 0xDEAD'BEEF'1234'5678ull,
+              std::format("{} fault reports exact address/width/kind and preserves memory/PC", label));
+    }
+
+    machine f_only{0x4000};
+    f_only.regs().x.st(6, 0x100);
+    f_only.regs().f.st(12, 0x0123'4567'89AB'CDEFull);
+    f_only.mem().store<std::uint32_t>(0x100, 0xDEAD'BEEFu);
+    for (const auto inst : {
+             cvm::detail::decode::I::encode(0x07, 12, 3, 6, 0), // FLD
+             cvm::detail::decode::S::encode(0x27, 3, 6, 12, 0), // FSD
+             r_inst(12, 0, 10, 0, 0x21)                         // FCVT.D.S
+         }) {
+        f_only.regs().pc = 0;
+        f_only.mem().store<std::uint32_t>(0, inst);
+        const auto trap = f_only.step();
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+                  f_only.regs().pc == 0 && f_only.regs().f.ld(12) == 0x0123'4567'89AB'CDEFull &&
+                  f_only.mem().load<std::uint32_t>(0x100).value == 0xDEAD'BEEFu,
+              "FLD/FSD and FCVT.D.S trap without D and preserve architectural state");
+    }
 }
 
 int main(int argc, char** argv) {

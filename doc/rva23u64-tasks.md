@@ -24,11 +24,10 @@
 
 ## 已验证进展
 
-- Berkeley SoftFloat 已由 CMake 集成到标量和向量 F/D；不启用浮点的配置不链接 SoftFloat 运行时代码。标量舍入模式 rm/frm=5、6 会精确陷入 illegal，不提交结果或 flags。
-- 标量 `machine.step()` 覆盖 F/D 加减乘除、sqrt、四种 fused multiply-add、符号注入、min/max、比较、分类、W/WU/L/LU 转换边界及 FLW/FSW/FLD/FSD。修正 FCLASS.S 对非法 NaN-box 未 canonicalize 的问题；MinGW GCC `software_float` 11/11、`zfa` 6/6、`zfhmin` 3/3 通过。全指令矩阵仍待完成。
-- RVV V 1.0 permutation/mask 清点完成并从待办移除：mask Boolean 全八种操作现在覆盖 `vd==vs1` 与 `vd==vs2`，prestart、tail 和 vstart 语义；既有 gather、slide、compress、merge、mask unary、whole-register 组覆盖已复核。`vector_integer` 62/62、`vector_compare` 4/4、`vector_carry` 8/8 通过。RVV ordered indexed load 覆盖 EI32,m4 overlap；indexed segment load 覆盖 disjoint EI16,m4 与非法 overlap 无副作用。四种浮点 sum reduction 在 `vl=0` 时也校验 reserved `frm=5/6`；`vector_float` 70/70、`vector_memory` 85/85 通过。EEW/EMUL 与 fault/restart 总清点仍待完成。
-- 已验收的主要独立模块包括 RV64A/M/C、RV64I ALU/控制流/访存、Zba/Zbb/Zbs/Zicond、Zcb/Zimop/Zcmop、Zawrs、Zihintpause/Zihintntl、Zicbop、Zicbom/Zicboz/Zic64b、Zicclsm、Supm，以及 Zvbb 和向量 widening reductions。各模块测试和历史修复见 Git 提交。
-- Zkt、Zvkt 功能测试已有覆盖，但 DIEL 证据尚未完成，因此不能宣称 RVA23U64 最终验收完成。Zkt 现有材料是源码审查及 MinGW GCC 14.2.0/x86-64 `-O3` 的有限 handler 反汇编抽查；未逐项审查完整指令清单，也没有宿主平台时延或恒定时延证明。
-- 最近一批补充 RVV 配置、访存、标量/向量浮点测试：`vsetvli` AVL/VLMAX 与 SEW/LMUL 矩阵、饱和操作 overlap、ordered indexed segment store 重复地址顺序、F/D flags/NaN/RMM/gating，以及 Zvfhmin 多舍入模式及 sticky NX。完整 MinGW GCC 构建成功，排除四个 benchmark 后 CTest 54 项无失败（50 pass、4 skip）。Zvkt 审计确认已有材料是有限源码/反汇编抽查；操作形式逐项检查和平台时延证据仍缺。
-- 本轮补充 RVV/profile 边界测试：V-only `vmul.vv/vx` 覆盖 e8/e16/e32/e64；widening MAC 覆盖混合 signedness、vstart/mask/tail、保留编码、SEW=64 与 V gating；RVA23U64 profile 下覆盖 U-mode 指令退休后 machine external interrupt 的精确交付状态。统一 MinGW GCC Release 构建成功，排除四个 benchmark 后 CTest 54 项无失败（50 pass、4 skip）。这些补测未完成对应全矩阵清点，相关待办继续保留。最近一批增加 vtype SEW/LMUL、ordered indexed segment store 重复地址顺序和 F/D flags/NaN/RMM/gating 用例；新增 `software_float`、`vector_config`、`vector_memory` 定向测试均通过。
-- 最近一次整体验证：MinGW GCC Release 全构建成功；排除四个 benchmark 后 CTest 54 项无失败（50 pass、4 项因外部环境/配置跳过），`difftest` 与 `fptest` 均通过。I-only 差分参考使用不含 C 的 assembler march，与被测 ISA 对齐。
+- Berkeley SoftFloat 已由 CMake 集成到标量和向量 F/D。MinGW GCC 产物中，no-F/D 的 `rv64i_alu.exe` 不含 `f32_add`、`f64_add` 或 SoftFloat flags 符号；`software_float.exe` 含 F32/F64 SoftFloat 运算符号。标量非法 `rm/frm=5/6` 精确陷入且不提交 flags/结果。
+- 标量 F/D 已覆盖主要算术、FMA、比较、分类、转换和 FLW/FSW/FLD/FSD；近期补了 conversion 舍入/NaN/溢出、访存对齐和边界 fault、D gating。全指令与完整边界矩阵仍待完成。
+- RVV permutation/mask 测试清点已完成。其他近期补测包括 vmul 的四种 SEW、widening MAC signedness/overlap/policy、vtype/AVL、饱和操作 overlap、ordered indexed segment 顺序、跨页 fault/restart，以及 F/D vector flags 和 Zvfhmin 舍入。对应定向套件通过；RVV 整数、浮点、EEW/EMUL 和 fault/restart 总清点仍待完成。
+- RVA23U64 profile 已覆盖 mandatory VM 执行、U-mode CSR/counter/system、异常/中断、FP/vector 状态和 CBO 权限交互。DTB 可见性与精确组合核对仍待补齐。
+- 主要已验收独立模块包括 RV64A/M/C、RV64I、Zba/Zbb/Zbs/Zicond、Zcb/Zimop/Zcmop、Zawrs、Zihintpause/Zihintntl、Zicbop、Zicbom/Zicboz/Zic64b、Zicclsm、Supm、Zvbb 与向量 widening reductions。
+- Zkt/Zvkt 目前只有功能测试及有限源码/反汇编抽查。尚无完整操作形式逐项目标代码审查，也无宿主平台恒定时延证据；不能据此宣称 DIEL 已验收。
+- 最近 MinGW GCC Release 全构建成功；排除四个 benchmark 后 CTest 54 项无失败（50 pass、4 skip），`difftest` 与 `fptest` 通过。I-only 差分参考使用不含 C 的 assembler march。
