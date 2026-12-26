@@ -16,6 +16,9 @@ namespace {
 
     using base_cpu_type = cvm::vcpu<isa::rv64i>;
     using cpu_type = cvm::vcpu<isa::rv64i, isa::zicclsm>;
+    using atomic_cpu_type = cvm::vcpu<isa::rv64i, isa::a, isa::zicclsm>;
+    using atomic_mem_type = atomic_cpu_type::vram_t;
+    using atomic_io_type = atomic_cpu_type::vio_t;
     using regs_type = cpu_type::regs_t;
     using mem_type = cpu_type::vram_t;
     using io_type = cpu_type::vio_t;
@@ -112,6 +115,49 @@ CVMT_CASE(zicclsm_unaligned_stores) {
     store_case<cvm::detail::exec::rv64i::sd>(base_addr + 1, 3, 0x0123456789ABCDEFull,
                                               std::array<std::uint8_t, 8>{0xEF, 0xCD, 0xAB, 0x89,
                                                                           0x67, 0x45, 0x23, 0x01}, "SD");
+}
+
+CVMT_CASE(zicclsm_does_not_relax_atomic_alignment) {
+    // Zicclsm's misaligned-access guarantee covers ordinary loads and stores.
+    // The same address remains illegal for LR/AMO, which retain A's natural
+    // alignment requirement; software emulation is not required for atomics.
+    constexpr std::uint64_t address = base_addr + 1;
+    atomic_cpu_type::regs_t regs{};
+    atomic_mem_type mem{0x4000};
+    atomic_io_type io{};
+
+    mem.template store<std::uint64_t>(address, 0x0102030405060708ull);
+    regs.pc = 0x800;
+    regs.x.st(base_reg, address);
+    const auto ld = enc::I::encode(0x03, result_reg, 3, base_reg, 0);
+    check(!cvm::detail::exec::rv64i::ld::exec(regs, mem, io, ld) &&
+              regs.x.ld(result_reg) == 0x0102030405060708ull,
+          "Zicclsm permits an unaligned ordinary LD from RAM");
+
+    regs.pc = 0x800;
+    regs.x.st(base_reg, address);
+    const auto lr_d = enc::R::encode(0x2F, result_reg, 3, base_reg, 0, 0x08);
+    auto trap = cvm::detail::exec::execute(atomic_cpu_type::inst_map, regs, mem, io, lr_d);
+    check(trap && std::holds_alternative<cvm::misaligned_access>(*trap),
+          "Zicclsm does not make an unaligned LR.D legal");
+    if (trap && std::holds_alternative<cvm::misaligned_access>(*trap)) {
+        const auto& fault = std::get<cvm::misaligned_access>(*trap);
+        check(fault.addr == address && fault.len == 8 && !fault.store,
+              "unaligned LR.D reports its address, width, and load direction");
+    }
+
+    regs.pc = 0x800;
+    regs.x.st(base_reg, address);
+    regs.x.st(data_reg, 1);
+    const auto amoadd_d = enc::R::encode(0x2F, result_reg, 3, base_reg, data_reg, 0x00);
+    trap = cvm::detail::exec::execute(atomic_cpu_type::inst_map, regs, mem, io, amoadd_d);
+    check(trap && std::holds_alternative<cvm::misaligned_access>(*trap),
+          "Zicclsm does not make an unaligned AMOADD.D legal");
+    if (trap && std::holds_alternative<cvm::misaligned_access>(*trap)) {
+        const auto& fault = std::get<cvm::misaligned_access>(*trap);
+        check(fault.addr == address && fault.len == 8 && fault.store,
+              "unaligned AMOADD.D reports its address, width, and store direction");
+    }
 }
 
 CVMT_CASE(zicclsm_page_crossing) {

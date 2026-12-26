@@ -2135,6 +2135,64 @@ CVMT_CASE(vector_float_compare_vv_vf_semantics_and_masking) {
               no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
           "floating comparisons are gated by F and V");
 }
+CVMT_CASE(vector_float_compare_nan_exception_matrix_vv_vf_sd) {
+    struct compare_case {
+        unsigned funct6;
+        bool ordered;
+        bool result_for_nan;
+    };
+    constexpr std::array operations{
+        compare_case{0x18u, false, false},
+        compare_case{0x1Cu, false, true},
+        compare_case{0x1Bu, true,  false},
+        compare_case{0x19u, true,  false},
+    };
+
+    vm_vf m{0x4000};
+    constexpr unsigned d = 4, lhs = 12, rhs = 16, scalar = 3;
+    for (const unsigned sew : {32u, 64u}) {
+        const unsigned sew_code = sew == 32u ? 2u : 3u;
+        const std::uint64_t one = sew == 32u ? 0x3F800000u : 0x3FF0000000000000ull;
+        const std::uint64_t qnan = sew == 32u ? 0x7FC12345u : 0x7FF8123456789ABCull;
+        const std::uint64_t snan = sew == 32u ? 0x7F800001u : 0x7FF0000000000001ull;
+        const std::uint64_t boxed_one = sew == 32u ? (0xFFFFFFFF00000000ull | one) : one;
+        const std::uint64_t boxed_qnan = sew == 32u ? (0xFFFFFFFF00000000ull | qnan) : qnan;
+        const std::uint64_t boxed_snan = sew == 32u ? (0xFFFFFFFF00000000ull | snan) : snan;
+
+        for (const auto& op : operations) {
+            for (const bool scalar_form : {false, true}) {
+                for (const bool nan_is_signaling : {false, true}) {
+                    for (const bool nan_on_rhs : {false, true}) {
+                        configure_add(m, sew_code);
+                        m.regs().v.csr.vl = 1;
+                        const std::uint64_t nan = nan_is_signaling ? snan : qnan;
+                        put(m, lhs, 0, sew, nan_on_rhs ? one : nan);
+                        put(m, rhs, 0, sew, nan_on_rhs ? nan : one);
+                        const unsigned funct3 = scalar_form ? 5u : 1u;
+                        if (scalar_form) {
+                            m.regs().f.f[scalar] = nan_on_rhs
+                                ? (nan_is_signaling ? boxed_snan : boxed_qnan)
+                                : boxed_one;
+                        }
+
+                        // Preserve accrued DZ and dynamic RUP while checking NV independently.
+                        m.regs().f.fcsr = (3u << 5) | 0x08u;
+                        const auto trap = execute(m, vfcmp_inst(
+                            op.funct6, d, scalar_form ? scalar : rhs, lhs, true, funct3));
+                        const bool expected_nv = nan_is_signaling || op.ordered;
+                        check(!trap, "floating compare NaN matrix executes");
+                        check((m.regs().v.reg[d][0] & 1u) == op.result_for_nan,
+                              "floating compare returns the specified Boolean for NaN");
+                        check((m.regs().f.fcsr & 0x1Fu) == (0x08u | (expected_nv ? 0x10u : 0u)) &&
+                                  ((m.regs().f.fcsr >> 5) & 7u) == 3u,
+                              "floating compare NaN exception matrix accrues NV and preserves DZ/frm");
+                    }
+                }
+            }
+        }
+    }
+}
+
 CVMT_CASE(vfmin_vfmax_semantics_masking_and_gating) {
     check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
           "vector min/max dispatch requires both V and F");

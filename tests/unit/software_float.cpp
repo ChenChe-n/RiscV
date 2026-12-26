@@ -451,6 +451,81 @@ CVMT_CASE(softfloat_flags_nan_rules_and_malformed_box_through_step) {
           "FMAX.D with one sNaN returns the number and raises NV");
 }
 
+CVMT_CASE(softfloat_fmin_fmax_signed_zero_and_two_nan_matrix) {
+    machine s{0x4000};
+    const auto run_s = [&](std::uint8_t funct3) {
+        s.regs().pc = 0;
+        s.mem().store<std::uint32_t>(0, r_inst(12, funct3, 10, 11, 0x14));
+        return s.step();
+    };
+
+    s.regs().f.st(10, 0xFFFF'FFFF'8000'0000ull); // -0.0f
+    s.regs().f.st(11, 0xFFFF'FFFF'0000'0000ull); // +0.0f
+    check(!run_s(0) && static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x8000'0000u &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FMIN.S chooses negative zero when operands compare equal");
+    check(!run_s(1) && static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0 &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FMAX.S chooses positive zero when operands compare equal");
+
+    s.regs().f.st(10, 0xFFFF'FFFF'7FC0'1234ull); // qNaN
+    s.regs().f.st(11, 0xFFFF'FFFF'7FC0'5678ull); // qNaN
+    s.regs().f.fcsr = 0;
+    check(!run_s(0) && static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x7FC0'0000u &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FMIN.S with two qNaNs returns canonical NaN without NV");
+    check(!run_s(1) && static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x7FC0'0000u &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FMAX.S with two qNaNs returns canonical NaN without NV");
+
+    s.regs().f.st(10, 0xFFFF'FFFF'7FC0'1234ull); // qNaN
+    s.regs().f.st(11, 0xFFFF'FFFF'7F80'0001ull); // sNaN
+    s.regs().f.fcsr = 0;
+    check(!run_s(0) && static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x7FC0'0000u &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FMIN.S with qNaN and sNaN returns canonical NaN and raises NV");
+    s.regs().f.fcsr = 0;
+    check(!run_s(1) && static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x7FC0'0000u &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FMAX.S with qNaN and sNaN returns canonical NaN and raises NV");
+
+    machine_d d{0x4000};
+    const auto run_d = [&](std::uint8_t funct3) {
+        d.regs().pc = 0;
+        d.mem().store<std::uint32_t>(0, r_inst(12, funct3, 10, 11, 0x15));
+        return d.step();
+    };
+
+    d.regs().f.st(10, 0x8000'0000'0000'0000ull); // -0.0
+    d.regs().f.st(11, 0);                        // +0.0
+    check(!run_d(0) && d.regs().f.ld(12) == 0x8000'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0,
+          "FMIN.D chooses negative zero when operands compare equal");
+    check(!run_d(1) && d.regs().f.ld(12) == 0 && (d.regs().f.fcsr & 0x1Fu) == 0,
+          "FMAX.D chooses positive zero when operands compare equal");
+
+    d.regs().f.st(10, 0x7FF8'0000'0000'1234ull); // qNaN
+    d.regs().f.st(11, 0x7FF8'0000'0000'5678ull); // qNaN
+    d.regs().f.fcsr = 0;
+    check(!run_d(0) && d.regs().f.ld(12) == 0x7FF8'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0,
+          "FMIN.D with two qNaNs returns canonical NaN without NV");
+    check(!run_d(1) && d.regs().f.ld(12) == 0x7FF8'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0,
+          "FMAX.D with two qNaNs returns canonical NaN without NV");
+
+    d.regs().f.st(10, 0x7FF8'0000'0000'1234ull); // qNaN
+    d.regs().f.st(11, 0x7FF0'0000'0000'0001ull); // sNaN
+    d.regs().f.fcsr = 0;
+    check(!run_d(0) && d.regs().f.ld(12) == 0x7FF8'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FMIN.D with qNaN and sNaN returns canonical NaN and raises NV");
+    d.regs().f.fcsr = 0;
+    check(!run_d(1) && d.regs().f.ld(12) == 0x7FF8'0000'0000'0000ull &&
+              (d.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FMAX.D with qNaN and sNaN returns canonical NaN and raises NV");
+}
+
 CVMT_CASE(softfloat_d_gating_and_reserved_scalar_encodings) {
     machine f_only{0x4000};
     f_only.regs().f.st(10, 0xFFFF'FFFF'3F80'0000ull);
