@@ -704,6 +704,41 @@ CVMT_CASE(rva23u64_u_mode_zawrs_preserves_lr_reservation) {
                    "ordinary U-mode execution continues after both profile WRS forms");
 }
 
+CVMT_CASE(rva23u64_u_mode_executes_mandatory_atomic_memory_operations) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr std::uint64_t data = 0x3000;
+    constexpr std::uint64_t initial = 0x1122334455667788ull;
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.x.st(4, data);
+    c.x.st(7, 5);
+    c.x.st(9, 0xAABBCCDDEEFF0011ull);
+    m.mem().template store<std::uint64_t>(data, initial);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, amo(2, 5, 4, 0)); // LR.D
+    m.mem().template store<std::uint32_t>(user_code + 4, amo(3, 8, 4, 9)); // SC.D
+    m.mem().template store<std::uint32_t>(user_code + 8, amo(0, 6, 4, 7)); // AMOADD.D
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "mandatory RVA23 profile enters U mode before atomic instructions");
+    cvmtest::check(!m.step() && c.x.ld(5) == initial && m.mem().resv().valid(),
+                   "U-mode LR.D reads memory and establishes a reservation");
+    cvmtest::check(!m.step() && c.x.ld(8) == 0 && !m.mem().resv().valid() &&
+                       m.mem().template load<std::uint64_t>(data).value == 0xAABBCCDDEEFF0011ull,
+                   "U-mode SC.D succeeds and commits the reserved write");
+    cvmtest::check(!m.step() && c.x.ld(6) == 0xAABBCCDDEEFF0011ull &&
+                       m.mem().template load<std::uint64_t>(data).value == 0xAABBCCDDEEFF0016ull,
+                   "U-mode AMOADD.D returns the old value and commits the sum");
+}
+
 CVMT_CASE(rva23u64_u_mode_wfi_obeys_tw) {
     constexpr std::uint32_t wfi = 0x10500073u;
     constexpr std::uint64_t tw = 1ull << 21;
