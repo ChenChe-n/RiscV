@@ -1502,10 +1502,28 @@ CVMT_CASE(vector_indexed_segment_overlap_obeys_restart_and_eew_rules) {
     check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
           "indexed segment load rejects destination overlap with its index group");
 
-    configure(m, 1u, 2); // e8,m2; each field spans 2 regs, EI16 indices span 4.
+    configure(m, 1u, 1); // e8,m2; EI16 index EMUL=m4, NF=2 data occupies v10-v13.
+    m.regs().x.st(3, 0x2200);
+    set_vector_element(m.regs().v.reg, 16, 0, 16, 4); // Disjoint index group v16-v19.
+    m.mem().template store<std::uint8_t>(0x2204, 0x61);
+    m.mem().template store<std::uint8_t>(0x2205, 0x72);
+    check(!execute(m, indexed_segment(16, 2, false, false, 10, 3, 16)),
+          "indexed segment load accepts disjoint EI16 m4 and NF=2 data groups");
+    check(get_vector_element(m.regs().v.reg, 10, 0, 8) == 0x61 &&
+              get_vector_element(m.regs().v.reg, 12, 0, 8) == 0x72,
+          "legal indexed segment load writes both separated data fields");
+
+    configure(m, 1u, 2); // e8,m2; EI16 v8-v11 partially overlaps data v10-v13.
+    for (unsigned reg = 10; reg < 14; ++reg)
+        for (unsigned lane = 0; lane < 16; ++lane)
+            set_vector_element(m.regs().v.reg, reg, lane, 8, 0xA0u + reg + lane);
+    m.regs().v.csr.vstart = 1;
+    const auto overlap_before = m.regs().v.reg;
     trap = execute(m, indexed_segment(16, 2, false, false, 10, 3, 8));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
-          "indexed segment load rejects a partial overlap between aligned multi-register groups");
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+              m.regs().v.reg == overlap_before && m.regs().v.csr.vstart == 1 &&
+              m.regs().pc == code,
+          "indexed segment load rejects partial overlap without changing data or restart state");
 
     configure(m, 0, 1); // Restore e8,m1 for the indexed-store cases below.
     set_vector_element(m.regs().v.reg, 8, 0, 8, 0); // same register is index and field 0.
