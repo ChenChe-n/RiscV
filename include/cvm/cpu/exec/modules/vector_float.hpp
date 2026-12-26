@@ -1550,6 +1550,10 @@ namespace cvm::detail::exec {
                 if (type.sew == 16u) {
                     if constexpr (!has_zvfhmin<Regs>::value)
                         return make_trap(illegal_instruction{raw});
+                    // Zvfhmin defines the binary32<->binary16 conversion
+                    // forms, but not the separate round-to-odd narrowing form.
+                    if (round_odd)
+                        return make_trap(illegal_instruction{raw});
                 } else {
                     if constexpr (!has_d<Regs>::value)
                         return make_trap(illegal_instruction{raw});

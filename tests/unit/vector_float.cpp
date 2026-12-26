@@ -3537,6 +3537,22 @@ CVMT_CASE(vector_float_vfncvt_round_to_odd_ignores_frm) {
               ((m.regs().f.fcsr >> 5) & 7u) == 5u,
           "round-to-odd ignores reserved frm and leaves the frm field unchanged");
 }
+CVMT_CASE(vector_float_zvfhmin_narrowing_conversion_subset) {
+    vm m{code};
+    configure(m); // SEW=16 selects Zvfhmin binary16 narrowing.
+    m.regs().v.csr.vl = 1;
+    put(m, vs2, 0, 32, 0x3F801000u); // 1 + 2^-11, an inexact half-precision midpoint.
+
+    check(!execute(m, convert_inst(0x14)),
+          "Zvfhmin enables the specified vfncvt.f.f.w binary32-to-binary16 conversion");
+    check(get(m, vd, 0, 16) == 0x3C00u && (m.regs().f.fcsr & 0x1Fu) == 1u,
+          "ordinary narrowing uses RNE at the midpoint and accrues NX");
+
+    const auto round_to_odd = execute(m, convert_inst(0x15));
+    check(round_to_odd && std::holds_alternative<cvm::illegal_instruction>(*round_to_odd),
+          "Zvfhmin alone does not enable the separately encoded vfncvt.rod.f.f.w form");
+}
+
 CVMT_CASE(vector_float_integer_fp_rounding_mask_vstart_tail_and_frm) {
     vm_vf m{code};
     configure_add(m, 2u, 0u, 1u, 1u); // e32, vta=1, vma=1

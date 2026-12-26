@@ -2933,6 +2933,33 @@ CVMT_CASE(vector_integer_saturating_add_sub_and_vxsat) {
     }
 }
 
+CVMT_CASE(vector_integer_saturating_scalar_sign_extension_rv32_e64) {
+    constexpr unsigned vd = 8, vs2 = 16, rs1 = 1;
+    vm32 m{0x4000};
+    m.regs().x.st(2, 2);
+    m.regs().x.st(rs1, 0xFFFFFFFFu);
+    check(!execute(m, vsetvli(3, 2, 3u << 3)), "RV32 configures e64,m1 for saturating scalar arithmetic");
+    m.regs().v.csr.vl = 1;
+    put(m.regs().v.reg, vs2, 0, 64, 1);
+
+    struct operation { unsigned funct6; std::uint64_t expected; std::uint8_t vxsat; };
+    constexpr std::array<operation, 4> cases{{
+        {0x20, 0xFFFFFFFFFFFFFFFFull, 1}, // vsaddu.vx: 1 + sign-extended -1 exceeds unsigned SEW.
+        {0x21, 0, 0},                             // vsadd.vx: 1 + (-1) = 0.
+        {0x22, 0, 1},                             // vssubu.vx: 1 - unsigned max underflows.
+        {0x23, 2, 0}                              // vssub.vx: 1 - (-1) = 2.
+    }};
+    for (const auto op : cases) {
+        m.regs().v.csr.vxsat = 0;
+        check(!execute(m, widening_addsub_inst(op.funct6, 6, vd, rs1, vs2)),
+              std::format("RV32 e64 funct6={} saturating .vx executes", op.funct6));
+        cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 64), op.expected,
+                          std::format("RV32 e64 funct6={} sign-extends scalar to SEW", op.funct6));
+        cvmtest::check_eq(m.regs().v.csr.vxsat, op.vxsat,
+                          std::format("RV32 e64 funct6={} sets vxsat from sign-extended result", op.funct6));
+    }
+}
+
 CVMT_CASE(vector_integer_saturating_add_same_width_overlap_sew_lmul) {
     constexpr unsigned vd = 8, other = 16;
     vm64 m{0x4000};

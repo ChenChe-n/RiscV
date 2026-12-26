@@ -1286,6 +1286,42 @@ CVMT_CASE(rva23u64_u_mode_user_counter_reads_return_exact_values) {
                    "U-mode instret reads the pre-retirement value and then retires once");
 }
 
+CVMT_CASE(rva23u64_u_mode_instret_read_precedes_post_retirement_interrupt) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+
+    constexpr std::uint64_t meip = cvm::detail::reg::irq_bits::meip;
+    constexpr std::uint64_t before_read = 0x1234'5678'9ABC'DEF0ull;
+    constexpr auto read_instret = (0xC02u << 20) | (2u << 12) | (7u << 7) | 0x73u;
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mie, meip);
+    c.csr.write(cvm::detail::reg::csr_addr::mcounteren, 1u << 2);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 1ull << 7);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, read_instret);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile enters U mode before the counter and interrupt boundary check");
+    c.ctr.instret = before_read;
+    c.csr.set_pending(meip, true);
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100,
+                   "U-mode instret read retires before the pending interrupt is delivered");
+    std::uint64_t mcause = 0, mepc = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    cvmtest::check(c.x.ld(7) == before_read && c.ctr.instret == before_read + 1,
+                   "instret CSR result is sampled before this instruction's single retirement increment");
+    cvmtest::check(mcause == ((1ull << 63) | 11) && mepc == user_code + 4,
+                   "post-retirement interrupt resumes after the instret CSR instruction");
+}
 CVMT_CASE(zicntr_machine_counters_are_writable_and_share_read_only_views) {
     using ctr64_vm = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr>;
     ctr64_vm m{0x4000};

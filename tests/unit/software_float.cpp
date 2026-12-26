@@ -346,6 +346,21 @@ CVMT_CASE(softfloat_f_d_instruction_families_through_step) {
           "FSD stores a double-precision value");
 }
 
+CVMT_CASE(softfloat_fma_single_rounding_distinguishes_separate_product_rounding) {
+    machine m{0x4000};
+    m.regs().f.st(10, 0xFFFF'FFFF'3F80'0001ull); // 1 + 2^-23
+    m.regs().f.st(11, 0xFFFF'FFFF'3F7F'FFFEull); // 1 - 2^-23
+    m.regs().f.st(14, 0xFFFF'FFFF'BF80'0000ull); // -1
+    const auto fmadd_s = (14u << 27) | (11u << 20) | (10u << 15) |
+                         (0u << 12) | (12u << 7) | 0x43u;
+    m.regs().pc = 0;
+    m.mem().store<std::uint32_t>(0, fmadd_s);
+    check(!m.step(), "FMADD.S executes the fused cancellation boundary");
+    check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0xA880'0000u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0,
+          "FMADD.S rounds once to exact -2^-46 instead of separately rounding the product to one");
+}
+
 CVMT_CASE(softfloat_flags_nan_rules_and_malformed_box_through_step) {
     machine s{0x4000};
     const auto run_s = [&](std::uint32_t inst) {

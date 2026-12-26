@@ -3521,7 +3521,8 @@ namespace cvm::detail::exec {
 
                 const std::uint64_t scalar = [&]() {
                     if constexpr (Form == saturating_arith_form::vx)
-                        return static_cast<std::uint64_t>(c.x.ld(operand)) & element_mask(type.sew);
+                        return sign_extend_scalar<Regs>(
+                            static_cast<std::uint64_t>(c.x.ld(operand)), type.sew);
                     else if constexpr (Form == saturating_arith_form::vi) {
                         const std::int64_t simm = (operand & 0x10u) != 0
                             ? static_cast<std::int64_t>(operand) - 32
