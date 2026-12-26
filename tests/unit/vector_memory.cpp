@@ -3248,6 +3248,94 @@ CVMT_CASE(supm_sv39_cross_page_vector_element_fault_mtval_and_restart) {
           "cross-page e16 store retry completes the element across both physical pages and retires");
 }
 
+CVMT_CASE(supm_sv39_strided_e16_cross_page_fault_partial_commit_and_restart) {
+    vm64_supm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
+    m.regs().upm.set_pmlen(7);
+    const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
+        const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
+        check(!m.mem().template store_phys<std::uint64_t>(
+                  sv39_l0 + vpn * sizeof(std::uint64_t), pte),
+              "strided e16 user page-table leaf is stored");
+        m.mem().bump_version();
+    };
+    map_user_page(8, sv39_data0);
+    m.regs().v.csr.vtype = 1u << 3; // e16,m1
+    m.regs().v.csr.vl = 2;
+    m.regs().v.csr.vstart = 0;
+    m.regs().x.st(3, 0xFE00'0000'0000'8FFFull - 2); // lane 0 at 8FFD; lane 1 crosses at 8FFF.
+    m.regs().x.st(4, 2);
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0xA1B2);
+    set_vector_element(m.regs().v.reg, 8, 1, 16, 0xC3D4);
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint16_t{0x1122});
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x33});
+    const auto load_inst = strided(16, false, 8, 3, 4);
+    check(!m.mem().template store_phys<std::uint32_t>(code, load_inst),
+          "strided e16 load instruction is installed physically");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().pc = code;
+
+    check(!m.step(), "strided e16 load faults on the unmapped second page");
+    std::uint64_t mcause = 0, mtval = 0, mepc = 0;
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 13 && mtval == sv39_va1 && mepc == code &&
+              m.regs().v.csr.vstart == 1,
+          "strided e16 load reports the faulting byte and lane precisely");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1122 &&
+              get_vector_element(m.regs().v.reg, 8, 1, 16) == 0xC3D4,
+          "strided e16 load commits the prior lane and preserves the faulting lane");
+
+    map_user_page(9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0x44});
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "strided e16 load restarts at the faulting lane");
+    check(m.regs().v.csr.vstart == 0 && static_cast<std::uint64_t>(m.regs().pc) == code + 4 &&
+              get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1122 &&
+              get_vector_element(m.regs().v.reg, 8, 1, 16) == 0x4433,
+          "strided e16 load restart preserves the prior lane and completes the faulting lane");
+
+    check(!m.mem().template store_phys<std::uint64_t>(sv39_l0 + 9 * sizeof(std::uint64_t), 0),
+          "second page is unmapped before the strided e16 store");
+    m.mem().bump_version();
+    m.regs().x.st(3, 0xFE00'0000'0000'8FFFull - 2);
+    m.regs().v.csr.vstart = 0;
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint16_t{0x5566});
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x77});
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0xA1B2);
+    set_vector_element(m.regs().v.reg, 8, 1, 16, 0xE5F6);
+    const auto store_inst = strided(16, true, 8, 3, 4);
+    check(!m.mem().template store_phys<std::uint32_t>(code, store_inst),
+          "strided e16 store instruction is installed physically");
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "strided e16 store faults on the unmapped second page");
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    check(mcause == 15 && mtval == sv39_va1 && mepc == code &&
+              m.regs().v.csr.vstart == 1,
+          "strided e16 store reports the faulting byte and lane precisely");
+    check(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFD).value == 0xB2 &&
+              load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value == 0xA1 &&
+              load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value == 0xF6,
+          "strided e16 store commits prior lane and first byte of the faulting lane");
+
+    map_user_page(9, sv39_data1);
+    m.regs().csr.write(sv39_mstatus, mstatus_mprv);
+    cvm::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().pc = code;
+    check(!m.step(), "strided e16 store restarts at the faulting lane");
+    check(m.regs().v.csr.vstart == 0 && static_cast<std::uint64_t>(m.regs().pc) == code + 4 &&
+              load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value == 0xE5,
+          "strided e16 store restart completes the faulting lane and retires");
+}
 CVMT_CASE(supm_sv39_fp_payload_vector_load_fault_and_restart) {
     using vm64_supm_fp_sv39 = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                                       isa::sv39, isa::supm, isa::v, isa::f>;

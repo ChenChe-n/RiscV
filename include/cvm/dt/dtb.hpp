@@ -175,6 +175,7 @@ namespace cvm::dt {
             // bitmanip subsets; each individual extension is still listed too.
             add(isa::has<isa::zba, Ext...> && isa::has<isa::zbb, Ext...> &&
                     isa::has<isa::zbs, Ext...>, "b");
+            add(isa::has<isa::v, Ext...>, "v");
             add(isa::has<isa::zicsr, Ext...>, "zicsr");
             add(isa::has<isa::zifencei, Ext...>, "zifencei");
             add(isa::has<isa::zicntr, Ext...>, "zicntr");

@@ -232,6 +232,8 @@ CVMT_CASE(vector_widening_mac_signedness_restart_and_reserved_encodings) {
           "reserved vwmaccus.vv encoding traps");
     check(illegal(execute(m, mac_inst(0x3C, false, 8, 10, 9))),
           "widening destination overlap with narrow source traps");
+    check(illegal(execute(m, mac_inst(0x3C, false, 9, 10, 12))),
+          "widening MAC rejects a misaligned wide destination group");
     configure(m, 3u << 3); // e64, where widening MAC is reserved.
     check(illegal(execute(m, mac_inst(0x3C, true, 8, 3, 12))),
           "widening MAC rejects SEW 64");

@@ -599,6 +599,48 @@ CVMT_CASE(integer_ops_sew_lmul_overlap_mask_and_vstart_matrix) {
               get(m.regs().v.reg, 12, 5, 16) == 0x108,
           "vadd.vi preserves prestart and masked lanes and updates active lanes");
 }
+CVMT_CASE(vector_add_sub_all_sew_forms_masked_vstart_boundaries) {
+    vm64 m{0x4000};
+    constexpr std::array<unsigned, 4> sew_codes{{0, 1, 2, 3}};
+    constexpr unsigned vd = 8, vs1 = 12, vs2 = 16;
+
+    for (const unsigned sew_code : sew_codes) {
+        const unsigned sew = 8u << sew_code;
+        const unsigned lmul = sew == 64 ? 1u : 0u; // Keep at least two lanes at e64.
+        const auto element_mask = mask_for(sew);
+        configure_full(m, (sew_code << 3) | lmul);
+        m.regs().v.csr.vl = 3;
+        m.regs().v.csr.vstart = 1;
+        m.regs().v.reg[0] = {0b0010, 0}; // lane 1 active; lane 2 masked off.
+
+        for (unsigned op = 0; op < 2; ++op) {
+            const unsigned form_count = op == 0 ? 3u : 2u; // vsub has no .vi form.
+            for (unsigned form = 0; form < form_count; ++form) {
+                for (unsigned lane = 0; lane < 3; ++lane) {
+                    put(m.regs().v.reg, vd, lane, sew, 0x5A & element_mask);
+                    put(m.regs().v.reg, vs1, lane, sew, lane == 1 ? 1 : 0);
+                    put(m.regs().v.reg, vs2, lane, sew, op == 0 && lane == 1
+                        ? element_mask : 0);
+                }
+                m.regs().x.st(1, 1);
+
+                const auto inst = form == 0
+                    ? (op == 0 ? vadd(vd, vs1, vs2, false) : vsub(vd, vs1, vs2, false))
+                    : form == 1
+                        ? (op == 0 ? vadd_vx(vd, 1, vs2, false) : vsub_vx(vd, 1, vs2, false))
+                        : vadd_vi(vd, 1, vs2, false);
+                check(!execute(m, inst), "vadd/vsub form executes at each SEW from vstart");
+                check(get(m.regs().v.reg, vd, 0, sew) == (0x5A & element_mask) &&
+                          get(m.regs().v.reg, vd, 2, sew) == (0x5A & element_mask),
+                      "add/sub preserves prestart and masked-off destination lanes");
+                check(get(m.regs().v.reg, vd, 1, sew) == (op == 0 ? 0 : element_mask),
+                      "add/sub wraps at SEW for vv, vx, and vi operands");
+                check(m.regs().v.csr.vstart == 0,
+                      "completed add/sub clears nonzero vstart");
+            }
+        }
+    }
+}
 CVMT_CASE(logical_vv_vx_vi_encoding_width_overlap_mask_and_vstart) {
     constexpr std::array<unsigned, 3> funct6s{{0x09, 0x0A, 0x0B}};
     constexpr std::array<unsigned, 3> sew_codes{{0, 2, 3}}; // e8, e32, e64

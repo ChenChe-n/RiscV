@@ -105,6 +105,26 @@ CVMT_CASE(vsetivli_and_vlmax) {
     check(m.regs().v.csr.vl == 2, "e8,mf8 VLMAX is 2");
 }
 
+CVMT_CASE(vl_zero_preserves_each_policy_pair_and_resets_vstart) {
+    vm64 m{0x4000};
+    constexpr unsigned policy_mask = (1u << 6) | (1u << 7);
+
+    // vta and vma are independent even when AVL is zero. Exercise all four
+    // policy pairs while also checking that vsetivli clears a stale vstart.
+    for (unsigned policy = 0; policy < 4; ++policy) {
+        const unsigned vtype = policy << 6; // e8,m1 plus vta/vma
+        m.regs().v.csr.vstart = 11;
+        check(!execute(m, vsetivli(4, 0, vtype)),
+              "zero-AVL vsetivli accepts every vta/vma policy pair");
+        check(m.regs().v.csr.vtype == (vtype & policy_mask),
+              "zero-AVL vsetivli preserves independent vta/vma bits");
+        check(m.regs().v.csr.vl == 0 && m.regs().x.ld(4) == 0,
+              "every policy pair keeps zero AVL at zero vl");
+        check(m.regs().v.csr.vstart == 0,
+              "zero-AVL vsetivli resets stale vstart for every policy pair");
+    }
+}
+
 CVMT_CASE(vtype_lmul_sew_legality_and_vlmax) {
     vm64 m{0x4000};
     m.regs().v.csr.vstart = 5;
