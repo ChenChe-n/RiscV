@@ -15,12 +15,12 @@
 - [ ] **浮点 profile 语义矩阵**：以 SoftFloat 为执行路径，核对 F/D、Zfa、Zfhmin 的舍入模式、异常标志、NaN/NaN-boxing、边界值和 U-mode 状态使能；补发现的差异。覆盖 `software_float`、`zfa`、`zfhmin`、`vector_float`、`rva23_profile`。
 - [ ] **U-mode、Supm 与精确陷阱验收**：按不启用 S-mode 的 RVA23U64 组合核对 CSR 可见性、异常/中断交付、MPRV、指针遮蔽、CBO 权限和取指；为组合边界检查 `mepc/mtval`、访存副作用与状态提交。覆盖 `supm`、`priv`、`envtrap`、`cmo`、`rva23_profile`。
 - [ ] **强制内存/平台契约核验**：逐行复核 [平台契约表](rva23u64-platform-contracts.md) 中 Ziccif、Ziccrse、Ziccamoa、Zicclsm、Zic64b、Za64rs、Zicbom/Zicbop/Zicboz 的实现与测试证据；缺项先修代码再更新契约表。覆盖 `ziccif`、`zicclsm`、`amo`、`cmo`、`zicbop`、`rva23_profile`。
-- [ ] **Profile 最终验收**：前述功能项完成后，用精确的 RVA23U64 mandatory VM 运行跨扩展集成矩阵；核对标签、ISA/DTB 声明、CSR 与运行时行为一致，并运行完整 unit suite。任何失败回到对应功能项修复。
+- [ ] **Profile 最终验收**：前述功能项和两项 DIEL 验收都完成后，用精确的 RVA23U64 mandatory VM 运行跨扩展集成矩阵；核对标签、ISA/DTB 声明、CSR 与运行时行为一致，并运行完整 unit suite。任何失败回到对应功能项修复。
 
-## DIEL 证据跟进（独立于功能验收）
+## DIEL 验收（单独跟进，但属于最终 Profile 完成条件）
 
 - [ ] **Zkt scalar DIEL**：按 [Zkt 审计](zkt-audit.md) 的规范指令列表审查源代码与受支持目标代码，并补适用平台的时延证据。标签、功能测试或单个反汇编样本不能单独证明 DIEL。
-- [ ] **Zvkt DIEL**：按 [Zvkt 审计](zvkt-audit.md) 的完整规范指令及操作数列表（含 inactive lanes）审查实现和目标代码，并补适用平台的时延证据。它不阻塞功能验收结论。
+- [ ] **Zvkt DIEL**：按 [Zvkt 审计](zvkt-audit.md) 的完整规范指令及操作数列表（含 inactive lanes）审查实现和目标代码，并补适用平台的时延证据。功能验收可先独立完成；最终宣称 RVA23U64 profile 完成仍须满足此项。
 
 ## 已验证进展
 
