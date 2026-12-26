@@ -41,6 +41,11 @@ namespace {
 
 CVMT_CASE(vsetvli_avl_and_rd_rules) {
     vm64 m{0x4000};
+    m.regs().x.st(1, 15);
+    check(!execute(m, vsetvli(5, 1, 0)), "vsetvli executes with AVL=VLMAX-1");
+    check(m.regs().v.csr.vl == 15 && m.regs().x.ld(5) == 15,
+          "AVL below VLMAX is preserved");
+
     m.regs().x.st(1, 16);
     m.regs().v.csr.vstart = 9;
     check(!execute(m, vsetvli(5, 1, 0)), "vsetvli executes");
@@ -96,6 +101,15 @@ CVMT_CASE(vsetivli_and_vlmax) {
           "vsetivli immediate zero is AVL zero");
     check(m.regs().v.csr.vstart == 0, "vsetivli resets vstart");
 
+    check(!execute(m, vsetivli(4, 15, 0)), "vsetivli executes with AVL=VLMAX-1");
+    check(m.regs().v.csr.vl == 15 && m.regs().x.ld(4) == 15,
+          "vsetivli preserves AVL below VLMAX");
+    check(!execute(m, vsetivli(4, 16, 0)), "vsetivli executes with AVL=VLMAX");
+    check(m.regs().v.csr.vl == 16 && m.regs().x.ld(4) == 16,
+          "vsetivli preserves AVL equal to VLMAX");
+    check(!execute(m, vsetivli(4, 17, 0)), "vsetivli executes with AVL=VLMAX+1");
+    check(m.regs().v.csr.vl == 16 && m.regs().x.ld(4) == 16,
+          "vsetivli caps AVL just above VLMAX");
     check(!execute(m, vsetivli(4, 31, 0)), "vsetivli max immediate executes");
     check(m.regs().v.csr.vl == 16 && m.regs().x.ld(4) == 16,
           "e8,m1 VLMAX is 16 and AVL is capped");
@@ -166,6 +180,19 @@ CVMT_CASE(vtype_lmul_sew_legality_and_vlmax) {
 
 CVMT_CASE(vsetvl_and_invalid_vtype) {
     vm64 m{0x4000};
+    m.regs().x.st(1, 15);
+    m.regs().x.st(2, 0); // e8,m1 => VLMAX=16
+    check(!execute(m, vsetvl(3, 1, 2)), "vsetvl executes with AVL=VLMAX-1");
+    check(m.regs().v.csr.vl == 15 && m.regs().x.ld(3) == 15,
+          "vsetvl preserves AVL below VLMAX");
+    m.regs().x.st(1, 16);
+    check(!execute(m, vsetvl(3, 1, 2)), "vsetvl executes with AVL=VLMAX");
+    check(m.regs().v.csr.vl == 16 && m.regs().x.ld(3) == 16,
+          "vsetvl preserves AVL equal to VLMAX");
+    m.regs().x.st(1, 17);
+    check(!execute(m, vsetvl(3, 1, 2)), "vsetvl executes with AVL=VLMAX+1");
+    check(m.regs().v.csr.vl == 16 && m.regs().x.ld(3) == 16,
+          "vsetvl caps AVL just above VLMAX");
     m.regs().x.st(1, 12);
     m.regs().x.st(2, 0x18); // e64,m1 => VLMAX=2
     m.regs().v.csr.vstart = 1;
@@ -174,6 +201,12 @@ CVMT_CASE(vsetvl_and_invalid_vtype) {
           "vsetvl reads vtype from rs2 and caps AVL");
     check(m.regs().v.csr.vstart == 0, "vsetvl resets vstart");
 
+    m.regs().x.st(2, std::uint64_t{1} << 63); // vill / XLEN sign bit
+    m.regs().v.csr.vstart = 8;
+    check(!execute(m, vsetvl(3, 1, 2)), "vsetvl rejects vtype with XLEN sign bit");
+    check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63) &&
+              m.regs().v.csr.vl == 0 && m.regs().x.ld(3) == 0,
+          "vsetvl XLEN sign bit sets vill and clears vl");
     m.regs().x.st(2, 0x100); // reserved vtype bit
     m.regs().v.csr.vstart = 8;
     check(!execute(m, vsetvl(3, 1, 2)), "unsupported vtype completes with vill");
@@ -202,6 +235,10 @@ CVMT_CASE(rv32_and_v_gating) {
     check(m.regs().v.csr.vstart == 0, "RV32 vset instruction resets vstart");
 
     m.regs().x.st(1, 1);
+    m.regs().x.st(2, 0x8000'0000ull);
+    check(!execute(m, vsetvl(4, 1, 2)), "RV32 vsetvl rejects vtype XLEN sign bit");
+    check(m.regs().v.csr.vtype == 0x8000'0000ull && m.regs().v.csr.vl == 0,
+          "RV32 vsetvl XLEN sign bit sets vill and clears vl");
     check(!execute(m, vsetvli(4, 1, 0x100)), "RV32 unsupported vtype sets vill");
     check(m.regs().v.csr.vtype == 0x8000'0000ull,
           "RV32 vill is bit 31 only");

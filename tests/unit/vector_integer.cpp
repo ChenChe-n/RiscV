@@ -4328,6 +4328,25 @@ CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
               "rejected mask prefix instruction reports vstart zero");
     }
 
+    for (const unsigned selector : {1u, 2u, 3u}) {
+        m.regs().v.csr.vstart = 3;
+        const auto before = m.regs().v.reg;
+        const auto rejected = execute(m, mask_unary_inst(selector, 8, 8, 0x14));
+        check(rejected && std::holds_alternative<cvm::illegal_instruction>(*rejected) &&
+                  m.regs().v.csr.vstart == 0 && m.regs().v.reg == before,
+              "mask prefix reports zero vstart even when overlap is also illegal");
+    }
+
+    m.regs().v.csr.vstart = 4;
+    m.regs().v.csr.vtype = std::uint64_t{1} << 63;
+    const auto invalid_type_before = m.regs().v.reg;
+    const auto invalid_type_trap = execute(m, mask_unary_inst(1, 8, 4, 0x14));
+    check(invalid_type_trap &&
+              std::holds_alternative<cvm::illegal_instruction>(*invalid_type_trap) &&
+              m.regs().v.csr.vstart == 0 && m.regs().v.reg == invalid_type_before,
+          "mask prefix reports zero vstart when illegal vtype is also present");
+    configure_full(m, 1u << 7);
+
     m.regs().v.csr.vstart = 0;
     for (const unsigned selector : {1u, 2u, 3u}) {
         const auto before = m.regs().v.reg;

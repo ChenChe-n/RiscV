@@ -1652,6 +1652,11 @@ namespace cvm::detail::exec {
                 if (((raw >> 26) & 0x3Fu) != 0x14u || ((raw >> 12) & 7u) != 2u ||
                     ((raw >> 15) & 0x1Fu) != selector)
                     return make_trap(illegal_instruction{raw});
+                const std::uint64_t vstart = c.v.csr.vstart;
+                if (vstart != 0) {
+                    c.v.csr.vstart = 0;
+                    return make_trap(illegal_instruction{raw});
+                }
                 decoded_vtype type{};
                 if (!decode_vtype<Regs>(c.v.csr.vtype, type))
                     return make_trap(illegal_instruction{raw});
@@ -1662,12 +1667,7 @@ namespace cvm::detail::exec {
                     return make_trap(illegal_instruction{raw});
                 const auto sources = c.v;
                 const std::uint64_t vl = c.v.csr.vl;
-                const std::uint64_t vstart = c.v.csr.vstart;
                 const bool vma = ((c.v.csr.vtype >> 7) & 1u) != 0;
-                if (vstart != 0) {
-                    c.v.csr.vstart = 0;
-                    return make_trap(illegal_instruction{raw});
-                }
                 std::uint64_t seen = 0;
                 std::uint64_t first = vl;
                 for (std::uint64_t i = 0; i < vl; ++i) {
