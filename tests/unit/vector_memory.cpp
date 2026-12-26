@@ -4858,3 +4858,86 @@ CVMT_CASE(supm_sv39_strided_segment_store_field_fault_and_restart) {
     cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1 + 2).value,
                       std::uint8_t{0xE2}, "masked lane skips its second field after restart");
 }
+
+CVMT_CASE(vector_segment_widening_eew_emul_boundary_matrix) {
+    vm64 m{0x4000};
+    m.regs().x.st(3, 0x2200);
+    m.regs().x.st(4, 8);
+
+    // e8,m1 with EEW=32 gives data EMUL=4. NF=2 reaches the
+    // architectural NF*EMUL limit exactly, and the last legal base is v24.
+    configure(m, 0, 2);
+    for (unsigned lane = 0; lane < 2; ++lane) {
+        m.mem().template store<std::uint32_t>(0x2200 + lane * 8, 0x11223340u + lane);
+        m.mem().template store<std::uint32_t>(0x2204 + lane * 8, 0x55667780u + lane);
+    }
+    auto trap = execute(m, segment(32, 2, false, 24, 3));
+    check(!trap, "widening unit segment accepts NF times EMUL equal to eight at v24");
+    check(get_vector_element(m.regs().v.reg, 24, 0, 32) == 0x11223340u &&
+              get_vector_element(m.regs().v.reg, 28, 1, 32) == 0x55667781u,
+          "widening unit segment maps fields into aligned four-register groups");
+    check(!execute(m, strided_segment(32, 2, false, 24, 3, 4)),
+          "widening strided segment accepts the same exact EMUL boundary");
+    check(get_vector_element(m.regs().v.reg, 24, 1, 32) == 0x11223341u &&
+              get_vector_element(m.regs().v.reg, 28, 1, 32) == 0x55667781u,
+          "widening strided segment transfers each field at the configured stride");
+
+    trap = execute(m, segment(32, 3, false, 24, 3));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "widening unit segment rejects NF times EMUL above eight");
+    trap = execute(m, strided_segment(32, 2, false, 28, 3, 4));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "widening strided segment rejects a final field group extending beyond v31");
+    trap = execute(m, segment(32, 2, false, 25, 3));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "widening unit segment rejects a base misaligned to data EMUL");
+
+    // e8,m1 with EEW=64 gives EMUL=8; a single field group at v24
+    // is legal, while adding a second field exceeds the total group limit.
+    configure(m, 0, 2);
+    m.mem().template store<std::uint64_t>(0x2200, 0x0123456789ABCDEFull);
+    trap = execute(m, segment(64, 1, false, 24, 3));
+    check(!trap && get_vector_element(m.regs().v.reg, 24, 0, 64) ==
+                      0x0123456789ABCDEFull,
+          "EEW=64 segment accepts its maximum legal EMUL=8 field group");
+    trap = execute(m, segment(64, 2, false, 24, 3));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "EEW=64 segment rejects a second field beyond the EMUL limit");
+}
+
+CVMT_CASE(vector_indexed_segment_register_group_boundary_matrix) {
+    vm64 m{0x4000};
+    configure(m, 0, 2); // e8,m1: indexed segment data EMUL=1.
+    m.regs().x.st(3, 0x2300);
+    set_vector_element(m.regs().v.reg, 16, 0, 64, 0);
+    for (unsigned field = 0; field < 8; ++field)
+        m.mem().template store<std::uint8_t>(0x2300 + field,
+                                             static_cast<std::uint8_t>(0x40 + field));
+
+    // NF=8 places the final field in v31, the last legal destination register.
+    auto trap = execute(m, indexed_segment(64, 8, false, false, 24, 3, 16));
+    check(!trap, "indexed segment accepts eight fields ending at v31");
+    bool final_field_loaded = true;
+    for (unsigned field = 0; field < 8; ++field)
+        final_field_loaded &= get_vector_element(m.regs().v.reg, 24 + field, 0, 8) ==
+                              0x40 + field;
+    check(final_field_loaded,
+          "indexed segment loads every field through the final legal vector register");
+
+    trap = execute(m, indexed_segment(64, 8, false, true, 25, 3, 16));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "ordered indexed segment rejects an eight-field group extending beyond v31");
+
+    // Data EEW is SEW for indexed forms: at e8,m2, NF=4 reaches
+    // NF times data EMUL=8, while NF=5 is reserved. EI64 independently has
+    // index EMUL=16 here and is illegal even when data groups fit.
+    configure(m, 1u, 1);
+    trap = execute(m, indexed_segment(8, 4, false, false, 8, 3, 16));
+    check(!trap, "indexed segment accepts NF times data EMUL equal to eight");
+    trap = execute(m, indexed_segment(8, 5, false, false, 8, 3, 16));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "indexed segment rejects NF times data EMUL above eight");
+    trap = execute(m, indexed_segment(64, 2, false, false, 8, 3, 16));
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "indexed segment rejects index EMUL above eight independently of data EMUL");
+}

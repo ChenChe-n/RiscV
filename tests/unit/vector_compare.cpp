@@ -10,6 +10,7 @@ namespace {
     namespace isa = cvm::isa;
     using vm64_zvkt = cvm::vm<isa::rv64i, isa::v, isa::zvkt>;
     using vm64_v = cvm::vm<isa::rv64i, isa::v>;
+    using vm64_plain = cvm::vm<isa::rv64i>;
     constexpr std::uint64_t code = 0x1000;
     constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
 
@@ -42,9 +43,10 @@ namespace {
         const auto mask = element_mask(sew) << shift;
         regs[reg][word] = (regs[reg][word] & ~mask) | ((value << shift) & mask);
     }
-    void configure(vm64_zvkt& m, unsigned vtype) {
+    template <class VM>
+    void configure(VM& m, unsigned vtype) {
         m.regs().x.st(1, ~std::uint64_t{0});
-        check(!execute(m, vsetvli(2, 1, vtype)), "vsetvli configures Zvkt comparison test");
+        check(!execute(m, vsetvli(2, 1, vtype)), "vsetvli configures comparison test");
     }
 
     enum class relation { equal, not_equal, less_u, less_s, less_equal_u, less_equal_s, greater_u, greater_s };
@@ -99,10 +101,10 @@ namespace {
     }
 }
 
-CVMT_CASE(vector_compare_zvkt_width_signedness_forms_and_mask_results) {
+CVMT_CASE(vector_compare_v1_width_signedness_forms_and_base_v_gating) {
     constexpr std::array<unsigned, 4> sew_bits{8, 16, 32, 64};
     constexpr std::array<unsigned, 4> sew_encoding{0, 1u << 3, 2u << 3, 3u << 3};
-    vm64_zvkt m{0x4000};
+    vm64_v m{0x4000};
 
     for (std::size_t width = 0; width < sew_bits.size(); ++width) {
         const unsigned sew = sew_bits[width];
@@ -125,7 +127,7 @@ CVMT_CASE(vector_compare_zvkt_width_signedness_forms_and_mask_results) {
             const unsigned operand = form.vector ? vs1 : form.immediate ? 31u : 3u;
             const std::uint64_t scalar = form.immediate ? all_ones : 0;
             const auto inst = compare_inst(form.funct6, form.funct3, vd, operand, vs2, false);
-            check(!execute(m, inst), "masked Zvkt comparison encoding executes with all lanes active");
+            check(!execute(m, inst), "V 1.0 comparison form executes without Zvkt");
 
             std::uint64_t expected_mask = 0;
             for (std::uint64_t lane = 0; lane < lanes; ++lane) {
@@ -136,10 +138,15 @@ CVMT_CASE(vector_compare_zvkt_width_signedness_forms_and_mask_results) {
             const auto actual_mask = m.regs().v.reg[vd][0] &
                                      ((std::uint64_t{1} << lanes) - 1);
             check(actual_mask == expected_mask,
-                  std::format("Zvkt compare result SEW={} funct6={:#x} funct3={} got={:#x} want={:#x}",
+                  std::format("V 1.0 compare result SEW={} funct6={:#x} funct3={} got={:#x} want={:#x}",
                               sew, form.funct6, form.funct3, actual_mask, expected_mask));
         }
     }
+
+    vm64_plain no_v{0x4000};
+    const auto no_v_trap = execute(no_v, compare_inst(0x18, 2, vd, vs1, vs2));
+    check(no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "comparison instruction is gated on the V extension");
 }
 
 CVMT_CASE(vector_compare_v_only_vmslt_vx_scalar_at_sew) {
