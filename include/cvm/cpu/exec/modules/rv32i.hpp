@@ -418,15 +418,14 @@ namespace cvm::detail::exec {
 
     namespace rv32i_c {
 
-        /// C.ADDI4SPN。全零编码不是这条指令，是规范的非法指令（c.illegal），
-        /// 必须在此拦下——否则 pc 会静默滑过嵌入的裸零字
+        /// C.ADDI4SPN 的零立即数是保留编码，任何 rd' 都必须陷入 c.illegal。
         struct addi4spn {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                if (raw == 0)
-                    return make_trap(illegal_instruction{raw});
                 const std::uint8_t  rd  = creg_of(field_of<cbits::rs2_3>(raw));
                 const std::uint32_t imm = cimm_of<4, cimm::addi4spn>(raw) << 2;
+                if (imm == 0)
+                    return make_trap(illegal_instruction{raw});
                 c.x.st(rd, static_cast<xreg_t<Regs>>(c.x.ld(2) + static_cast<xreg_t<Regs>>(imm)));
                 c.pc += 2;
                             return nullptr;
@@ -624,6 +623,8 @@ if (auto e = store_mem(mem, io,
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 const std::uint8_t  rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
+                if (rd == 0)
+                    return make_trap(illegal_instruction{raw});
                 const std::uint32_t imm = cimm_of<3, cimm::lwsp>(raw) << 2;
                 load_result<std::uint32_t> m = mem.template load<std::uint32_t>(
                     address_of(c, 2, static_cast<std::int32_t>(imm)));
@@ -659,6 +660,8 @@ if (auto e = store_mem(mem, io,
 
                 if (!b12) {
                     if (rs2 == 0) { // C.JR
+                        if (rd == 0)
+                            return make_trap(illegal_instruction{raw});
                         xreg_t<Regs> target = c.x.ld(rd);
                         cvm::detail::bits::insert_bits<xreg_t<Regs>, xreg_t<Regs>, cvm::detail::bits::bit_span{0, 1}>(
                             target, xreg_t<Regs>{0});

@@ -257,6 +257,8 @@ if (auto e = store_mem(mem, io,
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const std::uint8_t rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
                 const std::int32_t imm = c_simm6(cimm_of<2, cimm::ci>(raw));
+                if (rd == 0)
+                    return make_trap(illegal_instruction{raw});
                 c.x.st(rd,
                        sext_to<Regs>(
                            static_cast<std::uint32_t>(c.x.ld(rd) + static_cast<xreg_t<Regs>>(imm))));
@@ -339,6 +341,8 @@ if (auto e = store_mem(mem, io,
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
                 const std::uint8_t  rd  = static_cast<std::uint8_t>(field_of<cbits::rdf>(raw));
+                if (rd == 0)
+                    return make_trap(illegal_instruction{raw});
                 const std::uint32_t imm = cimm_of<3, cimm::ldsp>(raw) << 3;
                 load_result<std::uint64_t> m = mem.template load<std::uint64_t>(
                     address_of(c, 2, static_cast<std::int32_t>(imm)));

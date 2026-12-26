@@ -13,7 +13,7 @@
 - [ ] **RVV 访存 fault 与 restart**：核对普通/有序/索引/segment load-store 的跨页 fault、精确 `vstart`、部分完成状态、mask 与非对齐访问；确保失败时只提交规范允许的部分状态。覆盖 `vector_memory`、`zicclsm`、`rva23_profile`。
 - [ ] **RV64I 与特权基础指令**：核对 RVA23U64 强制的 RV64I、CSR/计数器、系统指令和提示指令编码、异常边界及扩展开关。覆盖 `gating`、`priv`、`rva23_profile`。
 - [ ] **RV64A 原子指令矩阵**：逐项核对 AMO/LR/SC 的宽度、序列化、保留编码及 Za64rs 对齐契约。覆盖 `amo`、`rva23_profile`。
-- [ ] **RV64C 基础压缩指令矩阵**：逐条覆盖 C 指令合法编码、保留编码、控制流、访存和 D 依赖形式；Zcb、Zcmop 单独核验。覆盖 `rv64c`、`zcb`、`zcmop`。
+- [ ] **Zcb 压缩扩展矩阵**：核对压缩访存和位操作的合法/保留编码、寄存器组约束及依赖 gating。覆盖 `zcb`、`gating`、`rva23_profile`。
 - [ ] **RV64B 与 bit-manipulation 子扩展**：逐项核对 RVA23U64 强制 B 子扩展指令、合法操作数和非法编码。覆盖 `zba`、`zbb`、`zbs`、`zicond`、`zvbb`、`rva23_profile`。
 - [ ] **RV64F/D 指令矩阵**：逐条覆盖标量浮点算术、比较、转换、访存、舍入模式和异常标志；单独覆盖 Zfa、Zfhmin 及关闭扩展时的非法编码。覆盖 `software_float`、`zfa`、`zfhmin`、`rva23_profile`。
 - [ ] **Zimop/Zcmop/Zawrs 与提示指令**：核对 mandatory 编码、保留行为和扩展裁切。覆盖 `zimop`、`zcmop`、`zawrs`、`zihintpause`、`zihintntl`、`gating`。
@@ -30,6 +30,7 @@
 ## 已验证进展
 
 - Berkeley SoftFloat 由 CMake 构建并用于标量/向量 F/D；无浮点配置的 `rv64i` 不链接 SoftFloat 运行时代码。
+- RV64C 的 Q0/Q1/Q2 整数和 D 压缩指令矩阵已补齐并通过 MinGW GCC `rv64c`：覆盖 ADDI4SPN/ADDIW/LUI/移位/ALU/跳转分支、LW/LD/SW/SD、栈访存、FLD/FSD 与 stack 形式、保留编码和无 D gating。测试发现并修复 ADDI4SPN 零立即数、ADDIW/LWSP/LDSP 零目的寄存器、JR x0 的非法编码处理。
 - RV64M 的 13 条指令已补真实 VM 执行覆盖：MUL/MULH/MULHSU/MULHU、DIV/DIVU/REM/REMU 与 RV64 的 MULW/DIVW/DIVUW/REMW/REMUW；测试覆盖乘积高半部、符号、除零和有符号除法溢出，MinGW GCC 定向测试 `m` 通过。
 - 本轮补上 V 1.0 的 `vwredsumu.vs`、`vwredsum.vs`，覆盖 SEW 8/16/32、全部合法 LMUL、扩展和回绕、mask、overlap、非法 EEW/组边界/`vstart` 及扩展关闭；单宽 reduction 增加 SEW=16 覆盖，并修正 LMUL>1 时 scalar reduction tail 不应越过单寄存器写入的问题。 浮点单宽和 widening reduction 的非零 `vstart` 非法陷阱现在也会按规范清零并由测试检查。
 - 近期已验证的改动还包括 CSR `rd=x0` 读取优化及计数测试、indexed load EEW overlap 修复、M/MPRV/Supm/CBO 精确异常覆盖、Zvkt gather 与算术边界、`vfmv.v.f` 广播、Zfa signaling NaN 标志，以及完整 profile VM 中 U-mode 执行 Zvbb `vbrev.v` 和 `vwredsumu.vs`；`Zvkt` 标签由 profile 编译期断言核对，其 DIEL 证据仍未完成。历史记录见 Git 提交。
