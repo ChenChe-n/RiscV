@@ -302,15 +302,15 @@ namespace cvm::detail::exec {
                     (!vm && (vs1 == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
 
+                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
+                if (frm > 4u) return make_trap(illegal_instruction{raw});
+
                 const std::uint64_t vl = c.v.csr.vl;
                 if (vl == 0) {
                     c.v.csr.vstart = 0;
                     c.pc += 4;
                     return nullptr;
                 }
-
-                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
-                if (frm > 4u) return make_trap(illegal_instruction{raw});
                 const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
                 const auto sources = c.v; // vd may overlap vs1, vs2, and v0.
                 std::uint64_t result = vector::element(sources, vs1, 0, type.sew);
@@ -369,15 +369,15 @@ namespace cvm::detail::exec {
                     (!vm && (vs1 == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
 
+                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
+                if (frm > 4u) return make_trap(illegal_instruction{raw});
+
                 const std::uint64_t vl = c.v.csr.vl;
                 if (vl == 0) {
                     c.v.csr.vstart = 0;
                     c.pc += 4;
                     return nullptr;
                 }
-
-                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
-                if (frm > 4u) return make_trap(illegal_instruction{raw});
                 const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
                 const auto sources = c.v; // vd may overlap the seed, vs2, or v0 mask.
                 std::uint64_t result = vector::element(sources, vs1, 0, 64);

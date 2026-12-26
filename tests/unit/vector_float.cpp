@@ -3017,6 +3017,53 @@ constexpr std::uint32_t vfwredsum_inst(unsigned funct6, unsigned d, unsigned see
            ((d & 31u) << 7) | 0x57u;
 }
 
+CVMT_CASE(vector_float_vfredosum_rejects_reserved_frm_when_vl_zero) {
+    for (const unsigned frm : {5u, 6u}) {
+        vm_vf m{code};
+        configure_add(m, 2u);
+        m.regs().v.csr.vl = 0;
+        m.regs().f.fcsr = frm << 5;
+        const auto trap = execute(m, vfredosum_inst(8, 9, 16));
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+              "vfredosum rejects frm=5/6 when vl=0");
+    }
+}
+
+CVMT_CASE(vector_float_vfredusum_rejects_reserved_frm_when_vl_zero) {
+    for (const unsigned frm : {5u, 6u}) {
+        vm_vf m{code};
+        configure_add(m, 2u);
+        m.regs().v.csr.vl = 0;
+        m.regs().f.fcsr = frm << 5;
+        const auto trap = execute(m, vfredusum_inst(8, 9, 16));
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+              "vfredusum rejects frm=5/6 when vl=0");
+    }
+}
+
+CVMT_CASE(vector_float_vfwredosum_rejects_reserved_frm_when_vl_zero) {
+    for (const unsigned frm : {5u, 6u}) {
+        vm_vf m{code};
+        configure_add(m, 2u);
+        m.regs().v.csr.vl = 0;
+        m.regs().f.fcsr = frm << 5;
+        const auto trap = execute(m, vfwredsum_inst(0x33, 8, 9, 16));
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+              "vfwredosum rejects frm=5/6 when vl=0");
+    }
+}
+
+CVMT_CASE(vector_float_vfwredusum_rejects_reserved_frm_when_vl_zero) {
+    for (const unsigned frm : {5u, 6u}) {
+        vm_vf m{code};
+        configure_add(m, 2u);
+        m.regs().v.csr.vl = 0;
+        m.regs().f.fcsr = frm << 5;
+        const auto trap = execute(m, vfwredsum_inst(0x31, 8, 9, 16));
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+              "vfwredusum rejects frm=5/6 when vl=0");
+    }
+}
 CVMT_CASE(vector_float_vfwredsum_widens_then_accumulates_in_e64) {
     constexpr unsigned d = 8, seed = 9, src = 16;
     for (const unsigned funct6 : {0x33u, 0x31u}) {
