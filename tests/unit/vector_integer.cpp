@@ -1169,6 +1169,70 @@ CVMT_CASE(vector_integer_zvkt_mask_boolean_truth_tables_and_tail) {
     }
 }
 
+CVMT_CASE(vector_integer_mask_boolean_destination_source_overlap) {
+    vm64 m{0x4000};
+    constexpr std::array<unsigned, 8> funct6s{{0x19, 0x1D, 0x18, 0x1B,
+                                               0x1A, 0x1E, 0x1C, 0x1F}};
+    constexpr std::array<unsigned, 8> truth_tables{{0x8, 0x7, 0x2, 0x6,
+                                                    0xE, 0x1, 0xB, 0x9}};
+    constexpr unsigned vd_vs2 = 8, vs1 = 12;
+    configure_full(m, 1u << 6); // e8,m1, tail agnostic
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 0;
+
+    for (unsigned op = 0; op < funct6s.size(); ++op) {
+        m.regs().v.reg[vd_vs2] = {};
+        m.regs().v.reg[vs1] = {};
+        for (unsigned pair = 0; pair < 4; ++pair) {
+            put(m.regs().v.reg, vs1, pair, 1, (pair >> 1) & 1u);
+            put(m.regs().v.reg, vd_vs2, pair, 1, pair & 1u);
+        }
+
+        const auto inst = ((funct6s[op] & 0x3Fu) << 26) | (1u << 25) |
+                          (vd_vs2 << 20) | (vs1 << 15) | (2u << 12) |
+                          (vd_vs2 << 7) | 0x57u;
+        check(!execute(m, inst), "mask Boolean permits vd to overlap vs2");
+        for (unsigned pair = 0; pair < 4; ++pair)
+            check(get(m.regs().v.reg, vd_vs2, pair, 1) ==
+                      ((truth_tables[op] >> pair) & 1u),
+                  "overlapping mask Boolean reads original source bits for every truth-table input");
+        for (unsigned lane = 4; lane < 128; ++lane)
+            check(get(m.regs().v.reg, vd_vs2, lane, 1) == 1,
+                  "overlapping mask Boolean sets tail bits to agnostic one");
+        check(m.regs().v.csr.vstart == 0,
+              "overlapping mask Boolean clears vstart after completion");
+    }
+
+    constexpr unsigned vd_vs1 = 12, vs2 = 8;
+    m.regs().v.csr.vl = 5;
+    for (unsigned op = 0; op < funct6s.size(); ++op) {
+        m.regs().v.reg[vd_vs1] = {};
+        m.regs().v.reg[vs2] = {};
+        put(m.regs().v.reg, vd_vs1, 0, 1, 1); // preserve this prestart destination bit
+        for (unsigned pair = 0; pair < 4; ++pair) {
+            put(m.regs().v.reg, vd_vs1, pair + 1u, 1, (pair >> 1) & 1u);
+            put(m.regs().v.reg, vs2, pair + 1u, 1, pair & 1u);
+        }
+        m.regs().v.csr.vstart = 1;
+
+        const auto inst = ((funct6s[op] & 0x3Fu) << 26) | (1u << 25) |
+                          (vs2 << 20) | (vd_vs1 << 15) | (2u << 12) |
+                          (vd_vs1 << 7) | 0x57u;
+        check(!execute(m, inst), "mask Boolean permits vd to overlap vs1");
+        check(get(m.regs().v.reg, vd_vs1, 0, 1) == 1,
+              "vd=vs1 mask Boolean preserves destination bits before vstart");
+        for (unsigned pair = 0; pair < 4; ++pair)
+            check(get(m.regs().v.reg, vd_vs1, pair + 1u, 1) ==
+                      ((truth_tables[op] >> pair) & 1u),
+                  "vd=vs1 mask Boolean reads original source bits for every truth-table input");
+        for (unsigned lane = 5; lane < 128; ++lane)
+            check(get(m.regs().v.reg, vd_vs1, lane, 1) == 1,
+                  "vd=vs1 mask Boolean sets tail bits to agnostic one");
+        check(m.regs().v.csr.vstart == 0,
+              "vd=vs1 mask Boolean clears vstart after completion");
+    }
+}
+
 CVMT_CASE(vector_integer_merge_all_forms_selector_overlap_and_policies) {
     constexpr std::array<unsigned, 3> funct3s{{0, 4, 3}}; // vvm, vxm, vim
     constexpr std::array<unsigned, 3> sew_codes{{0, 2, 3}}; // e8, e32, e64

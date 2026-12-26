@@ -142,6 +142,33 @@ CVMT_CASE(vector_compare_zvkt_width_signedness_forms_and_mask_results) {
     }
 }
 
+CVMT_CASE(vector_compare_v_only_vmslt_vx_scalar_at_sew) {
+    constexpr std::array<unsigned, 2> sew_bits{8, 16};
+    constexpr std::array<unsigned, 2> sew_encoding{0, 1u << 3};
+    constexpr std::array<std::uint64_t, 2> expected_masks{0b101, 0b001};
+    vm64_v m{0x4000};
+    m.regs().x.st(1, ~std::uint64_t{0});
+    m.regs().x.st(3, 0x7F);
+
+    for (std::size_t width = 0; width < sew_bits.size(); ++width) {
+        const unsigned sew = sew_bits[width];
+        check(!execute(m, vsetvli(2, 1, sew_encoding[width])),
+              "base-V vmslt.vx configures each SEW");
+        m.regs().v.csr.vl = 3;
+        m.regs().v.csr.vstart = 0;
+        const std::array<std::uint64_t, 3> values{0x7E, 0x7F, 0x80};
+        for (std::uint64_t lane = 0; lane < values.size(); ++lane)
+            put(m.regs().v.reg, vs2, lane, sew, values[lane]);
+
+        check(!execute(m, compare_inst(0x1B, 4, vd, 3, vs2)),
+              "vmslt.vx executes with V and no Zvkt extension");
+        const auto actual = m.regs().v.reg[vd][0] & 0x7u;
+        check(actual == expected_masks[width],
+              std::format("base-V vmslt.vx compares scalar at SEW={} got={:#x} want={:#x}",
+                          sew, actual, expected_masks[width]));
+    }
+}
+
 CVMT_CASE(vector_compare_zvkt_mask_vstart_and_tail_semantics) {
     constexpr unsigned sew = 8;
     vm64_zvkt m{0x4000};

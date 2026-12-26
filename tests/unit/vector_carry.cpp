@@ -190,6 +190,23 @@ CVMT_CASE(vector_carry_mask_destination_overlap_group_rules) {
     }
 }
 
+CVMT_CASE(vector_carry_mask_vstart_v0_destination_and_tail) {
+    vm64 m{0x4000};
+    configure(m, 0); // e8,m1; vta=0, to verify mask tails are always agnostic.
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 2;
+    m.regs().v.reg[0][0] = 0b0011; // Preserve prestart bits; no carry-in on lanes 2 or 3.
+    put(m.regs().v.reg, 10, 2, 8, 2);
+    put(m.regs().v.reg, 12, 2, 8, 1); // Lane 2 borrows.
+    put(m.regs().v.reg, 10, 3, 8, 5);
+    put(m.regs().v.reg, 12, 3, 8, 5); // Lane 3 does not borrow.
+
+    check(!execute(m, carry_inst(0x13, 0, 0, 10, 12, false)),
+          "vmsbc.vv resumes at vstart with vd=v0");
+    check((m.regs().v.reg[0][0] & 0xFFFFu) == 0xFFF7u,
+          "vmsbc preserves prestart mask bits, writes active bits, and sets tail bits agnostic");
+    check(m.regs().v.csr.vstart == 0, "vmsbc clears vstart after resumed execution");
+}
 CVMT_CASE(vector_carry_chain_vmadc_vi_in_place_v0_carry_and_tail) {
     vm64_zvkt m{0x4000};
     configure(m, 0); // e8,m1; vta=0. Mask-result tail is still agnostic.
