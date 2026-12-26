@@ -521,6 +521,51 @@ namespace cvm::detail::exec {
             }
         };
 
+        struct vf_broadcast {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                if (((raw >> 26) & 0x3Fu) != 0x17u ||
+                    ((raw >> 12) & 7u) != 5u ||
+                    ((raw >> 25) & 1u) == 0 ||
+                    ((raw >> 20) & 0x1Fu) != 0)
+                    return make_trap(illegal_instruction{raw});
+
+                vector::decoded_vtype type{};
+                if (!vector::decode_vtype<Regs>(c.v.csr.vtype, type) ||
+                    (type.sew != 32u && type.sew != 64u))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1Fu;
+                if (!vector::valid_group(vd, type))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned fs1 = (raw >> 15) & 0x1Fu;
+                const std::uint64_t scalar = type.sew == 32u
+                    ? f::fp::value<32>::load(c.f, static_cast<std::uint8_t>(fs1))
+                    : f::fp::value<64>::load(c.f, static_cast<std::uint8_t>(fs1));
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1u) != 0;
+
+                if (vstart < vl) {
+                    for (std::uint64_t i = vstart; i < vl; ++i)
+                        vector::set_element(c.v, vd, i, type.sew, scalar);
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            vector::set_element(c.v, vd, i, type.sew,
+                                                vector::element_mask(type.sew));
+                    }
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
+
         template <arith_op Op, arith_form Form>
         struct vf_widening_arithmetic {
             template <class Regs, class Mem, class Io>
@@ -2096,6 +2141,8 @@ namespace cvm::detail::exec {
                           inst_info{0x57, 0x1, 0x20, 0x7E}>(),
         register_function<vector_float::vf_scalar_move<false>,
                           inst_info{0x57, 0x5, 0x20, 0x7E}>(),
+        register_function<vector_float::vf_broadcast,
+                          inst_info{0x57, 0x5, 0x2E, 0x7E}>(),
         register_function<vector_float::vf_slide1<vector_float::slide1_kind::up>,
                           inst_info{0x57, 0x5, 0x1C, 0x7E}>(),
         register_function<vector_float::vf_slide1<vector_float::slide1_kind::down>,

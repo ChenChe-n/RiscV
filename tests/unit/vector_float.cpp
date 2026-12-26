@@ -2371,6 +2371,76 @@ constexpr std::uint32_t vfscalar_move_inst(bool to_scalar, unsigned d,
            ((d & 31u) << 7) | 0x57u;
 }
 
+constexpr std::uint32_t vfmv_v_f_inst(unsigned vd, unsigned fs1, bool vm = true,
+                                        unsigned vs2 = 0, unsigned funct3 = 5) {
+    return (0x17u << 26) | (static_cast<std::uint32_t>(vm) << 25) |
+           ((vs2 & 31u) << 20) | ((fs1 & 31u) << 15) |
+           ((funct3 & 7u) << 12) | ((vd & 31u) << 7) | 0x57u;
+}
+
+CVMT_CASE(vector_float_vfmv_v_f_broadcast_and_tail_semantics) {
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 8, fs1 = 3;
+    for (const auto [sew_code, lmul_code, vl, vstart] : {
+             std::array<unsigned, 4>{2, 0, 3, 1},
+             std::array<unsigned, 4>{3, 1, 3, 1}}) {
+        const unsigned sew = 8u << sew_code;
+        const std::uint64_t payload = sew == 32u ? 0x7FC12345u : 0x7FF8123456789ABCull;
+        configure_add(m, sew_code, lmul_code, 1u); // tail agnostic
+        m.regs().v.csr.vl = vl;
+        m.regs().v.csr.vstart = vstart;
+        m.regs().f.f[fs1] = sew == 32u
+            ? 0xFFFFFFFF00000000ull | payload : payload;
+        for (unsigned lane = 0; lane < 4; ++lane)
+            put(m, vd, lane, sew, 0x1234u + lane);
+        check(!execute(m, vfmv_v_f_inst(vd, fs1)),
+              "vfmv.v.f broadcasts an S/D scalar at the active SEW");
+        bool expected = get(m, vd, 0, sew) == 0x1234u;
+        for (unsigned lane = vstart; lane < vl; ++lane)
+            expected = expected && get(m, vd, lane, sew) == payload;
+        for (unsigned lane = vl; lane < 4; ++lane)
+            expected = expected && get(m, vd, lane, sew) == cvm::detail::exec::vector::element_mask(sew);
+        check(expected && m.regs().v.csr.vstart == 0,
+              "vfmv.v.f preserves prestart lanes, broadcasts active lanes, applies tail-agnostic, and clears vstart");
+    }
+
+    configure_add(m, 2u);
+    m.regs().v.csr.vl = 0;
+    m.regs().v.csr.vstart = 3;
+    m.regs().f.f[fs1] = 0xFFFFFFFF3F800000ull;
+    for (unsigned lane = 0; lane < 4; ++lane) put(m, vd, lane, 32, 0xA500u + lane);
+    check(!execute(m, vfmv_v_f_inst(vd, fs1)) && m.regs().v.csr.vstart == 0 &&
+              get(m, vd, 0, 32) == 0xA500u && get(m, vd, 3, 32) == 0xA503u,
+          "vfmv.v.f with vl=0 leaves vd unchanged and resets vstart");
+}
+
+CVMT_CASE(vector_float_vfmv_v_f_encoding_and_gating) {
+    vm_vf m{0x4000};
+    configure_add(m, 2u);
+    const auto bad_vm = execute(m, vfmv_v_f_inst(8, 3, false));
+    const auto bad_vs2 = execute(m, vfmv_v_f_inst(8, 3, true, 1));
+    const auto bad_sew = [&] {
+        m.regs().v.csr.vtype = 1u << 3;
+        return execute(m, vfmv_v_f_inst(8, 3));
+    }();
+    const auto bad_form = execute(m, vfmv_v_f_inst(8, 3, true, 0, 1));
+    vm_v_only no_f{0x4000};
+    vm_vf_without_d no_d{0x4000};
+    vm_without_v no_v{0x4000};
+    const auto no_f_trap = execute(no_f, vfmv_v_f_inst(8, 3));
+    const auto no_d_trap = execute(no_d, vfmv_v_f_inst(8, 3));
+    const auto no_v_trap = execute(no_v, vfmv_v_f_inst(8, 3));
+    check(bad_vm && std::holds_alternative<cvm::illegal_instruction>(*bad_vm) &&
+              bad_vs2 && std::holds_alternative<cvm::illegal_instruction>(*bad_vs2) &&
+              bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
+              bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form),
+          "vfmv.v.f rejects reserved vm/vs2, unsupported SEW, and wrong funct3");
+    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
+              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
+              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+          "vfmv.v.f remains compile-time gated by V, F, and D");
+}
+
 CVMT_CASE(vector_float_scalar_moves_preserve_bits_and_nan_boxing) {
     vm_vf m{0x4000};
     constexpr unsigned reg = 7;

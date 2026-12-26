@@ -86,6 +86,21 @@ CVMT_CASE(zfa_d_minmax_and_quiet_compare) {
     m.regs().pc = 0;
     check(!run(m, r(12, 3, 10, 11, 0x15)), "FMAXM.D executes");
     check(m.regs().f.ld(12) == 0x7FF8000000000000ull, "FMAXM.D returns canonical NaN");
+
+    m.regs().f.st(10, snan);
+    m.regs().f.fcsr = 0;
+    m.regs().pc = 0;
+    check(!run(m, r(12, 2, 10, 11, 0x15)), "FMINM.D executes for sNaN");
+    check(m.regs().f.ld(12) == 0x7FF8000000000000ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x10,
+          "FMINM.D canonicalizes sNaN and raises NV");
+    m.regs().f.fcsr = 0;
+    m.regs().pc = 0;
+    check(!run(m, r(12, 3, 10, 11, 0x15)), "FMAXM.D executes for sNaN");
+    check(m.regs().f.ld(12) == 0x7FF8000000000000ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x10,
+          "FMAXM.D canonicalizes sNaN and raises NV");
+
     m.regs().f.st(10, 0x8000000000000000ull);
     m.regs().f.st(11, 0x0000000000000000ull);
     m.regs().pc = 0;
@@ -114,6 +129,21 @@ CVMT_CASE(zfa_s_minmax_and_quiet_compare) {
     check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x7FC00000u,
           "FMINM.S returns canonical NaN");
     check((m.regs().f.fcsr & 0x1Fu) == 0, "quiet NaN FMINM.S does not raise NV");
+
+    m.regs().f.st(10, 0xFFFF'FFFF'0000'0000ull | snan);
+    m.regs().f.fcsr = 0;
+    m.regs().pc = 0;
+    check(!run(m, r(12, 2, 10, 11, 0x14)), "FMINM.S executes for sNaN");
+    check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x7FC00000u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x10,
+          "FMINM.S canonicalizes sNaN and raises NV");
+    m.regs().f.fcsr = 0;
+    m.regs().pc = 0;
+    check(!run(m, r(12, 3, 10, 11, 0x14)), "FMAXM.S executes for sNaN");
+    check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x7FC00000u &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x10,
+          "FMAXM.S canonicalizes sNaN and raises NV");
+
     m.regs().pc = 0;
     m.regs().f.st(10, 0xFFFF'FFFF'8000'0000ull);
     m.regs().f.st(11, 0xFFFF'FFFF'0000'0000ull);
