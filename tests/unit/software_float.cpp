@@ -785,6 +785,21 @@ CVMT_CASE(softfloat_integer_conversion_forms_boundaries_and_flags_through_step) 
               (d.regs().f.fcsr & 0x1Fu) == 0,
           "FCVT.LU.D converts 2^63 exactly");
 
+    // The predecessor of +2^31 is the largest valid f32 for FCVT.W.S;
+    // +2^31 itself is out of range and must saturate with NV.
+    s.regs().f.st(10, 0xFFFF'FFFF'4EFF'FFFFull); // 2^31 - 128
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(5, 0, 10, 0, 0x60)) &&
+              s.regs().x.ld(5) == 0x0000'0000'7FFF'FF80ull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0,
+          "FCVT.W.S accepts predecessor of +2^31 exactly without NV");
+    s.regs().f.st(10, 0xFFFF'FFFF'4F00'0000ull); // +2^31
+    s.regs().f.fcsr = 0;
+    check(!run_s(r_inst(5, 0, 10, 0, 0x60)) &&
+              s.regs().x.ld(5) == 0x0000'0000'7FFF'FFFFull &&
+              (s.regs().f.fcsr & 0x1Fu) == 0x10u,
+          "FCVT.W.S saturates +2^31 to INT32_MAX and raises NV");
+
     s.regs().f.st(10, 0xFFFF'FFFF'7F80'0000ull); // +infinity
     s.regs().f.fcsr = 0x02;
     check(!run_s(r_inst(5, 0, 10, 1, 0x60)) && s.regs().x.ld(5) == 0xFFFF'FFFF'FFFF'FFFFull &&

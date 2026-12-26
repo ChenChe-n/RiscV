@@ -225,6 +225,28 @@ CVMT_CASE(vector_carry_chain_vmadc_vi_in_place_v0_carry_and_tail) {
           "in-place vmadc.vi sets mask-result tail bits to agnostic ones when vta=0");
 }
 
+CVMT_CASE(vector_carry_zvkt_vmadc_vi_vstart_preserves_prestart_and_uses_old_v0) {
+    constexpr unsigned vd = 8, vs2 = 12;
+    vm64_zvkt m{0x4000};
+    configure(m, 0); // e8,m1; vta=0
+    m.regs().v.csr.vl = 5;
+    m.regs().v.csr.vstart = 2;
+    m.regs().v.reg[0][0] = 0b10101; // Carry-in on lanes 0, 2, and 4.
+    m.regs().v.reg[vd][0] = 0b00010; // Preserve destination lane 1 below vstart.
+    put(m.regs().v.reg, vs2, 2, 8, 254);
+    put(m.regs().v.reg, vs2, 3, 8, 254);
+    put(m.regs().v.reg, vs2, 4, 8, 255);
+
+    check(!execute(m, carry_inst(0x11, 3, vd, 1, vs2, false)),
+          "Zvkt vmadc.vi resumes at vstart with v0 carry-in");
+    check((m.regs().v.reg[vd][0] & 0x1Fu) == 0b10110,
+          "vmadc.vi preserves prestart bits and computes resumed carry-outs from old v0");
+    check((m.regs().v.reg[vd][0] & 0xFFFFu) == 0xFFF6u,
+          "vmadc.vi makes mask tail bits agnostic through VLMAX under Zvkt");
+    check(m.regs().v.csr.vstart == 0,
+          "Zvkt vmadc.vi clears vstart after resumed execution");
+}
+
 CVMT_CASE(vector_carry_chain_v1_mask_boundaries_all_widths_and_forms_without_zvkt) {
     constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
     constexpr std::array<unsigned, 4> sew_bits{8, 16, 32, 64};
