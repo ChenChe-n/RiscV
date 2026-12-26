@@ -246,9 +246,15 @@ namespace cvm::detail::exec {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                 const enc::J::decoded d = enc::J::decode(raw);
+                const xreg_t<Regs> target =
+                    static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(d.imm));
+                if constexpr (!Regs::has_compressed) {
+                    if ((target & 3u) != 0)
+                        return make_trap(misaligned_fetch{static_cast<std::uint64_t>(target)});
+                }
                 c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.pc + 4));
-                c.pc = static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(d.imm));
-                            return nullptr;
+                c.pc = target;
+                return nullptr;
             }
         };
 
@@ -260,69 +266,67 @@ namespace cvm::detail::exec {
                 // 规范要求目标地址最低位恒为 0
                 cvm::detail::bits::insert_bits<xreg_t<Regs>, xreg_t<Regs>, cvm::detail::bits::bit_span{0, 1}>(
                     target, xreg_t<Regs>{0});
+                if constexpr (!Regs::has_compressed) {
+                    if ((target & 3u) != 0)
+                        return make_trap(misaligned_fetch{static_cast<std::uint64_t>(target)});
+                }
                 c.x.st(d.rd, static_cast<xreg_t<Regs>>(c.pc + 4));
                 c.pc = target;
-                            return nullptr;
+                return nullptr;
             }
         };
 
         struct beq {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                return exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return a == b;
                 });
-                            return nullptr;
             }
         };
 
         struct bne {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                return exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return a != b;
                 });
-                            return nullptr;
             }
         };
 
         struct blt {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                return exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<sreg_t<Regs>>(a) < static_cast<sreg_t<Regs>>(b);
                 });
-                            return nullptr;
             }
         };
 
         struct bge {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                return exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return static_cast<sreg_t<Regs>>(a) >= static_cast<sreg_t<Regs>>(b);
                 });
-                            return nullptr;
             }
         };
 
         struct bltu {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                return exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return a < b;
                 });
-                            return nullptr;
             }
         };
 
         struct bgeu {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
-                exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
+                return exec_b<Regs>(c, raw, [](xreg_t<Regs> a, xreg_t<Regs> b) {
                     return a >= b;
                 });
-                            return nullptr;
             }
         };
 

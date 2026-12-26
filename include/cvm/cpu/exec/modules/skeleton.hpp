@@ -122,13 +122,20 @@ namespace cvm::detail::exec {
         c.pc += 4;
     }
 
-    /// 分支：条件成立则 pc += imm，否则落到下一条
+    /// 条件分支；非压缩 ISA 对 taken target 的四字节对齐失败必须在分支本身陷入。
     template <class Regs, class Cond>
-    void exec_b(Regs& c, std::uint32_t raw, Cond cond) {
+    trap_ptr exec_b(Regs& c, std::uint32_t raw, Cond cond) {
         const enc::B::decoded d = enc::B::decode(raw);
-        c.pc = cond(c.x.ld(d.rs1), c.x.ld(d.rs2))
-                   ? static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(d.imm))
-                   : static_cast<xreg_t<Regs>>(c.pc + 4);
+        const bool taken = cond(c.x.ld(d.rs1), c.x.ld(d.rs2));
+        const xreg_t<Regs> target = taken
+                                        ? static_cast<xreg_t<Regs>>(c.pc + static_cast<xreg_t<Regs>>(d.imm))
+                                        : static_cast<xreg_t<Regs>>(c.pc + 4);
+        if constexpr (!Regs::has_compressed) {
+            if (taken && (target & 3u) != 0)
+                return make_trap(misaligned_fetch{static_cast<std::uint64_t>(target)});
+        }
+        c.pc = target;
+        return nullptr;
     }
 
     /// 加载：按 U 的宽度读内存，Sign 决定符号扩展还是零扩展

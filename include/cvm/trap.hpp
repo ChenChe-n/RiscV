@@ -28,8 +28,10 @@ namespace cvm {
         std::uint8_t  len;
     };
 
-    /// 取指地址未满足对齐。出错地址就是 pc，不另存字段
-    struct misaligned_fetch {};
+    /// 指令地址未满足 IALIGN。普通取指失败时 addr 是 pc，控制转移失败时是目标地址。
+    struct misaligned_fetch {
+        std::uint64_t addr = 0;
+    };
 
     /// 数据访存未自然对齐。只有原子类指令拦下——普通 load / store 按字节搬运，
     /// 不存在对齐要求

@@ -230,6 +230,105 @@ CVMT_CASE(rv64i_memory_load_store) {
     check(illegal<rv64i>(enc::S::encode(0x23, 4, 6, 7, 0)), "store funct3=4 is reserved");
 }
 
+CVMT_CASE(rv64i_control_transfer_misaligned_target) {
+    using rv64i = isa::rv64i;
+    {
+        cvm::vm<rv64i> machine{0x4000};
+        machine.regs().pc = base;
+        machine.regs().x.st(6, 0);
+        machine.regs().x.st(7, 1);
+        const auto inst = enc::B::encode(0x63, 0, 6, 7, 2); // Not taken: target is ignored.
+        machine.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = machine.step();
+        check(!trap && machine.pc() == base + 4,
+              "not-taken branch does not fault on its misaligned encoded target");
+    }
+    {
+        cvm::vm<rv64i> machine{0x4000};
+        machine.regs().pc = base;
+        machine.regs().x.st(6, 9);
+        machine.regs().x.st(7, 9);
+        const auto inst = enc::B::encode(0x63, 0, 6, 7, 2); // BEQ target is halfword-only aligned.
+        machine.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = machine.step();
+        check(trap && std::holds_alternative<cvm::misaligned_fetch>(*trap) &&
+                  std::get<cvm::misaligned_fetch>(*trap).addr == base + 2 && machine.pc() == base,
+              "taken branch reports target and traps before changing PC with IALIGN=32");
+    }
+    {
+        cvm::vm<rv64i> machine{0x4000};
+        machine.regs().pc = base;
+        machine.regs().x.st(5, 0xAABB'CCDD);
+        const auto inst = enc::J::encode(0x6F, 5, 2);
+        machine.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = machine.step();
+        check(trap && std::holds_alternative<cvm::misaligned_fetch>(*trap) &&
+                  std::get<cvm::misaligned_fetch>(*trap).addr == base + 2 &&
+                  machine.pc() == base && machine.regs().x.ld(5) == 0xAABB'CCDD,
+              "JAL reports target and traps without updating PC or link register");
+    }
+    {
+        cvm::vm<rv64i> machine{0x4000};
+        machine.regs().pc = base;
+        machine.regs().x.st(5, 0xAABB'CCDD);
+        machine.regs().x.st(6, base + 0x22);
+        const auto inst = enc::I::encode(0x67, 5, 0, 6, 0);
+        machine.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = machine.step();
+        check(trap && std::holds_alternative<cvm::misaligned_fetch>(*trap) &&
+                  std::get<cvm::misaligned_fetch>(*trap).addr == base + 0x22 &&
+                  machine.pc() == base && machine.regs().x.ld(5) == 0xAABB'CCDD,
+              "JALR reports target and traps without updating PC or link register");
+    }
+    {
+        cvm::vm<rv64i, isa::c> machine{0x4000};
+        machine.regs().pc = base;
+        machine.regs().x.st(6, base + 0x22);
+        const auto inst = enc::I::encode(0x67, 0, 0, 6, 0);
+        machine.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = machine.step();
+        check(!trap && machine.pc() == base + 0x22,
+              "JALR accepts halfword-aligned target when C sets IALIGN=16");
+    }
+}
+
+CVMT_CASE(rv64i_misaligned_control_transfer_delivers_target_mtval) {
+    using rv64i = isa::rv64i;
+    cvm::vm<rv64i, isa::zicsr, isa::mode_u> machine{0x4000};
+    constexpr std::uint64_t code = 0x1000;
+    constexpr std::uint64_t trap_code = 0x3000;
+    const auto beq = enc::B::encode(0x63, 0, 6, 7, 2);
+    machine.mem().template store<std::uint32_t>(code, beq);
+    machine.regs().x.st(6, 1);
+    machine.regs().x.st(7, 1);
+    machine.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, trap_code);
+    machine.regs().pc = code;
+
+    const auto trap = machine.step();
+    check(!trap, std::format("misaligned branch is internally delivered (trap returned={})", bool(trap)));
+    check(machine.regs().csr.level() == cvm::mode_m && machine.pc() == trap_code,
+          std::format("M vector state level={} pc={:#x}", static_cast<unsigned>(machine.regs().csr.level()),
+                      static_cast<std::uint64_t>(machine.pc())));
+    std::uint64_t mepc = 0, mtval = 0, mcause = ~std::uint64_t{0};
+    machine.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    machine.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    machine.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    check(mepc == code, "M trap mepc points to the branch instruction");
+    check(mtval == code + 2, std::format("M trap mtval reports target: got {:#x}", mtval));
+    check(mcause == 0, "misaligned branch target reports cause 0");
+
+    cvm::vm<rv64i, isa::zicsr, isa::mode_u> fetch_machine{0x4000};
+    fetch_machine.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, trap_code);
+    fetch_machine.regs().pc = code + 2;
+    const auto fetch_trap = fetch_machine.step();
+    fetch_machine.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    fetch_machine.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    fetch_machine.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    check(!fetch_trap && fetch_machine.pc() == trap_code && mepc == code + 2 &&
+              mtval == code + 2 && mcause == 0,
+          "unaligned instruction fetch still reports its own PC as mtval");
+}
+
 CVMT_CASE(rv64i_memory_access_faults_preserve_architectural_state) {
     using rv64i = isa::rv64i;
     cvm::vm<rv64i> machine{0x4000};

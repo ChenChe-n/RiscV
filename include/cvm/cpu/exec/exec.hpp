@@ -30,7 +30,7 @@ namespace cvm::detail::exec {
     inline fetch_result fetch(const Vram& mem, std::uint64_t pc) {
         if constexpr (HasC) {
             if ((pc & 1u) != 0) [[unlikely]]
-                return {0, make_trap(misaligned_fetch{})};
+                return {0, make_trap(misaligned_fetch{pc})};
             // 四字节对齐的 pc 一次整字读就同时拿到压缩判据与指令本体：
             // 压缩位在低半字，非压缩时整字即指令。省掉的是第二次完整走
             // 翻译缓存与权限复查——取指是每条指令都过的路，这里省一对最值钱
@@ -55,7 +55,7 @@ namespace cvm::detail::exec {
             return {std::uint32_t{low.value} | (std::uint32_t{high.value} << 16), {}};
         } else {
             if ((pc & 3u) != 0) [[unlikely]]
-                return {0, make_trap(misaligned_fetch{})};
+                return {0, make_trap(misaligned_fetch{pc})};
             load_result<std::uint32_t> word = mem.template fetch<std::uint32_t>(pc);
             if (word.err) [[unlikely]]
                 return {0, std::move(word.err)};

@@ -92,8 +92,8 @@ namespace cvm::detail::deliver {
                                                                       : cause::ecall_m;
             return {c, 0};
         }
-        if (std::holds_alternative<misaligned_fetch>(t))
-            return {cause::misaligned_fetch, pc};
+        if (const auto* e = std::get_if<misaligned_fetch>(&t))
+            return {cause::misaligned_fetch, e->addr};
         if (const auto* e = std::get_if<misaligned_access>(&t))
             return {e->store ? cause::misaligned_store : cause::misaligned_load, e->addr};
         if (const auto* e = std::get_if<memory_fault>(&t))

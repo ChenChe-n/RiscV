@@ -2,6 +2,8 @@
 
 #include <type_traits>
 
+#include "cvm/cpu/isa.hpp"
+
 namespace cvm::detail::reg {
 
     /// 扩展引入的寄存器组；未特化表示该扩展不带状态。
@@ -25,5 +27,10 @@ namespace cvm::detail::reg {
 
     /// 按扩展列表拼出的完整寄存器堆
     template <class... Ext>
-    struct bank : slot<Ext, Ext...>... {};
+    struct bank : slot<Ext, Ext...>... {
+        // Instruction alignment is an ISA property. Keeping it as a static
+        // constant lets control-transfer handlers reject misaligned targets
+        // without adding a runtime extension check to other instructions.
+        static constexpr bool has_compressed = isa::has<isa::c, Ext...>;
+    };
 } // namespace cvm::detail::reg
