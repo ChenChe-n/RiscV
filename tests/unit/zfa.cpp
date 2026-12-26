@@ -1,6 +1,7 @@
 // RVA23U64 Zfa S/D semantics and compile-time gating.
 #include <cstdint>
 #include <cstdio>
+#include <variant>
 
 #include "../framework/framework.hpp"
 #include "cvm/cvm.hpp"
@@ -57,7 +58,21 @@ CVMT_CASE(zfa_s_d_gating) {
     check(sizeof(f_only::inst_map) < sizeof(zfa_f::inst_map), "Zfa S handlers exist only when enabled");
     check(sizeof(d_only::inst_map) < sizeof(zfa_d::inst_map), "Zfa D handlers exist only when enabled");
     cvm::vm<isa::rv64i, isa::f, isa::zfa> s_only{0x4000};
-    check(static_cast<bool>(run(s_only, fli_d)), "D-form Zfa remains illegal without D");
+    const std::uint32_t d_only_zfa[] = {
+        fli_d,
+        r(3, 2, 1, 2, 0x15), // FMINM.D
+        r(3, 3, 1, 2, 0x15), // FMAXM.D
+        r(3, 4, 1, 2, 0x51), // FLEQ.D
+        r(3, 5, 1, 2, 0x51), // FLTQ.D
+        r(3, 0, 1, 4, 0x21), // FROUND.D
+        r(3, 1, 1, 8, 0x61)  // FCVTMOD.W.D
+    };
+    for (const auto inst : d_only_zfa) {
+        const auto trap = run(s_only, inst);
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+                  s_only.regs().pc == 0,
+              "every D-form Zfa instruction remains illegal without D");
+    }
 }
 
 CVMT_CASE(zfa_fli_s_d_tables) {

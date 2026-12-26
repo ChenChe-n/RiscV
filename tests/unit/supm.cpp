@@ -200,6 +200,29 @@ CVMT_CASE(mprv_mxr_controls_tagged_load_address_on_the_real_access_path) {
     check(mtval == (tag | va), "MXR-enabled fault reports the unmasked tagged address");
 }
 
+CVMT_CASE(mprv_with_mpp_machine_does_not_mask_tagged_load_address) {
+    bare_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr std::uint64_t tagged = tag | va;
+    constexpr std::uint64_t mtvec = 0x3000;
+
+    c.upm.set_pmlen(7);
+    c.x.st(1, tagged);
+    m.mem().template store<std::uint32_t>(code, ld(2, 1));
+    c.csr.write(reg::csr_addr::mtvec, mtvec);
+    c.csr.write(reg::csr_addr::mstatus,
+                reg::status_bits::mprv | reg::status_bits::mpp);
+    c.pc = code;
+
+    check(c.csr.data_level() == cvm::mode_m,
+          "MPRV with MPP=M retains machine effective data privilege");
+    check(!m.step() && c.csr.level() == cvm::mode_m && c.pc == mtvec,
+          "MPRV machine data access faults at the unmasked tagged address");
+    std::uint64_t mtval = 0;
+    c.csr.read(reg::csr_addr::mtval, mtval);
+    check(mtval == tagged, "MPRV with MPP=M reports the original tagged address");
+}
+
 CVMT_CASE(rv32_disables_seven_bit_pointer_masking) {
     regs32 c{};
     check(!c.upm.set_pmlen(7), "RV32 rejects PMLEN=7");

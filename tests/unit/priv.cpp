@@ -86,6 +86,7 @@ namespace {
     constexpr std::uint16_t csr_mie     = 0x304;
     constexpr std::uint16_t csr_mtvec   = 0x305;
     constexpr std::uint16_t csr_mcounteren = 0x306;
+    constexpr std::uint16_t csr_scounteren = 0x106;
     constexpr std::uint16_t csr_menvcfg = 0x30A;
     constexpr std::uint16_t csr_mstateen0 = 0x30C;
     constexpr std::uint16_t csr_mcountinhibit = 0x320;
@@ -475,6 +476,28 @@ CVMT_CASE(csr_privilege) {
         u.step();
         check(get_csr(u, csr_mcause) == 2, "用户模式读监督寄存器应报非法指令");
     }
+
+CVMT_CASE(user_cycle_requires_mcounteren_and_scounteren) {
+        vm_t m = machine();
+        set_csr(m, csr_mtvec, m_trap);
+        set_csr(m, csr_mcounteren, 1u); // CY
+        put(m, u_code, {csrrs(5, csr_cycle, 0)});
+
+        enter(m, mode_u, u_code, m_trap);
+        check(m.regs().csr.level() == mode_u, "MRET 应进入用户模式");
+        m.step();
+        check(m.regs().csr.level() == mode_m && m.pc() == m_trap,
+              "scounteren.CY=0 traps U-mode cycle read despite mcounteren.CY=1");
+        check(get_csr(m, csr_mcause) == 2 && get_csr(m, csr_mepc) == u_code &&
+                  get_csr(m, csr_mtval) == csrrs(5, csr_cycle, 0),
+              "scounteren denial records the precise illegal instruction and retry PC");
+
+        set_csr(m, csr_scounteren, 1u); // CY
+        enter(m, mode_u, u_code, m_trap);
+        check(m.regs().csr.level() == mode_u, "MRET re-enters U mode after scounteren opens");
+        check(!m.step() && m.regs().csr.level() == mode_u && m.pc() == u_code + 4,
+              "both counter-enable gates permit the U-mode cycle read");
+}
 
 CVMT_CASE(delegation) {
         std::printf("-- 委派 --\n");

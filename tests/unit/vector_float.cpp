@@ -2323,6 +2323,31 @@ CVMT_CASE(vfmin_vfmax_semantics_masking_and_gating) {
           "vector min/max is statically gated by V and F");
 }
 
+CVMT_CASE(vector_float_vfminmax_scalar_snan_flags_and_sew) {
+    vm_vf m{0x4000};
+    constexpr unsigned vd = 8, fs1 = 3, vs2 = 12;
+    for (const auto [sew_code, sew, number, snan] : {
+             std::array<std::uint64_t, 4>{2, 32, 0x40000000u, 0x7F800001u},
+             std::array<std::uint64_t, 4>{3, 64, 0x4000000000000000ull,
+                                          0x7FF0000000000001ull}}) {
+        for (const unsigned funct6 : {4u, 6u}) {
+            configure_add(m, static_cast<unsigned>(sew_code));
+            m.regs().v.csr.vl = 1;
+            m.regs().f.f[fs1] = sew == 32u
+                ? (0xFFFF'FFFF'0000'0000ull | snan) : snan;
+            m.regs().f.fcsr = (3u << 5) | 0x08u; // RUP plus sticky DZ.
+            put(m, vs2, 0, static_cast<unsigned>(sew), number);
+
+            check(!execute(m, vfminmax_inst(funct6, 5, vd, fs1, vs2)),
+                  "vfmin/vfmax.vf accepts signaling-NaN scalar at SEW=32/64");
+            check(get(m, vd, 0, static_cast<unsigned>(sew)) == number &&
+                      (m.regs().f.fcsr & 0x1Fu) == 0x18u &&
+                      ((m.regs().f.fcsr >> 5) & 7u) == 3u,
+                  "minimumNumber/maximumNumber selects numeric operand, raises NV, and preserves flags/frm");
+        }
+    }
+}
+
 CVMT_CASE(rv_vfcvt_single_width_rounding_saturation_and_flags) {
     vm_vf m{0x4000};
     constexpr unsigned d = 8, s = 16;

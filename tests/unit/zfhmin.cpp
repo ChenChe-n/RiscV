@@ -109,6 +109,24 @@ CVMT_CASE(zfhmin_s_to_h_all_rounding_modes_and_accrued_flags) {
     }
 }
 
+CVMT_CASE(zfhmin_dynamic_rounding_mode_and_reserved_frm) {
+    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
+    m.regs().f.st(10, 0xFFFF'FFFF'3F80'1000ull); // midpoint: 1 + 1/2048
+    m.regs().f.fcsr = 0x68; // frm=RUP, accrued DZ.
+    check(!run(m, r(15, 7, 10, 0, 0x22)), "FCVT.H.S uses frm when rm is dynamic");
+    check(m.regs().f.ld(15) == 0xFFFF'FFFF'FFFF'3C01ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x09,
+          "dynamic RUP rounds upward and preserves accrued DZ while adding NX");
+
+    m.regs().f.fcsr = 0xA8; // Reserved frm=5 plus accrued DZ.
+    m.regs().f.st(15, 0xFFFF'FFFF'FFFF'3555ull);
+    m.regs().pc = 0;
+    check(static_cast<bool>(run(m, r(15, 7, 10, 0, 0x22))),
+          "FCVT.H.S traps when dynamic frm is reserved");
+    check(m.regs().f.ld(15) == 0xFFFF'FFFF'FFFF'3555ull && m.regs().f.fcsr == 0xA8,
+          "reserved dynamic frm leaves destination and accrued flags unchanged");
+}
+
 CVMT_CASE(zfhmin_d_conversions_and_boxing) {
     cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfhmin> m{0x4000};
     m.regs().f.st(10, 0xFFFFFFFFFFFF3E00ull); // 1.5h
