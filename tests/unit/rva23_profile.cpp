@@ -379,6 +379,38 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
                    "profile rejects absent SFENCE.VMA with precise illegal-instruction trap");
 }
 
+CVMT_CASE(rva23u64_u_mode_executes_vrsub_vi) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    constexpr std::uint32_t vrsub_vi = (0x03u << 26) | (6u << 20) | (3u << 15) |
+                                       (3u << 12) | (1u << 25) | (5u << 7) | 0x57u;
+
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 9); // Enable VS.
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, vrsub_vi);
+    c.v.csr.vtype = 0; // e8,m1
+    c.v.csr.vl = 2;
+    c.v.csr.vstart = 0;
+    cvm::detail::exec::vector::set_element(c.v, 6, 0, 8, 1);
+    cvm::detail::exec::vector::set_element(c.v, 6, 1, 8, 7);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "RVA23 profile enters U mode before vrsub.vi");
+    const auto vrsub_trap = m.step();
+    cvmtest::check(!vrsub_trap, "RVA23 profile executes vrsub.vi without a trap");
+    cvmtest::check(c.csr.level() == cvm::mode_u, "vrsub.vi leaves the profile in U mode");
+    cvmtest::check(c.pc == user_code + 4, "vrsub.vi advances the user PC");
+    cvmtest::check(cvm::detail::exec::vector::element(c.v, 5, 0, 8) == 2 &&
+                       cvm::detail::exec::vector::element(c.v, 5, 1, 8) == 0xFC,
+                   "U-mode vrsub.vi computes immediate minus each vector element");
+}
 CVMT_CASE(rva23u64_m_division_zero_and_overflow_edges) {
     profile_vm m{0x4000};
     auto& c = m.regs();

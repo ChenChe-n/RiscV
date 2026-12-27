@@ -2836,6 +2836,59 @@ namespace cvm::detail::exec {
             }
         };
 
+        struct vrsub_vi {
+            template <class Regs, class Mem, class Io>
+            static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                decoded_vtype type{};
+                if (!decode_vtype<Regs>(c.v.csr.vtype, type))
+                    return make_trap(illegal_instruction{raw});
+
+                const unsigned vd = (raw >> 7) & 0x1F;
+                const unsigned imm_bits = (raw >> 15) & 0x1F;
+                const unsigned vs2 = (raw >> 20) & 0x1F;
+                const bool vm = ((raw >> 25) & 1) != 0;
+                if (!valid_group(vd, type) || !valid_group(vs2, type) ||
+                    (!vm && (vd == 0 || vs2 == 0)))
+                    return make_trap(illegal_instruction{raw});
+
+                const std::int64_t simm = (imm_bits & 0x10u) != 0
+                    ? static_cast<std::int64_t>(imm_bits) - 32
+                    : static_cast<std::int64_t>(imm_bits);
+                const std::uint64_t scalar = static_cast<std::uint64_t>(simm) &
+                                             element_mask(type.sew);
+                const std::uint64_t vl = c.v.csr.vl;
+                const std::uint64_t vstart = c.v.csr.vstart;
+                const bool vta = ((c.v.csr.vtype >> 6) & 1) != 0;
+                const bool vma = ((c.v.csr.vtype >> 7) & 1) != 0;
+                auto& v = c.v;
+
+                if (vstart < vl) {
+                    for (std::uint64_t i = vstart; i < vl; ++i) {
+                        const bool active = vm ||
+                            ((v.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1) != 0;
+                        if (active) {
+                            const std::uint64_t value = element(v, vs2, i, type.sew);
+                            set_element(v, vd, i, type.sew,
+                                        (scalar - value) & element_mask(type.sew));
+                        } else if (vma) {
+                            set_element(v, vd, i, type.sew, element_mask(type.sew));
+                        }
+                    }
+
+                    if (vta) {
+                        const std::uint64_t tail_end = std::max(
+                            type.vlmax,
+                            static_cast<std::uint64_t>(::cvm::detail::reg::vector_vlen_bits / type.sew));
+                        for (std::uint64_t i = vl; i < tail_end; ++i)
+                            set_element(v, vd, i, type.sew, element_mask(type.sew));
+                    }
+                }
+
+                c.v.csr.vstart = 0;
+                c.pc += 4;
+                return nullptr;
+            }
+        };
         struct vadd_vi {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
@@ -4739,6 +4792,7 @@ namespace cvm::detail::exec {
         register_function<vector::vsub_vv, inst_info{0x57, 0x0, 0x04, 0x7E}>(),
         register_function<vector::vsub_vx, inst_info{0x57, 0x4, 0x04, 0x7E}>(),
         register_function<vector::vrsub_vx, inst_info{0x57, 0x4, 0x06, 0x7E}>(),
+        register_function<vector::vrsub_vi, inst_info{0x57, 0x3, 0x06, 0x7E}>(),
         register_function<vector::vminu_vv, inst_info{0x57, 0x0, 0x08, 0x7E}>(),
         register_function<vector::vminu_vx, inst_info{0x57, 0x4, 0x08, 0x7E}>(),
         register_function<vector::vmin_vv, inst_info{0x57, 0x0, 0x0A, 0x7E}>(),

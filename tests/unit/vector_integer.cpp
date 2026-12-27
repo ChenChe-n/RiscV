@@ -89,7 +89,11 @@ namespace {
                ((vd & 31u) << 7) | 0x57u;
     }
 
-    constexpr std::uint32_t vadd_vi(unsigned vd, unsigned simm5, unsigned vs2, bool vm = true) {
+    constexpr std::uint32_t vrsub_vi(unsigned vd, unsigned simm5, unsigned vs2, bool vm = true) {
+        return (0x03u << 26) | ((vs2 & 31u) << 20) | ((simm5 & 31u) << 15) |
+               (3u << 12) | (static_cast<std::uint32_t>(vm) << 25) |
+               ((vd & 31u) << 7) | 0x57u;
+    }`n`n    constexpr std::uint32_t vadd_vi(unsigned vd, unsigned simm5, unsigned vs2, bool vm = true) {
         return ((vs2 & 31u) << 20) | ((simm5 & 31u) << 15) | (3u << 12) |
                (static_cast<std::uint32_t>(vm) << 25) |
                ((vd & 31u) << 7) | 0x57u;
@@ -477,6 +481,74 @@ CVMT_CASE(vadd_vx_scalar_extension_mask_and_vstart) {
           "RV32 scalar sign-extends from XLEN when SEW is wider");
 }
 
+CVMT_CASE(vrsub_vi_signed_immediate_direction_mask_vstart_all_sews_and_gating) {
+    vm64 m{0x4000};
+
+    // A negative immediate must be sign-extended before subtracting each vector lane.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 4;
+    for (unsigned i = 0; i < 4; ++i)
+        put(m.regs().v.reg, 6, i, 8, i + 1);
+    check(!execute(m, vrsub_vi(5, 0x1E, 6)), "vrsub.vi executes with a negative signed immediate");
+    check(get(m.regs().v.reg, 5, 0, 8) == 0xFD &&
+              get(m.regs().v.reg, 5, 1, 8) == 0xFC &&
+              get(m.regs().v.reg, 5, 2, 8) == 0xFB &&
+              get(m.regs().v.reg, 5, 3, 8) == 0xFA,
+          "vrsub.vi computes sign-extended immediate minus each vs2 element");
+
+    // Exercise mask, prestart, tail, and in-place destination/source overlap at every SEW.
+    for (const unsigned sew : {8u, 16u, 32u, 64u}) {
+        const unsigned sew_code = sew == 8 ? 0u : sew == 16 ? 1u : sew == 32 ? 2u : 3u;
+        const unsigned lmul_code = sew == 64 ? 1u : 0u; // Keep VLMAX >= 4 at e64.
+        configure_full(m, (sew_code << 3) | lmul_code | (1u << 6) | (1u << 7));
+        m.regs().v.csr.vl = 3;
+        m.regs().v.csr.vstart = 1;
+        m.regs().v.reg[0] = {0b101, 0}; // lane 1 masked, lane 2 active
+        put(m.regs().v.reg, 8, 0, sew, 0x55);
+        put(m.regs().v.reg, 8, 1, sew, 5);
+        put(m.regs().v.reg, 8, 2, sew, 7);
+        put(m.regs().v.reg, 8, 3, sew, 0x12);
+
+        check(!execute(m, vrsub_vi(8, 0x10, 8, false)),
+              "masked vrsub.vi executes at every SEW with nonzero vstart");
+        check(get(m.regs().v.reg, 8, 0, sew) == 0x55,
+              "vrsub.vi preserves elements before vstart");
+        check(get(m.regs().v.reg, 8, 1, sew) == mask_for(sew),
+              "vrsub.vi applies vma to the masked lane after vstart");
+        check(get(m.regs().v.reg, 8, 2, sew) == ((std::uint64_t{0} - 16u - 7u) & mask_for(sew)),
+              "vrsub.vi sign-extends the minimum 5-bit immediate and wraps to SEW");
+        check(get(m.regs().v.reg, 8, 3, sew) == mask_for(sew),
+              "vrsub.vi applies vta to the tail");
+        check(m.regs().v.csr.vstart == 0,
+              "vrsub.vi clears vstart and retires");
+    }
+
+    // Undisturbed policies must keep masked and tail lanes unchanged.
+    configure_full(m, 0);
+    m.regs().v.csr.vl = 2;
+    m.regs().v.reg[0] = {0b01, 0};
+    put(m.regs().v.reg, 8, 0, 8, 7);
+    put(m.regs().v.reg, 8, 1, 8, 0x55);
+    put(m.regs().v.reg, 8, 2, 8, 0x66);
+    check(!execute(m, vrsub_vi(8, 3, 8, false)),
+          "vrsub.vi executes with undisturbed masked and tail policies");
+    check(get(m.regs().v.reg, 8, 0, 8) == 0xFC &&
+              get(m.regs().v.reg, 8, 1, 8) == 0x55 &&
+              get(m.regs().v.reg, 8, 2, 8) == 0x66,
+          "vrsub.vi updates active lanes and preserves masked and tail lanes when undisturbed");
+    const auto masked_v0 = execute(m, vrsub_vi(0, 3, 8, false));
+    check(masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0),
+          "masked vrsub.vi rejects destination overlap with v0");
+
+    const auto masked_v0_source = execute(m, vrsub_vi(5, 3, 0, false));
+    check(masked_v0_source &&
+              std::holds_alternative<cvm::illegal_instruction>(*masked_v0_source),
+          "masked vrsub.vi rejects source overlap with v0");
+    vm_plain plain{0x4000};
+    const auto disabled = execute(plain, vrsub_vi(1, 3, 2));
+    check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+          "vrsub.vi remains absent when V is disabled");
+}
 CVMT_CASE(vsub_vx_scalar_extension_mask_and_vstart) {
     vm64 m{0x4000};
     configure_full(m, (1u << 7) | (1u << 6)); // e8,m1, vma=1, vta=1
