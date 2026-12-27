@@ -141,6 +141,8 @@ CVMT_CASE(vector_carry_chain_scalar_legality_gating_and_vx_forms) {
           "vsbc rejects destination v0");
     check(illegal(execute(m, carry_inst(0x10, 4, vd, 3, vs2, true))),
           "vadc rejects vm=1");
+    check(illegal(execute(m, carry_inst(0x12, 4, vd, 3, vs2, true))),
+          "vsbc rejects vm=1 because borrow-in form requires vm=0");
     check(!execute(m, carry_inst(0x10, 3, vd, 31, vs2, false)),
           "vadc.vi accepts signed immediate -1");
     check(get(m.regs().v.reg, vd, 1, 64) == 4,
