@@ -36,3 +36,4 @@
 - **零开销复核**：本轮对 GCC Release `rv64i_alu.exe` 做 `nm --defined-only -C` 抽查，未发现 SoftFloat/F16/F32/F64 实现符号；同构建 `software_float.exe` 找到 111 个 SoftFloat 相关定义符号。结论限于这两个当前 Windows x64 Release 样本。
 - **WFI 权限补测**：精确 RVA23U64 profile 新增 M-mode `mstatus.TW=1` 的 WFI 检查：M 模式不因 TW 陷入，唤醒后退休并继续执行；`rva23_profile` 定向 CTest 通过。
 - **Zcb 保留编码补测**：新增 `0x9C79` 在 Zcb/Zbb/Zba/M 全部启用时仍触发非法指令，并检查 PC 与目的寄存器不变；GCC Release `zcb` 定向 CTest 通过。
+- **本轮编码与状态补测**：Zfa `FLI.S/D` selector 0–31 全表逐项核对，另覆盖 rs2/funct3/funct7 保留编码与 trap 精确状态；RVV 浮点动态舍入指令覆盖 `frm=5/6/7`、`vl=0`、`vstart=vl` 时的精确 trap 状态。`zcb`、`software_float`、`vector_float`、`rva23_profile` 定向测试 4/4 通过；GCC Release unit 标签 48/48 通过。
