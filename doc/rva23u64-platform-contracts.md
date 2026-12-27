@@ -18,8 +18,8 @@ This VM implements these platform properties within its current single-hart, ser
 The current MinGW GCC build and unit suite provide regression evidence:
 
 ```text
-cmake --build build-softfloat-cmake -j 8
-ctest --test-dir build-softfloat-cmake -L unit --output-on-failure
+cmake --build build-rva23-gcc -j
+ctest --test-dir build-rva23-gcc -C Release -L unit -j --output-on-failure
 ```
 
 The documented limits are intentional: a single-hart emulator contract must not be read as a multi-hart coherence guarantee or a constant-time host-execution guarantee.
