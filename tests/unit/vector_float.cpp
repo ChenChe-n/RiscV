@@ -1100,6 +1100,39 @@ CVMT_CASE(vfunary1_dispatch_encoding_frm_and_static_gating) {
           "VFUNARY1 family remains statically gated by V+F+D");
 }
 
+CVMT_CASE(vector_fp_reserved_frm_noop_state_matrix) {
+    vm_vf m{0x4000};
+    constexpr std::array<std::uint32_t, 2> instructions{
+        vfadd_inst(1, vd, vs2, vs2),
+        vfsqrt_inst(vd, vs2, true),
+    };
+
+    for (const unsigned frm : {5u, 6u, 7u}) {
+        for (const bool empty_body : {true, false}) {
+            configure_add(m, 2u);
+            m.regs().v.csr.vl = empty_body ? 0u : 2u;
+            m.regs().v.csr.vstart = empty_body ? 0u : 2u;
+            m.regs().f.fcsr = (frm << 5) | 0x15u;
+            put(m, vd, 0, 32, 0x12345678u);
+            put(m, vd, 1, 32, 0x87654321u);
+            const auto destination_before = m.regs().v.reg[vd];
+            const auto fcsr_before = m.regs().f.fcsr;
+            const auto vstart_before = m.regs().v.csr.vstart;
+            const auto pc_before = m.regs().pc;
+
+            for (const auto instruction : instructions) {
+                const auto trap = execute(m, instruction);
+                check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+                          m.regs().pc == pc_before &&
+                          m.regs().v.csr.vstart == vstart_before &&
+                          m.regs().v.reg[vd] == destination_before &&
+                          m.regs().f.fcsr == fcsr_before,
+                      "reserved frm traps rounding instructions before empty vector execution");
+            }
+        }
+    }
+}
+
 CVMT_CASE(vfdiv_vv_vf_vfrdiv_softfloat_semantics_and_gating) {
     check(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map),
           "vfdiv dispatch requires V and F");

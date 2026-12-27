@@ -53,7 +53,7 @@ CVMT_CASE(softfloat_host_independence_and_state) {
     const int old_host_round = std::fegetround();
     const bool host_round_changed = old_host_round != -1 && std::fesetround(FE_DOWNWARD) == 0;
     const auto inst = r_inst(13, 0, 10, 11, 0x00); // FADD.S, RNE
-    m.mem().store<std::uint32_t>(0, inst);
+    m.mem().template store<std::uint32_t>(0, inst);
     const auto trap = m.step();
 
     check(!trap, "FADD.S should execute through SoftFloat");
@@ -925,11 +925,74 @@ CVMT_CASE(softfloat_integer_conversion_forms_boundaries_and_flags_through_step) 
           "FCVT.S.LU rounds UINT64_MAX and preserves accrued flags");
 }
 
+CVMT_CASE(softfloat_zfa_fli_s_d_all_selectors_and_reserved_fields) {
+    constexpr std::uint32_t expected_s[] = {
+        0xBF800000u, 0x00800000u, 0x37800000u, 0x38000000u,
+        0x3B800000u, 0x3C000000u, 0x3D800000u, 0x3E000000u,
+        0x3E800000u, 0x3EA00000u, 0x3EC00000u, 0x3EE00000u,
+        0x3F000000u, 0x3F200000u, 0x3F400000u, 0x3F600000u,
+        0x3F800000u, 0x3FA00000u, 0x3FC00000u, 0x3FE00000u,
+        0x40000000u, 0x40200000u, 0x40400000u, 0x40800000u,
+        0x41000000u, 0x41800000u, 0x43000000u, 0x43800000u,
+        0x47000000u, 0x47800000u, 0x7F800000u, 0x7FC00000u};
+    constexpr std::uint64_t expected_d[] = {
+        0xBFF0000000000000ull, 0x0010000000000000ull, 0x3EF0000000000000ull, 0x3F00000000000000ull,
+        0x3F70000000000000ull, 0x3F80000000000000ull, 0x3FB0000000000000ull, 0x3FC0000000000000ull,
+        0x3FD0000000000000ull, 0x3FD4000000000000ull, 0x3FD8000000000000ull, 0x3FDC000000000000ull,
+        0x3FE0000000000000ull, 0x3FE4000000000000ull, 0x3FE8000000000000ull, 0x3FEC000000000000ull,
+        0x3FF0000000000000ull, 0x3FF4000000000000ull, 0x3FF8000000000000ull, 0x3FFC000000000000ull,
+        0x4000000000000000ull, 0x4004000000000000ull, 0x4008000000000000ull, 0x4010000000000000ull,
+        0x4020000000000000ull, 0x4030000000000000ull, 0x4060000000000000ull, 0x4070000000000000ull,
+        0x40E0000000000000ull, 0x40F0000000000000ull, 0x7FF0000000000000ull, 0x7FF8000000000000ull};
+
+    machine_zfa_s s{0x4000};
+    for (std::uint8_t selector = 0; selector < 32; ++selector) {
+        s.regs().pc = 0;
+        s.regs().f.fcsr = 0xDB; // Includes reserved frm=6; FLI does not consult or alter frm.
+        s.mem().store<std::uint32_t>(0, r_inst(12, 0, selector, 1, 0x78)); // FLI.S
+        check(!s.step() && s.regs().f.ld(12) == (0xFFFF'FFFF'0000'0000ull | expected_s[selector]) &&
+                  s.regs().pc == 4 && s.regs().f.fcsr == 0xDB,
+              std::format("FLI.S selector {} matches its constant and preserves fcsr", selector));
+    }
+
+    machine_zfa_d d{0x4000};
+    for (std::uint8_t selector = 0; selector < 32; ++selector) {
+        d.regs().pc = 0;
+        d.regs().f.fcsr = 0xDB;
+        d.mem().store<std::uint32_t>(0, r_inst(12, 0, selector, 1, 0x79)); // FLI.D
+        check(!d.step() && d.regs().f.ld(12) == expected_d[selector] &&
+                  d.regs().pc == 4 && d.regs().f.fcsr == 0xDB,
+              std::format("FLI.D selector {} matches its constant and preserves fcsr", selector));
+    }
+
+    const auto check_illegal_without_state_change = [](auto& m, std::uint32_t inst, const char* label) {
+        m.regs().pc = 0;
+        m.regs().f.st(12, 0x0123'4567'89AB'CDEFull);
+        m.regs().f.fcsr = 0xDB;
+        m.mem().template store<std::uint32_t>(0, inst);
+        const auto trap = m.step();
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+                  m.regs().pc == 0 && m.regs().f.ld(12) == 0x0123'4567'89AB'CDEFull &&
+                  m.regs().f.fcsr == 0xDB,
+              label);
+    };
+    check_illegal_without_state_change(s, r_inst(12, 0, 7, 2, 0x78),
+                                       "FLI.S rejects reserved rs2=2 without changing state");
+    check_illegal_without_state_change(s, r_inst(12, 1, 7, 1, 0x78),
+                                       "FLI.S rejects nonzero funct3 without changing state");
+    check_illegal_without_state_change(d, r_inst(12, 0, 7, 2, 0x79),
+                                       "FLI.D rejects reserved rs2=2 without changing state");
+    check_illegal_without_state_change(d, r_inst(12, 1, 7, 1, 0x79),
+                                       "FLI.D rejects nonzero funct3 without changing state");
+    check_illegal_without_state_change(d, r_inst(12, 0, 7, 1, 0x7A),
+                                       "FLI.D rejects a reserved funct7 selector without changing state");
+}
+
 CVMT_CASE(softfloat_zfa_fcvtmod_w_d_modulo_and_flags) {
     machine_zfa_d m{0x4000};
     const auto run = [&](std::uint32_t inst) {
         m.regs().pc = 0;
-        m.mem().store<std::uint32_t>(0, inst);
+        m.mem().template store<std::uint32_t>(0, inst);
         return m.step();
     };
     const auto fcvtmod = [](std::uint8_t rd = 5) {
@@ -1093,7 +1156,7 @@ CVMT_CASE(softfloat_f_d_conversion_rounding_boundaries_and_nan) {
     machine_d m{0x4000};
     const auto run = [&](std::uint32_t inst) {
         m.regs().pc = 0;
-        m.mem().store<std::uint32_t>(0, inst);
+        m.mem().template store<std::uint32_t>(0, inst);
         return m.step();
     };
 
