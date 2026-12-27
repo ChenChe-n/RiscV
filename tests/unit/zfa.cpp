@@ -124,6 +124,18 @@ CVMT_CASE(zfa_d_minmax_and_quiet_compare) {
     m.regs().pc = 0;
     check(!run(m, r(12, 3, 10, 11, 0x15)), "FMAXM.D handles signed zero");
     check(m.regs().f.ld(12) == 0, "FMAXM.D selects positive zero");
+    m.regs().f.st(10, 0x0000000000000000ull);
+    m.regs().f.st(11, 0x8000000000000000ull);
+    m.regs().f.fcsr = 0;
+    m.regs().pc = 0;
+    check(!run(m, r(12, 2, 10, 11, 0x15)), "FMINM.D handles reversed signed zero");
+    check(m.regs().f.ld(12) == 0x8000000000000000ull && m.regs().pc == 4 &&
+              (m.regs().f.fcsr & 0x1Fu) == 0,
+          "FMINM.D selects rs2 negative zero without flags");
+    m.regs().pc = 0;
+    check(!run(m, r(12, 3, 11, 10, 0x15)), "FMAXM.D handles reversed signed zero");
+    check(m.regs().f.ld(12) == 0 && m.regs().pc == 4 && (m.regs().f.fcsr & 0x1Fu) == 0,
+          "FMAXM.D selects rs2 positive zero without flags");
     m.regs().f.st(10, snan);
     m.regs().f.fcsr = 0;
     m.regs().pc = 0;
@@ -165,6 +177,19 @@ CVMT_CASE(zfa_s_minmax_and_quiet_compare) {
     check(!run(m, r(12, 2, 10, 11, 0x14)), "FMINM.S handles signed zero");
     check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x80000000u,
           "FMINM.S selects negative zero");
+    m.regs().f.st(10, 0xFFFF'FFFF'0000'0000ull);
+    m.regs().f.st(11, 0xFFFF'FFFF'8000'0000ull);
+    m.regs().f.fcsr = 0;
+    m.regs().pc = 0;
+    check(!run(m, r(12, 2, 10, 11, 0x14)), "FMINM.S handles reversed signed zero");
+    check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x80000000u && m.regs().pc == 4 &&
+              (m.regs().f.fcsr & 0x1Fu) == 0,
+          "FMINM.S selects rs2 negative zero without flags");
+    m.regs().pc = 0;
+    check(!run(m, r(12, 3, 11, 10, 0x14)), "FMAXM.S handles reversed signed zero");
+    check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0 && m.regs().pc == 4 &&
+              (m.regs().f.fcsr & 0x1Fu) == 0,
+          "FMAXM.S selects rs2 positive zero without flags");
     m.regs().pc = 0;
     m.regs().f.st(10, 0xFFFF'FFFF'0000'0000ull | snan);
     m.regs().f.fcsr = 0;

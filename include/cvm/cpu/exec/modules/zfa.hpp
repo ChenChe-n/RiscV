@@ -86,7 +86,11 @@ namespace cvm::detail::exec {
                         flags |= f::fp::nv;
                     out = V::canonical;
                 } else if (a == b || ((a & V::mag_mask) == 0 && (b & V::mag_mask) == 0)) {
-                    out = (Max != ((a & V::sign_mask) != 0)) ? a : b;
+                    const bool a_negative = (a & V::sign_mask) != 0;
+                    if constexpr (Max)
+                        out = a_negative ? b : a;
+                    else
+                        out = a_negative ? a : b;
                 } else {
                     const bool a_less = softfp::api<Bits>::lt(a, b);
                     out = (Max != a_less) ? a : b;
