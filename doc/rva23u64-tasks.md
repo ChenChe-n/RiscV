@@ -41,3 +41,4 @@
 - **本轮 Zfhmin 与 RVV 状态补测**：补齐 H↔S/H↔D qNaN/sNaN、malformed NaN-box、NV 累加、reserved `rs2` 及无 D gating；`vsetvl` bit 8–63 每一位输入均检查 vill/状态清零；VSE8 非零 vstart 下跨 RAM 边界 fault/restart 检查部分提交和精确恢复 lane。相关 GCC Release 目标编译成功，完整 unit 标签再次 48/48 通过。
 - **标量 U-mode profile 交叉路径**：精确 profile VM 通过 MRET 进入 U-mode 后，在同一条取指路径连续运行 Zbb CPOPW、Zbs BSETI、Zicond CZERO.EQZ、压缩 Zcb C.NOT 和 Zfa FLI.S，并逐条核对结果、权限级和 PC。`rva23_profile` 及随后完整 unit 标签 48/48 通过。
 - **RVV 比较状态矩阵**：补充 e16 `vmsltu.vv` 在 masked、非零 `vstart`、`vl<VLMAX`、vma/vta 均 agnostic 条件下的比较结果、prestart 保留、tail 写回与 VLMAX 外位保留；`vector_compare` 定向测试通过。
+- **新增 mandatory RVV/profile 回归**：补 `vcompress.vm=0` 保留编码的 precise trap（PC、vstart、vregs 不变）；在精确 RVA23 U-mode 路径中新增向量 FADD `1 + 2^-24`，确认用户设置的 RDN 产生 1.0、NX 置位，并经 U-mode `fflags` CSR 读回。另补 e16 `vmsltu.vv` 的 mask/vstart/tail 矩阵。定向 `vector_integer|vector_compare|rva23_profile` 3/3 通过，GCC Release unit 标签 48/48 通过。
