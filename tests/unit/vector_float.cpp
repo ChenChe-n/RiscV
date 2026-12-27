@@ -3673,6 +3673,37 @@ CVMT_CASE(vector_float_integer_fp_conversion_selectors_8_11_14_19_22_23) {
     }
 }
 
+CVMT_CASE(vector_float_narrow_fp_integer_signed_unsigned_saturation_boundaries) {
+    vm_vf m{code};
+    struct boundary_case {
+        unsigned selector;
+        std::uint32_t input;
+        std::uint16_t expected;
+        bool reserved_frm;
+    };
+    constexpr std::array<boundary_case, 4> cases{{
+        {16u, 0x47800000u, 0xFFFFu, false}, // unsigned RNE: +65536 -> UINT16_MAX
+        {17u, 0xC7800000u, 0x8000u, false}, // signed RNE: -65536 -> INT16_MIN
+        {22u, 0xC7800000u, 0x0000u, true},  // unsigned RTZ: negative -> zero
+        {23u, 0x47800000u, 0x7FFFu, true},  // signed RTZ: +65536 -> INT16_MAX
+    }};
+
+    for (const auto& test : cases) {
+        configure_add(m, 1u); // e16 destination, binary32 source
+        m.regs().v.csr.vl = 1;
+        m.regs().f.fcsr = test.reserved_frm ? (5u << 5) : 0u;
+        put(m, vs2, 0, 32, test.input);
+
+        check(!execute(m, convert_inst(test.selector)),
+              std::format("narrow FP-to-integer selector {} saturates an out-of-range input", test.selector));
+        check(get(m, vd, 0, 16) == test.expected && (m.regs().f.fcsr & 0x1Fu) == 0x10u,
+              std::format("selector {} returns signedness-correct saturation and raises NV", test.selector));
+        if (test.reserved_frm)
+            check(((m.regs().f.fcsr >> 5) & 7u) == 5u,
+                  std::format("fixed-RTZ selector {} preserves reserved frm", test.selector));
+    }
+}
+
 CVMT_CASE(vector_float_vfncvt_round_to_odd_ignores_frm) {
     vm_vf m{code};
     configure_add(m, 2u); // e32 destination, e64 source
