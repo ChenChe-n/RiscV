@@ -96,20 +96,20 @@ CVMT_CASE(dtb_isa_exact_extensions_and_omissions) {
         isa::smstateen, isa::sstc>();
 
     const std::vector<std::string> expected{
-        "i", "m", "a", "f", "d", "c", "b", "v", "svade", "za64rs", "zawrs",
+        "i", "m", "a", "f", "d", "c", "b", "v", "supm", "svade", "za64rs", "zawrs",
         "zba", "zbb", "zbs", "zcb", "zcmop", "zfa", "zfhmin", "zic64b",
         "zicbom", "zicbop", "zicboz", "ziccamoa", "ziccif", "zicclsm", "ziccrse",
         "zicntr", "zicond", "zicsr", "zifencei", "zihintntl", "zihintpause",
-        "zihpm", "zimop", "zvbb", "zvbc", "zvfhmin"};
+        "zihpm", "zimop", "zkt", "zvbb", "zvbc", "zvfhmin", "zvkt"};
     check(p.string("riscv,isa-base") == "rv64i", "isa-base exact RV64 base");
     const std::string expected_legacy =
-        "rv64imafdcbv_svade_za64rs_zawrs_zba_zbb_zbs_zcb_zcmop_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_zvbb_zvbc_zvfhmin";
+        "rv64imafdcbv_supm_svade_za64rs_zawrs_zba_zbb_zbs_zcb_zcmop_zfa_zfhmin_zic64b_zicbom_zicbop_zicboz_ziccamoa_ziccif_zicclsm_ziccrse_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_zkt_zvbb_zvbc_zvfhmin_zvkt";
     check(p.string("riscv,isa") == expected_legacy,
           (std::string("legacy ISA format: ") + p.string("riscv,isa")).c_str());
     check(p.stringlist("riscv,isa-extensions") == expected,
           "modern ISA extension stringlist contains only supported registered names");
     const auto actual = p.stringlist("riscv,isa-extensions");
-    for (const char* omitted : {"zkt", "zvkt", "supm", "svpbmt", "smstateen",
+    for (const char* omitted : {"svpbmt", "smstateen",
                                 "sstc", "za128rs", "s", "u"}) {
         check(std::find(actual.begin(), actual.end(), omitted) == actual.end(),
               std::string("extension omitted: ") + omitted);
@@ -117,6 +117,27 @@ CVMT_CASE(dtb_isa_exact_extensions_and_omissions) {
             check(p.string("riscv,isa").find(std::string("_") + omitted) == std::string::npos,
                   std::string("legacy extension omitted: ") + omitted);
     }
+}
+
+CVMT_CASE(dtb_rva23_mandatory_extensions_are_advertised_only_when_enabled) {
+    const auto none = props_for<isa::rv64i>();
+    const auto zkt = props_for<isa::rv64i, isa::zkt>();
+    const auto zvkt = props_for<isa::rv64i, isa::v, isa::zvkt>();
+    const auto supm = props_for<isa::rv64i, isa::zicsr, isa::mode_u, isa::supm>();
+
+    const auto reports = [](const fdt_props& p, const char* name) {
+        const auto extensions = p.stringlist("riscv,isa-extensions");
+        return std::find(extensions.begin(), extensions.end(), name) != extensions.end() &&
+               p.string("riscv,isa").find(std::string("_") + name) != std::string::npos;
+    };
+    check(!reports(none, "zkt") && !reports(none, "zvkt") && !reports(none, "supm"),
+          "mandatory profile extensions are absent when their tags are disabled");
+    check(reports(zkt, "zkt") && !reports(zkt, "zvkt") && !reports(zkt, "supm"),
+          "Zkt advertisement follows only the Zkt tag");
+    check(reports(zvkt, "zvkt") && !reports(zvkt, "zkt") && !reports(zvkt, "supm"),
+          "Zvkt advertisement follows only the Zvkt tag");
+    check(reports(supm, "supm") && !reports(supm, "zkt") && !reports(supm, "zvkt"),
+          "Supm advertisement follows only the Supm tag");
 }
 
 CVMT_CASE(dtb_zicclsm_is_reported_only_when_enabled) {
