@@ -591,6 +591,50 @@ CVMT_CASE(rva23u64_u_mode_interrupt_enters_machine_mode) {
                    "U-mode receives an enabled M interrupt while MIE is clear");
 }
 
+CVMT_CASE(rva23u64_u_mode_vector_fp_traps_when_fs_is_off) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr std::uint64_t entry = user_code + 0x80;
+    constexpr auto vsetvli_e32m1 = (2u << 23) | (1u << 15) | (7u << 12) |
+                                   (2u << 7) | 0x57u;
+    constexpr auto vfadd_vv = (1u << 25) | (10u << 20) | (9u << 15) |
+                              (1u << 12) | (8u << 7) | 0x57u;
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.x.st(1, 1);
+    c.f.fcsr = 0x08u; // Existing sticky DZ must survive the denied vector FP instruction.
+    cvm::detail::exec::vector::set_element(c.v, 8, 0, 32, 0x40400000u);
+    cvm::detail::exec::vector::set_element(c.v, 9, 0, 32, 0x3F800000u);
+    cvm::detail::exec::vector::set_element(c.v, 10, 0, 32, 0x40000000u);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, entry);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 9); // VS=Dirty, FS=Off, MPP=U.
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(entry, vsetvli_e32m1);
+    m.mem().template store<std::uint32_t>(entry + 4, vfadd_vv);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == entry,
+                   "profile enters U mode with VS enabled and FS Off");
+    cvmtest::check(!m.step() && c.pc == entry + 4 && c.v.csr.vl == 1,
+                   "U mode configures vector state before the vector FP access");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m && c.pc == machine_code + 0x100,
+                   "U-mode vector FP traps to M mode while FS is Off");
+
+    std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(mcause == 2 && mepc == entry + 4 && mtval == vfadd_vv,
+                   "FS-Off U-mode vector FP trap records the exact instruction and retry PC");
+    cvmtest::check(cvm::detail::exec::vector::element(c.v, 8, 0, 32) == 0x40400000u &&
+                       c.f.fcsr == 0x08u,
+                   "denied U-mode vector FP leaves destination and sticky fflags unchanged");
+}
+
 CVMT_CASE(rva23u64_u_mode_fs_off_traps_fp_and_fcsr_access) {
     profile_vm m{0x4000};
     auto& c = m.regs();
