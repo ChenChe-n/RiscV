@@ -67,6 +67,17 @@ namespace isa = cvm::isa;
 #    define CVM_CONSOLE_DEBUG_EXT
 #endif
 
+#ifdef CVM_CONSOLE_RVA23
+#    define CVM_CONSOLE_PROFILE_EXT \
+        isa::v, isa::zba, isa::zbb, isa::zbs, isa::zihintpause, isa::zihintntl, \
+        isa::zicond, isa::zimop, isa::zcmop, isa::zcb, isa::zfa, isa::zfhmin, \
+        isa::zkt, isa::zawrs, isa::zicbom, isa::zicbop, isa::zicboz, isa::zic64b, \
+        isa::za64rs, isa::ziccif, isa::ziccrse, isa::ziccamoa, isa::zicclsm, \
+        isa::zvfhmin, isa::zvbb, isa::zvkt, isa::supm,
+#else
+#    define CVM_CONSOLE_PROFILE_EXT
+#endif
+
 namespace {
 
 constexpr std::uint64_t kDtbAddr   = 0x8010'0000ull;
@@ -321,7 +332,7 @@ int main(int argc, char** argv) {
 
     using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
                          isa::f, isa::d, isa::zihpm, isa::smstateen, isa::zifencei,
-                         isa::sv39, isa::mode_s, isa::mode_u, isa::vio_uart,
+                         CVM_CONSOLE_PROFILE_EXT isa::sv39, isa::mode_s, isa::mode_u, isa::vio_uart,
                          isa::vio_plic, isa::vio_msip, isa::vio_mtime,
                          isa::vio_mtimecmp, CVM_CONSOLE_DEBUG_EXT isa::vio_virtio_blk, isa::vio_virtio_rng,
                          isa::vio_virtio_net>;

@@ -591,6 +591,40 @@ CVMT_CASE(rva23u64_u_mode_interrupt_enters_machine_mode) {
                    "U-mode receives an enabled M interrupt while MIE is clear");
 }
 
+CVMT_CASE(rva23u64_absent_supervisor_interrupt_bits_are_warl_zero) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr std::uint64_t ssip = cvm::detail::reg::irq_bits::ssip;
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mie, ssip);
+    c.csr.write(cvm::detail::reg::csr_addr::mip, ssip);
+    std::uint64_t mie = ~std::uint64_t{0}, mip = ~std::uint64_t{0};
+    c.csr.read(cvm::detail::reg::csr_addr::mie, mie);
+    c.csr.read(cvm::detail::reg::csr_addr::mip, mip);
+    cvmtest::check((mie & ssip) == 0 && (mip & ssip) == 0,
+                   "M-mode SSIE and SSIP read as zero when S mode is absent");
+    c.csr.set_pending(ssip, true); // An external S-interrupt source is absent too.
+    c.csr.read(cvm::detail::reg::csr_addr::mip, mip);
+    cvmtest::check((mip & ssip) == 0,
+                   "an absent supervisor interrupt source cannot set mip.SSIP");
+
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, addi_x3_5);
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                   "profile enters U mode with supervisor interrupts absent");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 4 &&
+                       c.x.ld(3) == 5,
+                   "absent SSIP cannot be delivered as an M-mode interrupt");
+}
+
 CVMT_CASE(rva23u64_u_mode_vector_fp_traps_when_fs_is_off) {
     profile_vm m{0x4000};
     auto& c = m.regs();
@@ -1283,11 +1317,20 @@ CVMT_CASE(rva23u64_vs_off_traps_vector_instruction_and_csr_access) {
                                        (8u << 7) | 0x57u;
     constexpr auto csrrs_x5_vlenb = (0xC22u << 20) | (2u << 12) | (5u << 7) | 0x73u;
     constexpr auto vfadd_vv_v8_v9_v10 = (1u << 25) | (10u << 20) | (9u << 15) |
-                                       (1u << 12) | (8u << 7) | 0x57u;
+                                        (1u << 12) | (8u << 7) | 0x57u;
+    c.v.csr.vtype = 2u << 3; // e32,m1.
+    c.v.csr.vl = 2;
+    cvm::detail::exec::vector::set_element(c.v, 9, 0, 32, 0x11u);
+    cvm::detail::exec::vector::set_element(c.v, 9, 1, 32, 0x22u);
+    cvm::detail::exec::vector::set_element(c.v, 10, 0, 32, 0x31u);
+    cvm::detail::exec::vector::set_element(c.v, 10, 1, 32, 0x42u);
+    const auto vector_state_before = c.v.reg;
     c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
     c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 13); // FS Dirty, VS Off.
     m.mem().template store<std::uint32_t>(user_code, vadd_vv_x8_x9_x10);
     m.mem().template store<std::uint32_t>(user_code + 4, csrrs_x5_vlenb);
+    m.mem().template store<std::uint32_t>(user_code + 8, vadd_vv_x8_x9_x10);
+    m.mem().template store<std::uint32_t>(user_code + 12, vfadd_vv_v8_v9_v10);
 
     c.pc = user_code;
     cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
@@ -1299,6 +1342,8 @@ CVMT_CASE(rva23u64_vs_off_traps_vector_instruction_and_csr_access) {
     c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
     cvmtest::check(mcause == 2 && mepc == user_code && mtval == vadd_vv_x8_x9_x10,
                    "VS-Off vector instruction records a precise illegal-instruction trap");
+    cvmtest::check(c.v.reg == vector_state_before,
+                   "VS-Off vector trap preserves the preexisting vector register payload");
 
     c.pc = user_code + 4;
     cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
@@ -1311,14 +1356,19 @@ CVMT_CASE(rva23u64_vs_off_traps_vector_instruction_and_csr_access) {
                    "VS-Off vector CSR access records a precise illegal-instruction trap");
 
     c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 9); // VS Dirty, FS Off.
-    m.mem().template store<std::uint32_t>(user_code + 8, vfadd_vv_v8_v9_v10);
     c.pc = user_code + 8;
+    cvmtest::check(!m.step() && c.pc == user_code + 12 &&
+                       cvm::detail::exec::vector::element(c.v, 8, 0, 32) == 0x42u &&
+                       cvm::detail::exec::vector::element(c.v, 8, 1, 32) == 0x64u,
+                   "reenabling VS retains vector operands for a later integer vector operation");
+
+    c.pc = user_code + 12;
     cvmtest::check(!m.step() && c.pc == machine_code + 0x100,
                    "vector floating arithmetic traps while FS is Off");
     c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
     c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
     c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    cvmtest::check(mcause == 2 && mepc == user_code + 8 && mtval == vfadd_vv_v8_v9_v10,
+    cvmtest::check(mcause == 2 && mepc == user_code + 12 && mtval == vfadd_vv_v8_v9_v10,
                    "FS-Off vector floating instruction records a precise illegal-instruction trap");
 }
 

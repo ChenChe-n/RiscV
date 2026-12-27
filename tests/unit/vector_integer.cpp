@@ -1269,6 +1269,19 @@ CVMT_CASE(vector_integer_scalar_moves_element_zero_sign_extension_and_legality) 
         check(get(m.regs().v.reg, 3, i, 8) == 0x5Au,
               "vstart>=vl leaves vmv.s.x destination and tail unchanged");
 
+    configure_full(m, 1u); // e8,m2 with undisturbed tail policy.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    for (unsigned i = 0; i < 16; ++i)
+        put(m.regs().v.reg, 3, i, 8, 0x40u + i);
+    m.regs().x.st(1, 0xFFu);
+    check(!execute(m, vmv_s_x(3, 1)), "vmv.s.x with nonzero in-range vstart completes");
+    for (unsigned i = 0; i < 16; ++i)
+        cvmtest::check_eq(get(m.regs().v.reg, 3, i, 8), std::uint64_t{0x40u + i},
+                          "vmv.s.x preserves prestart element zero and undisturbed tails");
+    check(m.regs().v.csr.vstart == 0,
+          "vmv.s.x clears nonzero in-range vstart after completion");
+
     // RV32 transfers only XLEN bits from an e64 element and sign-extends an
     // XLEN-wide scalar when writing an e64 element.
     vm32 m32{0x4000};
@@ -2896,6 +2909,43 @@ CVMT_CASE(vector_integer_narrowing_wv_overlap_mask_vstart_and_agnostic) {
     }
     check(m.regs().v.csr.vstart == 0,
           "vnsrl.wv overlap clears vstart after masked restart completion");
+}
+
+CVMT_CASE(vector_integer_narrowing_wv_rejects_partial_mixed_eew_source_overlap) {
+    struct operation {
+        unsigned funct6;
+        const char* name;
+    };
+    constexpr std::array<operation, 2> operations{{
+        {0x2C, "vnsrl.wv"},
+        {0x2E, "vnclipu.wv"},
+    }};
+
+    vm64 m{0x4000};
+    constexpr unsigned vd = 8, wide_source = 16;
+    configure_full(m, 1u); // e8,m2: wide source is EEW16/EMUL=m4.
+    for (const auto& op : operations) {
+        m.regs().v.reg = {};
+        m.regs().v.csr.vl = 1;
+        m.regs().v.csr.vstart = 5;
+        put(m.regs().v.reg, vd, 0, 8, 0xA5);
+        put(m.regs().v.reg, wide_source, 0, 16, 0x0340);
+        put(m.regs().v.reg, 18, 0, 8, 4); // v18-v19 overlap wide v16-v19.
+        const auto before = m.regs().v.reg;
+        const auto overlap = execute(
+            m, widening_addsub_inst(op.funct6, 0, vd, 18, wide_source));
+        check(overlap && std::holds_alternative<cvm::illegal_instruction>(*overlap),
+              std::format("{} rejects partial overlap between narrow and wide source groups", op.name));
+        check(m.regs().v.reg == before && m.regs().v.csr.vstart == 5 && m.regs().pc == code,
+              std::format("{} partial source overlap traps without changing vector state", op.name));
+
+        put(m.regs().v.reg, 20, 0, 8, 4); // v20-v21 are disjoint from v16-v19.
+        m.regs().v.csr.vstart = 0;
+        check(!execute(m, widening_addsub_inst(op.funct6, 0, vd, 20, wide_source)),
+              std::format("{} accepts disjoint mixed-EEW source groups", op.name));
+        cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 8), std::uint64_t{0x34},
+                          std::format("{} computes from disjoint source groups", op.name));
+    }
 }
 
 CVMT_CASE(vector_integer_narrowing_overlap_at_v0_depends_on_vm) {

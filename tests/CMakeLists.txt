@@ -68,6 +68,24 @@ foreach(t difftest fptest rvtests)
     target_link_libraries(${t} PRIVATE cvm cvm_flags)
 endforeach()
 
+# Interactive Linux console tools are explicit targets so the default build
+# does not pay their large profile-instantiation cost.
+if(WIN32)
+    set(CVM_CONSOLE_NET_SOURCE ${CMAKE_SOURCE_DIR}/tools/net/sock_win.cpp)
+else()
+    set(CVM_CONSOLE_NET_SOURCE ${CMAKE_SOURCE_DIR}/tools/net/sock_posix.cpp)
+endif()
+add_executable(console EXCLUDE_FROM_ALL
+    ${CMAKE_SOURCE_DIR}/tools/console.cpp ${CVM_CONSOLE_NET_SOURCE})
+add_executable(console_rva23 EXCLUDE_FROM_ALL
+    ${CMAKE_SOURCE_DIR}/tools/console_rva23.cpp ${CVM_CONSOLE_NET_SOURCE})
+target_link_libraries(console PRIVATE cvm cvm_flags)
+target_link_libraries(console_rva23 PRIVATE cvm cvm_flags)
+if(WIN32 AND NOT MSVC)
+    target_link_libraries(console PRIVATE ws2_32 iphlpapi)
+    target_link_libraries(console_rva23 PRIVATE ws2_32 iphlpapi)
+endif()
+
 # ---- 基准：只看退化趋势，不判对错 ----
 foreach(t bench fetchbench stepfetchbench fpbench)
     cvm_test(${t} bench bench)

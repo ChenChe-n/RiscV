@@ -435,6 +435,32 @@ CVMT_CASE(softfloat_fsgnj_preserves_nan_payloads_without_flags) {
           "FSGNJ.D preserves sNaN payload and does not raise NV");
 }
 
+CVMT_CASE(softfloat_fsgnj_reserved_funct3_traps_precisely) {
+    machine s{0x4000};
+    s.regs().f.st(12, 0xFFFF'FFFF'4120'0000ull);
+    s.regs().f.fcsr = 0xDB;
+    s.regs().pc = 0x100;
+    s.mem().store<std::uint32_t>(0x100, r_inst(12, 3, 10, 11, 0x10));
+    const auto trap_s = s.step();
+    check(trap_s && std::holds_alternative<cvm::illegal_instruction>(*trap_s),
+          "FSGNJ.S rejects reserved funct3=3");
+    check(s.regs().pc == 0x100 && s.regs().f.ld(12) == 0xFFFF'FFFF'4120'0000ull &&
+              s.regs().f.fcsr == 0xDB,
+          "reserved FSGNJ.S leaves PC, destination, and fcsr unchanged");
+
+    machine_d d{0x4000};
+    d.regs().f.st(12, 0x4012'3456'789A'BCDEull);
+    d.regs().f.fcsr = 0xB7;
+    d.regs().pc = 0x100;
+    d.mem().store<std::uint32_t>(0x100, r_inst(12, 3, 10, 11, 0x11));
+    const auto trap_d = d.step();
+    check(trap_d && std::holds_alternative<cvm::illegal_instruction>(*trap_d),
+          "FSGNJ.D rejects reserved funct3=3");
+    check(d.regs().pc == 0x100 && d.regs().f.ld(12) == 0x4012'3456'789A'BCDEull &&
+              d.regs().f.fcsr == 0xB7,
+          "reserved FSGNJ.D leaves PC, destination, and fcsr unchanged");
+}
+
 CVMT_CASE(softfloat_fma_single_rounding_distinguishes_separate_product_rounding) {
     machine m{0x4000};
     m.regs().f.st(10, 0xFFFF'FFFF'3F80'0001ull); // 1 + 2^-23

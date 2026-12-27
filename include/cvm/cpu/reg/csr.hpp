@@ -688,6 +688,8 @@ namespace cvm::detail::reg {
 
         /// 置起或清除某一个中断位；定时器与外部设备用它驱动 mip
         void set_pending(std::uint64_t bit, bool on) noexcept {
+            if constexpr (!HasS)
+                bit &= ~irq_bits::s_mask;
             if (on)
                 mip_ |= bit;
             else
@@ -832,8 +834,10 @@ namespace cvm::detail::reg {
 
         /// 第 11 位是机器模式自己发起的环境调用，不能委派
         static constexpr std::uint64_t medeleg_mask = 0xF7FF;
-        static constexpr std::uint64_t mie_mask     = 0xAAA;
-        static constexpr std::uint64_t mip_wmask    = irq_bits::msip | irq_bits::ssip;
+        static constexpr std::uint64_t mie_mask = irq_bits::msip | irq_bits::mtip | irq_bits::meip |
+            (HasS ? irq_bits::s_mask : 0);
+        static constexpr std::uint64_t mip_wmask = irq_bits::msip |
+            (HasS ? irq_bits::ssip : 0);
 
         /// satp 的写入口：MODE 只接受「不翻译」与本机支持的那一档（RV64 是
         /// Sv39 的 8，RV32 是 Sv32 的 1），其余编码收敛回不翻译——这是平台的取舍，

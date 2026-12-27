@@ -331,6 +331,20 @@ CVMT_CASE(vsetvl_and_invalid_vtype) {
     check(m.regs().x.ld(3) == 0x1234, "vsetvl rd=x0 preserves its old integer value");
 }
 
+CVMT_CASE(vsetvl_rs1_x0_selects_vlmax_and_resets_vstart) {
+    vm64 m{0x4000};
+    m.regs().x.st(2, 0); // e8,m1 => VLMAX=16.
+    m.regs().x.st(5, 0x1234);
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 7;
+
+    check(!execute(m, vsetvl(5, 0, 2)), "vsetvl rs1=x0 and rd!=x0 executes");
+    check(m.regs().v.csr.vl == 16 && m.regs().x.ld(5) == 16,
+          "vsetvl rs1=x0 selects unbounded AVL and writes VLMAX");
+    check(m.regs().v.csr.vstart == 0,
+          "vsetvl rs1=x0 resets stale vstart");
+}
+
 CVMT_CASE(vsetvl_rd_rs1_x0_keeps_vl_when_vlmax_is_unchanged) {
     vm64 m{0x4000};
     m.regs().x.st(1, 9);

@@ -520,6 +520,31 @@ CVMT_CASE(vlm_vsm_packed_mask_bytes_and_tail_agnostic) {
           "vsm preserves packed mask byte order and contents");
 }
 
+CVMT_CASE(vlm_vsm_non_byte_aligned_vl_stops_at_packed_length) {
+    vm64 m{0x4000};
+    configure(m, 0, 9); // e8,m1, vta=0; ceil(vl/8) is two bytes.
+    m.regs().x.st(3, 0x3FFE); // Exactly two bytes remain in RAM.
+    m.mem().template store<std::uint8_t>(0x3FFE, 0x96);
+    m.mem().template store<std::uint8_t>(0x3FFF, 0xA5);
+    for (unsigned i = 0; i < 16; ++i)
+        set_byte(m.regs().v.reg, 9, i, 0x11);
+
+    check(!execute(m, vlm(9, 3)), "vlm with vl=9 reads exactly two packed bytes");
+    check(get_byte(m.regs().v.reg, 9, 0) == 0x96 &&
+              get_byte(m.regs().v.reg, 9, 1) == 0xA5,
+          "vlm preserves all bits of the final partially used packed byte");
+    check(get_byte(m.regs().v.reg, 9, 2) == 0xFF &&
+              get_byte(m.regs().v.reg, 9, 15) == 0xFF,
+          "vlm makes bytes after ceil(vl/8) agnostic even when vta is clear");
+
+    set_byte(m.regs().v.reg, 9, 0, 0x35);
+    set_byte(m.regs().v.reg, 9, 1, 0x6A);
+    check(!execute(m, vsm(9, 3)), "vsm with vl=9 writes exactly two packed bytes");
+    check(m.mem().template load<std::uint8_t>(0x3FFE).value == 0x35 &&
+              m.mem().template load<std::uint8_t>(0x3FFF).value == 0x6A,
+          "vsm stores the complete final partially used packed byte");
+}
+
 CVMT_CASE(vlm_vsm_vstart_fault_restart_and_disabled_gate) {
     vm64 m{0x4000};
     configure(m, 0, 24); // three packed bytes

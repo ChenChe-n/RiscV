@@ -1243,9 +1243,12 @@ namespace cvm::detail::exec {
                     (!vm && (vd == 0 || vs2 == 0)))
                     return make_trap(illegal_instruction{raw});
 
-                const std::uint32_t frm = (c.f.fcsr >> 5) & 7u;
-                if (frm > 4u)
-                    return make_trap(illegal_instruction{raw});
+                std::uint32_t frm = 0;
+                if constexpr (Op == vfunary1_op::reciprocal) {
+                    frm = (c.f.fcsr >> 5) & 7u;
+                    if (frm > 4u)
+                        return make_trap(illegal_instruction{raw});
+                }
 
                 const std::uint64_t vl = c.v.csr.vl;
                 const std::uint64_t vstart = c.v.csr.vstart;
@@ -1254,7 +1257,7 @@ namespace cvm::detail::exec {
                 const auto sources = c.v;
                 std::uint32_t flags = 0;
                 if (vstart < vl) {
-                    softfp::with_round(frm, [&] {
+                    const auto execute_active = [&] {
                         for (std::uint64_t i = vstart; i < vl; ++i) {
                             const bool active = vm ||
                                 ((sources.reg[0][static_cast<unsigned>(i / 64)] >> (i % 64)) & 1u) != 0;
@@ -1270,7 +1273,11 @@ namespace cvm::detail::exec {
                                                     vector::element_mask(type.sew));
                             }
                         }
-                    });
+                    };
+                    if constexpr (Op == vfunary1_op::reciprocal)
+                        softfp::with_round(frm, execute_active);
+                    else
+                        execute_active();
                     if (vta) {
                         const std::uint64_t tail_end = std::max(
                             type.vlmax,

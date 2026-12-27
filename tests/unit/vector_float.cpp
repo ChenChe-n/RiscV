@@ -1080,15 +1080,37 @@ CVMT_CASE(vfunary1_dispatch_encoding_frm_and_static_gating) {
     const auto bad_subop = execute(m, vfsqrt_inst(vd, vs2, true, 1));
     const auto bad_conversion_selector = execute(m, vfsqrt_inst(vd, vs2, true, 13, 0x12));
     const auto bad_funct3 = execute(m, vfsqrt_inst(vd, vs2, true, 16, 0x13, 5));
-    m.regs().f.fcsr = 5u << 5;
+    const std::uint32_t reserved_frm_with_flags = (5u << 5) | 0x15u;
+    m.regs().f.fcsr = reserved_frm_with_flags;
     const auto reserved_frm_class = execute(m, vfsqrt_inst(vd, vs2, true, 16));
+    const bool class_ignores_frm = !reserved_frm_class && get(m, vd, 0, 32) == (1u << 6) &&
+        m.regs().f.fcsr == reserved_frm_with_flags && m.regs().v.csr.vstart == 0 &&
+        m.regs().pc == code + 4;
+    m.regs().f.fcsr = reserved_frm_with_flags;
+    m.regs().pc = code;
     const auto reserved_frm_rsqrt = execute(m, vfsqrt_inst(vd, vs2, true, 4));
+    const bool rsqrt_executes = !reserved_frm_rsqrt;
+    const bool rsqrt_preserves_fcsr = m.regs().f.fcsr == reserved_frm_with_flags;
+    const bool rsqrt_clears_vstart = m.regs().v.csr.vstart == 0;
+    const bool rsqrt_advances_pc = m.regs().pc == code + 4;
+    const auto destination_before_recip = m.regs().v.reg[vd];
+    m.regs().f.fcsr = reserved_frm_with_flags;
+    m.regs().pc = code;
+    const auto reserved_frm_recip = execute(m, vfsqrt_inst(vd, vs2, true, 5));
     check(bad_subop && std::holds_alternative<cvm::illegal_instruction>(*bad_subop) &&
               bad_conversion_selector && std::holds_alternative<cvm::illegal_instruction>(*bad_conversion_selector) &&
-              bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3) &&
-              reserved_frm_class && std::holds_alternative<cvm::illegal_instruction>(*reserved_frm_class) &&
-              reserved_frm_rsqrt && std::holds_alternative<cvm::illegal_instruction>(*reserved_frm_rsqrt),
-          "VFUNARY1 rejects unallocated encodings and uses the implementation's reserved-frm trap policy");
+              bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+          "VFUNARY1 rejects reserved encodings");
+    check(class_ignores_frm,
+          "vfclass executes with reserved frm and preserves FCSR");
+    check(rsqrt_executes, "vfrsqrt7 executes with reserved frm");
+    check(rsqrt_preserves_fcsr, "vfrsqrt7 preserves FCSR with reserved frm");
+    check(rsqrt_clears_vstart, "vfrsqrt7 clears vstart with reserved frm");
+    check(rsqrt_advances_pc, "vfrsqrt7 advances PC with reserved frm");
+    check(reserved_frm_recip && std::holds_alternative<cvm::illegal_instruction>(*reserved_frm_recip) &&
+              m.regs().f.fcsr == reserved_frm_with_flags && m.regs().v.reg[vd] == destination_before_recip &&
+              m.regs().v.csr.vstart == 0 && m.regs().pc == code,
+          "vfrec7 rejects reserved frm without changing state");
 
     vm_v_only no_f{0x4000}; vm_without_v no_vector{0x4000}; vm_vf_without_d no_d{0x4000};
     const auto no_f_trap = execute(no_f, vfsqrt_inst(vd, vs2, true, 16));
@@ -3220,6 +3242,28 @@ CVMT_CASE(vector_float_vfredminmax_numbers_and_signed_zero) {
     check(!execute(m, vfredminmax_inst(true, 8, 9, 16)) &&
               get(m, 8, 0, 32) == 0x7FC00000u && (m.regs().f.fcsr & 0x1Fu) == 0,
           "vfredmax canonicalizes two NaNs without raising NV for qNaN");
+}
+
+CVMT_CASE(vector_float_vfredminmax_ignores_reserved_frm) {
+    constexpr std::uint32_t reserved_frm_with_flags = (5u << 5) | 0x13u;
+    for (const bool is_max : {false, true}) {
+        vm_vf m{code};
+        configure_add(m, 2); // e32,m1.
+        m.regs().v.csr.vl = 2;
+        put(m, 9, 0, 32, 0x40400000u); // Seed = 3.0.
+        put(m, 16, 0, 32, 0x40000000u); // Lane 0 = 2.0.
+        put(m, 16, 1, 32, 0x40800000u); // Lane 1 = 4.0.
+        m.regs().f.fcsr = reserved_frm_with_flags;
+
+        const auto trap = execute(m, vfredminmax_inst(is_max, 8, 9, 16));
+        const std::uint32_t expected = is_max ? 0x40800000u : 0x40000000u;
+        check(!trap && get(m, 8, 0, 32) == expected,
+              is_max ? "vfredmax executes with reserved frm and returns maximum"
+                     : "vfredmin executes with reserved frm and returns minimum");
+        check(m.regs().f.fcsr == reserved_frm_with_flags,
+              is_max ? "vfredmax preserves frm and sticky flags"
+                     : "vfredmin preserves frm and sticky flags");
+    }
 }
 
 CVMT_CASE(vector_float_vfredminmax_mask_empty_overlap_and_tail) {

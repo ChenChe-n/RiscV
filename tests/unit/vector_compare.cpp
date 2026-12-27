@@ -59,11 +59,11 @@ namespace {
         bool vector;
     };
     constexpr std::array forms{
-        form_case{0x18, 2, relation::equal, false, true},
-        form_case{0x18, 6, relation::equal, false, false},
+        form_case{0x18, 0, relation::equal, false, true},
+        form_case{0x18, 4, relation::equal, false, false},
         form_case{0x18, 3, relation::equal, true, false},
-        form_case{0x19, 2, relation::not_equal, false, true},
-        form_case{0x19, 6, relation::not_equal, false, false},
+        form_case{0x19, 0, relation::not_equal, false, true},
+        form_case{0x19, 4, relation::not_equal, false, false},
         form_case{0x19, 3, relation::not_equal, true, false},
         form_case{0x1A, 0, relation::less_u, false, true},
         form_case{0x1A, 4, relation::less_u, false, false},
@@ -145,7 +145,7 @@ CVMT_CASE(vector_compare_v1_width_signedness_forms_and_base_v_gating) {
     }
 
     vm64_plain no_v{0x4000};
-    const auto no_v_trap = execute(no_v, compare_inst(0x18, 2, vd, vs1, vs2));
+    const auto no_v_trap = execute(no_v, compare_inst(0x18, 0, vd, vs1, vs2));
     check(no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
           "comparison instruction is gated on the V extension");
 }
@@ -207,7 +207,7 @@ CVMT_CASE(vector_compare_zvkt_mask_vstart_and_tail_semantics) {
     put(m.regs().v.reg, vs2, 3, sew, 8);
     m.regs().x.st(3, 7);
 
-    check(!execute(m, compare_inst(0x18, 6, vd, 3, vs2, false)),
+    check(!execute(m, compare_inst(0x18, 4, vd, 3, vs2, false)),
           "masked vmseq.vx resumes at vstart");
     const auto mask = m.regs().v.reg[vd][0];
     check((mask & 0xFu) == 0b0111,
@@ -257,7 +257,7 @@ CVMT_CASE(vector_compare_v0_destination_restarts_with_old_predicate) {
     put(m.regs().v.reg, rhs, 4, sew, 9); // active and not equal
     m.regs().x.st(3, 7);
 
-    check(!execute(m, compare_inst(0x18, 6, vd, 3, rhs, false)),
+    check(!execute(m, compare_inst(0x18, 4, vd, 3, rhs, false)),
           "vmseq.vx writes v0 while resuming with v0 as its predicate");
     const auto mask = m.regs().v.reg[0][0];
     check((mask & 0x1Fu) == 0b01101,
@@ -283,7 +283,7 @@ CVMT_CASE(vector_compare_vstart_at_or_past_vl_preserves_destination) {
         m.regs().v.csr.vstart = start;
         m.regs().v.reg[vd] = {0xA55A'0123'FEDC'BA98ull, 0x1357'9BDF'2468'ACE0ull};
         const auto before = m.regs().v.reg[vd];
-        check(!execute(m, compare_inst(0x18, 6, vd, 3, vs2, false)),
+        check(!execute(m, compare_inst(0x18, 4, vd, 3, vs2, false)),
               "comparison with vstart at or past vl completes");
         check(m.regs().v.reg[vd] == before,
               "comparison with no body elements preserves the full mask destination");
@@ -328,7 +328,7 @@ CVMT_CASE(vector_compare_lmul_group_overlap_boundary) {
                                                     0x1357'9BDF'2468'ACE0ull};
     const auto destination_before = invalid.regs().v.reg[interior_destination];
     const auto overlap = execute(invalid,
-                                 compare_inst(0x18, 6, interior_destination, 3, rhs));
+                                 compare_inst(0x18, 4, interior_destination, 3, rhs));
     check(overlap && std::holds_alternative<cvm::illegal_instruction>(*overlap),
           "mask destination cannot overlap the interior register of an LMUL=2 source group");
     check(invalid.regs().pc == code && invalid.regs().v.csr.vstart == 1 &&
@@ -341,7 +341,7 @@ CVMT_CASE(vector_compare_lmul_group_overlap_boundary) {
     lowest.regs().x.st(3, 2);
     put(lowest.regs().v.reg, rhs, 0, sew, 2);
     put(lowest.regs().v.reg, rhs, 1, sew, 1);
-    check(!execute(lowest, compare_inst(0x18, 6, rhs, 3, rhs)),
+    check(!execute(lowest, compare_inst(0x18, 4, rhs, 3, rhs)),
           "mask destination may overlap the lowest register of an LMUL=2 source group");
     check((lowest.regs().v.reg[rhs][0] & 0x3u) == 0x1u,
           "lowest-register overlap compares source lanes before writing mask results");
@@ -349,8 +349,6 @@ CVMT_CASE(vector_compare_lmul_group_overlap_boundary) {
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }
-
-
 
 
 

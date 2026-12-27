@@ -19,6 +19,7 @@ namespace {
 
     namespace isa = cvm::isa;
     namespace enc = cvm::detail::decode;
+    namespace reg = cvm::detail::reg;
 
     using cvm::mode;
     using cvm::mode_m;
@@ -802,7 +803,65 @@ CVMT_CASE(tlb_contract) {
 
     // ---------------------------------------------------------------- 定时器
 
-CVMT_CASE(timer) {
+    CVMT_CASE(interrupt_pending_priority_and_privilege_global_enables) {
+        constexpr std::uint32_t interrupt = std::uint32_t{1} << 31;
+        vm_t m = machine();
+        auto& csr = m.regs().csr;
+        constexpr std::uint64_t all_interrupts = reg::irq_bits::meip | reg::irq_bits::msip |
+            reg::irq_bits::mtip | reg::irq_bits::seip | reg::irq_bits::ssip | reg::irq_bits::stip;
+        constexpr std::uint64_t priority_bits[] = {
+            reg::irq_bits::meip, reg::irq_bits::msip, reg::irq_bits::mtip,
+            reg::irq_bits::seip, reg::irq_bits::ssip, reg::irq_bits::stip};
+        constexpr std::uint32_t priority_causes[] = {11, 3, 7, 9, 1, 5};
+
+        check(csr.write(csr_mie, all_interrupts), "enable every implemented interrupt source");
+        check(csr.write(csr_mideleg, reg::irq_bits::s_mask), "delegate all supervisor interrupt sources");
+        check(csr.write(csr_mstatus, 0), "clear global interrupt enables for priority check");
+        for (const std::uint64_t bit : priority_bits)
+            csr.set_pending(bit, true);
+        csr.set_level(mode_u);
+        for (unsigned i = 0; i < std::size(priority_bits); ++i) {
+            check(csr.pending() == (interrupt | priority_causes[i]),
+                  "simultaneous pending interrupts follow external/software/timer priority");
+            csr.set_pending(priority_bits[i], false);
+        }
+        check(csr.pending() == 0, "clearing every pending source leaves no interrupt");
+
+        csr.set_level(mode_m);
+        check(csr.write(csr_mie, reg::irq_bits::ssip | reg::irq_bits::meip), "enable SSIP and MEIP");
+        check(csr.write(csr_mideleg, reg::irq_bits::ssip), "delegate SSIP only");
+        csr.set_pending(reg::irq_bits::ssip, true);
+        check(csr.write(csr_mstatus, reg::status_bits::mie), "enable M interrupts for delegated SSIP check");
+        check(csr.pending() == 0, "delegated SSIP is never delivered while executing in M mode");
+
+        check(csr.write(csr_mstatus, 0), "disable S global interrupt enable");
+        csr.set_level(mode_s);
+        check(csr.pending() == 0, "delegated SSIP is masked in S mode when SIE is clear");
+        csr.set_level(mode_m);
+        check(csr.write(csr_mstatus, reg::status_bits::sie), "enable S global interrupt enable");
+        csr.set_level(mode_s);
+        check(csr.pending() == (interrupt | 1u), "delegated SSIP is delivered in S mode when SIE is set");
+
+        csr.set_level(mode_m);
+        check(csr.write(csr_mstatus, 0), "clear M and S global enables in U mode");
+        csr.set_level(mode_u);
+        check(csr.pending() == (interrupt | 1u), "delegated SSIP is deliverable in U mode regardless of SIE");
+        csr.set_pending(reg::irq_bits::ssip, false);
+        csr.set_pending(reg::irq_bits::meip, true);
+
+        csr.set_level(mode_m);
+        check(csr.pending() == 0, "MEIP is masked in M mode when MIE is clear");
+        check(csr.write(csr_mstatus, reg::status_bits::mie), "enable M global interrupt enable");
+        check(csr.pending() == (interrupt | 11u), "MEIP is delivered in M mode when MIE is set");
+
+        check(csr.write(csr_mstatus, 0), "disable M global interrupt enable before lowering privilege");
+        csr.set_level(mode_s);
+        check(csr.pending() == (interrupt | 11u), "MEIP can preempt S mode while MIE is clear");
+        csr.set_level(mode_u);
+        check(csr.pending() == (interrupt | 11u), "MEIP can preempt U mode while MIE is clear");
+    }
+
+    CVMT_CASE(timer) {
         std::printf("-- 定时器 --\n");
         vm_t m = machine();
         m.regs().ctr.time_frozen = true;

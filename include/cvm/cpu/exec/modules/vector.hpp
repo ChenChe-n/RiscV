@@ -1799,10 +1799,12 @@ namespace cvm::detail::exec {
                 const unsigned vd = (raw >> 7) & 0x1Fu;
                 const unsigned rs1 = (raw >> 15) & 0x1Fu;
                 if (c.v.csr.vstart < c.v.csr.vl) {
-                    std::uint64_t value = static_cast<std::uint64_t>(
-                        static_cast<xreg_t<Regs>>(c.x.ld(rs1)));
-                    value = sign_extend_scalar<Regs>(value, type.sew);
-                    set_element(c.v, vd, 0, type.sew, value);
+                    if (c.v.csr.vstart == 0) {
+                        std::uint64_t value = static_cast<std::uint64_t>(
+                            static_cast<xreg_t<Regs>>(c.x.ld(rs1)));
+                        value = sign_extend_scalar<Regs>(value, type.sew);
+                        set_element(c.v, vd, 0, type.sew, value);
+                    }
 
                     if (((c.v.csr.vtype >> 6) & 1u) != 0) {
                         const std::uint64_t vlmax =
@@ -4653,11 +4655,11 @@ namespace cvm::detail::exec {
                           inst_info{0x57, 0x7, 0x00, 0x40},
                           inst_info{0x57, 0x7, 0x60, 0x60},
                           inst_info{0x57, 0x7, 0x40, 0x7F}>(),
-        register_function<vector::vmseq_vv, inst_info{0x57, 0x2, 0x30, 0x7E}>(),
-        register_function<vector::vmseq_vx, inst_info{0x57, 0x6, 0x30, 0x7E}>(),
+        register_function<vector::vmseq_vv, inst_info{0x57, 0x0, 0x30, 0x7E}>(),
+        register_function<vector::vmseq_vx, inst_info{0x57, 0x4, 0x30, 0x7E}>(),
         register_function<vector::vmseq_vi, inst_info{0x57, 0x3, 0x30, 0x7E}>(),
-        register_function<vector::vmsne_vv, inst_info{0x57, 0x2, 0x32, 0x7E}>(),
-        register_function<vector::vmsne_vx, inst_info{0x57, 0x6, 0x32, 0x7E}>(),
+        register_function<vector::vmsne_vv, inst_info{0x57, 0x0, 0x32, 0x7E}>(),
+        register_function<vector::vmsne_vx, inst_info{0x57, 0x4, 0x32, 0x7E}>(),
         register_function<vector::vmsne_vi, inst_info{0x57, 0x3, 0x32, 0x7E}>(),
         register_function<vector::vmsltu_vv, inst_info{0x57, 0x0, 0x34, 0x7E}>(),
         register_function<vector::vmsltu_vx, inst_info{0x57, 0x4, 0x34, 0x7E}>(),
