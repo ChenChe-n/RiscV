@@ -21,8 +21,8 @@ MSVC 在模板实例化之后才出现的风格类警告级别——另外两个
 socket 实现：
 
     g++ -std=c++23 -O2 -Wall -Wextra -Werror \
-        -static -I include tools/console.cpp tools/net/sock_win.cpp \
-        -o console.exe -lws2_32 -liphlpapi
+        -static -I include examples/linux-console/console.cpp examples/linux-console/net/sock_win.cpp \
+        -o out/console.exe -lws2_32 -liphlpapi
 
 导入库由命令行给出；MSVC 专用的链接指令只在 MSVC 下参与编译，否则
 警告即错误会直接拦下。静态链接是必需的：动态版会把 MinGW 运行时 DLL

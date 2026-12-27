@@ -9,12 +9,13 @@
 
 ## 当前实现
 
-验证分五层，全部在 WSL 内执行；构建与用例编排走 CMake/CTest——
-`ctest` 一条命令跑全部，`ctest -L unit / -R rvtests` 按标签或名字选，
-外部工具链缺失的用例以返回码 77 计为跳过而不判失败。测试目录按
-职责分四层：部件级（unit）、差分（diff）、基准（bench）、客户机
-源码与骨架（guest），另有测试侧框架（用例注册、过滤、报告）与
-宿主侧支撑头。运行库里的运行与观测工具（装载、单步循环、内存比对）
+验证按 unit、integration、differential、benchmark 四级组织；构建与用例编排走 CMake Presets/CTest——
+`cmake --preset gcc && cmake --build --preset gcc && ctest --preset gcc` 跑完整套，
+`ctest --preset gcc -L unit` 跑快速部件级，`ctest --preset gcc -R '^unit.cpu.'` 按模块选。
+外部工具链缺失的用例以返回码 77 计为跳过而不判失败。测试源按
+`tests/unit/<module>`、`tests/integration/guest`、`tests/differential` 和 `tests/benchmark`
+归档；CTest 名称与层级、模块一致。测试侧框架（用例注册、过滤、报告）和
+宿主侧支撑头位于 `tests/framework` 与 `tests/support`。运行库里的运行与观测工具（装载、单步循环、内存比对）
 是差分驱动与裸机验收共用的底座。
 
 第一层是整数与压缩指令的差分：按用例表生成汇编，交叉编译后取出
@@ -79,14 +80,11 @@ CTest 默认用它当快速闸门；完整档再与模拟器快照逐字节比�
 
 ## 平台矩阵
 
-同一套验收要在三档编译器上跑通，缺一档不算完：GCC（WSL）、Clang（WSL）、
-MSVC（Windows x64）。三档各占一个构建目录，目录名带编译器后缀，
-互不覆盖、互不共用缓存——换编译器不需要删旧目录，改一处配置也不会
-只脏一半。前两档：
+同一套验收以 GCC 和 Clang Release 为必跑矩阵；两者使用各自的 CMake Preset，
+构建缓存分别落在 `out/build/gcc` 与 `out/build/clang`：
 
-    cmake -S . -B build-gcc   -DCMAKE_BUILD_TYPE=Release && cmake --build build-gcc -j8 && ctest --test-dir build-gcc
-    cmake -S . -B build-clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
-                              && cmake --build build-clang -j8 && ctest --test-dir build-clang
+    cmake --preset gcc && cmake --build --preset gcc && ctest --preset gcc
+    cmake --preset clang && cmake --build --preset clang && ctest --preset clang
 
 Windows 侧先把 MSVC 与 Windows SDK 的路径摆进环境，再用 Ninja 生成：
 编译器、资源编译器、清单工具都显式给，不依赖 vcvars 的自动探测。
@@ -108,12 +106,8 @@ Windows 侧先把 MSVC 与 Windows SDK 的路径摆进环境，再用 Ninja 生�
 rvtests、primebench、virtio、sbi、linux 五档按返回码 77 计 skipped，
 其余必须全绿。跳过不等于失败，但也不等于验过——发版前那几档要在 WSL 里补跑。
 
-另有可选的 `build-mingw`：用 MinGW-W64 的 GCC 在 Windows 原生编译，只作同版本
-GCC 跨宿主的对照，不进三档验收矩阵。编译器分支按 MSVC 变量判定，这一档与
-WSL GCC 共用同一套旗标；Windows 侧同样没有交叉工具链，primebench 按 77 跳过。
-
-    cmake -S . -B build-mingw -G Ninja \
-        -DCMAKE_CXX_COMPILER=<MinGW g++ 路径> -DCMAKE_BUILD_TYPE=Release
+Windows 原生 MinGW GCC 也可使用 `gcc` Preset 作宿主对照；交叉工具链缺失时，
+需要它的 guest 用例按 77 计 skipped。MSVC 环境仍可通过独立 CMake build tree 验证。
 
 fpbench 中保留了纯 libc 的 fenv 对照测量；该段比较宿主环境接口成本，不属于当前
 SoftFloat 执行路径。Windows 与 WSL 的 fenv 对照耗时可能不同，解释器 F/D 路径本身

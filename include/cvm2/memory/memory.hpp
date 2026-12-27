@@ -1,0 +1,325 @@
+#pragma once
+
+/// 客户机内存的对外类型：按扩展列表挑地址翻译策略，再挂上原子扩展的保留集。
+///
+/// 合法组合只有四种：32 位裸机 / 64 位裸机 / 32 位两级页表 / 64 位三级页表，
+/// 其余由静态断言挡下。选不到分页策略时是裸模式，它不持有翻译上下文；
+/// 未启用原子扩展时保留集是空成员。两者都由编译期分支与空基类优化抹掉。
+
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+#include "cvm2/core/port.hpp"
+#include "cvm2/isa/isa.hpp"
+#include "cvm2/debug/stats.hpp"
+#include "cvm2/devices/bus.hpp"
+#include "cvm2/devices/devices.hpp"
+#include "cvm2/memory/bare.hpp"
+#include "cvm2/memory/context.hpp"
+#include "cvm2/memory/reservation.hpp"
+#include "cvm2/memory/storage.hpp"
+#include "cvm2/memory/sv32.hpp"
+#include "cvm2/memory/sv39.hpp"
+#include "cvm2/memory/window.hpp"
+
+namespace cvm2 {
+
+    namespace detail::memory {
+        /// 不启用 A 时占零空间的占位
+        struct no_reservation {};
+
+        /// 策略选择是门面内部的事，不进公开命名空间：
+        /// 宿主只按扩展清单写 vm<...>，从不直接点名策略类型
+
+        /// 保护策略由扩展列表唯一确定：没有监督 / 用户模式就没有被保护的对象，
+        /// 条目与判定一起消失
+        template <class... Ext>
+        using protect_of = std::conditional_t<isa::has<isa::mode_s, Ext...> ||
+                                                  isa::has<isa::mode_u, Ext...>,
+                                              protect, no_protect>;
+
+        /// 设备窗口由设备清单展开：清单里没有设备就没有窗口，
+        /// 有一台就一个槽位，有多台就一组槽位。总线形态用的是同一份清单
+        template <class List>
+        struct windows_of;
+        template <>
+        struct windows_of<detail::device_list<>> {
+            using type = no_window;
+        };
+        template <class... D>
+        struct windows_of<detail::device_list<D...>> {
+            using type = window_set<D...>;
+        };
+
+        template <class... Ext>
+        using window_of = typename windows_of<detail::device_list_of<Ext...>>::type;
+
+        template <class... Ext>
+        using debug_of = detail::debug::state<Ext...>;
+
+        /// 地址翻译策略由扩展列表唯一确定
+        template <class... Ext>
+        using memory_model = std::conditional_t<
+            isa::has<isa::sv39, Ext...>,
+            sv39<protect_of<Ext...>, window_of<Ext...>, debug_of<Ext...>>,
+            std::conditional_t<isa::has<isa::sv32, Ext...>,
+                               sv32<protect_of<Ext...>, window_of<Ext...>, debug_of<Ext...>>,
+                               base<protect_of<Ext...>, window_of<Ext...>, debug_of<Ext...>>>>;
+    } // namespace detail::memory
+
+    template <class... Ext>
+    class memory : public detail::memory::memory_model<Ext...> {
+        using base_t    = detail::memory::memory_model<Ext...>;
+        using window_t  = detail::memory::window_of<Ext...>;
+        using machine_t = detail::vio_of<Ext...>;
+
+        static constexpr bool has_sv32 = cvm2::isa::has<cvm2::isa::sv32, Ext...>;
+        static constexpr bool has_sv39 = cvm2::isa::has<cvm2::isa::sv39, Ext...>;
+        static constexpr bool has_a    = cvm2::isa::has<cvm2::isa::a, Ext...>;
+        static constexpr bool has_debug_translate =
+            cvm2::isa::has<cvm2::isa::dbg_translate, Ext...>;
+        static constexpr bool has_debug_memory =
+            cvm2::isa::has<cvm2::isa::dbg_memory, Ext...>;
+
+        static_assert(!(has_sv32 && has_sv39), "memory: sv32 与 sv39 不能共存");
+        static_assert(!(has_sv32 && cvm2::isa::has<cvm2::isa::rv64i, Ext...>),
+                      "memory: sv32 只用于 RV32");
+        static_assert(!(has_sv39 && cvm2::isa::has<cvm2::isa::rv32i, Ext...>),
+                      "memory: sv39 只用于 RV64");
+
+    public:
+        using base_t::fetch;
+        using base_t::load;
+        using base_t::load_code;
+        using base_t::load_phys;
+        using base_t::store_phys;
+
+        /// 设备装配：把总线形态里的每台设备挂进自己的窗口槽位。
+        /// 没有设备的配置不存在这个成员——窗口与设备一起消失
+        void attach(machine_t& machine)
+            requires window_t::present
+        {
+            machine.for_each([this](auto& d) { this->set_window(d); });
+        }
+
+        void set_debug(detail::debug::state<Ext...>* debug) noexcept
+            requires (has_debug_translate || has_debug_memory)
+        {
+            if constexpr (has_debug_translate || has_debug_memory)
+                base_t::set_debug(debug);
+        }
+
+        /// 编译期布局表：宿主据此拼设备树的 MMIO 节点。
+        /// 地址只在这里写一次，设备树是它的序列化视图
+        static constexpr auto window_layout() noexcept
+            requires window_t::present
+        {
+            return window_t::layout;
+        }
+
+        /// 块映射的挂载与解除会换掉页指针，已缓存条目因此一并作废
+        trap_ptr map_borrowed(std::uint64_t pa, std::byte* host, std::uint64_t len, bool readonly) {
+            if constexpr (requires { std::declval<base_t&>().bump_version(); })
+                base_t::bump_version();
+            return base_t::map_borrowed(pa, host, len, readonly);
+        }
+        trap_ptr unmap(std::uint64_t pa, std::uint64_t len) {
+            if constexpr (requires { std::declval<base_t&>().bump_version(); })
+                base_t::bump_version();
+            return base_t::unmap(pa, len);
+        }
+
+        explicit memory(std::uint64_t limit)
+            : base_t(limit) {}
+
+        /// 物理地址上界
+        std::uint64_t size() const noexcept {
+            return this->limit();
+        }
+
+        /// CMO management 地址翻译。Sv39 使用 store-side A/D 与特权级检查，
+        /// 但叶子页只要求 R 或 W；目标 PMP 同样允许 read 或 write。
+        phys_result cmo_phys_of(std::uint64_t va) const {
+            phys_result p;
+            if constexpr (has_sv39)
+                p = cmo_translate_sv39(va, false);
+            else
+                p = this->phys_of(va, page_fault::access::store);
+            if (p.err)
+                return p;
+            constexpr std::uint64_t block_size = 64;
+            const std::uint64_t block_pa = p.pa & ~(block_size - 1);
+            if (auto err = base_t::validate_cmo_range(block_pa, block_size, false, va, false))
+                return {0, std::move(err)};
+            return p;
+        }
+
+        /// AMO 预检：先按 store 语义完成地址翻译，再拒绝设备窗口，保证不会
+        /// 把一次非原子的设备读写伪装成 AMO。普通 RAM 随后走既有读写保护路径。
+        phys_result atomic_phys_of(std::uint64_t va, std::uint64_t len) const {
+            phys_result p = this->phys_of(va, page_fault::access::store);
+            if (p.err)
+                return p;
+            if (auto err = base_t::validate_atomic_range(p.pa, len, va))
+                return {0, std::move(err)};
+            return p;
+        }
+
+        /// CBO.ZERO：先翻译原始 VA，再按翻译后的 PA 向下对齐到 64B。
+        /// 全块预检成功后经统一物理写入口清零，保留集与翻译缓存同步失效。
+        trap_ptr cmo_zero(std::uint64_t va) {
+            phys_result p;
+            if constexpr (has_sv39)
+                p = cmo_translate_sv39(va, true);
+            else
+                p = this->phys_of(va, page_fault::access::store);
+            if (!p.err) {
+                if (auto err = base_t::validate_cmo_range(p.pa, 1, true, va, false))
+                    return err;
+            }
+            if (p.err)
+                return std::move(p.err);
+            constexpr std::uint64_t block_size = 64;
+            const std::uint64_t block_pa = p.pa & ~(block_size - 1);
+            if (auto err = base_t::validate_cmo_range(block_pa, block_size, true, va))
+                return err;
+            constexpr std::array<std::byte, block_size> zeros{};
+            return write(block_pa, zeros.data(), zeros.size());
+        }
+
+        /// 客户机写：先按物理地址通知保留集，再交给翻译层
+        template <class T>
+            requires std::is_trivially_copyable_v<T>
+        CVM_FORCE_INLINE trap_ptr store(std::uint64_t va, T value) {
+            if constexpr (has_a) {
+                if (!resv_.idle()) [[unlikely]]
+                    note_store(va, sizeof(T));
+            }
+            return base_t::store(va, value);
+        }
+
+        /// 宿主对物理视图的单值写：成功后使相交的 LR/SC 保留失效。
+        /// 不作翻译缓存失效；修改页表后仍须显式发 fence。
+        template <class T>
+            requires std::is_trivially_copyable_v<T>
+        trap_ptr store_phys(std::uint64_t pa, T value) {
+            trap_ptr err = base_t::template store_phys<T>(pa, value);
+            if (!err) {
+                if constexpr (has_a)
+                    resv_.note_store(pa, sizeof(T));
+            }
+            return err;
+        }
+
+        /// 宿主 / 设备写：外部改了内存，保留必须失效。物理视图，不翻译也不跨页。
+        /// 可能落在页表上，因此同时作废旧翻译。直接改块映射的宿主缓冲
+        /// 不经过这里——映射期间宿主不得绕过本层改写
+        trap_ptr write(std::uint64_t pa, const void* buf, std::uint64_t len) {
+            if constexpr (has_a) {
+                if (len != 0)
+                    resv_.note_store(pa, len);
+            }
+            if constexpr (requires { std::declval<base_t&>().bump_version(); })
+                base_t::bump_version();
+            return base_t::write(pa, buf, len);
+        }
+
+        /// 栅栏指令的失效出口；没有翻译缓存的机器不存在这个成员
+        void bump_version() noexcept
+            requires requires { std::declval<base_t&>().bump_version(); }
+        {
+            base_t::bump_version();
+        }
+
+        /// 保留集；未启用 A 时不存在
+        detail::memory::reservation& resv() noexcept
+            requires has_a
+        {
+            return resv_;
+        }
+
+    private:
+        static constexpr std::uint64_t cbo_page_mask = (1ull << 44) - 1;
+
+        trap_ptr cmo_page_fault(std::uint64_t va) const {
+            return make_trap(page_fault{va, page_fault::access::store});
+        }
+
+        trap_ptr cmo_access_fault(std::uint64_t va) const {
+            return make_trap(memory_fault{va, 1, memory_fault::access::store});
+        }
+
+        phys_result cmo_translate_sv39(std::uint64_t va, bool require_write) const {
+            const auto& ctx = base_t::ctx();
+            const auto who = ctx.accessor();
+            if (((ctx.satp >> 60) & 0xF) != base_t::paging_mode || who == mode_m)
+                return ok_phys(va);
+            if (static_cast<std::int64_t>(va << 25) >> 25 != static_cast<std::int64_t>(va))
+                return {0, cmo_page_fault(va)};
+
+            std::uint64_t a = (ctx.satp & cbo_page_mask) << base_t::page_bits;
+            for (unsigned i = base_t::levels; i-- > 0;) {
+                const std::uint64_t vpn = (va >> (base_t::page_bits + 9 * i)) & 0x1FF;
+                auto raw = this->template load_phys<std::uint64_t>(a + vpn * base_t::pte_size);
+                if (raw.err) [[unlikely]]
+                    return {0, cmo_access_fault(va)};
+                const std::uint64_t pte = raw.value;
+                if ((pte & base_t::pte_v) == 0 ||
+                    (pte & (base_t::pte_r | base_t::pte_w)) == base_t::pte_w ||
+                    (pte & base_t::pte_high) != 0)
+                    return {0, cmo_page_fault(va)};
+
+                if ((pte & (base_t::pte_r | base_t::pte_w | base_t::pte_x)) != 0) {
+                    if ((pte & (base_t::pte_r | base_t::pte_w)) == 0 ||
+                        (require_write && (pte & base_t::pte_w) == 0))
+                        return {0, cmo_page_fault(va)};
+                    const std::uint64_t required_ad = base_t::pte_a |
+                        (require_write ? base_t::pte_d : 0);
+                    if ((pte & required_ad) != required_ad)
+                        return {0, cmo_page_fault(va)};
+                    if (i != 0 && (pte & (((1ull << (9 * i)) - 1) << 10)) != 0)
+                        return {0, cmo_page_fault(va)};
+                    const bool user_page = (pte & base_t::pte_u) != 0;
+                    if ((who == mode_u && !user_page) ||
+                        (who == mode_s && user_page && !ctx.sum))
+                        return {0, cmo_page_fault(va)};
+                    const std::uint64_t low = (1ull << (base_t::page_bits + 9 * i)) - 1;
+                    const std::uint64_t pa = ((pte >> 10) << base_t::page_bits) | (va & low);
+                    return ok_phys(pa);
+                }
+                a = (pte >> 10) << base_t::page_bits;
+            }
+            return {0, cmo_page_fault(va)};
+        }
+
+        /// 写路径的保留集监视：先把虚拟地址翻成物理地址再比块，别名映射因此也能失效。
+        /// 翻译失败时写本身也不会发生，保留原样不动。
+        /// 单独 noinline——启用分页时会把整段翻译带进来，内联进 store 会毁掉
+        /// 每条普通写指令的叶子资格
+        CVM_NOINLINE void note_store(std::uint64_t va, std::uint64_t len) {
+            phys_result first = this->phys_of(va, page_fault::access::store);
+            if (first.err) [[unlikely]]
+                return;
+            if constexpr (base_t::has_ctx) {
+                // 跨页时两页的物理地址不相邻，末段要再翻一次。访存最大 8 字节，最多跨两页
+                if (detail::memory::page_cross(va, len)) {
+                    const std::uint64_t room = base_t::page_size - (va & (base_t::page_size - 1));
+                    resv_.note_store(first.pa, room);
+                    phys_result tail = this->phys_of(va + room, page_fault::access::store);
+                    if (!tail.err)
+                        resv_.note_store(tail.pa, len - room);
+                    return;
+                }
+            }
+            resv_.note_store(first.pa, len);
+        }
+
+        CVM_NO_UNIQUE_ADDRESS std::conditional_t<has_a, detail::memory::reservation,
+                                                 detail::memory::no_reservation>
+            resv_{};
+    };
+
+} // namespace cvm2

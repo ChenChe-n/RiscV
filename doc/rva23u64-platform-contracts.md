@@ -15,11 +15,11 @@ This VM implements these platform properties within its current single-hart, ser
 
 ## Validation
 
-The current MinGW GCC build and unit suite provide regression evidence:
+The GCC preset build and unit suite provide regression evidence:
 
 ```text
-cmake --build build-rva23-gcc -j
-ctest --test-dir build-rva23-gcc -C Release -L unit -j --output-on-failure
+cmake --build --preset gcc
+ctest --preset gcc-unit
 ```
 
 The documented limits are intentional: a single-hart emulator contract must not be read as a multi-hart coherence guarantee or a constant-time host-execution guarantee.

@@ -10,9 +10,9 @@
 
 三层，边界干净：
 
-- **virtio-net 设备**（`cvm/vio/virtio_network/`）：双队列 virtio-mmio，
+- **virtio-net 设备**（`cvm2/devices/virtio_network/`）：双队列 virtio-mmio，
   只认帧进出，见 virtio 那篇。
-- **NAT 本体**（`cvm/net/nat.hpp`）：纯逻辑、零系统头。ARP 全部代答成
+- **NAT 本体**（`cvm2/host/nat.hpp`）：纯逻辑、零系统头。ARP 全部代答成
   网关 MAC；DHCP 四步完整（guest 拿 10.0.2.15，网关 10.0.2.2，DNS
   10.0.2.3，掩码 /24）；DNS 在 10.0.2.3 本地终结，转发给宿主解析器取
   A 记录，AAAA 回空答案让客户机立刻回落，解析失败回 NXDOMAIN；其余
@@ -20,7 +20,7 @@
   经平台 ICMP 通道代发（见下），通道不可用回 destination-unreachable；
   TCP 转发所有出站连接：非阻塞 connect + 每流自编发送序号 + 发送队列
   重传 + 接收窗口遵守。
-- **平台绑定**（`tools/net/sock_posix.cpp` / `sock_win.cpp`）：同一个
+- **平台绑定**（`examples/linux-console/net/sock_posix.cpp` / `sock_win.cpp`）：同一个
   `net_host` 函数表的两份实现。差异只有 WSAStartup、closesocket、
   非阻塞开关与错误码三态翻译；`select` 判非阻塞 connect 成败时
   Windows 必须跟一次 `SO_ERROR`——它对失败的连接也报可写。
@@ -54,7 +54,7 @@ destination-unreachable，诚实报不可达，不假装成功。回应按 NAT �
 
 ## 验证
 
-单元测试 14 项（`tests/unit/nat.cpp`）：ARP/DHCP/DNS/NXDOMAIN、TCP
+单元测试 14 项（`tests/unit/host/nat.cpp`）：ARP/DHCP/DNS/NXDOMAIN、TCP
 握手双向数据、部分接受与重传去重、MSS 分段、RTO 重传、接收窗口、
 半关闭、UDP 双向转发、ICMP 网关与外网。宿主替身的坑记一笔：tcp_recv
 读空一个数据块后要把空块弹掉再返回，否则下一次调用误报「对端关闭」。
@@ -68,7 +68,7 @@ destination-unreachable，诚实报不可达，不假装成功。回应按 NAT �
 必须不设 `CVM_NET`。
 
 `grep -rn "sys/socket\|winsock2\|windows.h" include/` 必须为空：平台
-差异只允许出现在 `tools/net/` 的两个绑定文件里。NAT 本体在 Windows 与
+差异只允许出现在 `examples/linux-console/net/` 的两个绑定文件里。NAT 本体在 Windows 与
 Linux 上必须逐位一致。
 
 DNS 阻塞：解析是同步的，宿主 resolver 慢时客户机停在那里等。console
