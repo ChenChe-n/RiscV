@@ -1,7 +1,6 @@
-build/
-build*/
-.build/
-tests/.build/
 /out/
+/Testing/
+/*.log
+/wget-log*
 __pycache__/
 .disks/

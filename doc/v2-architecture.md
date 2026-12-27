@@ -37,7 +37,7 @@ third_party/       pinned source dependencies only
 out/               generated builds, downloads, compiler caches and test output
 ```
 
-`out/` is the generated-data root for active build and test workflows. CMake Presets select named configurations under `out/build/<preset>`; dependency downloads and CMake caches remain under that preset's build tree. Guest binaries, simulator snapshots and test logs go under the same tree. Active build scripts no longer write to source-tree `.build`, `build-*`, or subsystem-local generated directories; pre-existing local artifacts are left untouched.
+`out/` is the generated-data root for builds, test output and archived diagnostics. CMake Presets select named configurations under `out/build/<preset>`; dependency downloads, CMake caches and current guest outputs remain under that preset's build tree. Historical local diagnostics are grouped under `out/archive/`; active build scripts do not write to source-tree build directories.
 
 ## Dependency direction
 

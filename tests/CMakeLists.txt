@@ -70,7 +70,7 @@ cvm_test(virtio integration/guest integration guest)
 cvm_test(sbi integration/guest integration guest)
 cvm_test(linux integration/guest integration guest)
 # linuxboot 引导验收暂不进默认套件：引导链的固件兼容性还在排查
-# （OpenSBI 的 sbi_trap_error 停机，见 .disks/lb*.log 与会话日志），
+# （OpenSBI 的 sbi_trap_error 停机，旧日志已归档到 out/archive/legacy-disks），
 # 作为显式诊断运行：g++ -O2 -I include -I tests tests/integration/guest/linuxboot.cpp
 # cvm_test(linuxboot integration/guest integration guest)
 

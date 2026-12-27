@@ -14,7 +14,7 @@
 namespace isa = cvm2::isa;
 
 int main(int argc, char** argv) {
-    const char* out  = argc > 1 ? argv[1] : ".disks/cvm.dtb";
+    const char* out  = argc > 1 ? argv[1] : "out/test-output/dtdump/cvm.dtb";
     const char* disk = argc > 2 ? argv[2] : ".disks/test-disk.raw";
 
     using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
@@ -30,6 +30,9 @@ int main(int argc, char** argv) {
         blk.attach_file(disk);
 
     auto blob = cvm2::dt::generate(m);
+    const std::filesystem::path output_path{out};
+    if (!output_path.parent_path().empty())
+        std::filesystem::create_directories(output_path.parent_path());
     std::FILE* f = std::fopen(out, "wb");
     if (f == nullptr) {
         std::fprintf(stderr, "打不开输出文件：%s\n", out);
