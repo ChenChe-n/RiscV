@@ -1901,6 +1901,49 @@ CVMT_CASE(rva23u64_u_mode_cbo_permissions_follow_menvcfg_without_s_mode) {
                    "PMP-denied CBO.ZERO leaves every byte of the cache block unchanged");
 }
 
+CVMT_CASE(rva23u64_u_mode_cbo_clean_flush_pmp_write_denial_fault_state) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr std::uint64_t block = 0x3000;
+    constexpr std::uint64_t operand = block + 0x21;
+    constexpr std::array<std::uint32_t, 2> cbo_ops{
+        0x0010200Fu | (5u << 15), // CBO.CLEAN x5
+        0x0020200Fu | (5u << 15), // CBO.FLUSH x5
+    };
+    m.mem().pmp().set_addr(0, 0x2800 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_addr(1, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(1, cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg, 1ull << 6),
+                   "profile enables U-mode CBO.CLEAN and CBO.FLUSH while PMP denies reads and writes to the block");
+    c.x.st(5, operand);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    for (unsigned index = 0; index < cbo_ops.size(); ++index)
+        m.mem().template store<std::uint32_t>(user_code + index * 4, cbo_ops[index]);
+
+    for (unsigned index = 0; index < cbo_ops.size(); ++index) {
+        const std::uint64_t op_pc = user_code + index * 4;
+        c.csr.write(cvm::detail::reg::csr_addr::mepc, op_pc);
+        c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+        c.pc = machine_code;
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == op_pc,
+                       "MRET enters U mode at the PMP-denied CBO instruction");
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                           c.pc == machine_code + 0x100,
+                       "PMP-denied authorized U-mode CBO.CLEAN/FLUSH traps to M mode");
+        std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+        c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+        c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+        cvmtest::check(mcause == 7 && mepc == op_pc && mtval == operand,
+                       "CBO.CLEAN/FLUSH PMP denial reports store access fault and exact operand address");
+    }
+}
 CVMT_CASE(rva23u64_mprv_data_access_and_mret_clear) {
     profile_vm m{0x4000};
     auto& c = m.regs();
