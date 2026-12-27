@@ -2188,6 +2188,34 @@ CVMT_CASE(vector_integer_widening_multiply_forms_and_overlap) {
     }
 }
 
+CVMT_CASE(vector_integer_widening_multiply_max_emul_overlap_boundaries) {
+    vm64 m{0x4000};
+    constexpr unsigned vd = 8, high_source = 12, other_source = 20;
+    configure_full(m, (2u << 3) | 2u); // e32,m4 -> e64,m8.
+    m.regs().v.csr.vl = 16;
+    for (unsigned lane = 0; lane < 16; ++lane) {
+        put(m.regs().v.reg, high_source, lane, 32, lane + 2u);
+        put(m.regs().v.reg, other_source, lane, 32, lane + 3u);
+    }
+
+    check(!execute(m, widening_addsub_inst(0x38, 2, vd, other_source, high_source)),
+          "vwmulu accepts high-end overlap at destination EMUL=m8");
+    for (unsigned lane = 0; lane < 16; ++lane)
+        cvmtest::check_eq(get(m.regs().v.reg, vd, lane, 64),
+                          static_cast<std::uint64_t>(lane + 2u) * (lane + 3u),
+                          "max-EMUL vwmulu overlap reads the original narrow source");
+
+    m.regs().v.csr.vstart = 3;
+    const auto registers_before = m.regs().v.reg;
+    const auto illegal_low_overlap =
+        execute(m, widening_addsub_inst(0x38, 2, vd, other_source, vd));
+    check(illegal_low_overlap &&
+              std::holds_alternative<cvm::illegal_instruction>(*illegal_low_overlap),
+          "vwmulu rejects low-end overlap at destination EMUL=m8");
+    check(m.regs().v.reg == registers_before && m.regs().v.csr.vstart == 3 &&
+              m.regs().pc == code,
+          "rejected max-EMUL vwmulu overlap preserves vector registers, vstart, and PC");
+}
 CVMT_CASE(vector_integer_widening_multiply_accumulate) {
     struct operation {
         unsigned funct6;
