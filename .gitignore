@@ -2,5 +2,6 @@ build/
 build*/
 .build/
 tests/.build/
+/out/
 __pycache__/
 .disks/

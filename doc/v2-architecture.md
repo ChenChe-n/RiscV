@@ -1,6 +1,6 @@
 # CVM v2 工程结构与依赖约定
 
-状态：迁移方案；实现以分阶段提交推进。
+状态：迁移进行中；模块目录、CPU dispatch 拆分、tests 分层与 GCC/Clang Presets 已落地；GCC/Clang 完整 CTest 通过，剩余工作是边界清扫、旧路径扫描与最终复验。
 
 ## 目标
 

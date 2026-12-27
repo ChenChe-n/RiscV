@@ -8,8 +8,10 @@
 /// stdout-path 指向串口。
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <type_traits>
 #include <string>
 #include <vector>

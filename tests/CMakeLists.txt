@@ -1,10 +1,10 @@
-# 测试目标一览：unit 自包含、diff 依赖 qemu 与 riscv-tests、bench 需要交叉工具链。
+# 测试目标一览：unit 自包含，differential 依赖 QEMU/riscv-tests，benchmark 按需用交叉工具链。
 # 外部工具缺失时用例自报返回码 77，ctest 计 skipped，不判失败。
 #
-#   ctest                    全部
-#   ctest -L unit            只跑部件级
-#   ctest -R rvtests         按名字选
-#   ctest -LE bench          跳过基准
+#   ctest --preset gcc       全部注册用例
+#   ctest --preset gcc-unit  只跑部件级
+#   ctest --preset gcc -R '^unit.cpu.' 按模块选择
+#   ctest --preset gcc -LE benchmark   跳过基准
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
@@ -16,6 +16,9 @@ find_package(Threads REQUIRED)
 
 add_library(cvm_flags INTERFACE)
 target_link_libraries(cvm_flags INTERFACE Threads::Threads)
+target_include_directories(cvm_flags INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(cvm_flags INTERFACE
+    CVM_TEST_OUTPUT_DIR="${CMAKE_BINARY_DIR}/test-output")
 if(MSVC)
     # /wd4458、/wd4459 是「局部名遮蔽成员 / 遮蔽全局」，对应 gcc 的 -Wshadow——
     # 那一档在 gcc 侧本来就没开，MSVC 侧也不单方面加码。
@@ -30,19 +33,31 @@ else()
     target_compile_options(cvm_flags INTERFACE -Wall -Wextra -Werror)
 endif()
 
-function(cvm_test name dir label)
+function(cvm_test name dir level module)
     add_executable(${name} ${dir}/${name}.cpp)
     target_link_libraries(${name} PRIVATE cvm cvm_flags)
-    add_test(NAME ${name} COMMAND ${name})
-    set_tests_properties(${name} PROPERTIES
-        LABELS "${label}"
+    add_test(NAME ${level}.${module}.${name} COMMAND ${name})
+    set_tests_properties(${level}.${module}.${name} PROPERTIES
+        LABELS "${level}"
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         SKIP_RETURN_CODE 77)
 endfunction()
 
 # ---- 部件级：自包含，无需外部工具 ----
-foreach(t gating dtb_isa software_float m rv64c rv64i_alu zba zbb zbs zicond zcb zcmop zimop zihintpause zihintntl zfa zfhmin zawrs zicclsm zicbop cmo ziccif vector_state vector_config vector_integer vector_compare vector_carry vector_mac vector_float zvbb zvkt_multiply vector_memory zvbc supm_config supm rva23_profile amo memory envtrap priv window mtime uart plic combo virtio_net nat debug)
-    cvm_test(${t} unit unit)
+foreach(t gating software_float m rv64c rv64i_alu zba zbb zbs zicond zcb zcmop zimop zihintpause zihintntl zfa zfhmin zawrs zicclsm zicbop cmo ziccif vector_state vector_config vector_integer vector_compare vector_carry vector_mac vector_float zvbb zvkt_multiply vector_memory zvbc supm_config supm rva23_profile amo envtrap priv debug)
+    cvm_test(${t} unit/cpu unit cpu)
+endforeach()
+foreach(t memory window)
+    cvm_test(${t} unit/memory unit memory)
+endforeach()
+foreach(t mtime uart plic virtio_net)
+    cvm_test(${t} unit/devices unit devices)
+endforeach()
+foreach(t dtb_isa combo)
+    cvm_test(${t} unit/machine unit machine)
+endforeach()
+foreach(t nat)
+    cvm_test(${t} unit/host unit host)
 endforeach()
 # MinGW's default COFF object format caps the number of sections in a large
 # translation unit. vector_float instantiates enough test templates to hit it.
@@ -51,31 +66,31 @@ if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 endif()
 
 # ---- 部件级：需要交叉工具链编译裸机客户机 ----
-cvm_test(virtio unit guest)
-cvm_test(sbi unit guest)
-cvm_test(linux unit guest)
+cvm_test(virtio integration/guest integration guest)
+cvm_test(sbi integration/guest integration guest)
+cvm_test(linux integration/guest integration guest)
 # linuxboot 引导验收暂不进默认套件：引导链的固件兼容性还在排查
 # （OpenSBI 的 sbi_trap_error 停机，见 .disks/lb*.log 与会话日志），
-# 作为显式诊断运行：g++ -O2 -I include tests/unit/linuxboot.cpp
-# cvm_test(linuxboot unit guest)
+# 作为显式诊断运行：g++ -O2 -I include -I tests tests/integration/guest/linuxboot.cpp
+# cvm_test(linuxboot integration/guest integration guest)
 
 # ---- 差分：外部权威工具给答案 ----
 # These diagnostics can exceed the default 1 s per-test budget because they
 # generate/compile guest programs and may invoke external reference tools.
 # Keep their executables available for explicit manual runs, outside default CTest.
 foreach(t difftest fptest rvtests)
-    add_executable(${t} diff/${t}.cpp)
+    add_executable(${t} differential/${t}.cpp)
     target_link_libraries(${t} PRIVATE cvm cvm_flags)
 endforeach()
 
 # ---- 基准：只看退化趋势，不判对错 ----
 foreach(t bench fetchbench stepfetchbench fpbench)
-    cvm_test(${t} bench bench)
+    cvm_test(${t} benchmark benchmark cpu)
 endforeach()
 
 # Extended throughput programs remain buildable and manually runnable, but are
 # kept out of the default sub-second CTest suite.
 foreach(t isabench mixbench primebench)
-    add_executable(${t} bench/${t}.cpp)
+    add_executable(${t} benchmark/${t}.cpp)
     target_link_libraries(${t} PRIVATE cvm cvm_flags)
 endforeach()

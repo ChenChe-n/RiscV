@@ -53,8 +53,8 @@
 #include "cvm2/machine/dtb.hpp"
 #include "cvm2/host/nat.hpp"
 
-/// 宿主 socket 绑定：Linux 在 tools/net/sock_posix.cpp，
-/// Windows 在 tools/net/sock_win.cpp，链接哪个由平台定
+/// 宿主 socket 绑定：Linux 在 examples/linux-console/net/sock_posix.cpp，
+/// Windows 在 examples/linux-console/net/sock_win.cpp，链接哪个由平台定
 namespace cvm2 {
     net_host make_net_host();
 }

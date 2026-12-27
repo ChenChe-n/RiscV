@@ -9,6 +9,8 @@
 /// 非法指令停机；hstateen 仅 Hypervisor 扩展在场才有，本库未实现 H。
 
 #include <cstdint>
+#include <type_traits>
+#include <utility>
 
 #include "cvm2/isa/isa.hpp"
 

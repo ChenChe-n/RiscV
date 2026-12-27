@@ -33,7 +33,7 @@ SBI 侧的约定：宿主把 DTB 放在 0x8010_0000，固件校验大端魔数
 
 ## 验收
 
-`tests/unit/linux.cpp`：宿主侧用最小 FDT 遍历核对 token 平衡、
+`tests/integration/guest/linux.cpp`：宿主侧用最小 FDT 遍历核对 token 平衡、
 节点与属性齐全、串口 reg 等于设备自报基址、时间基准等于平台常量、
 isa 串如实（缺 f/d 的配置就不该出现 f/d）；端到端把 DTB 放进
 约定地址，负载按内核的方式解析出串口基址与时间基准，再在

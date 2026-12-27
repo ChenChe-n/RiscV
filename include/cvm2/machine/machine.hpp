@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 #include "cvm2/core/port.hpp"
 #include "cvm2/debug/stats.hpp"

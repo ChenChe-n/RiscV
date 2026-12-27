@@ -31,7 +31,7 @@
 
 GCC 构建下引导链已越过 OpenSBI、U-Boot(EFI)、GRUB、内核 6.12、
 initramfs、根分区挂载（EXT4，remount r/w）与 systemd，全程零用户态崩溃。
-验收用 tools/console 的事件驱动剧本，日志落在 .disks。
+验收用 examples/linux-console/console 的事件驱动剧本，日志落在 .disks。
 
 用户态这一端已经走到标准登录：serial-getty@ttyS0 起得来，
 `localhost login:` 提示符出现，multi-user 与 graphical 目标都到达，一个
