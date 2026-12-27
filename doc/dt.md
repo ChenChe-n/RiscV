@@ -3,14 +3,14 @@
 ## 目标
 
 把「启动 Linux」前最后一块结构性的活干掉：机器自己描述自己。
-`cvm::dt::generate(vm)` 从扩展清单与窗口布局导出扁平设备树（DTB），
+`cvm2::dt::generate(vm)` 从扩展清单与窗口布局导出扁平设备树（DTB），
 固件按启动约定放进 a1，内核按自己的方式解析。设计原则的直接兑现：
 **设备树是布局的序列化视图而不是输入**——清单里有什么，树里写什么；
 裁掉一台设备，树里连节点都不出现。
 
 ## 现状
 
-- 模块 `cvm::dt`（`include/cvm/dt/dtb.hpp`），返回
+- 模块 `cvm2::dt`（`include/cvm2/dt/dtb.hpp`），返回
   `std::vector<std::byte>`，4 字节对齐，魔数大端 d0 0d fe ed。
 - 节点随清单走：uart@10010000（ns16550a）、virtio@10000000
   （virtio,mmio）、plic@c000000、aclint-mswi / aclint-mtimer（CLINT
@@ -23,7 +23,7 @@
   `riscv,svade` 属性——内核不读它，只认 ISA 串（或 `riscv,isa-extensions`
   列表），漏了内核就按「硬件会更新 A/D」走，收到这个 fault 判成
   spurious，直接给进程 SIGSEGV。属性照写，但那是给人看的。
-- `timebase-frequency` 用平台常量 `cvm::timebase_freq_hz`；
+- `timebase-frequency` 用平台常量 `cvm2::timebase_freq_hz`；
   `memory` 节点从 `dram_base`（0x8000_0000）与内存上限算出；
   `chosen/stdout-path` 指向 serial0（earlycon 入口）。
 

@@ -12,18 +12,18 @@
 #include <fstream>
 #include <thread>
 
-#include "cvm/cvm.hpp"
-#include "cvm/debug/debug.hpp"
-#include "cvm/dt/dtb.hpp"
+#include "cvm2/cvm.hpp"
+#include "cvm2/debug/debug.hpp"
+#include "cvm2/dt/dtb.hpp"
 
 #include "../framework/framework.hpp"
 #include "../support/guest.hpp"
 
 namespace {
 
-namespace isa = cvm::isa;
+namespace isa = cvm2::isa;
 
-using cvmtest::check;
+using cvm2test::check;
 
 constexpr std::uint64_t kDramLimit = 0xC000'0000ull; // DRAM [0x8000_0000, 0xC000_0000) 1 GiB
 constexpr std::uint64_t kDtbAddr   = 0x8010'0000ull;
@@ -32,7 +32,7 @@ constexpr std::uint64_t kNextStage = 0x8020'0000ull;
 } // namespace
 
 CVMT_CASE(linux_disk_boot) {
-    cvmtest::require_tool("riscv64-unknown-elf-gcc");
+    cvm2test::require_tool("riscv64-unknown-elf-gcc");
 
     const char* base_disk = std::getenv("CVM_BASE_DISK");
     const std::string disk_src =
@@ -60,7 +60,7 @@ CVMT_CASE(linux_disk_boot) {
     t.defines = "-DSBI_JUMP_KERNEL";
     guest::build(t, out);
 
-    using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
+    using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
                          isa::zihpm, isa::smstateen, isa::zifencei, isa::sv39, isa::mode_s, isa::mode_u,
                          isa::vio_uart, isa::vio_plic, isa::vio_msip,
                          isa::vio_mtime, isa::vio_mtimecmp, isa::vio_virtio_blk>;
@@ -73,15 +73,15 @@ CVMT_CASE(linux_disk_boot) {
     check(blk.attach_file(disk), "virtio 背板应能挂上测试盘");
 
     // 固件
-    auto fw = cvm::load::load_vm(m, out + "/sbi_kernel.elf", false);
-    check(fw.err.state == cvm::load::load_fault::kind::none, "SBI 内核变体应装载成功");
+    auto fw = cvm2::load::load_vm(m, out + "/sbi_kernel.elf", false);
+    check(fw.err.state == cvm2::load::load_fault::kind::none, "SBI 内核变体应装载成功");
 
     // 下一级：U-Boot 裸二进制摆到约定交接地址
-    auto ub = cvm::load::load_flat(m, uboot_bin, kNextStage);
-    check(ub.err.state == cvm::load::load_fault::kind::none, "U-Boot 应装载成功");
+    auto ub = cvm2::load::load_flat(m, uboot_bin, kNextStage);
+    check(ub.err.state == cvm2::load::load_fault::kind::none, "U-Boot 应装载成功");
 
     // 设备树：机器从自己的清单与布局生成，放在固件探测的约定地址
-    auto blob = cvm::dt::generate(m);
+    auto blob = cvm2::dt::generate(m);
     m.mem().write(kDtbAddr, blob.data(), blob.size());
     // 固件靠魔数认树；写完核对一眼
     std::uint32_t magic = 0;
@@ -101,9 +101,9 @@ CVMT_CASE(linux_disk_boot) {
     while (steps < kBudget) {
         constexpr std::uint64_t kChunk = 10'000'000ull;
         for (int i = 0; i < 10 && steps < kBudget; ++i) {
-            auto rep = cvm::debug::run_until(m, 0xdead'beef'0000'0000ull, kChunk);
+            auto rep = cvm2::debug::run_until(m, 0xdead'beef'0000'0000ull, kChunk);
             steps += rep.steps;
-            if (rep.how == cvm::debug::stop::reached)
+            if (rep.how == cvm2::debug::stop::reached)
                 steps = kBudget; // 落到了哨兵 pc：视为终止
             if (m.waiting()) {   // WFI：注入唤醒让等待退休
                 m.wake();
@@ -141,5 +141,5 @@ CVMT_CASE(linux_disk_boot) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

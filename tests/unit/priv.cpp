@@ -9,24 +9,24 @@
 #include <cstdio>
 #include <type_traits>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 #include "../framework/framework.hpp"
 
 namespace {
 
-    using cvmtest::check;
+    using cvm2test::check;
 
-    namespace isa = cvm::isa;
-    namespace enc = cvm::detail::decode;
-    namespace reg = cvm::detail::reg;
+    namespace isa = cvm2::isa;
+    namespace enc = cvm2::detail::decode;
+    namespace reg = cvm2::detail::reg;
 
-    using cvm::mode;
-    using cvm::mode_m;
-    using cvm::mode_s;
-    using cvm::mode_u;
+    using cvm2::mode;
+    using cvm2::mode_m;
+    using cvm2::mode_s;
+    using cvm2::mode_u;
 
-    using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr, isa::zifencei,
+    using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr, isa::zifencei,
                          isa::mode_s, isa::mode_u, isa::sv39>;
 
 
@@ -171,7 +171,7 @@ namespace {
             return;
         }
         // 有些辅助配置没有计数器组；那条分支在编译期就该消失
-        if constexpr (cvm::detail::reg::has_counters<
+        if constexpr (cvm2::detail::reg::has_counters<
                           std::remove_cvref_t<decltype(m.regs())>>::value) {
             if (addr == csr_mcountinhibit) {
                 m.regs().ctr.set_inhibit(v);
@@ -179,13 +179,13 @@ namespace {
             }
         }
         if (m.regs().csr.write(addr, v))
-            cvm::detail::deliver::sync(m.regs(), m.mem());
+            cvm2::detail::deliver::sync(m.regs(), m.mem());
     }
 
     template <class VM>
     std::uint64_t get_csr(VM& m, std::uint16_t addr) {
         std::uint64_t v = 0;
-        if constexpr (cvm::detail::reg::has_counters<
+        if constexpr (cvm2::detail::reg::has_counters<
                           std::remove_cvref_t<decltype(m.regs())>>::value) {
             if (addr == csr_mcountinhibit)
                 return m.regs().ctr.inhibit;
@@ -281,8 +281,8 @@ namespace {
     // ---------------------------------------------------------------- 基本
 
 CVMT_CASE(csrrw_x0_skips_csr_read_but_keeps_write) {
-    using namespace cvm::detail::exec::zicsr;
-    using write_mode = cvm::detail::exec::zicsr::detail::write_mode;
+    using namespace cvm2::detail::exec::zicsr;
+    using write_mode = cvm2::detail::exec::zicsr::detail::write_mode;
     constexpr std::uint16_t csr_addr = 0x340;
     constexpr auto encoded = [](unsigned rd, unsigned rs1, unsigned funct3) {
         return (static_cast<std::uint32_t>(csr_addr) << 20) | (rs1 << 15) |
@@ -354,14 +354,14 @@ CVMT_CASE(basics) {
         check((status >> 63) == 0, "没有 F / V 时 SD 不该置起");
 
         // MPRV 只在实现 U-mode 时可写；没有 U-mode 的配置应继续硬连零。
-        cvm::vm<isa::rv64i, isa::zicsr> no_u{mem_size};
-        check(no_u.regs().csr.write(csr_mstatus, cvm::detail::reg::status_bits::mprv),
+        cvm2::vm<isa::rv64i, isa::zicsr> no_u{mem_size};
+        check(no_u.regs().csr.write(csr_mstatus, cvm2::detail::reg::status_bits::mprv),
               "no-U configuration accepts an mstatus write");
-        check((get_csr(no_u, csr_mstatus) & cvm::detail::reg::status_bits::mprv) == 0,
+        check((get_csr(no_u, csr_mstatus) & cvm2::detail::reg::status_bits::mprv) == 0,
               "MPRV remains WARL zero when U-mode is not implemented");
 
         // 有 V 时初始 VS 报脏，SD 随之置起；sstatus 也必须暴露状态位。
-        cvm::vm<isa::rv64i, isa::v, isa::zicsr, isa::mode_s, isa::mode_u> mv{mem_size};
+        cvm2::vm<isa::rv64i, isa::v, isa::zicsr, isa::mode_s, isa::mode_u> mv{mem_size};
         const std::uint64_t vst = get_csr(mv, csr_mstatus);
         check(((vst >> 9) & 3) == 3, "有 V 时 mstatus.VS 初始为 Dirty");
         check((vst >> 63) != 0, "VS 脏则 mstatus.SD 应置起");
@@ -376,7 +376,7 @@ CVMT_CASE(basics) {
               "sstatus 反映 VS=Off");
 
         // 无 V 的监督配置中，VS / SD 在两个 CSR 视图里都应为零。
-        cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u> mnv{mem_size};
+        cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u> mnv{mem_size};
         const std::uint64_t nvst = get_csr(mnv, csr_mstatus);
         check(((nvst >> 9) & 3) == 0, "没有 V 时 mstatus.VS 应为 0");
         check((nvst >> 63) == 0, "没有 V / F 时 mstatus.SD 应为 0");
@@ -388,7 +388,7 @@ CVMT_CASE(basics) {
         check(((status >> 11) & 3) == 0, "复位时 MPP 是最低权限级");
 
         // 有 F 时初始浮点状态报脏，SD 随之置起；RV32 的 SD 落在 bit 31
-        cvm::vm<isa::rv64i, isa::f, isa::zicsr> mf{mem_size};
+        cvm2::vm<isa::rv64i, isa::f, isa::zicsr> mf{mem_size};
         const std::uint64_t fst = get_csr(mf, csr_mstatus);
         check(((fst >> 13) & 3) == 3, "有 F 时 FS 初始为 Dirty");
         check((fst >> 63) != 0, "FS 脏则 SD 应置起");
@@ -400,7 +400,7 @@ CVMT_CASE(basics) {
         // sstatus 是 mstatus 的切片，FS / VS 与 SD 这几个只读汇总位也要透出来。
         // 内核拿 FS 决定要不要保存与恢复浮点寄存器：漏掉它，上下文切换就会
         // 当成「浮点没在用」而跳过，换回来的任务浮点寄存器里是别人的值
-        cvm::vm<isa::rv64i, isa::f, isa::zicsr, isa::mode_s, isa::mode_u> msf{mem_size};
+        cvm2::vm<isa::rv64i, isa::f, isa::zicsr, isa::mode_s, isa::mode_u> msf{mem_size};
         const std::uint64_t sst = get_csr(msf, csr_sstatus);
         check(((sst >> 13) & 3) == 3, "sstatus 也要看得见 FS 脏");
         check((sst >> 63) != 0, "sstatus 的 SD 应随 FS 置起");
@@ -409,13 +409,13 @@ CVMT_CASE(basics) {
         check(((get_csr(msf, csr_mstatus) >> 13) & 3) == 0,
               "sstatus 写 FS=Off 同步更新 mstatus");
 
-        cvm::vm<isa::rv32i, isa::f, isa::zicsr> m32f{mem_size};
+        cvm2::vm<isa::rv32i, isa::f, isa::zicsr> m32f{mem_size};
         const std::uint64_t st32 = get_csr(m32f, csr_mstatus);
         check(((st32 >> 31) & 1) == 1, "RV32 的 SD 是 bit 31");
         check(((st32 >> 32) & 3) == 0, "RV32 不该有 UXL");
 
         // 32 位机器没有 UXL 字段
-        cvm::vm<isa::rv32i, isa::zicsr, isa::mode_s, isa::mode_u> m32{mem_size};
+        cvm2::vm<isa::rv32i, isa::zicsr, isa::mode_s, isa::mode_u> m32{mem_size};
         check(((get_csr(m32, csr_mstatus) >> 32) & 3) == 0, "RV32 不该有 UXL");
     }
 
@@ -455,7 +455,7 @@ CVMT_CASE(csr_privilege) {
 
         m.step();
         check(((m.regs().x.ld(6) >> 32) & 3) == 2, "监督模式读 sstatus 应合法且 UXL 应为 2");
-        const cvm::trap_ptr none = m.step();
+        const cvm2::trap_ptr none = m.step();
         check(!none, "陷入由机器自行交付，不该交给宿主");
         check(m.regs().csr.level() == mode_m, "陷入后应回到机器模式");
         check(get_csr(m, csr_mcause) == 2, "写机器模式寄存器应报非法指令");
@@ -510,7 +510,7 @@ CVMT_CASE(csr_read_only_zero_value_nonzero_rs1_traps_precisely) {
         m.regs().x.st(6, 0); // rs1 != x0, even though its value is zero.
         put(m, m_code, {inst});
         m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
-        const cvm::trap_ptr trap = m.step();
+        const cvm2::trap_ptr trap = m.step();
         check(!trap && m.regs().csr.level() == mode_m && m.pc() == m_trap,
               "zero-valued nonzero rs1 must trap on CSRRS/CSRRC to read-only cycle");
         check(get_csr(m, csr_mcause) == 2 && get_csr(m, csr_mepc) == m_code &&
@@ -533,7 +533,7 @@ CVMT_CASE(delegation) {
         m.step();
         check(m.regs().csr.level() == mode_u, "应进入用户模式");
 
-        const cvm::trap_ptr none = m.step();
+        const cvm2::trap_ptr none = m.step();
         check(!none, "已委派的陷入不该交给宿主");
         check(m.regs().csr.level() == mode_s, "委派后应进监督模式");
         check(get_csr(m, csr_scause) == 8, "用户模式环境调用的原因号应为 8");
@@ -562,9 +562,9 @@ CVMT_CASE(machine_ecall_goes_to_host) {
         vm_t m = machine();
         put(m, m_code, {ecall_inst});
         m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
-        const cvm::trap_ptr t = m.step();
+        const cvm2::trap_ptr t = m.step();
         check(t != nullptr, "机器模式的环境调用必须交给宿主");
-        if (t != nullptr && std::get_if<cvm::environment_call>(t.get()) != nullptr)
+        if (t != nullptr && std::get_if<cvm2::environment_call>(t.get()) != nullptr)
             check(m.pc() == m_code, "交给宿主时 pc 不该前进");
         else
             check(false, "应返回 environment_call");
@@ -599,7 +599,7 @@ CVMT_CASE(user_page_fault) {
         // 0x9000 没有映射：读缺页，委派给监督模式
         put(m, u_code, {ld(9, 8, 0)});
         m.regs().pc = static_cast<decltype(m.regs().pc)>(u_code);
-        const cvm::trap_ptr t = m.step();
+        const cvm2::trap_ptr t = m.step();
         check(!t, "已委派的缺页不该交给宿主");
         check(m.regs().csr.level() == mode_s, "缺页应进监督模式");
         check(get_csr(m, csr_scause) == 13, "读缺页的原因号应为 13");
@@ -891,7 +891,7 @@ CVMT_CASE(tlb_contract) {
         m.regs().ctr.time_base = 1002; // 越过比较值
         set_csr(m, csr_stimecmp, 1001);
         m.regs().pc = static_cast<decltype(m.regs().pc)>(u_code);
-        const cvm::trap_ptr t = m.step();
+        const cvm2::trap_ptr t = m.step();
         check(!t, "中断由机器自行交付");
         check(m.regs().csr.level() == mode_s, "中断应落在监督模式");
         check(get_csr(m, csr_scause) == (1ull << 63 | 5), "监督定时器中断的原因号应为 5");
@@ -998,10 +998,10 @@ CVMT_CASE(privileged_instructions) {
         }
         // U-only profiles do not register SFENCE.VMA and U execution traps if reached.
         {
-            using u_only = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_u>;
-            check(cvm::detail::exec::lookup(vm_t::cpu_t::inst_map, sfence_vma) != nullptr,
+            using u_only = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_u>;
+            check(cvm2::detail::exec::lookup(vm_t::cpu_t::inst_map, sfence_vma) != nullptr,
                   "configuration with S-mode registers SFENCE.VMA");
-            check(cvm::detail::exec::lookup(u_only::cpu_t::inst_map, sfence_vma) == nullptr,
+            check(cvm2::detail::exec::lookup(u_only::cpu_t::inst_map, sfence_vma) == nullptr,
                   "U-only configuration omits SFENCE.VMA dispatch");
 
             vm_t u = machine();
@@ -1127,7 +1127,7 @@ CVMT_CASE(misc_csr) {
     // -------------------------------------------------- Sstc 的开关与位宽
     // RV32 上 STCE 在 menvcfgh 的 bit 31、stimecmp 拆成高低两个 32 位视图
 
-    using vm32_t = cvm::vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::mode_s, isa::mode_u,
+    using vm32_t = cvm2::vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::mode_s, isa::mode_u,
                            isa::sv32>;
 
 CVMT_CASE(stce) {
@@ -1290,5 +1290,5 @@ CVMT_CASE(wfi) {
 } // namespace
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

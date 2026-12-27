@@ -14,7 +14,7 @@
 #include <cstring>
 #include <vector>
 
-#include "cvm/net/host.hpp"
+#include "cvm2/net/host.hpp"
 
 // 只给 MSVC：MinGW 不认这条 pragma，警告即错误下会直接编译失败；
 // 换编译器时导入库由命令行显式给出，链接结果不变
@@ -23,7 +23,7 @@
 #pragma comment(lib, "iphlpapi.lib")
 #endif
 
-namespace cvm {
+namespace cvm2 {
 namespace {
 
     /// WSAStartup 进程一次；放在首次 make_net_host 里而不是静态初始化，
@@ -260,4 +260,4 @@ net_host make_net_host() {
     return h;
 }
 
-} // namespace cvm
+} // namespace cvm2

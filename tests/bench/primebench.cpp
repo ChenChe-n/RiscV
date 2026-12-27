@@ -15,13 +15,13 @@
 #include <string>
 #include <vector>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../framework/framework.hpp"
 #include "../support/guest.hpp"
 
 namespace {
 
-    namespace isa = cvm::isa;
+    namespace isa = cvm2::isa;
 
     constexpr std::uint64_t kBase      = 0x8000'0000;
     constexpr std::uint64_t kMemSize   = 1ull << 26;      // 64 MiB；物理上界是 kBase + kMemSize
@@ -106,9 +106,9 @@ namespace {
 
     /// 库侧装载：段与 pc 一次到位，返回镜像只为拿停表点
     template <class VM>
-    cvm::load::image load(VM& m, const std::string& path) {
-        cvm::load::loaded r = cvm::load::load_vm(m, path);
-        if (r.err.state != cvm::load::load_fault::kind::none)
+    cvm2::load::image load(VM& m, const std::string& path) {
+        cvm2::load::loaded r = cvm2::load::load_vm(m, path);
+        if (r.err.state != cvm2::load::load_fault::kind::none)
             throw std::runtime_error("装载失败：" + path);
         return std::move(r.img);
     }
@@ -127,7 +127,7 @@ namespace {
     }
 
     Outcome run_rv32(const std::string& path) {
-        using vm_t = cvm::vm<isa::rv32i>;
+        using vm_t = cvm2::vm<isa::rv32i>;
         vm_t m{kMemLimit};
         const auto img = load(m, path);
         Outcome o = finish("rv32i", guest::run_until_stop(m, img.stop, 0, kMaxSteps));
@@ -138,7 +138,7 @@ namespace {
     /// 三级特权配置。paging 决定进监督模式后翻不翻译——两行数字把
     /// 「特权级自身」与「翻译缓存命中路径」这两件事拆开
     Outcome run_rv64(const std::string& path, bool paging) {
-        using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::f, isa::d, isa::c, isa::zicsr,
+        using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::f, isa::d, isa::c, isa::zicsr,
                              isa::zifencei, isa::mode_s, isa::mode_u, isa::mode_m, isa::sv39>;
         vm_t m{kMemLimit};
         const auto img = load(m, path);
@@ -158,7 +158,7 @@ namespace {
         if (auto e = m.mem().write(kMretCode, &mret, sizeof(mret)))
             throw std::runtime_error("写返回指令失败");
 
-        namespace ca  = cvm::detail::reg::csr_addr;
+        namespace ca  = cvm2::detail::reg::csr_addr;
         auto*      cs = &m.regs().csr;
         cs->write(ca::mtvec, kTrapLoop);
         cs->write(ca::mepc, img.entry);
@@ -181,8 +181,8 @@ int main() {
     // 裸机客户机靠交叉 gcc 现编；工具链缺失时整档按跳过报告，
     // 不让「编译失败」冒充基准结果
     try {
-        cvmtest::require_tool("riscv64-unknown-elf-gcc");
-    } catch (const cvmtest::skipped& s) {
+        cvm2test::require_tool("riscv64-unknown-elf-gcc");
+    } catch (const cvm2test::skipped& s) {
         std::printf("SKIP  %s\n", s.why.c_str());
         return 77;
     }

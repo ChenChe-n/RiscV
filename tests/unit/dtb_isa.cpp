@@ -4,13 +4,13 @@
 #include <unordered_map>
 #include <vector>
 
-#include "cvm/cvm.hpp"
-#include "cvm/dt/dtb.hpp"
+#include "cvm2/cvm.hpp"
+#include "cvm2/dt/dtb.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    namespace isa = cvm::isa;
-    using cvmtest::check;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
 
     struct fdt_props {
         std::unordered_map<std::string, std::vector<std::byte>> props;
@@ -80,8 +80,8 @@ namespace {
 
     template <class... Ext>
     fdt_props props_for() {
-        cvm::vm<Ext...> machine{0x1000};
-        return fdt_props{cvm::dt::generate(machine)};
+        cvm2::vm<Ext...> machine{0x1000};
+        return fdt_props{cvm2::dt::generate(machine)};
     }
 }
 
@@ -235,5 +235,5 @@ CVMT_CASE(dtb_cbo_block_sizes_follow_each_extension) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

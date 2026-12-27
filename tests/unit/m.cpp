@@ -2,39 +2,39 @@
 
 #include <cstdint>
 
-#include "cvm/cvm.hpp"
-#include "cvm/cpu/exec/modules/m.hpp"
+#include "cvm2/cvm.hpp"
+#include "cvm2/cpu/exec/modules/m.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    using cvmtest::check;
+    using cvm2test::check;
 
-    using regs32 = cvm::vcpu<cvm::isa::rv32i>::regs_t;
-    using regs64 = cvm::vcpu<cvm::isa::rv64i>::regs_t;
+    using regs32 = cvm2::vcpu<cvm2::isa::rv32i>::regs_t;
+    using regs64 = cvm2::vcpu<cvm2::isa::rv64i>::regs_t;
 }
 
 CVMT_CASE(rv32_high_multiply) {
-    check(cvm::detail::exec::m::mul_hi_ss<regs32>(0xFFFF'FFFFu, 2u) == 0xFFFF'FFFFu,
+    check(cvm2::detail::exec::m::mul_hi_ss<regs32>(0xFFFF'FFFFu, 2u) == 0xFFFF'FFFFu,
           "RV32 MULH sign-correction for negative operand");
-    check(cvm::detail::exec::m::mul_hi_su<regs32>(0x8000'0000u, 0xFFFF'FFFFu) == 0x8000'0000u,
+    check(cvm2::detail::exec::m::mul_hi_su<regs32>(0x8000'0000u, 0xFFFF'FFFFu) == 0x8000'0000u,
           "RV32 MULHSU sign-correction for minimum signed operand");
-    check(cvm::detail::exec::m::mul_hi_uu<regs32>(0xFFFF'FFFFu, 0xFFFF'FFFFu) == 0xFFFF'FFFEu,
+    check(cvm2::detail::exec::m::mul_hi_uu<regs32>(0xFFFF'FFFFu, 0xFFFF'FFFFu) == 0xFFFF'FFFEu,
           "RV32 MULHU high half");
 }
 
 CVMT_CASE(rv64_high_multiply) {
-    check(cvm::detail::exec::m::mul_hi_ss<regs64>(0xFFFF'FFFF'FFFF'FFFFull, 2ull) ==
+    check(cvm2::detail::exec::m::mul_hi_ss<regs64>(0xFFFF'FFFF'FFFF'FFFFull, 2ull) ==
               0xFFFF'FFFF'FFFF'FFFFull,
           "RV64 MULH sign-correction for negative operand");
-    check(cvm::detail::exec::m::mul_hi_ss<regs64>(0x8000'0000'0000'0000ull,
+    check(cvm2::detail::exec::m::mul_hi_ss<regs64>(0x8000'0000'0000'0000ull,
                                                    0x8000'0000'0000'0000ull) ==
               0x4000'0000'0000'0000ull,
           "RV64 MULH minimum times minimum");
-    check(cvm::detail::exec::m::mul_hi_su<regs64>(0x8000'0000'0000'0000ull,
+    check(cvm2::detail::exec::m::mul_hi_su<regs64>(0x8000'0000'0000'0000ull,
                                                    0xFFFF'FFFF'FFFF'FFFFull) ==
               0x8000'0000'0000'0000ull,
           "RV64 MULHSU minimum signed times maximum unsigned");
-    check(cvm::detail::exec::m::mul_hi_uu<regs64>(0xFFFF'FFFF'FFFF'FFFFull,
+    check(cvm2::detail::exec::m::mul_hi_uu<regs64>(0xFFFF'FFFF'FFFF'FFFFull,
                                                    0xFFFF'FFFF'FFFF'FFFFull) ==
               0xFFFF'FFFF'FFFF'FFFEull,
           "RV64 MULHU high half");
@@ -46,12 +46,12 @@ namespace {
 
     constexpr std::uint32_t encode_r(std::uint8_t opcode, std::uint8_t funct3,
                                      std::uint8_t funct7 = 0x01) {
-        return cvm::detail::decode::R::encode(opcode, 5, funct3, 6, 7, funct7);
+        return cvm2::detail::decode::R::encode(opcode, 5, funct3, 6, 7, funct7);
     }
 
     template <class... Ext>
     std::uint64_t run_m(std::uint32_t instruction, std::uint64_t a, std::uint64_t b) {
-        cvm::vm<Ext...> machine{0x4000};
+        cvm2::vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(m_code);
         machine.regs().x.st(6, a);
         machine.regs().x.st(7, b);
@@ -64,12 +64,12 @@ namespace {
 }
 
 CVMT_CASE(rv64m_instruction_semantics) {
-    using rv64m = cvm::isa::rv64i;
-    using m = cvm::isa::m;
-    using plain = cvm::vcpu<rv64m>;
+    using rv64m = cvm2::isa::rv64i;
+    using m = cvm2::isa::m;
+    using plain = cvm2::vcpu<rv64m>;
 
     const auto mul = encode_r(0x33, 0);
-    check(cvm::detail::exec::lookup(plain::inst_map, mul) == nullptr,
+    check(cvm2::detail::exec::lookup(plain::inst_map, mul) == nullptr,
           "未启用 M 时 MUL 不应注册");
     check(run_m<rv64m, m>(mul, 0xFFFF'FFFF'FFFF'FFFFull, 3) == 0xFFFF'FFFF'FFFF'FFFDull,
           "MUL 应返回低 XLEN 位");
@@ -128,5 +128,5 @@ CVMT_CASE(rv64m_instruction_semantics) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

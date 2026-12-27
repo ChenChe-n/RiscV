@@ -7,33 +7,33 @@
 #include <cstdio>
 #include <initializer_list>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 #include "../framework/framework.hpp"
 
 namespace {
 
-    using cvmtest::check;
+    using cvm2test::check;
 
-    namespace isa = cvm::isa;
-    namespace enc = cvm::detail::decode;
+    namespace isa = cvm2::isa;
+    namespace enc = cvm2::detail::decode;
 
-    using cvm::mode_m;
-    using cvm::mode_s;
+    using cvm2::mode_m;
+    using cvm2::mode_s;
 
 
     constexpr std::uint64_t mem_size = 1ull << 20;
     constexpr std::uint64_t code     = 0x1000;
     constexpr std::uint64_t trap_vec = 0x3000;
 
-    constexpr std::uint64_t uart_base = cvm::uart::base_addr;
-    constexpr std::uint64_t plic_base = cvm::plic::base_addr;
-    constexpr std::uint64_t msip_base = cvm::msip::base_addr;
+    constexpr std::uint64_t uart_base = cvm2::uart::base_addr;
+    constexpr std::uint64_t plic_base = cvm2::plic::base_addr;
+    constexpr std::uint64_t msip_base = cvm2::msip::base_addr;
     constexpr std::uint64_t p_prio1   = plic_base + 4;
-    constexpr std::uint64_t p_pending = plic_base + cvm::plic::reg_pending;
-    constexpr std::uint64_t p_men     = plic_base + cvm::plic::reg_enable;
+    constexpr std::uint64_t p_pending = plic_base + cvm2::plic::reg_pending;
+    constexpr std::uint64_t p_men     = plic_base + cvm2::plic::reg_enable;
     constexpr std::uint64_t p_sen     = p_men + 0x80;
-    constexpr std::uint64_t p_mthr    = plic_base + cvm::plic::reg_context;
+    constexpr std::uint64_t p_mthr    = plic_base + cvm2::plic::reg_context;
     constexpr std::uint64_t p_mclaim  = p_mthr + 4;
     constexpr std::uint64_t p_sthr    = p_mthr + 0x1000;
     constexpr std::uint64_t p_sclaim  = p_sthr + 4;
@@ -57,13 +57,13 @@ namespace {
     constexpr std::uint64_t st_sie   = std::uint64_t{1} << 1;
     constexpr std::uint32_t mret_inst = 0x3020'0073u;
 
-    using vm_t = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_s, isa::mode_u,
+    using vm_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_s, isa::mode_u,
                          isa::vio_uart, isa::vio_plic, isa::vio_msip>;
 
     static_assert(vm_t::windowed);
     static_assert(vm_t::vram_t::window_layout().size() == 3);
-    static_assert(cvm::uart::irq_source == 1 && cvm::virtio_blk::irq_source == 2);
-    static_assert(cvm::detail::has_plic<vm_t::vio_t> && cvm::detail::has_msip<vm_t::vio_t>);
+    static_assert(cvm2::uart::irq_source == 1 && cvm2::virtio_blk::irq_source == 2);
+    static_assert(cvm2::detail::has_plic<vm_t::vio_t> && cvm2::detail::has_msip<vm_t::vio_t>);
 
     template <class VM>
     void put(VM& m, std::uint64_t addr, std::initializer_list<std::uint32_t> insts) {
@@ -87,13 +87,13 @@ namespace {
 
     template <class T, class VM>
     T mmio_read(VM& m, std::uint64_t pa) {
-        cvm::load_result<T> r = m.mem().template load<T>(pa);
+        cvm2::load_result<T> r = m.mem().template load<T>(pa);
         check(!r.err, "MMIO 读不该失败");
         return r.value;
     }
 
     template <class T, class VM>
-    cvm::trap_ptr mmio_store(VM& m, std::uint64_t pa, T v) {
+    cvm2::trap_ptr mmio_store(VM& m, std::uint64_t pa, T v) {
         return m.mem().template store<T>(pa, v);
     }
 
@@ -101,7 +101,7 @@ namespace {
     template <class VM>
     void raise_uart_line(VM& m) {
         m.io().template get<isa::vio_uart>().put_input('i');
-        check(!mmio_store<std::uint8_t>(m, uart_base + 1, cvm::uart::ier_rx),
+        check(!mmio_store<std::uint8_t>(m, uart_base + 1, cvm2::uart::ier_rx),
               "客户机应能开接收中断");
     }
 
@@ -163,7 +163,7 @@ CVMT_CASE(machine_delivery) {
         m.regs().csr.write(csr_mtvec, trap_vec);
         m.regs().csr.write(csr_mie, std::uint64_t{1} << 11);
         m.regs().csr.write(csr_mstatus, st_mie);
-        cvm::detail::deliver::sync(m.regs(), m.mem());
+        cvm2::detail::deliver::sync(m.regs(), m.mem());
 
         check(!mmio_store<std::uint32_t>(m, p_prio1, 1), "应能写优先级");
         check(!mmio_store<std::uint32_t>(m, p_men, src1_bit), "应能开机器级使能");
@@ -256,7 +256,7 @@ CVMT_CASE(software_irq) {
         m.regs().csr.write(csr_mtvec, trap_vec);
         m.regs().csr.write(csr_mie, std::uint64_t{1} << 3);
         m.regs().csr.write(csr_mstatus, st_mie);
-        cvm::detail::deliver::sync(m.regs(), m.mem());
+        cvm2::detail::deliver::sync(m.regs(), m.mem());
 
         put(m, code, {addi(5, 0, 1)});
         m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
@@ -286,5 +286,5 @@ CVMT_CASE(software_irq) {
 } // namespace
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

@@ -10,10 +10,10 @@
 #include <cstdio>
 #include <vector>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
-namespace isa = cvm::isa;
-namespace enc = cvm::detail::decode;
+namespace isa = cvm2::isa;
+namespace enc = cvm2::detail::decode;
 
 namespace {
 
@@ -149,7 +149,7 @@ namespace {
         const std::uint32_t mret = 0x3020'0073u;
         vm.mem().template store<std::uint32_t>(mret_site, mret);
 
-        namespace ca = cvm::detail::reg::csr_addr;
+        namespace ca = cvm2::detail::reg::csr_addr;
         auto*      cs = &vm.regs().csr;
         cs->write(ca::mtvec, mret_site + 0x1000); // 陷入即死循环：正常路径不该走到
         cs->write(ca::mepc, code_base);
@@ -169,7 +169,7 @@ namespace {
     /// 而同一档在两次构建之间对比，量的是取指快路径本身
     template <bool Paged, class... Ext>
     Result run(const char* name) {
-        using VM = cvm::vm<Ext...>;
+        using VM = cvm2::vm<Ext...>;
         VM vm(mem_size);
         load(vm, prog_alu());
         if constexpr (Paged)

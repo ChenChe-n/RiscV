@@ -11,33 +11,33 @@
 #include <cstring>
 #include <vector>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 #include "../framework/framework.hpp"
 
 namespace {
 
-    using cvmtest::check;
+    using cvm2test::check;
 
-    namespace isa = cvm::isa;
+    namespace isa = cvm2::isa;
 
-    using mem_plain = cvm::vram<isa::rv32i>;
-    using mem_a     = cvm::vram<isa::rv32i, isa::a>;
-    using mem_sv32  = cvm::vram<isa::rv32i, isa::sv32>;
-    using mem_sv39  = cvm::vram<isa::rv64i, isa::sv39>;
-    using mem_asv32 = cvm::vram<isa::rv32i, isa::a, isa::sv32>;
+    using mem_plain = cvm2::vram<isa::rv32i>;
+    using mem_a     = cvm2::vram<isa::rv32i, isa::a>;
+    using mem_sv32  = cvm2::vram<isa::rv32i, isa::sv32>;
+    using mem_sv39  = cvm2::vram<isa::rv64i, isa::sv39>;
+    using mem_asv32 = cvm2::vram<isa::rv32i, isa::a, isa::sv32>;
 
 
 
     template <class M>
-    concept has_ctx = requires(M& m, cvm::detail::vram::mmu_ctx c) { m.set_ctx(c); };
+    concept has_ctx = requires(M& m, cvm2::detail::vram::mmu_ctx c) { m.set_ctx(c); };
 
     /// 把一次访存的结果收敛成「有错就返回原因」，供下面的断言直接判断类型
     template <class T>
-    cvm::trap_ptr err_of(cvm::load_result<T> r) {
+    cvm2::trap_ptr err_of(cvm2::load_result<T> r) {
         return std::move(r.err);
     }
-    inline cvm::trap_ptr err_of(cvm::trap_ptr e) {
+    inline cvm2::trap_ptr err_of(cvm2::trap_ptr e) {
         return e;
     }
 
@@ -50,7 +50,7 @@ namespace {
     /// 表达式是否返回了指定类型的陷入
     template <class E, class F>
     bool throws(F f) {
-        const cvm::trap_ptr t = f();
+        const cvm2::trap_ptr t = f();
         return t && std::holds_alternative<E>(*t);
     }
 
@@ -102,17 +102,17 @@ CVMT_CASE(guest_little_endian) {
         check(mem.fetch<std::uint32_t>(0x1FFE).value == value, "cross-page fetch decodes little-endian bytes");
 
         std::uint8_t simulated_big_endian_store[4]{};
-        cvm::detail::vram::storage_detail::store_guest<std::uint32_t, true>(
+        cvm2::detail::vram::storage_detail::store_guest<std::uint32_t, true>(
             reinterpret_cast<std::byte*>(simulated_big_endian_store), value);
         const std::uint8_t simulated_be[] = {0x11, 0x22, 0x33, 0x44};
         check(std::memcmp(simulated_big_endian_store, simulated_be, sizeof(simulated_be)) == 0,
               "forced big-endian scalar store executes conversion branch");
         const std::uint32_t simulated_big_endian_load =
-            cvm::detail::vram::storage_detail::load_guest<std::uint32_t, true>(
+            cvm2::detail::vram::storage_detail::load_guest<std::uint32_t, true>(
                 reinterpret_cast<const std::byte*>(le32));
         check(simulated_big_endian_load == 0x4433'2211,
               "forced big-endian scalar load executes conversion branch");
-        using forced_be_bytes = cvm::detail::vram::storage_detail::guest_byte_array<std::uint32_t, true>;
+        using forced_be_bytes = cvm2::detail::vram::storage_detail::guest_byte_array<std::uint32_t, true>;
         const auto split_store_be = forced_be_bytes::from_value(value);
         const auto split_load_be = [&] {
             forced_be_bytes bytes{};
@@ -125,7 +125,7 @@ CVMT_CASE(guest_little_endian) {
 
         struct aggregate_bytes { std::uint8_t bytes[4]; };
         const std::uint8_t aggregate_raw[] = {0x11, 0x22, 0x33, 0x44};
-        const auto aggregate = cvm::detail::vram::storage_detail::load_guest<aggregate_bytes, true>(
+        const auto aggregate = cvm2::detail::vram::storage_detail::load_guest<aggregate_bytes, true>(
             reinterpret_cast<const std::byte*>(aggregate_raw));
         check(std::memcmp(aggregate.bytes, aggregate_raw, sizeof(aggregate_raw)) == 0,
               "forced host endian leaves aggregate byte layout intact");
@@ -133,11 +133,11 @@ CVMT_CASE(guest_little_endian) {
 
 CVMT_CASE(bounds) {
         mem_plain mem{limit};
-        check(throws<cvm::memory_fault>([&] { return err_of(mem.load<std::uint32_t>(limit)); }),
+        check(throws<cvm2::memory_fault>([&] { return err_of(mem.load<std::uint32_t>(limit)); }),
               "越界读抛 memory_fault");
-        check(throws<cvm::memory_fault>([&] { return err_of(mem.store<std::uint8_t>(limit, 1)); }),
+        check(throws<cvm2::memory_fault>([&] { return err_of(mem.store<std::uint8_t>(limit, 1)); }),
               "越界写抛 memory_fault");
-        check(throws<cvm::memory_fault>([&] { return err_of(mem.write(limit - 1, "ab", 2)); }),
+        check(throws<cvm2::memory_fault>([&] { return err_of(mem.write(limit - 1, "ab", 2)); }),
               "宿主写跨过末端抛 memory_fault");
         check(mem.in_range(limit - 1, 1) && !mem.in_range(limit, 1), "in_range 边界正确");
 
@@ -148,8 +148,8 @@ CVMT_CASE(bounds) {
                                           0x7FFF'FFFF'FFFF'FFFFull};
         bool all_load = true, all_store = true;
         for (std::uint64_t a : huge) {
-            all_load &= throws<cvm::memory_fault>([&] { return err_of(mem.load<std::uint32_t>(a)); });
-            all_store &= throws<cvm::memory_fault>([&] { return err_of(mem.store<std::uint32_t>(a, 1)); });
+            all_load &= throws<cvm2::memory_fault>([&] { return err_of(mem.load<std::uint32_t>(a)); });
+            all_store &= throws<cvm2::memory_fault>([&] { return err_of(mem.store<std::uint32_t>(a, 1)); });
         }
         check(all_load, "极大地址的读一律抛 memory_fault");
         check(all_store, "极大地址的写一律抛 memory_fault");
@@ -181,7 +181,7 @@ CVMT_CASE(block_mapping) {
         check(ld<std::uint8_t>(mem, 0x2000 + 4097) == 1, "块映射跨页仍可读");
         check(mem.pages() == 0, "块映射不占页池");
 
-        check(throws<cvm::memory_fault>([&] { return err_of(mem.store<std::uint8_t>(0x2000, 0x55)); }),
+        check(throws<cvm2::memory_fault>([&] { return err_of(mem.store<std::uint8_t>(0x2000, 0x55)); }),
               "只读块映射的写抛 memory_fault");
         check(rom[0] == 0, "只读块的宿主缓冲没被改动");
 
@@ -230,7 +230,7 @@ CVMT_CASE(modes) {
         // 保留集本身 16 B，但末端成员可以落进基类尾部的填充里，实际多出来的
         // 是 8 还是 16 由 ABI 决定（MSVC 复用尾部填充）。要守的性质是
         // 「a 只带来保留集、不带来别的状态」，所以取上界而不是等号
-        check(sizeof(mem_a) - sizeof(mem_plain) <= sizeof(cvm::detail::vram::reservation),
+        check(sizeof(mem_a) - sizeof(mem_plain) <= sizeof(cvm2::detail::vram::reservation),
               "启用 a 只多出保留集本身");
         // 裸模式只剩必需成员：两段容器 + 已用页数 + 上界。空策略对象靠
         // CVM_NO_UNIQUE_ADDRESS 折零；MSVC 在「基类子对象之上再摆空成员」这一处
@@ -267,9 +267,9 @@ CVMT_CASE(sv32_translate) {
         mem.store_phys<std::uint32_t>(root + vpn1 * 4, ((leaf_tab >> 12) << 10) | pte_v);
         mem.store_phys<std::uint32_t>(leaf_tab + vpn0 * 4, ((pa >> 12) << 10) | leaf_flags);
 
-        cvm::detail::vram::mmu_ctx ctx{};
+        cvm2::detail::vram::mmu_ctx ctx{};
         ctx.satp  = (1u << 31) | 1u; // MODE = Sv32，根 PPN = 1
-        ctx.level = cvm::mode_s;
+        ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
         check(mem.paging(), "satp.MODE = 1 之后开始翻译");
 
@@ -281,13 +281,13 @@ CVMT_CASE(sv32_translate) {
         // 与「软件改页表后要栅栏」是同一条契约
         const std::uint32_t ro_pte = ((pa >> 12) << 10) | (leaf_flags & ~pte_w);
         mem.write(leaf_tab + vpn0 * 4, &ro_pte, sizeof(ro_pte));
-        check(throws<cvm::page_fault>([&] { return err_of(mem.store<std::uint8_t>(va, 1)); }),
+        check(throws<cvm2::page_fault>([&] { return err_of(mem.store<std::uint8_t>(va, 1)); }),
               "只读页的写抛 page_fault");
 
         // 未置 A 位 → Svade 下同样是 page_fault
         const std::uint32_t na_pte = ((pa >> 12) << 10) | (leaf_flags & ~pte_a);
         mem.write(leaf_tab + vpn0 * 4, &na_pte, sizeof(na_pte));
-        check(throws<cvm::page_fault>([&] { return err_of(mem.load<std::uint8_t>(va)); }),
+        check(throws<cvm2::page_fault>([&] { return err_of(mem.load<std::uint8_t>(va)); }),
               "A 位未置的读抛 page_fault");
 
         // 回到 Bare 就不翻译了
@@ -322,9 +322,9 @@ CVMT_CASE(sv39_translate) {
         mem.store_phys<std::uint64_t>(lv1 + vpn1 * 8, ((lv0 >> 12) << 10) | pte_v);
         mem.store_phys<std::uint64_t>(lv0 + vpn0 * 8, ((pa >> 12) << 10) | leaf_flags);
 
-        cvm::detail::vram::mmu_ctx ctx{};
+        cvm2::detail::vram::mmu_ctx ctx{};
         ctx.satp  = (8ull << 60) | 1ull; // MODE = Sv39，根 PPN = 1
-        ctx.level = cvm::mode_s;
+        ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
         check(mem.paging(), "satp.MODE = 8 之后开始翻译");
 
@@ -344,7 +344,7 @@ CVMT_CASE(sv39_translate) {
 
         // VA[63:39] 必须等于 VA[38]，否则是垃圾地址
         constexpr std::uint64_t bad = 0x0000'0100'0000'0000ull;
-        check(throws<cvm::page_fault>([&] { return err_of(mem.load<std::uint8_t>(bad)); }),
+        check(throws<cvm2::page_fault>([&] { return err_of(mem.load<std::uint8_t>(bad)); }),
               "非规范 VA 抛 page_fault");
 
         // 取指路径同样翻译
@@ -358,7 +358,7 @@ CVMT_CASE(sv39_translate) {
         for (std::uint64_t b : high_bits) {
             const std::uint64_t bad_pte = ((pa >> 12) << 10) | leaf_flags | b;
             mem.write(lv0 + vpn0 * 8, &bad_pte, sizeof(bad_pte));
-            all_high &= throws<cvm::page_fault>([&] { return err_of(mem.load<std::uint8_t>(va)); });
+            all_high &= throws<cvm2::page_fault>([&] { return err_of(mem.load<std::uint8_t>(va)); });
         }
         check(all_high, "PTE 的 N / PBMT / 保留位置位一律 page_fault");
         const std::uint64_t good_pte = ((pa >> 12) << 10) | leaf_flags;
@@ -389,9 +389,9 @@ CVMT_CASE(sv39_fetch_cross_page) {
         mem.write(0x5000, filler, 2);
         mem.write(pa0 + 0xffe, lo, 2);
 
-        cvm::detail::vram::mmu_ctx ctx{};
+        cvm2::detail::vram::mmu_ctx ctx{};
         ctx.satp  = (8ull << 60) | 1ull;
-        ctx.level = cvm::mode_s;
+        ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
 
         check(mem.fetch<std::uint16_t>(va + 0xffe).value == 0x3783, "页尾半字仍从本页读");
@@ -403,7 +403,7 @@ CVMT_CASE(sv39_fetch_cross_page) {
         // 下一页不可执行时，跨页取指必须报取指缺页，而不是借数据权限读出来
         const std::uint64_t nx = ((pa1 >> 12) << 10) | (leaf & ~pte_x);
         mem.write(lv0 + 1 * 8, &nx, sizeof(nx));
-        check(throws<cvm::page_fault>([&] {
+        check(throws<cvm2::page_fault>([&] {
                   return err_of(mem.fetch<std::uint32_t>(va + 0xffe));
               }),
               "跨页取指对下一页判执行权限");
@@ -411,7 +411,7 @@ CVMT_CASE(sv39_fetch_cross_page) {
         const std::uint16_t cnop = 0x0001;
         mem.write(pa0 + 0xffe, &cnop, sizeof(cnop));
         mem.bump_version();
-        const auto compressed = cvm::detail::exec::fetch<true>(mem, va + 0xffe);
+        const auto compressed = cvm2::detail::exec::fetch<true>(mem, va + 0xffe);
         check(!compressed.err && compressed.inst == cnop,
               "页尾压缩指令不应因下一页不可执行而误报取指异常");
     }
@@ -438,9 +438,9 @@ CVMT_CASE(sv39_fetch_cross_page) {
         mem.store_phys<std::uint64_t>(pa_big, old_value);
         mem.store_phys<std::uint64_t>(pa_alt, new_value);
 
-        cvm::detail::vram::mmu_ctx ctx{};
+        cvm2::detail::vram::mmu_ctx ctx{};
         ctx.satp  = (8ull << 60) | (root >> 12);
-        ctx.level = cvm::mode_s;
+        ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
 
         check(ld<std::uint64_t>(mem, va) == old_value, "超级页首次翻译读到 2MB 基址上的页");
@@ -458,8 +458,8 @@ CVMT_CASE(sv39_fetch_cross_page) {
     ///
     /// 用带 S/U 与 PMP 的档：没有保护策略时 allows 恒真，保护那一维测不出来
     CVMT_CASE(sv39_slot_stamp) {
-        using mem_t = cvm::vram<isa::rv64i, isa::mode_s, isa::mode_u, isa::sv39>;
-        using pmp_t = cvm::detail::vram::pmp_file;
+        using mem_t = cvm2::vram<isa::rv64i, isa::mode_s, isa::mode_u, isa::sv39>;
+        using pmp_t = cvm2::detail::vram::pmp_file;
 
         mem_t mem{limit};
 
@@ -482,21 +482,21 @@ CVMT_CASE(sv39_fetch_cross_page) {
         pmp.set_addr(0, ~std::uint64_t{0}); // NAPOT 全 1 = 整段物理空间
         pmp.set_cfg(0, pmp_t::r | pmp_t::w | pmp_t::x | pmp_t::a_napot);
 
-        cvm::detail::vram::mmu_ctx ctx{};
+        cvm2::detail::vram::mmu_ctx ctx{};
         ctx.satp  = (8ull << 60) | (root >> 12);
-        ctx.level = cvm::mode_u;
+        ctx.level = cvm2::mode_u;
         mem.set_ctx(ctx);
 
         check(ld<std::uint64_t>(mem, va) == value, "用户级读用户页（顺带填槽）");
 
         // 同一份 satp，只换特权级：用户页在监督级且 SUM 关闭时不可读。
         // 槽若不跟着失效，这一次会直接按旧结论从页指针拷贝
-        ctx.level = cvm::mode_s;
+        ctx.level = cvm2::mode_s;
         ctx.sum   = false;
         mem.set_ctx(ctx);
-        check(throws<cvm::page_fault>([&] { return err_of(mem.load<std::uint8_t>(va)); }),
+        check(throws<cvm2::page_fault>([&] { return err_of(mem.load<std::uint8_t>(va)); }),
               "换特权级后数据槽不放行");
-        check(throws<cvm::page_fault>([&] { return err_of(mem.fetch<std::uint16_t>(va)); }),
+        check(throws<cvm2::page_fault>([&] { return err_of(mem.fetch<std::uint16_t>(va)); }),
               "换特权级后取指槽不放行");
 
         // SUM 是第二个能让结论翻转的方向位
@@ -510,7 +510,7 @@ CVMT_CASE(sv39_fetch_cross_page) {
         check(ld<std::uint64_t>(mem, va) == value, "PMP 放行后写读往返");
 
         pmp.set_cfg(0, pmp_t::r | pmp_t::x | pmp_t::a_napot);
-        check(throws<cvm::memory_fault>([&] { return err_of(mem.store<std::uint8_t>(va, 1)); }),
+        check(throws<cvm2::memory_fault>([&] { return err_of(mem.store<std::uint8_t>(va, 1)); }),
               "拿掉写权后写槽不放行");
         check(ld<std::uint8_t>(mem, va) == static_cast<std::uint8_t>(value & 0xFF),
               "拿掉写权不影响读");
@@ -518,17 +518,17 @@ CVMT_CASE(sv39_fetch_cross_page) {
         // 取指槽同理：先让用户级取一次指把槽填上，再单独拿掉执行权。
         // 页本身是用户页，监督级取指本来就被页权限拦下，测不到保护那一维
         pmp.set_cfg(0, pmp_t::r | pmp_t::w | pmp_t::x | pmp_t::a_napot);
-        ctx.level = cvm::mode_u;
+        ctx.level = cvm2::mode_u;
         mem.set_ctx(ctx);
         check(!mem.fetch<std::uint16_t>(va).err, "用户级取指成功（顺带填槽）");
 
         pmp.set_cfg(0, pmp_t::r | pmp_t::w | pmp_t::a_napot);
-        check(throws<cvm::memory_fault>([&] { return err_of(mem.fetch<std::uint16_t>(va)); }),
+        check(throws<cvm2::memory_fault>([&] { return err_of(mem.fetch<std::uint16_t>(va)); }),
               "拿掉执行权后取指槽不放行");
 
         // 版本：栅栏之后改页表必须立刻生效，这一次改的是叶项指向
         pmp.set_cfg(0, pmp_t::r | pmp_t::w | pmp_t::x | pmp_t::a_napot);
-        ctx.level = cvm::mode_s;
+        ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
         constexpr std::uint64_t pa2 = 0x6000;
         mem.store_phys<std::uint64_t>(pa2, value ^ 0xFFFFull);
@@ -565,9 +565,9 @@ CVMT_CASE(sv39_fetch_cross_page) {
             m32.write(pa0, bytes, sizeof(bytes));            // 页首的整条指令
             m32.write(pa0 + 0xFFE, bytes, 2);                // 页尾那一半
             m32.write(pa1, bytes + 2, 2);                    // 下一页页首的另一半
-            cvm::detail::vram::mmu_ctx c{};
+            cvm2::detail::vram::mmu_ctx c{};
             c.satp  = (1u << 31) | (root >> 12);
-            c.level = cvm::mode_s;
+            c.level = cvm2::mode_s;
             m32.set_ctx(c);
             check(m32.fetch<std::uint32_t>(va).value == inst, "Sv32 取指");
             check(m32.fetch<std::uint32_t>(va + 0xFFE).value == inst, "Sv32 页尾跨页取指");
@@ -595,9 +595,9 @@ CVMT_CASE(sv39_fetch_cross_page) {
             m39.write(pa0, bytes, sizeof(bytes));
             m39.write(pa0 + 0xFFE, bytes, 2);
             m39.write(pa1, bytes + 2, 2);
-            cvm::detail::vram::mmu_ctx c{};
+            cvm2::detail::vram::mmu_ctx c{};
             c.satp  = (8ull << 60) | (root >> 12);
-            c.level = cvm::mode_s;
+            c.level = cvm2::mode_s;
             m39.set_ctx(c);
             check(m39.fetch<std::uint32_t>(va).value == inst, "Sv39 取指");
             check(m39.fetch<std::uint32_t>(va + 0xFFE).value == inst, "Sv39 页尾跨页取指");
@@ -631,13 +631,13 @@ CVMT_CASE(aliased_reservation) {
         mem.store_phys<std::uint32_t>(leaf_tab + ((va1 >> 12) & 0x3FF) * 4, ((pa >> 12) << 10) | flags);
         mem.store_phys<std::uint32_t>(leaf_tab + ((va2 >> 12) & 0x3FF) * 4, ((pa >> 12) << 10) | flags);
 
-        cvm::detail::vram::mmu_ctx ctx{};
+        cvm2::detail::vram::mmu_ctx ctx{};
         ctx.satp  = (1u << 31) | 1u;
-        ctx.level = cvm::mode_s;
+        ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
 
-        constexpr auto load_acc  = cvm::page_fault::access::load;
-        constexpr auto store_acc = cvm::page_fault::access::store;
+        constexpr auto load_acc  = cvm2::page_fault::access::load;
+        constexpr auto store_acc = cvm2::page_fault::access::store;
 
         check(mem.phys_of(va1, load_acc).pa == pa && mem.phys_of(va2, load_acc).pa == pa,
               "两个 VA 翻译到同一物理页");
@@ -660,5 +660,5 @@ CVMT_CASE(aliased_reservation) {
 } // namespace
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

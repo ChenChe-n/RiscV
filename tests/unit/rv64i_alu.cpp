@@ -5,13 +5,13 @@
 #include <format>
 #include <variant>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    namespace enc = cvm::detail::decode;
-    namespace isa = cvm::isa;
-    using cvmtest::check;
+    namespace enc = cvm2::detail::decode;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
 
     constexpr std::uint64_t base = 0x1000;
 
@@ -26,7 +26,7 @@ namespace {
 
     template <class... Ext>
     std::uint64_t run(std::uint32_t inst, std::uint64_t a, std::uint64_t b = 0) {
-        cvm::vm<Ext...> machine{0x4000};
+        cvm2::vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         machine.regs().x.st(6, a);
         machine.regs().x.st(7, b);
@@ -39,11 +39,11 @@ namespace {
 
     template <class... Ext>
     bool illegal(std::uint32_t inst) {
-        cvm::vm<Ext...> machine{0x4000};
+        cvm2::vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         machine.mem().template store<std::uint32_t>(base, inst);
         const auto trap = machine.step();
-        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+        return trap && std::holds_alternative<cvm2::illegal_instruction>(*trap);
     }
 }
 
@@ -116,7 +116,7 @@ CVMT_CASE(rv64i_control_flow_branches) {
     using rv64i = isa::rv64i;
     const auto branch = [](std::uint8_t funct3, std::uint64_t lhs, std::uint64_t rhs,
                            std::int32_t offset, bool taken) {
-        cvm::vm<rv64i> machine{0x4000};
+        cvm2::vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(6, lhs);
         machine.regs().x.st(7, rhs);
@@ -145,7 +145,7 @@ CVMT_CASE(rv64i_control_flow_branches) {
 CVMT_CASE(rv64i_control_flow_jumps) {
     using rv64i = isa::rv64i;
     {
-        cvm::vm<rv64i> machine{0x4000};
+        cvm2::vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         const auto inst = enc::J::encode(0x6F, 5, 20);
         machine.mem().template store<std::uint32_t>(base, inst);
@@ -154,7 +154,7 @@ CVMT_CASE(rv64i_control_flow_jumps) {
               "JAL takes positive offset and writes sequential link address");
     }
     {
-        cvm::vm<rv64i> machine{0x4000};
+        cvm2::vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         const auto inst = enc::J::encode(0x6F, 0, -12);
         machine.mem().template store<std::uint32_t>(base, inst);
@@ -163,7 +163,7 @@ CVMT_CASE(rv64i_control_flow_jumps) {
               "JAL supports backward offset and discards link to x0");
     }
     {
-        cvm::vm<rv64i> machine{0x4000};
+        cvm2::vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(6, base + 0x21);
         const auto inst = enc::I::encode(0x67, 5, 0, 6, 0);
@@ -173,7 +173,7 @@ CVMT_CASE(rv64i_control_flow_jumps) {
               "JALR clears target bit 0 and writes sequential link address");
     }
     {
-        cvm::vm<rv64i> machine{0x4000};
+        cvm2::vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(6, base + 0x40);
         const auto inst = enc::I::encode(0x67, 0, 0, 6, 0);
@@ -189,7 +189,7 @@ CVMT_CASE(rv64i_control_flow_jumps) {
 
 CVMT_CASE(rv64i_memory_load_store) {
     using rv64i = isa::rv64i;
-    cvm::vm<rv64i> machine{0x4000};
+    cvm2::vm<rv64i> machine{0x4000};
     constexpr std::uint64_t data = 0x3000;
     machine.regs().pc = base;
     machine.regs().x.st(6, data);
@@ -254,7 +254,7 @@ CVMT_CASE(rv64i_xlen_specific_memory_and_word_encodings) {
 CVMT_CASE(rv64i_control_transfer_misaligned_target) {
     using rv64i = isa::rv64i;
     {
-        cvm::vm<rv64i> machine{0x4000};
+        cvm2::vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(6, 0);
         machine.regs().x.st(7, 1);
@@ -265,44 +265,44 @@ CVMT_CASE(rv64i_control_transfer_misaligned_target) {
               "not-taken branch does not fault on its misaligned encoded target");
     }
     {
-        cvm::vm<rv64i> machine{0x4000};
+        cvm2::vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(6, 9);
         machine.regs().x.st(7, 9);
         const auto inst = enc::B::encode(0x63, 0, 6, 7, 2); // BEQ target is halfword-only aligned.
         machine.mem().template store<std::uint32_t>(base, inst);
         const auto trap = machine.step();
-        check(trap && std::holds_alternative<cvm::misaligned_fetch>(*trap) &&
-                  std::get<cvm::misaligned_fetch>(*trap).addr == base + 2 && machine.pc() == base,
+        check(trap && std::holds_alternative<cvm2::misaligned_fetch>(*trap) &&
+                  std::get<cvm2::misaligned_fetch>(*trap).addr == base + 2 && machine.pc() == base,
               "taken branch reports target and traps before changing PC with IALIGN=32");
     }
     {
-        cvm::vm<rv64i> machine{0x4000};
+        cvm2::vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(5, 0xAABB'CCDD);
         const auto inst = enc::J::encode(0x6F, 5, 2);
         machine.mem().template store<std::uint32_t>(base, inst);
         const auto trap = machine.step();
-        check(trap && std::holds_alternative<cvm::misaligned_fetch>(*trap) &&
-                  std::get<cvm::misaligned_fetch>(*trap).addr == base + 2 &&
+        check(trap && std::holds_alternative<cvm2::misaligned_fetch>(*trap) &&
+                  std::get<cvm2::misaligned_fetch>(*trap).addr == base + 2 &&
                   machine.pc() == base && machine.regs().x.ld(5) == 0xAABB'CCDD,
               "JAL reports target and traps without updating PC or link register");
     }
     {
-        cvm::vm<rv64i> machine{0x4000};
+        cvm2::vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(5, 0xAABB'CCDD);
         machine.regs().x.st(6, base + 0x22);
         const auto inst = enc::I::encode(0x67, 5, 0, 6, 0);
         machine.mem().template store<std::uint32_t>(base, inst);
         const auto trap = machine.step();
-        check(trap && std::holds_alternative<cvm::misaligned_fetch>(*trap) &&
-                  std::get<cvm::misaligned_fetch>(*trap).addr == base + 0x22 &&
+        check(trap && std::holds_alternative<cvm2::misaligned_fetch>(*trap) &&
+                  std::get<cvm2::misaligned_fetch>(*trap).addr == base + 0x22 &&
                   machine.pc() == base && machine.regs().x.ld(5) == 0xAABB'CCDD,
               "JALR reports target and traps without updating PC or link register");
     }
     {
-        cvm::vm<rv64i, isa::c> machine{0x4000};
+        cvm2::vm<rv64i, isa::c> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(6, base + 0x22);
         const auto inst = enc::I::encode(0x67, 0, 0, 6, 0);
@@ -315,36 +315,36 @@ CVMT_CASE(rv64i_control_transfer_misaligned_target) {
 
 CVMT_CASE(rv64i_misaligned_control_transfer_delivers_target_mtval) {
     using rv64i = isa::rv64i;
-    cvm::vm<rv64i, isa::zicsr, isa::mode_u> machine{0x4000};
+    cvm2::vm<rv64i, isa::zicsr, isa::mode_u> machine{0x4000};
     constexpr std::uint64_t code = 0x1000;
     constexpr std::uint64_t trap_code = 0x3000;
     const auto beq = enc::B::encode(0x63, 0, 6, 7, 2);
     machine.mem().template store<std::uint32_t>(code, beq);
     machine.regs().x.st(6, 1);
     machine.regs().x.st(7, 1);
-    machine.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, trap_code);
+    machine.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, trap_code);
     machine.regs().pc = code;
 
     const auto trap = machine.step();
     check(!trap, std::format("misaligned branch is internally delivered (trap returned={})", bool(trap)));
-    check(machine.regs().csr.level() == cvm::mode_m && machine.pc() == trap_code,
+    check(machine.regs().csr.level() == cvm2::mode_m && machine.pc() == trap_code,
           std::format("M vector state level={} pc={:#x}", static_cast<unsigned>(machine.regs().csr.level()),
                       static_cast<std::uint64_t>(machine.pc())));
     std::uint64_t mepc = 0, mtval = 0, mcause = ~std::uint64_t{0};
-    machine.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
-    machine.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    machine.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    machine.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
+    machine.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    machine.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
     check(mepc == code, "M trap mepc points to the branch instruction");
     check(mtval == code + 2, std::format("M trap mtval reports target: got {:#x}", mtval));
     check(mcause == 0, "misaligned branch target reports cause 0");
 
-    cvm::vm<rv64i, isa::zicsr, isa::mode_u> fetch_machine{0x4000};
-    fetch_machine.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, trap_code);
+    cvm2::vm<rv64i, isa::zicsr, isa::mode_u> fetch_machine{0x4000};
+    fetch_machine.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, trap_code);
     fetch_machine.regs().pc = code + 2;
     const auto fetch_trap = fetch_machine.step();
-    fetch_machine.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
-    fetch_machine.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    fetch_machine.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    fetch_machine.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
+    fetch_machine.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    fetch_machine.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
     check(!fetch_trap && fetch_machine.pc() == trap_code && mepc == code + 2 &&
               mtval == code + 2 && mcause == 0,
           "unaligned instruction fetch still reports its own PC as mtval");
@@ -352,19 +352,19 @@ CVMT_CASE(rv64i_misaligned_control_transfer_delivers_target_mtval) {
 
 CVMT_CASE(rv64i_memory_access_faults_preserve_architectural_state) {
     using rv64i = isa::rv64i;
-    cvm::vm<rv64i> machine{0x4000};
+    cvm2::vm<rv64i> machine{0x4000};
     machine.regs().pc = base;
     machine.regs().x.st(5, 0xCAFE'BABE'DEAD'1234ull);
     machine.regs().x.st(6, 0x4000); // First byte beyond the allocated RAM.
     auto load_inst = enc::I::encode(0x03, 5, 3, 6, 0); // LD x5, 0(x6)
     machine.mem().template store<std::uint32_t>(base, load_inst);
     auto trap = machine.step();
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap),
           "out-of-range LD returns a memory access fault");
-    if (trap && std::holds_alternative<cvm::memory_fault>(*trap)) {
-        const auto& fault = std::get<cvm::memory_fault>(*trap);
+    if (trap && std::holds_alternative<cvm2::memory_fault>(*trap)) {
+        const auto& fault = std::get<cvm2::memory_fault>(*trap);
         check(fault.addr == 0x4000 && fault.len == 8 &&
-                  fault.kind == cvm::memory_fault::access::load,
+                  fault.kind == cvm2::memory_fault::access::load,
               "LD fault reports exact address, width, and access kind");
     }
     check(machine.pc() == base && machine.regs().x.ld(5) == 0xCAFE'BABE'DEAD'1234ull,
@@ -375,12 +375,12 @@ CVMT_CASE(rv64i_memory_access_faults_preserve_architectural_state) {
     const auto store_inst = enc::S::encode(0x23, 3, 6, 7, 0); // SD x7, 0(x6)
     machine.mem().template store<std::uint32_t>(base + 4, store_inst);
     trap = machine.step();
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap),
           "out-of-range SD returns a memory access fault");
-    if (trap && std::holds_alternative<cvm::memory_fault>(*trap)) {
-        const auto& fault = std::get<cvm::memory_fault>(*trap);
+    if (trap && std::holds_alternative<cvm2::memory_fault>(*trap)) {
+        const auto& fault = std::get<cvm2::memory_fault>(*trap);
         check(fault.addr == 0x4000 && fault.len == 8 &&
-                  fault.kind == cvm::memory_fault::access::store,
+                  fault.kind == cvm2::memory_fault::access::store,
               "SD fault reports exact address, width, and access kind");
     }
     check(machine.pc() == base + 4,
@@ -394,7 +394,7 @@ CVMT_CASE(rv64i_fence_reserved_configurations) {
                                      0x1330'000Fu, // Reserved fm is treated as fm=0
                                      0x0000'808Fu  // Reserved rd/rs1 fields are ignored
                                      }) {
-        cvm::vm<rv64i> machine{0x4000};
+        cvm2::vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.mem().template store<std::uint32_t>(base, inst);
         const auto trap = machine.step();
@@ -404,6 +404,6 @@ CVMT_CASE(rv64i_fence_reserved_configurations) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }
 

@@ -14,7 +14,7 @@
 #include <system_error>
 #include <vector>
 
-namespace cvmtest {
+namespace cvm2test {
 
     /// 检查失败的现场；不带格式化文本之外的负担
     struct check_failed {
@@ -116,10 +116,10 @@ namespace cvmtest {
         return 0;
     }
 
-} // namespace cvmtest
+} // namespace cvm2test
 
 /// 注册一个用例；名字同时是命令行过滤的关键字
 #define CVMT_CASE(name)                                                        \
     static void cvmt_case_##name();                                            \
-    static ::cvmtest::registrar cvmt_reg_##name{#name, cvmt_case_##name};      \
+    static ::cvm2test::registrar cvmt_reg_##name{#name, cvmt_case_##name};      \
     static void cvmt_case_##name()

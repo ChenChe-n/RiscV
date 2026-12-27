@@ -5,22 +5,22 @@
 #include <cstdio>
 #include <variant>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    namespace isa = cvm::isa;
-    using cvmtest::check;
-    using vm = cvm::vm<isa::rv64i, isa::f, isa::d, isa::v, isa::zvfhmin>;
-    using vm_without_zvfhmin = cvm::vm<isa::rv64i, isa::f, isa::d, isa::v>;
-    using vm_without_v = cvm::vm<isa::rv64i, isa::f, isa::d, isa::zvfhmin>;
-    using vm_without_f = cvm::vm<isa::rv64i, isa::v, isa::zvfhmin>;
-    using vm_vf = cvm::vm<isa::rv64i, isa::v, isa::f, isa::d>;
-    using vm_vf_zvkt = cvm::vm<isa::rv64i, isa::v, isa::f, isa::d, isa::zvkt>;
-    using vm_vf_csr = cvm::vm<isa::rv64i, isa::v, isa::f, isa::d, isa::zicsr>;
-    using vm_vf_without_d = cvm::vm<isa::rv64i, isa::v, isa::f>;
-    using vm_zvfh_without_d = cvm::vm<isa::rv64i, isa::v, isa::f, isa::zvfhmin>;
-    using vm_v_only = cvm::vm<isa::rv64i, isa::v>;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
+    using vm = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::v, isa::zvfhmin>;
+    using vm_without_zvfhmin = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::v>;
+    using vm_without_v = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zvfhmin>;
+    using vm_without_f = cvm2::vm<isa::rv64i, isa::v, isa::zvfhmin>;
+    using vm_vf = cvm2::vm<isa::rv64i, isa::v, isa::f, isa::d>;
+    using vm_vf_zvkt = cvm2::vm<isa::rv64i, isa::v, isa::f, isa::d, isa::zvkt>;
+    using vm_vf_csr = cvm2::vm<isa::rv64i, isa::v, isa::f, isa::d, isa::zicsr>;
+    using vm_vf_without_d = cvm2::vm<isa::rv64i, isa::v, isa::f>;
+    using vm_zvfh_without_d = cvm2::vm<isa::rv64i, isa::v, isa::f, isa::zvfhmin>;
+    using vm_v_only = cvm2::vm<isa::rv64i, isa::v>;
     constexpr std::uint64_t code = 0x1000;
     constexpr unsigned vd = 8;
     constexpr unsigned vs2 = 16;
@@ -35,7 +35,7 @@ namespace {
     template <class VM>
     auto execute(VM& m, std::uint32_t inst) {
         using cpu_t = typename VM::cpu_t;
-        return cvm::detail::exec::execute(cpu_t::inst_map, m.regs(), m.mem(), m.io(), inst);
+        return cvm2::detail::exec::execute(cpu_t::inst_map, m.regs(), m.mem(), m.io(), inst);
     }
 
     void configure(vm& m, unsigned lmul = 0, unsigned vta = 0, unsigned vma = 0) {
@@ -48,11 +48,11 @@ namespace {
 
     template <class VM>
     void put(VM& m, unsigned reg, unsigned lane, unsigned eew, std::uint64_t value) {
-        cvm::detail::exec::vector::set_element(m.regs().v, reg, lane, eew, value);
+        cvm2::detail::exec::vector::set_element(m.regs().v, reg, lane, eew, value);
     }
     template <class VM>
     std::uint64_t get(const VM& m, unsigned reg, unsigned lane, unsigned eew) {
-        return cvm::detail::exec::vector::element(m.regs().v, reg, lane, eew);
+        return cvm2::detail::exec::vector::element(m.regs().v, reg, lane, eew);
     }
 
     constexpr std::uint32_t vfadd_inst(unsigned funct3, unsigned vd,
@@ -131,10 +131,10 @@ CVMT_CASE(vector_float_dispatch_requires_f_and_d) {
 
     vm_vf_without_d m{0x4000};
     const auto trap = execute(m, vfadd_inst(1, vd, vs2, vs2));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "vector floating-point arithmetic is illegal without D");
     const auto widening_trap = execute(m, vfsub_inst(0x30, 1, vd, vs2, vs2));
-    check(widening_trap && std::holds_alternative<cvm::illegal_instruction>(*widening_trap),
+    check(widening_trap && std::holds_alternative<cvm2::illegal_instruction>(*widening_trap),
           "widening vector floating-point arithmetic is illegal without D");
 
     vm_v_only no_f{0x4000};
@@ -144,8 +144,8 @@ CVMT_CASE(vector_float_dispatch_requires_f_and_d) {
           "widening vector floating dispatch is absent without F or V");
     const auto no_f_trap = execute(no_f, vfsub_inst(0x30, 1, vd, vs2, vs2));
     const auto no_v_trap = execute(no_vector, vfsub_inst(0x30, 1, vd, vs2, vs2));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "widening vector floating arithmetic is illegal without F or V");
 }
 
@@ -182,12 +182,12 @@ CVMT_CASE(vector_float_sign_injection_vv_vf_bitwise) {
             m.regs().v.csr.vl = 1;
             put(m, s2, 0, sew, payload);
             if (sew == 32u) {
-                cvm::detail::exec::f::fp::value<32>::store_bits(
+                cvm2::detail::exec::f::fp::value<32>::store_bits(
                     m.regs().f,
                     fs1,
                     static_cast<std::uint32_t>(sign));
             } else {
-                cvm::detail::exec::f::fp::value<64>::store_bits(m.regs().f, fs1, sign);
+                cvm2::detail::exec::f::fp::value<64>::store_bits(m.regs().f, fs1, sign);
             }
             const std::uint64_t expected_scalar = (payload & (lane_mask ^ sign)) |
                                                   (op == 1 ? 0 : sign);
@@ -236,10 +236,10 @@ CVMT_CASE(vector_float_sign_injection_vv_vf_bitwise) {
     const auto masked_vd0 = execute(m, vfsgnj_inst(0x08, 1, 0, s1, s2, false));
     vm_v_only  no_f{0x4000};
     const auto gated = execute(no_f, vfsgnj_inst(0x08, 1, d, s1, s2));
-    check(bad_funct6 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct6) &&
-              bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3) &&
-              masked_vd0 && std::holds_alternative<cvm::illegal_instruction>(*masked_vd0) &&
-              gated && std::holds_alternative<cvm::illegal_instruction>(*gated),
+    check(bad_funct6 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct6) &&
+              bad_funct3 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct3) &&
+              masked_vd0 && std::holds_alternative<cvm2::illegal_instruction>(*masked_vd0) &&
+              gated && std::holds_alternative<cvm2::illegal_instruction>(*gated),
           "invalid encodings, masked vd=v0, and static F gating");
 }
 
@@ -314,20 +314,20 @@ CVMT_CASE(vector_float_widening_add_sub_vv_vf_softfloat) {
     check(!execute(m, inst(0x30, 1, 8, 12, 9)),
           "widening destination may overlap the high part of a source group");
     const auto bad_overlap = execute(m, inst(0x30, 1, 8, 12, 8));
-    check(bad_overlap && std::holds_alternative<cvm::illegal_instruction>(*bad_overlap),
+    check(bad_overlap && std::holds_alternative<cvm2::illegal_instruction>(*bad_overlap),
           "widening destination rejects overlap outside its high part");
     configure_add(m, 2u, 3u); // e32,m8 would require an illegal e64,m16 destination.
     const auto bad_emul = execute(m, inst(0x30, 1, 8, 12, 9));
-    check(bad_emul && std::holds_alternative<cvm::illegal_instruction>(*bad_emul),
+    check(bad_emul && std::holds_alternative<cvm2::illegal_instruction>(*bad_emul),
           "widening floating arithmetic rejects destination EMUL greater than eight");
 
     configure_add(m, 3u);
     const auto bad_sew = execute(m, inst(0x30, 1, 8, 12, 9));
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+    check(bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew),
           "widening floating add rejects configured SEW=64");
     configure_add(m, 2u);
     const auto bad_encoding = execute(m, inst(0x30, 3, 8, 12, 9));
-    check(bad_encoding && std::holds_alternative<cvm::illegal_instruction>(*bad_encoding),
+    check(bad_encoding && std::holds_alternative<cvm2::illegal_instruction>(*bad_encoding),
           "widening floating arithmetic rejects reserved funct3 encoding");
 }
 
@@ -437,12 +437,12 @@ CVMT_CASE(vector_float_vfwmul_widening_overlap_and_legality) {
 
     configure_add(m, 2u);
     const auto low_overlap = execute(m, vfwmul_inst(1, vd, 12, vd));
-    check(low_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_overlap),
+    check(low_overlap && std::holds_alternative<cvm2::illegal_instruction>(*low_overlap),
           "vfwmul rejects overlap with the low destination portion for e32,m1");
 
     configure_add(m, 2u, 1u); // e32,m2: narrow groups use two registers; wide group uses four.
     const auto partial_overlap = execute(m, vfwmul_inst(1, vd, 16, vd + 1));
-    check(partial_overlap && std::holds_alternative<cvm::illegal_instruction>(*partial_overlap),
+    check(partial_overlap && std::holds_alternative<cvm2::illegal_instruction>(*partial_overlap),
           "vfwmul rejects e32,m2 source at vd+1 overlapping only part of the wide destination group");
 
     configure_add(m, 2u, 1u); // e32,m2: vd spans v8-v11; v10-v11 are its legal high half.
@@ -459,17 +459,17 @@ CVMT_CASE(vector_float_vfwmul_widening_overlap_and_legality) {
 
     configure_add(m, 2u, 3u); // e32,m8 would require e64,m16.
     const auto bad_emul = execute(m, vfwmul_inst(1, vd, 12, 16));
-    check(bad_emul && std::holds_alternative<cvm::illegal_instruction>(*bad_emul),
+    check(bad_emul && std::holds_alternative<cvm2::illegal_instruction>(*bad_emul),
           "vfwmul rejects an e64 destination EMUL greater than eight");
     configure_add(m, 3u);
     const auto bad_sew = execute(m, vfwmul_inst(1, vd, 12, 16));
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+    check(bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew),
           "vfwmul rejects configured SEW=64");
     configure_add(m, 2u);
     const auto bad_funct6 = execute(m, vfwmul_inst(1, vd, 12, 16, true, 0x39));
     const auto bad_funct3 = execute(m, vfwmul_inst(3, vd, 12, 16));
-    check(bad_funct6 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct6) &&
-              bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+    check(bad_funct6 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct6) &&
+              bad_funct3 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct3),
           "vfwmul rejects unallocated funct6 and funct3 encodings");
 }
 
@@ -478,7 +478,7 @@ CVMT_CASE(vector_float_vfwmul_rejects_fractional_emul_widening_overlap) {
     configure_add(m, 2u, 7u); // e32,mf2: vfwmul destination EMUL is m1.
 
     const auto overlap = execute(m, vfwmul_inst(1, 8, 12, 8)); // vd == vs2
-    check(overlap && std::holds_alternative<cvm::illegal_instruction>(*overlap),
+    check(overlap && std::holds_alternative<cvm2::illegal_instruction>(*overlap),
           "vfwmul rejects vd=vs2 overlap when the source EMUL is fractional");
 }
 
@@ -493,9 +493,9 @@ CVMT_CASE(vector_float_vfwmul_static_gating) {
     const auto no_d_trap = execute(no_d, vfwmul_inst(1, 8, 12, 16));
     const auto no_f_trap = execute(no_f, vfwmul_inst(1, 8, 12, 16));
     const auto no_v_trap = execute(no_v, vfwmul_inst(1, 8, 12, 16));
-    check(no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
-              no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_d_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap) &&
+              no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "vfwmul is illegal when any of V, F, or D is absent");
 }
 
@@ -590,7 +590,7 @@ CVMT_CASE(vector_float_widening_add_sub_wide_source_forms) {
     configure_add(m, 2u); // e32,m1; v0 is the predicate, not a wide data source.
     const auto masked_v0_wide_source = execute(m, inst(0x34, 1, d, 16, 0, false));
     check(masked_v0_wide_source &&
-              std::holds_alternative<cvm::illegal_instruction>(*masked_v0_wide_source),
+              std::holds_alternative<cvm2::illegal_instruction>(*masked_v0_wide_source),
           "masked vfwadd.wv rejects v0 as its wide vs2 source");
 
     // The wide vs2 group may exactly overlap vd. A narrow vs1 overlap is
@@ -605,10 +605,10 @@ CVMT_CASE(vector_float_widening_add_sub_wide_source_forms) {
     check(!execute(m, inst(0x34, 1, d, d + 1, 12)),
           "narrow source may overlap only vd's high part when separate from wide vs2");
     const auto bad_overlap = execute(m, inst(0x34, 1, d, d + 1, d));
-    check(bad_overlap && std::holds_alternative<cvm::illegal_instruction>(*bad_overlap),
+    check(bad_overlap && std::holds_alternative<cvm2::illegal_instruction>(*bad_overlap),
           "wide vs2 and narrow vs1 cannot overlap at different EEWs");
     const auto bad_low_overlap = execute(m, inst(0x34, 1, d, d, 12));
-    check(bad_low_overlap && std::holds_alternative<cvm::illegal_instruction>(*bad_low_overlap),
+    check(bad_low_overlap && std::holds_alternative<cvm2::illegal_instruction>(*bad_low_overlap),
           "wide-source form rejects narrow source overlap outside destination high part");
 
     // Equal-EEW vv sources may alias; unlike .wv, the sources have identical
@@ -622,15 +622,15 @@ CVMT_CASE(vector_float_widening_add_sub_wide_source_forms) {
 
     configure_add(m, 2u);
     const auto bad_encoding = execute(m, inst(0x34, 3, d, 16, 12));
-    check(bad_encoding && std::holds_alternative<cvm::illegal_instruction>(*bad_encoding),
+    check(bad_encoding && std::holds_alternative<cvm2::illegal_instruction>(*bad_encoding),
           "wide-source form rejects reserved funct3");
     configure_add(m, 2u, 3u); // e32,m8 -> e64,m16 is reserved.
     const auto bad_emul = execute(m, inst(0x34, 1, d, 16, 12));
-    check(bad_emul && std::holds_alternative<cvm::illegal_instruction>(*bad_emul),
+    check(bad_emul && std::holds_alternative<cvm2::illegal_instruction>(*bad_emul),
           "wide-source form rejects destination/source EMUL greater than eight");
     configure_add(m, 3u);
     const auto bad_sew = execute(m, inst(0x34, 1, d, 16, 12));
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+    check(bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew),
           "wide-source form rejects configured SEW=64");
 }
 
@@ -701,15 +701,15 @@ CVMT_CASE(vector_float_widening_fused_accumulate_family) {
     for (const unsigned funct6 : {0x3Cu, 0x3Du, 0x3Eu, 0x3Fu}) {
         const auto before = m.regs().v.reg;
         const auto vs2_overlap = execute(m, vf_fused_inst(funct6, 1, overlap_d, other, high));
-        check(vs2_overlap && std::holds_alternative<cvm::illegal_instruction>(*vs2_overlap) &&
+        check(vs2_overlap && std::holds_alternative<cvm2::illegal_instruction>(*vs2_overlap) &&
                   m.regs().v.reg == before,
               std::format("widening fused funct6={} rejects narrow vs2 overlapping the accumulator", funct6));
         const auto vs1_overlap = execute(m, vf_fused_inst(funct6, 1, overlap_d, high, other));
-        check(vs1_overlap && std::holds_alternative<cvm::illegal_instruction>(*vs1_overlap) &&
+        check(vs1_overlap && std::holds_alternative<cvm2::illegal_instruction>(*vs1_overlap) &&
                   m.regs().v.reg == before,
               std::format("widening fused funct6={} rejects narrow vs1 overlapping the accumulator", funct6));
         const auto scalar_form = execute(m, vf_fused_inst(funct6, 5, overlap_d, 3, high));
-        check(scalar_form && std::holds_alternative<cvm::illegal_instruction>(*scalar_form) &&
+        check(scalar_form && std::holds_alternative<cvm2::illegal_instruction>(*scalar_form) &&
                   m.regs().v.reg == before,
               std::format("widening fused scalar funct6={} rejects narrow vs2 overlapping the accumulator", funct6));
     }
@@ -723,11 +723,11 @@ CVMT_CASE(vector_float_widening_fused_accumulate_family) {
     const auto bad_code = execute(m, vf_fused_inst(0x3B, 1, d, s1, s2));
     vm_vf_without_d no_d{0x4000};
     const auto no_d_trap = execute(no_d, vf_fused_inst(0x3C, 1, d, s1, s2));
-    check(bad_emul && std::holds_alternative<cvm::illegal_instruction>(*bad_emul) &&
-          bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
-          bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form) &&
-          bad_code && std::holds_alternative<cvm::illegal_instruction>(*bad_code) &&
-          no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap),
+    check(bad_emul && std::holds_alternative<cvm2::illegal_instruction>(*bad_emul) &&
+          bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew) &&
+          bad_form && std::holds_alternative<cvm2::illegal_instruction>(*bad_form) &&
+          bad_code && std::holds_alternative<cvm2::illegal_instruction>(*bad_code) &&
+          no_d_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap),
           "widening fused rejects reserved EMUL/SEW/encoding and requires D");
 }
 
@@ -742,7 +742,7 @@ CVMT_CASE(vector_float_vfwmacc_vv_rejects_mixed_eew_accumulator_overlap) {
     }
     const auto before = m.regs().v.reg;
     const auto trap = execute(m, vf_fused_inst(0x3C, 1, vd, source, source));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
               m.regs().v.reg == before,
           "vfwmacc rejects narrow operands sharing registers with its wide accumulator source");
 }
@@ -757,7 +757,7 @@ CVMT_CASE(vector_float_vfwmacc_rejects_fractional_emul_accumulator_overlap) {
     const auto before = m.regs().v.reg;
 
     const auto trap = execute(m, vf_fused_inst(0x3C, 1, vd, vd, 9));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
               m.regs().v.reg == before,
           "e32,mf2 vfwmacc rejects a fractional narrow source overlapping its wide accumulator");
 }
@@ -774,7 +774,7 @@ CVMT_CASE(vector_float_vfwmacc_m2_rejects_mixed_eew_accumulator_overlap) {
     }
     const auto before = m.regs().v.reg;
     const auto trap = execute(m, vf_fused_inst(0x3C, 1, vd, source, source, false));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
               m.regs().v.reg == before,
           "e32,m2 vfwmacc rejects both narrow sources overlapping its wide accumulator source");
 }
@@ -848,11 +848,11 @@ CVMT_CASE(vector_float_fused_multiply_add_family) {
     vm_v_only no_f{0x4000}; vm_without_v no_vector{0x4000};
     const auto no_f_trap = execute(no_f, vf_fused_inst(0x2C, 1, vd, vs1, vs2));
     const auto no_v_trap = execute(no_vector, vf_fused_inst(0x2C, 1, vd, vs1, vs2));
-    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm) &&
-          bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
-          bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct) &&
-          no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-          no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(bad_frm && std::holds_alternative<cvm2::illegal_instruction>(*bad_frm) &&
+          bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew) &&
+          bad_funct && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct) &&
+          no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+          no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "fused family rejects invalid frm/SEW/form and requires V+F");
 
 }
@@ -918,20 +918,20 @@ CVMT_CASE(vfsqrt_softfloat_semantics_masking_and_gating) {
     const auto bad_funct6 = execute(m, vfsqrt_inst(vd, vs2, true, 0, 0x11));
     const auto bad_funct3 = execute(m, vfsqrt_inst(vd, vs2, true, 0, 0x13, 5));
     const auto masked_v0 = execute(m, vfsqrt_inst(0, vs2, false));
-    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm) &&
-              bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
-              bad_vs1 && std::holds_alternative<cvm::illegal_instruction>(*bad_vs1) &&
-              bad_funct6 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct6) &&
-              bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3) &&
-              masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0),
+    check(bad_frm && std::holds_alternative<cvm2::illegal_instruction>(*bad_frm) &&
+              bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew) &&
+              bad_vs1 && std::holds_alternative<cvm2::illegal_instruction>(*bad_vs1) &&
+              bad_funct6 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct6) &&
+              bad_funct3 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct3) &&
+              masked_v0 && std::holds_alternative<cvm2::illegal_instruction>(*masked_v0),
           "vfsqrt rejects reserved frm, SEW, operand and encoding fields");
 
     vm_v_only no_f{0x4000};
     vm_without_v no_vector{0x4000};
     const auto no_f_trap = execute(no_f, vfsqrt_inst(vd, vs2));
     const auto no_v_trap = execute(no_vector, vfsqrt_inst(vd, vs2));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "vfsqrt is illegal when F or V is disabled");
 }
 
@@ -1097,9 +1097,9 @@ CVMT_CASE(vfunary1_dispatch_encoding_frm_and_static_gating) {
     m.regs().f.fcsr = reserved_frm_with_flags;
     m.regs().pc = code;
     const auto reserved_frm_recip = execute(m, vfsqrt_inst(vd, vs2, true, 5));
-    check(bad_subop && std::holds_alternative<cvm::illegal_instruction>(*bad_subop) &&
-              bad_conversion_selector && std::holds_alternative<cvm::illegal_instruction>(*bad_conversion_selector) &&
-              bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+    check(bad_subop && std::holds_alternative<cvm2::illegal_instruction>(*bad_subop) &&
+              bad_conversion_selector && std::holds_alternative<cvm2::illegal_instruction>(*bad_conversion_selector) &&
+              bad_funct3 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct3),
           "VFUNARY1 rejects reserved encodings");
     check(class_ignores_frm,
           "vfclass executes with reserved frm and preserves FCSR");
@@ -1107,7 +1107,7 @@ CVMT_CASE(vfunary1_dispatch_encoding_frm_and_static_gating) {
     check(rsqrt_preserves_fcsr, "vfrsqrt7 preserves FCSR with reserved frm");
     check(rsqrt_clears_vstart, "vfrsqrt7 clears vstart with reserved frm");
     check(rsqrt_advances_pc, "vfrsqrt7 advances PC with reserved frm");
-    check(reserved_frm_recip && std::holds_alternative<cvm::illegal_instruction>(*reserved_frm_recip) &&
+    check(reserved_frm_recip && std::holds_alternative<cvm2::illegal_instruction>(*reserved_frm_recip) &&
               m.regs().f.fcsr == reserved_frm_with_flags && m.regs().v.reg[vd] == destination_before_recip &&
               m.regs().v.csr.vstart == 0 && m.regs().pc == code,
           "vfrec7 rejects reserved frm without changing state");
@@ -1116,9 +1116,9 @@ CVMT_CASE(vfunary1_dispatch_encoding_frm_and_static_gating) {
     const auto no_f_trap = execute(no_f, vfsqrt_inst(vd, vs2, true, 16));
     const auto no_v_trap = execute(no_vector, vfsqrt_inst(vd, vs2, true, 5));
     const auto no_d_trap = execute(no_d, vfsqrt_inst(vd, vs2, true, 4));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap) &&
-              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap) &&
+              no_d_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap),
           "VFUNARY1 family remains statically gated by V+F+D");
 }
 
@@ -1144,7 +1144,7 @@ CVMT_CASE(vector_fp_reserved_frm_noop_state_matrix) {
 
             for (const auto instruction : instructions) {
                 const auto trap = execute(m, instruction);
-                check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+                check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
                           m.regs().pc == pc_before &&
                           m.regs().v.csr.vstart == vstart_before &&
                           m.regs().v.reg[vd] == destination_before &&
@@ -1254,22 +1254,22 @@ CVMT_CASE(vfdiv_vv_vf_vfrdiv_softfloat_semantics_and_gating) {
     const auto bad_funct6 = execute(m, vfdiv_inst(1, vd, vs1, vs2, true, 0x22u));
     const auto bad_funct3 = execute(m, vfdiv_inst(7, vd, vs1, vs2));
     const auto bad_rdiv_form = execute(m, vfdiv_inst(1, vd, vs1, vs2, true, 0x21u));
-    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
+    check(bad_frm && std::holds_alternative<cvm2::illegal_instruction>(*bad_frm),
           "vfdiv rejects reserved frm");
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+    check(bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew),
           "vfdiv rejects unsupported SEW");
-    check(bad_funct6 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct6),
+    check(bad_funct6 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct6),
           "vfdiv rejects reserved funct6");
-    check(bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+    check(bad_funct3 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct3),
           "vfdiv rejects reserved funct3");
-    check(bad_rdiv_form && std::holds_alternative<cvm::illegal_instruction>(*bad_rdiv_form),
+    check(bad_rdiv_form && std::holds_alternative<cvm2::illegal_instruction>(*bad_rdiv_form),
           "vfrdiv.vv is illegal");
     vm_v_only no_f{0x4000};
     vm_without_v no_vector{0x4000};
     const auto no_f_trap = execute(no_f, vfdiv_inst(1, vd, vs1, vs2));
     const auto no_v_trap = execute(no_vector, vfdiv_inst(1, vd, vs1, vs2));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "vfdiv is illegal when F or V is disabled");
 }
 
@@ -1350,23 +1350,23 @@ CVMT_CASE(vfmul_vv_vf_softfloat_semantics_and_gating) {
     const auto bad_funct6 = execute(m, vfmul_inst(1, vd, vs1, vs2, true, 0x25u));
     const auto bad_funct3 = execute(m, vfmul_inst(0, vd, vs1, vs2));
     const auto masked_v0 = execute(m, vfmul_inst(1, 0, vs1, vs2, false));
-    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm) &&
-              bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
-              bad_funct6 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct6) &&
-              bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3) &&
-              masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0),
+    check(bad_frm && std::holds_alternative<cvm2::illegal_instruction>(*bad_frm) &&
+              bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew) &&
+              bad_funct6 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct6) &&
+              bad_funct3 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct3) &&
+              masked_v0 && std::holds_alternative<cvm2::illegal_instruction>(*masked_v0),
           "vfmul rejects reserved frm/SEW/encoding and masked vd=v0");
     configure_add(m, 2u, 1u); // m2 groups require even register indices.
     const auto bad_group = execute(m, vfmul_inst(1, 9, 16, 12));
-    check(bad_group && std::holds_alternative<cvm::illegal_instruction>(*bad_group),
+    check(bad_group && std::holds_alternative<cvm2::illegal_instruction>(*bad_group),
           "vfmul rejects misaligned register groups");
 
     vm_v_only no_f{0x4000};
     vm_without_v no_vector{0x4000};
     const auto no_f_trap = execute(no_f, vfmul_inst(1, vd, vs1, vs2));
     const auto no_v_trap = execute(no_vector, vfmul_inst(1, vd, vs1, vs2));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "vfmul is illegal when F or V is disabled");
 }
 
@@ -1481,24 +1481,24 @@ CVMT_CASE(vfadd_vv_vf_single_double_and_compile_time_gating) {
     configure_add(m, 2u);
     m.regs().f.fcsr = 5u << 5; // Reserved dynamic frm.
     const auto bad_frm = execute(m, vfadd_inst(1, vd, vs1, vs2));
-    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
+    check(bad_frm && std::holds_alternative<cvm2::illegal_instruction>(*bad_frm),
           "vfadd rejects reserved frm values");
 
     configure_add(m, 1u); // SEW=16 is unsupported by base V FP arithmetic.
     const auto bad_sew = execute(m, vfadd_inst(1, vd, vs1, vs2));
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+    check(bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew),
           "vfadd rejects SEW=16 without Zvfh arithmetic support");
     const auto bad_form = execute(m, (1u << 26) | vfadd_inst(1, vd, vs1, vs2));
-    check(bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form),
+    check(bad_form && std::holds_alternative<cvm2::illegal_instruction>(*bad_form),
           "vfadd rejects non-OPFVV/OPFVF funct3 encodings");
 
     vm_v_only no_f{0x4000};
     const auto no_f_trap = execute(no_f, vfadd_inst(1, vd, vs1, vs2));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap),
           "vfadd is illegal when F is disabled");
     vm_without_v no_vector{0x4000};
     const auto no_v_trap = execute(no_vector, vfadd_inst(1, vd, vs1, vs2));
-    check(no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "vfadd is illegal when V is disabled");
 }
 
@@ -1596,28 +1596,28 @@ CVMT_CASE(vfsub_vv_vf_and_vfrsub_softfloat_semantics) {
     m.regs().v.csr.vl = 1;
     m.regs().f.fcsr = 5u << 5; // Reserved dynamic frm.
     const auto bad_frm = execute(m, vfsub_inst(2, 1, vd, vs1, vs2));
-    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
+    check(bad_frm && std::holds_alternative<cvm2::illegal_instruction>(*bad_frm),
           "vector subtraction rejects reserved frm values");
 
     configure_add(m, 1u); // SEW=16 is unsupported by base V FP arithmetic.
     const auto bad_sew = execute(m, vfsub_inst(2, 1, vd, vs1, vs2));
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+    check(bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew),
           "vector subtraction rejects SEW=16 without Zvfh arithmetic");
     configure_add(m, 2u);
     const auto masked_v0 = execute(m, vfsub_inst(2, 1, 0, vs1, vs2, false));
-    check(masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0),
+    check(masked_v0 && std::holds_alternative<cvm2::illegal_instruction>(*masked_v0),
           "vfsub rejects the reserved masked destination v0 encoding");
     const auto reserved_rounding = execute(m, vfsub_inst(0x3Bu, 1, vd, vs1, vs2));
-    check(reserved_rounding && std::holds_alternative<cvm::illegal_instruction>(*reserved_rounding),
+    check(reserved_rounding && std::holds_alternative<cvm2::illegal_instruction>(*reserved_rounding),
           "reserved vector floating encoding does not alias vfsub");
 
     vm_v_only no_f{0x4000};
     const auto no_f_trap = execute(no_f, vfsub_inst(2, 1, vd, vs1, vs2));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap),
           "vector subtraction is illegal when F is disabled");
     vm_without_v no_vector{0x4000};
     const auto no_v_trap = execute(no_vector, vfsub_inst(2, 1, vd, vs1, vs2));
-    check(no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "vector subtraction is illegal when V is disabled");
 }
 
@@ -1640,7 +1640,7 @@ CVMT_CASE(zvfhmin_vector_conversion_dispatch_and_compile_time_gating) {
 
     vm_without_zvfhmin no_half{0x4000};
     const auto disabled = execute(no_half, convert_inst(0x0C));
-    check(disabled && std::holds_alternative<cvm::illegal_instruction>(*disabled),
+    check(disabled && std::holds_alternative<cvm2::illegal_instruction>(*disabled),
           "vector half conversion is illegal without Zvfhmin");
     vm_zvfh_without_d half_without_d{0x4000};
     half_without_d.regs().v.csr.vtype = 1u << 3;
@@ -1651,7 +1651,7 @@ CVMT_CASE(zvfhmin_vector_conversion_dispatch_and_compile_time_gating) {
           "Zvfhmin half conversion remains available without D");
     vm_without_v no_vector{0x4000};
     const auto no_v = execute(no_vector, convert_inst(0x0C));
-    check(no_v && std::holds_alternative<cvm::illegal_instruction>(*no_v),
+    check(no_v && std::holds_alternative<cvm2::illegal_instruction>(*no_v),
           "vector half conversion is illegal without V");
 }
 
@@ -1671,7 +1671,7 @@ CVMT_CASE(zvfhmin_half_conversions_reject_sew64_without_side_effects) {
         const auto pc_before = m.regs().pc;
 
         const auto trap = execute(m, convert_inst(selector));
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
               selector == 0x0Cu
                   ? "Zvfhmin vfwcvt.f.f.v encoding is illegal at SEW=64"
                   : "Zvfhmin vfncvt.f.f.w encoding is illegal at SEW=64");
@@ -1743,20 +1743,20 @@ CVMT_CASE(base_vector_float_width_conversions_require_d_and_handle_flags) {
     no_d.regs().v.csr.vtype = 2u << 3;
     no_d.regs().v.csr.vl = 1;
     auto trap = execute(no_d, convert_inst(0x0C));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "base widening conversions are illegal without D at SEW=32");
     trap = execute(no_d, convert_inst(0x14));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "base narrowing conversions are illegal without D at SEW=32");
 
     vm_without_zvfhmin no_half{0x4000};
     no_half.regs().v.csr.vtype = 1u << 3;
     no_half.regs().v.csr.vl = 1;
     trap = execute(no_half, convert_inst(0x0C));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "half widening remains illegal without Zvfhmin at SEW=16");
     trap = execute(no_half, convert_inst(0x14));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "half narrowing remains illegal without Zvfhmin at SEW=16");
 }
 
@@ -1906,7 +1906,7 @@ CVMT_CASE(zvfhmin_vfncvt_rounding_and_flag_accumulation) {
     m.regs().f.fcsr = 5u << 5;
     put(m, vs2, 0, 32, 0x3F801000u);
     const auto bad_frm = execute(m, convert_inst(0x14));
-    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
+    check(bad_frm && std::holds_alternative<cvm2::illegal_instruction>(*bad_frm),
           "reserved frm is rejected for Zvfhmin narrowing");
 }
 
@@ -2002,7 +2002,7 @@ CVMT_CASE(zvfhmin_vector_mask_vstart_tail_and_encoding_validation) {
     configure(m);
     m.regs().v.csr.vl = 1;
     const auto bad_subop = execute(m, convert_inst(0x0D));
-    check(bad_subop && std::holds_alternative<cvm::illegal_instruction>(*bad_subop),
+    check(bad_subop && std::holds_alternative<cvm2::illegal_instruction>(*bad_subop),
           "unsupported conversion sub-op is illegal");
     m.regs().v.csr.vtype = 2u << 3; // Base V supports the D-dependent SEW=32 form.
     m.regs().v.csr.vl = 1;
@@ -2013,10 +2013,10 @@ CVMT_CASE(zvfhmin_vector_mask_vstart_tail_and_encoding_validation) {
 
     configure(m, 0);
     const auto masked_v0 = execute(m, convert_inst(0x0C, 0, vs2, false));
-    check(masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0),
+    check(masked_v0 && std::holds_alternative<cvm2::illegal_instruction>(*masked_v0),
           "masked conversion rejects destination v0");
     const auto bad_overlap = execute(m, convert_inst(0x0C, 8, 8));
-    check(bad_overlap && std::holds_alternative<cvm::illegal_instruction>(*bad_overlap),
+    check(bad_overlap && std::holds_alternative<cvm2::illegal_instruction>(*bad_overlap),
           "widen conversion rejects overlap outside the destination group's high part");
 
     configure(m);
@@ -2043,13 +2043,13 @@ CVMT_CASE(zvfhmin_vector_mask_vstart_tail_and_encoding_validation) {
     put(m, 8, 0, 32, 0x3F800000u);
     const auto bad_narrow_overlap = execute(m, convert_inst(0x14, 9, 8));
     check(bad_narrow_overlap &&
-              std::holds_alternative<cvm::illegal_instruction>(*bad_narrow_overlap),
+              std::holds_alternative<cvm2::illegal_instruction>(*bad_narrow_overlap),
           "narrow conversion rejects overlap when destination and source bases differ");
 
     configure(m, 3); // SEW=16, LMUL=8 would make the 32-bit source EMUL=16.
     m.regs().v.csr.vl = 1;
     const auto bad_emul = execute(m, convert_inst(0x0C));
-    check(bad_emul && std::holds_alternative<cvm::illegal_instruction>(*bad_emul),
+    check(bad_emul && std::holds_alternative<cvm2::illegal_instruction>(*bad_emul),
           "widen conversion rejects source/destination EMUL greater than eight");
 }
 
@@ -2064,7 +2064,7 @@ CVMT_CASE(vector_float_widening_conversion_rejects_fractional_emul_overlap) {
     vm m{0x4000};
     configure(m, 7u); // SEW=16, LMUL=mf2; widening destination EMUL=m1.
     const auto overlap = execute(m, convert_inst(0x0C, 8, 8)); // vfwcvt.f.f.v vd=v8, vs2=v8
-    check(overlap && std::holds_alternative<cvm::illegal_instruction>(*overlap),
+    check(overlap && std::holds_alternative<cvm2::illegal_instruction>(*overlap),
           "widening FP conversion rejects same-register overlap when source EMUL is fractional");
 }
 
@@ -2074,7 +2074,7 @@ CVMT_CASE(vector_float_narrowing_wide_source_emul_boundaries) {
     const std::array<unsigned, 2> narrowing_ops{{0x14u, 16u}}; // vfncvt.f.f.w, vfncvt.xu.f.w
     for (const unsigned op : narrowing_ops) {
         const auto misaligned = execute(m, convert_inst(op, 8, 12));
-        check(misaligned && std::holds_alternative<cvm::illegal_instruction>(*misaligned),
+        check(misaligned && std::holds_alternative<cvm2::illegal_instruction>(*misaligned),
               "floating narrowing rejects misaligned wide-source EMUL=8");
         check(!execute(m, convert_inst(op, 8, 16)),
               "floating narrowing accepts aligned wide-source EMUL=8");
@@ -2083,7 +2083,7 @@ CVMT_CASE(vector_float_narrowing_wide_source_emul_boundaries) {
     configure_add(m, 2u, 3u); // e32,m8 would make wide-source EMUL=16.
     for (const unsigned op : narrowing_ops) {
         const auto oversized = execute(m, convert_inst(op, 8, 16));
-        check(oversized && std::holds_alternative<cvm::illegal_instruction>(*oversized),
+        check(oversized && std::holds_alternative<cvm2::illegal_instruction>(*oversized),
               "floating narrowing rejects wide-source EMUL greater than eight");
     }
 }
@@ -2209,9 +2209,9 @@ CVMT_CASE(vector_float_compare_vv_vf_semantics_and_masking) {
     const auto bad_sew = [&] { configure_add(m, 1u); return execute(m, vfcmp_inst(0x18, vd, vs1, vs2)); }();
     configure_add(m, 2u, 1u);
     const auto bad_overlap = execute(m, vfcmp_inst(0x18, 9, 8, 12));
-    check(bad_subop && std::holds_alternative<cvm::illegal_instruction>(*bad_subop), "reject bad comparison funct6");
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew), "reject comparison SEW=16");
-    check(bad_overlap && std::holds_alternative<cvm::illegal_instruction>(*bad_overlap), "reject mask destination inside wide source group");
+    check(bad_subop && std::holds_alternative<cvm2::illegal_instruction>(*bad_subop), "reject bad comparison funct6");
+    check(bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew), "reject comparison SEW=16");
+    check(bad_overlap && std::holds_alternative<cvm2::illegal_instruction>(*bad_overlap), "reject mask destination inside wide source group");
 
     // A mask result has EEW=1, so it may overlap the lowest-numbered
     // register of a wider source group. Stage the mask result while reading
@@ -2231,8 +2231,8 @@ CVMT_CASE(vector_float_compare_vv_vf_semantics_and_masking) {
     vm_v_only no_f{0x4000}; vm_without_v no_vector{0x4000};
     const auto no_f_trap = execute(no_f, vfcmp_inst(0x18, vd, vs1, vs2));
     const auto no_v_trap = execute(no_vector, vfcmp_inst(0x18, vd, vs1, vs2));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "floating comparisons are gated by F and V");
 }
 CVMT_CASE(vector_float_compare_nan_exception_matrix_vv_vf_sd) {
@@ -2363,18 +2363,18 @@ CVMT_CASE(vfmin_vfmax_semantics_masking_and_gating) {
         configure_add(m, 2u); m.regs().v.csr.vl = 0;
         const auto trap = execute(m, vfminmax_inst(funct6, 1, vd, vs1, vs2));
         rejected_invalid_encoding = trap &&
-            std::holds_alternative<cvm::illegal_instruction>(*trap);
+            std::holds_alternative<cvm2::illegal_instruction>(*trap);
     }
     configure_add(m, 1u);
     const auto bad_sew = execute(m, vfminmax_inst(4, 1, vd, vs1, vs2));
     check(rejected_invalid_encoding, "unallocated funct6 encoding is illegal");
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+    check(bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew),
           "min/max rejects SEW=16");
     vm_v_only no_f{0x4000}; vm_without_v no_vector{0x4000};
     const auto no_f_trap = execute(no_f, vfminmax_inst(4, 1, vd, vs1, vs2));
     const auto no_v_trap = execute(no_vector, vfminmax_inst(4, 1, vd, vs1, vs2));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "vector min/max is statically gated by V and F");
 }
 
@@ -2509,7 +2509,7 @@ CVMT_CASE(rv_vfcvt_single_width_rounding_saturation_and_flags) {
     m.regs().f.fcsr = 5u << 5;
     put(m, s, 0, 32, 0x3F800000u);
     const auto bad_frm = execute(m, convert_inst(0, d, s));
-    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
+    check(bad_frm && std::holds_alternative<cvm2::illegal_instruction>(*bad_frm),
           "normal conversion rejects reserved dynamic frm");
     m.regs().f.fcsr = 5u << 5;
     check(!execute(m, convert_inst(7, d, s)),
@@ -2523,10 +2523,10 @@ CVMT_CASE(rv_vfcvt_single_width_rounding_saturation_and_flags) {
     const auto no_d_trap = execute(no_d, convert_inst(0, d, s));
     vm_zvfh_without_d zvfh_only{0x4000};
     const auto no_d_with_zvfh = execute(zvfh_only, convert_inst(0, d, s));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap) &&
-              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
-              no_d_with_zvfh && std::holds_alternative<cvm::illegal_instruction>(*no_d_with_zvfh),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap) &&
+              no_d_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap) &&
+              no_d_with_zvfh && std::holds_alternative<cvm2::illegal_instruction>(*no_d_with_zvfh),
           "numeric conversion requires V+F+D even when Zvfhmin has a dispatcher");
 }
 
@@ -2646,12 +2646,12 @@ CVMT_CASE(vector_float_slide1_vf_mask_vstart_overlap_and_legality) {
     const auto no_d_trap = execute(no_d, vfslide1_inst(0x0F, 5, 8, fs1, 16));
     vm_v_only no_f{0x4000};
     const auto no_f_trap = execute(no_f, vfslide1_inst(0x0F, 5, 8, fs1, 16));
-    check(up_overlap && std::holds_alternative<cvm::illegal_instruction>(*up_overlap) &&
-              bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
-              bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form) &&
-              masked_v0 && std::holds_alternative<cvm::illegal_instruction>(*masked_v0) &&
-              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
-              no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap),
+    check(up_overlap && std::holds_alternative<cvm2::illegal_instruction>(*up_overlap) &&
+              bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew) &&
+              bad_form && std::holds_alternative<cvm2::illegal_instruction>(*bad_form) &&
+              masked_v0 && std::holds_alternative<cvm2::illegal_instruction>(*masked_v0) &&
+              no_d_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap) &&
+              no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap),
           "slide-one rejects illegal overlap, encoding, SEW, masked v0, and missing F/D gating");
 }
 
@@ -2694,7 +2694,7 @@ CVMT_CASE(vector_float_vfmv_v_f_broadcast_and_tail_semantics) {
         for (unsigned lane = vstart; lane < vl; ++lane)
             expected = expected && get(m, vd, lane, sew) == payload;
         for (unsigned lane = vl; lane < 4; ++lane)
-            expected = expected && get(m, vd, lane, sew) == cvm::detail::exec::vector::element_mask(sew);
+            expected = expected && get(m, vd, lane, sew) == cvm2::detail::exec::vector::element_mask(sew);
         check(expected && m.regs().v.csr.vstart == 0,
               "vfmv.v.f preserves prestart lanes, broadcasts active lanes, applies tail-agnostic, and clears vstart");
     }
@@ -2725,14 +2725,14 @@ CVMT_CASE(vector_float_vfmv_v_f_encoding_and_gating) {
     const auto no_f_trap = execute(no_f, vfmv_v_f_inst(8, 3));
     const auto no_d_trap = execute(no_d, vfmv_v_f_inst(8, 3));
     const auto no_v_trap = execute(no_v, vfmv_v_f_inst(8, 3));
-    check(bad_vm && std::holds_alternative<cvm::illegal_instruction>(*bad_vm) &&
-              bad_vs2 && std::holds_alternative<cvm::illegal_instruction>(*bad_vs2) &&
-              bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
-              bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form),
+    check(bad_vm && std::holds_alternative<cvm2::illegal_instruction>(*bad_vm) &&
+              bad_vs2 && std::holds_alternative<cvm2::illegal_instruction>(*bad_vs2) &&
+              bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew) &&
+              bad_form && std::holds_alternative<cvm2::illegal_instruction>(*bad_form),
           "vfmv.v.f rejects reserved vm/vs2, unsupported SEW, and wrong funct3");
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_d_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "vfmv.v.f remains compile-time gated by V, F, and D");
 }
 
@@ -2855,15 +2855,15 @@ CVMT_CASE(vector_float_scalar_moves_encoding_and_static_gating) {
     const auto no_d_trap = execute(no_d, vfscalar_move_inst(true, 8, 16));
     const auto no_f_trap = execute(no_f, vfscalar_move_inst(true, 8, 16));
     const auto no_v_trap = execute(no_v, vfscalar_move_inst(true, 8, 16));
-    check(bad_up_reserved && std::holds_alternative<cvm::illegal_instruction>(*bad_up_reserved) &&
-              bad_down_reserved && std::holds_alternative<cvm::illegal_instruction>(*bad_down_reserved) &&
-              bad_vm && std::holds_alternative<cvm::illegal_instruction>(*bad_vm) &&
-              bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
-              bad_form && std::holds_alternative<cvm::illegal_instruction>(*bad_form),
+    check(bad_up_reserved && std::holds_alternative<cvm2::illegal_instruction>(*bad_up_reserved) &&
+              bad_down_reserved && std::holds_alternative<cvm2::illegal_instruction>(*bad_down_reserved) &&
+              bad_vm && std::holds_alternative<cvm2::illegal_instruction>(*bad_vm) &&
+              bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew) &&
+              bad_form && std::holds_alternative<cvm2::illegal_instruction>(*bad_form),
           "scalar moves reject reserved fields, vm=0, unsupported SEW, and wrong funct3");
-    check(no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
-              no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_d_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap) &&
+              no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "vfmv scalar moves are statically gated on V+F+D");
     static_assert(sizeof(vm_vf_without_d::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map));
     static_assert(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map));
@@ -3018,7 +3018,7 @@ CVMT_CASE(vector_float_vfredosum_overlap_vstart_legality_and_gating) {
     m.regs().v.csr.vl = 2;
     m.regs().v.csr.vstart = 1;
     const auto bad_vstart = execute(m, vfredosum_inst(8, 9, 16));
-    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart) &&
+    check(bad_vstart && std::holds_alternative<cvm2::illegal_instruction>(*bad_vstart) &&
               m.regs().pc == code && m.regs().v.csr.vstart == 0,
           "vfredosum traps with vstart reset to zero");
 
@@ -3027,9 +3027,9 @@ CVMT_CASE(vector_float_vfredosum_overlap_vstart_legality_and_gating) {
     const auto bad_sew = execute(m, vfredosum_inst(8, 9, 16));
     configure_add(m, 2);
     const auto bad_funct = execute(m, vfredosum_inst(8, 9, 16, true, 0x3B, 1));
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+    check(bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew),
           "vfredosum rejects unsupported SEW");
-    check(bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct),
+    check(bad_funct && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct),
           "vfredosum rejects unallocated funct6");
 
     vm_v_only no_f{code};
@@ -3038,9 +3038,9 @@ CVMT_CASE(vector_float_vfredosum_overlap_vstart_legality_and_gating) {
     const auto no_f_trap = execute(no_f, vfredosum_inst(8, 9, 16));
     const auto no_d_trap = execute(no_d, vfredosum_inst(8, 9, 16));
     const auto no_v_trap = execute(no_v, vfredosum_inst(8, 9, 16));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_d_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "vfredosum dispatch is statically gated on V+F+D");
 }
 constexpr std::uint32_t vfredusum_inst(unsigned d, unsigned s1, unsigned s2, bool vm = true,
@@ -3150,7 +3150,7 @@ CVMT_CASE(vector_float_vfredusum_legality_vstart_and_static_gating) {
     m.regs().v.csr.vl = 2;
     m.regs().v.csr.vstart = 1;
     const auto bad_vstart = execute(m, vfredusum_inst(8, 9, 16));
-    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart) &&
+    check(bad_vstart && std::holds_alternative<cvm2::illegal_instruction>(*bad_vstart) &&
               m.regs().v.csr.vstart == 0,
           "vfredusum traps with vstart reset to zero");
 
@@ -3161,11 +3161,11 @@ CVMT_CASE(vector_float_vfredusum_legality_vstart_and_static_gating) {
     const auto bad_funct = execute(m, vfredusum_inst(8, 9, 16, true, 0x3Bu, 1));
     // funct6=1/funct3=0 has no vector.hpp registration; funct3=7 is covered by vset decode.
     const auto bad_funct3 = execute(m, vfredusum_inst(8, 9, 16, true, 0x01u, 0));
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+    check(bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew),
           "vfredusum rejects unsupported SEW");
-    check(bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct),
+    check(bad_funct && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct),
           "vfredusum rejects an unallocated funct6");
-    check(bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+    check(bad_funct3 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct3),
           "vfredusum rejects an unregistered funct3 encoding");
 
     vm_v_only no_f{code};
@@ -3174,9 +3174,9 @@ CVMT_CASE(vector_float_vfredusum_legality_vstart_and_static_gating) {
     const auto no_f_trap = execute(no_f, vfredusum_inst(8, 9, 16));
     const auto no_d_trap = execute(no_d, vfredusum_inst(8, 9, 16));
     const auto no_v_trap = execute(no_v, vfredusum_inst(8, 9, 16));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_d_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "vfredusum dispatch is statically gated on V+F+D");
     static_assert(sizeof(vm_v_only::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map));
     static_assert(sizeof(vm_vf_without_d::cpu_t::inst_map) < sizeof(vm_vf::cpu_t::inst_map));
@@ -3306,15 +3306,15 @@ CVMT_CASE(vector_float_vfredminmax_legality_and_static_gating) {
     m.regs().v.csr.vl = 2;
     m.regs().v.csr.vstart = 1;
     const auto bad_vstart = execute(m, vfredminmax_inst(false, 8, 9, 16));
-    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart) &&
+    check(bad_vstart && std::holds_alternative<cvm2::illegal_instruction>(*bad_vstart) &&
               m.regs().v.csr.vstart == 0,
           "vfredmin/max trap with vstart reset to zero");
     configure_add(m, 1);
     const auto bad_sew = execute(m, vfredminmax_inst(false, 8, 9, 16));
     configure_add(m, 2);
     const auto bad_funct = execute(m, vfredminmax_inst(false, 8, 9, 16, true, 0x3B));
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew) &&
-              bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct),
+    check(bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew) &&
+              bad_funct && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct),
           "vfredmin/max reject unsupported SEW and reserved funct6");
     vm_v_only no_f{code};
     vm_vf_without_d no_d{code};
@@ -3322,9 +3322,9 @@ CVMT_CASE(vector_float_vfredminmax_legality_and_static_gating) {
     const auto no_f_trap = execute(no_f, vfredminmax_inst(false, 8, 9, 16));
     const auto no_d_trap = execute(no_d, vfredminmax_inst(true, 8, 9, 16));
     const auto no_v_trap = execute(no_v, vfredminmax_inst(false, 8, 9, 16));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_d_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "vfredmin/max dispatch is statically gated on V+F+D");
 }
 constexpr std::uint32_t vfwredsum_inst(unsigned funct6, unsigned d, unsigned seed, unsigned src,
@@ -3341,7 +3341,7 @@ CVMT_CASE(vector_float_vfredosum_rejects_reserved_frm_when_vl_zero) {
         m.regs().v.csr.vl = 0;
         m.regs().f.fcsr = frm << 5;
         const auto trap = execute(m, vfredosum_inst(8, 9, 16));
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
               "vfredosum rejects frm=5/6 when vl=0");
     }
 }
@@ -3353,7 +3353,7 @@ CVMT_CASE(vector_float_vfredusum_rejects_reserved_frm_when_vl_zero) {
         m.regs().v.csr.vl = 0;
         m.regs().f.fcsr = frm << 5;
         const auto trap = execute(m, vfredusum_inst(8, 9, 16));
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
               "vfredusum rejects frm=5/6 when vl=0");
     }
 }
@@ -3365,7 +3365,7 @@ CVMT_CASE(vector_float_vfwredosum_rejects_reserved_frm_when_vl_zero) {
         m.regs().v.csr.vl = 0;
         m.regs().f.fcsr = frm << 5;
         const auto trap = execute(m, vfwredsum_inst(0x33, 8, 9, 16));
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
               "vfwredosum rejects frm=5/6 when vl=0");
     }
 }
@@ -3377,7 +3377,7 @@ CVMT_CASE(vector_float_vfwredusum_rejects_reserved_frm_when_vl_zero) {
         m.regs().v.csr.vl = 0;
         m.regs().f.fcsr = frm << 5;
         const auto trap = execute(m, vfwredsum_inst(0x31, 8, 9, 16));
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
               "vfwredusum rejects frm=5/6 when vl=0");
     }
 }
@@ -3545,14 +3545,14 @@ CVMT_CASE(vector_float_vfwredsum_legality_and_static_gating) {
     m.regs().v.csr.vl = 1;
     const auto bad_funct = execute(m, vfwredsum_inst(0x3B, 8, 9, 16));
     const auto bad_funct3 = execute(m, vfwredsum_inst(0x33, 8, 9, 16, true, 0));
-    check(bad_sew && std::holds_alternative<cvm::illegal_instruction>(*bad_sew),
+    check(bad_sew && std::holds_alternative<cvm2::illegal_instruction>(*bad_sew),
           "widening reductions reject SEW=64");
-    check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart) &&
+    check(bad_vstart && std::holds_alternative<cvm2::illegal_instruction>(*bad_vstart) &&
               m.regs().v.csr.vstart == 0,
           "widening reductions trap with vstart reset to zero");
-    check(bad_funct && std::holds_alternative<cvm::illegal_instruction>(*bad_funct),
+    check(bad_funct && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct),
           "widening reductions reject unallocated funct6");
-    check(bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
+    check(bad_funct3 && std::holds_alternative<cvm2::illegal_instruction>(*bad_funct3),
           "widening reductions reject unregistered funct3");
 
     vm_v_only no_f{code};
@@ -3561,9 +3561,9 @@ CVMT_CASE(vector_float_vfwredsum_legality_and_static_gating) {
     const auto no_f_trap = execute(no_f, vfwredsum_inst(0x33, 8, 9, 16));
     const auto no_d_trap = execute(no_d, vfwredsum_inst(0x31, 8, 9, 16));
     const auto no_v_trap = execute(no_v, vfwredsum_inst(0x33, 8, 9, 16));
-    check(no_f_trap && std::holds_alternative<cvm::illegal_instruction>(*no_f_trap) &&
-              no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
-              no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_f_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_f_trap) &&
+              no_d_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap) &&
+              no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "widening reduction is statically gated on V+F+D");
 }
 CVMT_CASE(vector_float_generated_overflow_underflow_flags_preserve_frm) {
@@ -3594,7 +3594,7 @@ CVMT_CASE(vector_float_generated_overflow_underflow_flags_preserve_frm) {
 CVMT_CASE(vector_float_masked_v0_source_conflicts) {
     vm_vf m{code};
     auto illegal = [](const auto& trap) {
-        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+        return trap && std::holds_alternative<cvm2::illegal_instruction>(*trap);
     };
 
     configure_add(m, 2u);
@@ -3796,7 +3796,7 @@ CVMT_CASE(vector_float_zvfhmin_narrowing_conversion_subset) {
           "ordinary narrowing uses RNE at the midpoint and accrues NX");
 
     const auto round_to_odd = execute(m, convert_inst(0x15));
-    check(round_to_odd && std::holds_alternative<cvm::illegal_instruction>(*round_to_odd),
+    check(round_to_odd && std::holds_alternative<cvm2::illegal_instruction>(*round_to_odd),
           "Zvfhmin alone does not enable the separately encoded vfncvt.rod.f.f.w form");
 }
 
@@ -3823,7 +3823,7 @@ CVMT_CASE(vector_float_integer_fp_rounding_mask_vstart_tail_and_frm) {
     m.regs().f.fcsr = 5u << 5;
     put(m, vs2, 0, 32, 0x40700000u); // 3.75f
     const auto bad_frm = execute(m, convert_inst(10));
-    check(bad_frm && std::holds_alternative<cvm::illegal_instruction>(*bad_frm),
+    check(bad_frm && std::holds_alternative<cvm2::illegal_instruction>(*bad_frm),
           "dynamic-rounding integer-to-FP conversion rejects reserved frm");
     check(!execute(m, convert_inst(14)) && get(m, vd, 0, 64) == 3 &&
               ((m.regs().f.fcsr >> 5) & 7u) == 5u,
@@ -3907,7 +3907,7 @@ CVMT_CASE(vector_float_integer_fp_half_conversions_require_full_zvfh) {
     m.regs().v.csr.vl = 1;
     put(m, vs2, 0, 16, 0x3C00u);
     const auto half_to_int = execute(m, convert_inst(8));
-    check(half_to_int && std::holds_alternative<cvm::illegal_instruction>(*half_to_int),
+    check(half_to_int && std::holds_alternative<cvm2::illegal_instruction>(*half_to_int),
           "FP16-to-integer conversion is unavailable with Zvfhmin alone");
 
     configure(m);
@@ -3918,5 +3918,5 @@ CVMT_CASE(vector_float_integer_fp_half_conversions_require_full_zvfh) {
           "integer-to-FP32 widening remains available with Zvfhmin alone");
 }
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

@@ -4,7 +4,7 @@
 
 ## 目标
 
-v2 是破坏兼容的主版本。公开 include 根目录为 `cvm2/`，公开 namespace 为 `cvm2`，内部实现统一放在 `cvm2::detail` 下的一个模块 namespace。旧 `cvm/...` 路径、`cvm` namespace 与旧构建入口在迁移结束后完全删除；不提供转发头或别名。
+v2 是破坏兼容的主版本。公开 include 根目录为 `cvm2/`，公开 namespace 为 `cvm2`，内部实现统一放在 `cvm2::detail` 下的一个模块 namespace。v1 的头文件路径、namespace 与构建入口在迁移结束后完全删除；不提供转发头或别名。
 
 文件名描述主要类型或稳定职责。一个文件可以包含紧密相关的类型，但不能为了缩短文件而建立互相 include 的碎片。
 
@@ -25,16 +25,16 @@ src/            non-template implementation, if introduced
 examples/
   linux-console/ Linux boot console and platform-specific socket adapters
   ...            runnable examples, each with its own focused CMake target
- tools/           repository maintenance and developer utilities only
- tests/
+tools/              repository maintenance and developer utilities only
+tests/
   unit/<module>/  fast component and semantic tests
   integration/    composed machine and cross-module tests
   differential/   external simulator/toolchain comparisons
   guest/          guest sources and linker scripts
   support/        test framework and shared fixtures
   benchmark/      performance tests, outside default correctness labels
-third_party/      pinned source dependencies only
-out/              generated builds, downloads, compiler caches and test output
+third_party/       pinned source dependencies only
+out/               generated builds, downloads, compiler caches and test output
 ```
 
 `out/` is the only generated-data root. CMake Presets select named configurations under `out/build/<preset>`; dependency downloads and CMake caches remain under that preset's build tree. Guest binaries, simulator snapshots and test logs go under the same tree. No source-tree `.build`, `build-*`, or subsystem-local generated directory remains.

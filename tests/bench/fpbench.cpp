@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <vector>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 // 版本串要能进 printf，所以数字宏得先转成字符串：MSVC 只给 _MSC_FULL_VER
 #define CVM_STR_(x) #x
@@ -27,13 +27,13 @@
 
 namespace {
 
-    namespace ci  = cvm::detail::exec;
-    namespace enc = cvm::detail::decode;
-    namespace isa = cvm::isa;
+    namespace ci  = cvm2::detail::exec;
+    namespace enc = cvm2::detail::decode;
+    namespace isa = cvm2::isa;
 
-    using vm32_t = cvm::vm<isa::rv32i, isa::f, isa::zicsr>;
-    using vm64_t = cvm::vm<isa::rv64i, isa::f, isa::d, isa::zicsr>;
-    using vmv_t  = cvm::vm<isa::rv64i, isa::f, isa::d, isa::v>;
+    using vm32_t = cvm2::vm<isa::rv32i, isa::f, isa::zicsr>;
+    using vm64_t = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zicsr>;
+    using vmv_t  = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::v>;
     using clock_ = std::chrono::steady_clock;
 
     constexpr std::uint64_t mem_size  = 1u << 20;
@@ -288,8 +288,8 @@ namespace {
         const Timing t = measure(steps, rounds, [&](std::uint64_t n) {
             reset(vm, code_base);
             for (std::uint64_t i = 0; i < n; ++i) {
-                if (cvm::trap_ptr t = vm.step()) {
-                    if (const auto* e = std::get_if<cvm::illegal_instruction>(t.get()))
+                if (cvm2::trap_ptr t = vm.step()) {
+                    if (const auto* e = std::get_if<cvm2::illegal_instruction>(t.get()))
                         std::printf("  [%s] 非法指令 %08x @ pc=%05llx\n", name, e->inst,
                                     static_cast<unsigned long long>(vm.pc()));
                     break;
@@ -331,7 +331,7 @@ namespace {
             for (std::uint64_t i = 0; i < n; ++i)
                 fn(r, m, o, inst);
         });
-        g_sink += cvm::detail::exec::vector::element(vm.regs().v, 4, 0, eew);
+        g_sink += cvm2::detail::exec::vector::element(vm.regs().v, 4, 0, eew);
         return {t.seconds, t.ops * lanes};
     }
 
@@ -390,8 +390,8 @@ int main() {
         m.regs().v.csr.vstart = 0;
         m.regs().f.fcsr = 0;
         for (unsigned lane = 0; lane < 4; ++lane) {
-            cvm::detail::exec::vector::set_element(m.regs().v, 2, lane, 32, 0x3FC0'0000u);
-            cvm::detail::exec::vector::set_element(m.regs().v, 3, lane, 32, 0x4000'0000u);
+            cvm2::detail::exec::vector::set_element(m.regs().v, 2, lane, 32, 0x3FC0'0000u);
+            cvm2::detail::exec::vector::set_element(m.regs().v, 3, lane, 32, 0x4000'0000u);
         }
     };
     constexpr std::uint32_t vfadd_vv_inst = (1u << 25) | (2u << 20) | (3u << 15) | (1u << 12) |
@@ -408,9 +408,9 @@ int main() {
         m.regs().v.csr.vstart = 0;
         m.regs().f.fcsr = 0;
         for (unsigned lane = 0; lane < 4; ++lane) {
-            cvm::detail::exec::vector::set_element(m.regs().v, 2, lane, 64,
+            cvm2::detail::exec::vector::set_element(m.regs().v, 2, lane, 64,
                                                    0x3FF8'0000'0000'0000ull);
-            cvm::detail::exec::vector::set_element(m.regs().v, 3, lane, 64,
+            cvm2::detail::exec::vector::set_element(m.regs().v, 3, lane, 64,
                                                    0x4000'0000'0000'0000ull);
         }
     };

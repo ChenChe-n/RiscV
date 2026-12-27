@@ -8,37 +8,37 @@
 #include <initializer_list>
 #include <string>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 #include "../framework/framework.hpp"
 
 namespace {
 
-    using cvmtest::check;
+    using cvm2test::check;
 
-    namespace isa = cvm::isa;
-    namespace enc = cvm::detail::decode;
+    namespace isa = cvm2::isa;
+    namespace enc = cvm2::detail::decode;
 
 
     constexpr std::uint64_t mem_size = 1ull << 20;
     constexpr std::uint64_t code     = 0x1000;
     constexpr std::uint64_t trap_vec = 0x3000;
 
-    constexpr std::uint64_t uart_base = cvm::uart::base_addr;
+    constexpr std::uint64_t uart_base = cvm2::uart::base_addr;
 
     constexpr std::uint16_t csr_mstatus = 0x300;
     constexpr std::uint16_t csr_mie     = 0x304;
     constexpr std::uint16_t csr_mtvec   = 0x305;
     constexpr std::uint16_t csr_mcause  = 0x342;
 
-    using vm_t = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::vio_uart>;
+    using vm_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::vio_uart>;
     /// 中断线直连机器外部中断位的那条旧路径要有可交付的特权级
-    using irq_t = cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u, isa::vio_uart>;
+    using irq_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u, isa::vio_uart>;
 
     static_assert(vm_t::windowed);
     static_assert(vm_t::vram_t::window_layout().size() == 1);
-    static_assert(vm_t::vram_t::window_layout()[0].base == cvm::uart::base_addr);
-    static_assert(cvm::uart::irq_source == 1);
+    static_assert(vm_t::vram_t::window_layout()[0].base == cvm2::uart::base_addr);
+    static_assert(cvm2::uart::irq_source == 1);
 
     template <class VM>
     void put(VM& m, std::uint64_t addr, std::initializer_list<std::uint32_t> insts) {
@@ -55,13 +55,13 @@ namespace {
 
     template <class T, class VM>
     T mmio_read(VM& m, std::uint64_t pa) {
-        cvm::load_result<T> r = m.mem().template load<T>(pa);
+        cvm2::load_result<T> r = m.mem().template load<T>(pa);
         check(!r.err, "MMIO 读不该失败");
         return r.value;
     }
 
     template <class T, class VM>
-    cvm::trap_ptr mmio_store(VM& m, std::uint64_t pa, T v) {
+    cvm2::trap_ptr mmio_store(VM& m, std::uint64_t pa, T v) {
         return m.mem().template store<T>(pa, v);
     }
 
@@ -130,10 +130,10 @@ CVMT_CASE(receive_and_irq) {
         check(!uart.irq_line(), "没开 IER 不该有中断线");
 
         // 打开接收中断：线拉高，识别码是接收
-        check(!mmio_store<std::uint8_t>(m, uart_base + 1, cvm::uart::ier_rx),
+        check(!mmio_store<std::uint8_t>(m, uart_base + 1, cvm2::uart::ier_rx),
               "应能写 IER");
         check(uart.irq_line(), "接收就绪加使能应拉高中断线");
-        check(mmio_read<std::uint8_t>(m, uart_base + 2) == cvm::uart::iir_rx,
+        check(mmio_read<std::uint8_t>(m, uart_base + 2) == cvm2::uart::iir_rx,
               "挂起的应是接收中断");
 
         // 读走数据：就绪位落下，线跟着落下
@@ -152,24 +152,24 @@ CVMT_CASE(receive_and_irq) {
 
         // 溢出：写满整个环形缓冲再来一个字节，丢新的、记溢出位。
         // 深度是实现取舍（文件头注释），规范值 16 对解释器必然丢键
-        for (unsigned i = 0; i < cvm::uart::rx_depth; ++i)
+        for (unsigned i = 0; i < cvm2::uart::rx_depth; ++i)
             uart.put_input(static_cast<std::uint8_t>(i & 0xFF));
         uart.put_input(0xFF);
-        check((mmio_read<std::uint8_t>(m, uart_base + 5) & cvm::uart::lsr_oe) != 0,
+        check((mmio_read<std::uint8_t>(m, uart_base + 5) & cvm2::uart::lsr_oe) != 0,
               "溢出应置起 LSR 的 OE 位");
         check(mmio_read<std::uint8_t>(m, uart_base) == 0,
               "缓冲首字节应是注入序列的第一个");
-        for (unsigned i = 1; i < cvm::uart::rx_depth; ++i)
+        for (unsigned i = 1; i < cvm2::uart::rx_depth; ++i)
             check(mmio_read<std::uint8_t>(m, uart_base) ==
                       static_cast<std::uint8_t>(i & 0xFF),
                   "环形缓冲应保持字节序");
         check(mmio_read<std::uint8_t>(m, uart_base) == 0, "读空之后应读到零");
 
         // 发送保持空那一路：使能即拉高，关闭即落下
-        check(!mmio_store<std::uint8_t>(m, uart_base + 1, cvm::uart::ier_thre),
+        check(!mmio_store<std::uint8_t>(m, uart_base + 1, cvm2::uart::ier_thre),
               "应能改 IER");
         check(uart.irq_line(), "使能发送中断后线应拉高");
-        check(mmio_read<std::uint8_t>(m, uart_base + 2) == cvm::uart::iir_thre,
+        check(mmio_read<std::uint8_t>(m, uart_base + 2) == cvm2::uart::iir_thre,
               "挂起的应是发送中断");
         check(!mmio_store<std::uint8_t>(m, uart_base + 1, 0), "应能关 IER");
         check(!uart.irq_line(), "关掉 IER 线应落下");
@@ -200,10 +200,10 @@ CVMT_CASE(direct_delivery) {
         m.regs().csr.write(csr_mtvec, trap_vec);
         m.regs().csr.write(csr_mie, std::uint64_t{1} << 11);
         m.regs().csr.write(csr_mstatus, std::uint64_t{1} << 3);
-        cvm::detail::deliver::sync(m.regs(), m.mem());
+        cvm2::detail::deliver::sync(m.regs(), m.mem());
 
         m.io().get<isa::vio_uart>().put_input('i');
-        check(!mmio_store<std::uint8_t>(m, uart_base + 1, cvm::uart::ier_rx),
+        check(!mmio_store<std::uint8_t>(m, uart_base + 1, cvm2::uart::ier_rx),
               "客户机应能开接收中断");
 
         put(m, code, {addi(5, 0, 1)});
@@ -222,5 +222,5 @@ CVMT_CASE(direct_delivery) {
 } // namespace
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

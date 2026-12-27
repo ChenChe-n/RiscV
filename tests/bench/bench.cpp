@@ -9,7 +9,7 @@
 #include <cstdio>
 #include <vector>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 // 版本串要能进 printf，所以数字宏得先转成字符串：MSVC 只给 _MSC_FULL_VER
 #define CVM_STR_(x) #x
@@ -26,10 +26,10 @@
 
 namespace {
 
-    namespace ci  = cvm::detail::exec;
-    namespace enc = cvm::detail::decode;
+    namespace ci  = cvm2::detail::exec;
+    namespace enc = cvm2::detail::decode;
 
-    using vm_t   = cvm::vm32;
+    using vm_t   = cvm2::vm32;
     using regs_t = typename vm_t::regs_t;
     using mem_t  = typename vm_t::vram_t;
     using io_t   = typename vm_t::vio_t;
@@ -271,8 +271,8 @@ namespace {
         const Timing t = measure(steps, rounds, [&](std::uint64_t n) {
             reset(vm, code_base);
             for (std::uint64_t i = 0; i < n; ++i) {
-                if (cvm::trap_ptr t = vm.step()) {
-                    if (const auto* e = std::get_if<cvm::illegal_instruction>(t.get()))
+                if (cvm2::trap_ptr t = vm.step()) {
+                    if (const auto* e = std::get_if<cvm2::illegal_instruction>(t.get()))
                         std::printf("  [%s] 非法指令 %08x @ pc=%05llx\n", name, e->inst,
                                     static_cast<unsigned long long>(vm.pc()));
                     break;

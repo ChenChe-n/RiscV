@@ -9,23 +9,23 @@
 #include <cstring>
 #include <string>
 
-#include "cvm/cvm.hpp"
-#include "cvm/debug/debug.hpp"
-#include "cvm/dt/dtb.hpp"
+#include "cvm2/cvm.hpp"
+#include "cvm2/debug/debug.hpp"
+#include "cvm2/dt/dtb.hpp"
 
 #include "../framework/framework.hpp"
 #include "../support/guest.hpp"
 
 namespace {
 
-    namespace isa = cvm::isa;
-    using cvmtest::check;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
 
     /// Linux 配置要 16 MiB 的 DRAM：内核、DTB 与堆都在 0x8000_0000 以上
     constexpr std::uint64_t kMemSize  = 0x8100'0000ull;
     constexpr std::uint64_t kDtbAddr = 0x8010'0000ull;
 
-    using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
+    using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
                          isa::zifencei, isa::sv39, isa::mode_s, isa::mode_u,
                          isa::vio_uart, isa::vio_plic, isa::vio_msip,
                          isa::vio_mtime, isa::vio_mtimecmp>;
@@ -101,7 +101,7 @@ namespace {
 } // namespace
 
 CVMT_CASE(linux_adapter) {
-    cvmtest::require_tool("riscv64-unknown-elf-gcc");
+    cvm2test::require_tool("riscv64-unknown-elf-gcc");
     const std::string out = "tests/.build/sbi";
 
     guest::target t{"rv64imac_zicsr_zifencei", "lp64", "tests/guest/sbi/start.S",
@@ -110,12 +110,12 @@ CVMT_CASE(linux_adapter) {
     guest::build(t, out);
 
     vm_t m{kMemSize};
-    auto r = cvm::load::load_vm(m, out + "/sbi.elf");
-    if (r.err.state != cvm::load::load_fault::kind::none)
+    auto r = cvm2::load::load_vm(m, out + "/sbi.elf");
+    if (r.err.state != cvm2::load::load_fault::kind::none)
         throw std::runtime_error("装载失败：sbi.elf");
 
     // ---- 生成器：从这台机器的清单与布局导出 DTB ----------------------------
-    const auto blob = cvm::dt::generate(m);
+    const auto blob = cvm2::dt::generate(m);
     check(blob.size() > 128 && blob.size() % 4 == 0, "DTB 尺寸应 4 字节对齐");
     check(blob[0] == std::byte{0xD0} && blob[1] == std::byte{0x0D} &&
               blob[2] == std::byte{0xFE} && blob[3] == std::byte{0xED},
@@ -134,9 +134,9 @@ CVMT_CASE(linux_adapter) {
     w.total_size  = be_at(4);
     w.run();
     check(!w.bad, "结构块应碰到 FDT_END 才结束");
-    check(w.uart_reg_hi == 0 && w.uart_reg_lo == cvm::uart::base_addr,
+    check(w.uart_reg_hi == 0 && w.uart_reg_lo == cvm2::uart::base_addr,
           "串口 reg 应来自设备自报的窗口基址");
-    check(w.timebase == cvm::timebase_freq_hz, "时间基准应来自平台常量");
+    check(w.timebase == cvm2::timebase_freq_hz, "时间基准应来自平台常量");
     for (const char *n : {"uart@10010000", "cpus", "soc"})
         check(std::find(w.seen_nodes.begin(), w.seen_nodes.end(), n) !=
                   w.seen_nodes.end(),
@@ -163,8 +163,8 @@ CVMT_CASE(linux_adapter) {
     auto& uart = m.io().get<isa::vio_uart>();
     const std::string& tx = uart.output();
 
-    auto rep = cvm::debug::run_until(m, r.img.stop, 200'000);
-    check(rep.how == cvm::debug::stop::reached, "适配路径应走到 test_end");
+    auto rep = cvm2::debug::run_until(m, r.img.stop, 200'000);
+    check(rep.how == cvm2::debug::stop::reached, "适配路径应走到 test_end");
     check(m.regs().x.ld(3) == 1, "gp 应为 1");
     check(tx.find("uart=0000000010010000") != std::string::npos,
           "负载应从树里发现串口基址");
@@ -174,5 +174,5 @@ CVMT_CASE(linux_adapter) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

@@ -6,16 +6,16 @@
 #include <initializer_list>
 #include <variant>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    using cvmtest::check;
-    namespace isa = cvm::isa;
+    using cvm2test::check;
+    namespace isa = cvm2::isa;
 
-    using vm64 = cvm::vm<isa::rv64i, isa::v>;
-    using vm32 = cvm::vm<isa::rv32i, isa::v>;
-    using vm_no_v = cvm::vm<isa::rv64i>;
+    using vm64 = cvm2::vm<isa::rv64i, isa::v>;
+    using vm32 = cvm2::vm<isa::rv32i, isa::v>;
+    using vm_no_v = cvm2::vm<isa::rv64i>;
 
     constexpr std::uint64_t code = 0x1000;
 
@@ -105,14 +105,14 @@ CVMT_CASE(vsetvli_rd_rs1_x0_rejects_vlmax_changes) {
     const auto old_vl = m.regs().v.csr.vl;
     m.regs().v.csr.vstart = 6;
     const auto shrink = execute(m, vsetvli(0, 0, 7)); // e8,mf2 => VLMAX=8
-    check(shrink && std::holds_alternative<cvm::illegal_instruction>(*shrink),
+    check(shrink && std::holds_alternative<cvm2::illegal_instruction>(*shrink),
           "vsetvli rd=x0,rs1=x0 traps when VLMAX would shrink");
     check(m.regs().v.csr.vtype == old_type && m.regs().v.csr.vl == old_vl &&
               m.regs().v.csr.vstart == 6,
           "reserved vsetvli leaves vector CSRs unchanged");
 
     const auto grow = execute(m, vsetvli(0, 0, 1u)); // e8,m2 => VLMAX=32
-    check(grow && std::holds_alternative<cvm::illegal_instruction>(*grow),
+    check(grow && std::holds_alternative<cvm2::illegal_instruction>(*grow),
           "vsetvli rd=x0,rs1=x0 traps when VLMAX would grow");
     check(m.regs().v.csr.vtype == old_type && m.regs().v.csr.vl == old_vl &&
               m.regs().v.csr.vstart == 6,
@@ -121,7 +121,7 @@ CVMT_CASE(vsetvli_rd_rs1_x0_rejects_vlmax_changes) {
     // vsetvl has the same reserved rd/rs1 combination.
     m.regs().x.st(2, 7); // e8,mf2 => changed VLMAX
     const auto vsetvl_shrink = execute(m, vsetvl(0, 0, 2));
-    check(vsetvl_shrink && std::holds_alternative<cvm::illegal_instruction>(*vsetvl_shrink),
+    check(vsetvl_shrink && std::holds_alternative<cvm2::illegal_instruction>(*vsetvl_shrink),
           "vsetvl rd=x0,rs1=x0 traps when VLMAX would shrink");
     check(m.regs().v.csr.vtype == old_type && m.regs().v.csr.vl == old_vl &&
               m.regs().v.csr.vstart == 6,
@@ -136,14 +136,14 @@ CVMT_CASE(vset_x0_x0_is_reserved_when_old_vtype_is_vill) {
     m.regs().v.csr.vstart = 4;
     m.regs().x.st(2, 0); // Valid e8,m1 requested type.
     const auto by_vsetvli = execute(m, vsetvli(0, 0, 0));
-    check(by_vsetvli && std::holds_alternative<cvm::illegal_instruction>(*by_vsetvli),
+    check(by_vsetvli && std::holds_alternative<cvm2::illegal_instruction>(*by_vsetvli),
           "vsetvli rd=x0,rs1=x0 traps when old vtype has vill");
     check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63) &&
               m.regs().v.csr.vl == 0 && m.regs().v.csr.vstart == 4,
           "reserved vsetvli preserves vill state and vstart");
 
     const auto by_vsetvl = execute(m, vsetvl(0, 0, 2));
-    check(by_vsetvl && std::holds_alternative<cvm::illegal_instruction>(*by_vsetvl),
+    check(by_vsetvl && std::holds_alternative<cvm2::illegal_instruction>(*by_vsetvl),
           "vsetvl rd=x0,rs1=x0 traps when old vtype has vill");
     check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63) &&
               m.regs().v.csr.vl == 0 && m.regs().v.csr.vstart == 4,
@@ -400,10 +400,10 @@ CVMT_CASE(rv32_and_v_gating) {
 
     vm_no_v plain{0x4000};
     const auto trap = execute(plain, vsetvli(1, 0, 0));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "vset instruction is absent when V is disabled");
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

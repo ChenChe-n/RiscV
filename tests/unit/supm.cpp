@@ -4,26 +4,26 @@
 #include <cstdio>
 #include <variant>
 
-#include "cvm/cvm.hpp"
-#include "cvm/cpu/exec/modules/skeleton.hpp"
+#include "cvm2/cvm.hpp"
+#include "cvm2/cpu/exec/modules/skeleton.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    using cvmtest::check;
-    namespace isa = cvm::isa;
-    namespace reg = cvm::detail::reg;
-    namespace exec = cvm::detail::exec;
+    using cvm2test::check;
+    namespace isa = cvm2::isa;
+    namespace reg = cvm2::detail::reg;
+    namespace exec = cvm2::detail::exec;
 
-    using bare_vm = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::supm>;
-    using atomic_vm = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using bare_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::supm>;
+    using atomic_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                               isa::a, isa::supm>;
-    using fp_vm = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using fp_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                           isa::f, isa::d, isa::supm>;
-    using cmo_vm = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using cmo_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                            isa::zicboz, isa::supm>;
-    using paged_vm = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using paged_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                              isa::sv39, isa::supm>;
-    using regs32 = cvm::vcpu<isa::rv32i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using regs32 = cvm2::vcpu<isa::rv32i, isa::zicsr, isa::mode_s, isa::mode_u,
                              isa::supm>::regs_t;
 
     constexpr std::uint64_t tag = 0xFE00'0000'0000'0000ull;
@@ -52,7 +52,7 @@ namespace {
 CVMT_CASE(bare_user_masks_load_address) {
     bare_vm m{0x4000};
     m.regs().upm.set_pmlen(7);
-    m.regs().csr.set_level(cvm::mode_u);
+    m.regs().csr.set_level(cvm2::mode_u);
     m.regs().x.st(1, tag | va);
     m.mem().template store<std::uint64_t>(va, data);
     m.mem().template store<std::uint32_t>(code, ld(2, 1));
@@ -75,7 +75,7 @@ CVMT_CASE(pmlen_zero_leaves_tagged_load_address_untouched) {
     c.csr.write(reg::csr_addr::mstatus, reg::status_bits::mprv);
     c.pc = code;
 
-    check(!m.step() && c.csr.level() == cvm::mode_m && c.pc == mtvec,
+    check(!m.step() && c.csr.level() == cvm2::mode_m && c.pc == mtvec,
           "PMLEN=0 MPRV load faults using the unmodified tagged address");
     std::uint64_t mcause = 0;
     std::uint64_t mtval = 0;
@@ -88,7 +88,7 @@ CVMT_CASE(pmlen_zero_leaves_tagged_load_address_untouched) {
 CVMT_CASE(rv64_invalid_pmlen_update_preserves_enabled_masking) {
     bare_vm m{0x4000};
     auto& c = m.regs();
-    c.csr.set_level(cvm::mode_u);
+    c.csr.set_level(cvm2::mode_u);
     constexpr std::uint64_t tagged = tag | va;
 
     check(c.upm.set_pmlen(7) && c.upm.pmlen() == 7,
@@ -148,17 +148,17 @@ CVMT_CASE(mask_obeys_effective_privilege_and_mxr) {
     auto& c = m.regs();
     c.upm.set_pmlen(7);
 
-    c.csr.set_level(cvm::mode_u);
+    c.csr.set_level(cvm2::mode_u);
     check(exec::mask_user_data_pointer(c, tag | va) == va,
           "U data access masks the pointer in bare mode");
 
-    c.csr.set_level(cvm::mode_m);
+    c.csr.set_level(cvm2::mode_m);
     check(exec::mask_user_data_pointer(c, tag | va) == (tag | va),
           "M data access is not masked");
 
     c.csr.write(reg::csr_addr::mstatus,
                 reg::status_bits::mprv);
-    check(c.csr.data_level() == cvm::mode_u,
+    check(c.csr.data_level() == cvm2::mode_u,
           "MPRV with MPP=U selects U as the effective data privilege");
     check(exec::mask_user_data_pointer(c, tag | va) == va,
           "MPRV user data access is masked");
@@ -190,7 +190,7 @@ CVMT_CASE(mprv_mxr_controls_tagged_load_address_on_the_real_access_path) {
                 reg::status_bits::mprv | reg::status_bits::mxr);
     c.x.st(2, 0);
     c.pc = code;
-    check(!m.step() && c.csr.level() == cvm::mode_m && c.pc == 0x3000,
+    check(!m.step() && c.csr.level() == cvm2::mode_m && c.pc == 0x3000,
           "MXR-enabled MPRV load fault is delivered to machine mode");
     std::uint64_t mcause = 0;
     std::uint64_t mtval = 0;
@@ -214,9 +214,9 @@ CVMT_CASE(mprv_with_mpp_machine_does_not_mask_tagged_load_address) {
                 reg::status_bits::mprv | reg::status_bits::mpp);
     c.pc = code;
 
-    check(c.csr.data_level() == cvm::mode_m,
+    check(c.csr.data_level() == cvm2::mode_m,
           "MPRV with MPP=M retains machine effective data privilege");
-    check(!m.step() && c.csr.level() == cvm::mode_m && c.pc == mtvec,
+    check(!m.step() && c.csr.level() == cvm2::mode_m && c.pc == mtvec,
           "MPRV machine data access faults at the unmasked tagged address");
     std::uint64_t mtval = 0;
     c.csr.read(reg::csr_addr::mtval, mtval);
@@ -238,10 +238,10 @@ CVMT_CASE(translated_mask_sign_extends_and_fault_reports_masked_va) {
     auto& c = m.regs();
     c.upm.set_pmlen(7);
     m.mem().pmp().set_addr(0, 0x8000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
-                                cvm::detail::vram::pmp_file::w |
-                                cvm::detail::vram::pmp_file::x |
-                                cvm::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
+                                cvm2::detail::vram::pmp_file::w |
+                                cvm2::detail::vram::pmp_file::x |
+                                cvm2::detail::vram::pmp_file::a_tor);
     c.csr.write(reg::csr_addr::satp, (std::uint64_t{8} << 60) | 1);
     c.csr.write(reg::csr_addr::mstatus, reg::status_bits::mprv);
 
@@ -253,15 +253,15 @@ CVMT_CASE(translated_mask_sign_extends_and_fault_reports_masked_va) {
     check(masked == va, "translated user pointer drops its tag before translation");
     check(exec::mask_user_data_pointer(c, va) == masked,
           "tagged and untagged aliases reach the same translation-cache key");
-    check(c.csr.data_level() == cvm::mode_u, "MPRV selects U for the test translation");
+    check(c.csr.data_level() == cvm2::mode_u, "MPRV selects U for the test translation");
     check(c.csr.satp_value() == ((std::uint64_t{8} << 60) | 1), "Sv39 satp configuration is retained");
-    cvm::detail::deliver::sync(c, m.mem());
-    cvm::detail::deliver::sync(c, m.mem());
+    cvm2::detail::deliver::sync(c, m.mem());
+    cvm2::detail::deliver::sync(c, m.mem());
     const auto result = m.mem().template load<std::uint64_t>(masked);
-    check(result.err && std::holds_alternative<cvm::page_fault>(*result.err),
+    check(result.err && std::holds_alternative<cvm2::page_fault>(*result.err),
           "unmapped masked pointer raises a page fault");
-    if (result.err && std::holds_alternative<cvm::page_fault>(*result.err))
-        check(std::get<cvm::page_fault>(*result.err).vaddr == va,
+    if (result.err && std::holds_alternative<cvm2::page_fault>(*result.err))
+        check(std::get<cvm2::page_fault>(*result.err).vaddr == va,
               "page-fault address reports the masked virtual address");
 
 }
@@ -277,22 +277,22 @@ CVMT_CASE(mprv_tagged_load_trap_reports_masked_va) {
     m.mem().template store<std::uint32_t>(code, ld(2, 1));
     // Permit page-table walks and instruction fetch in the test RAM.
     m.mem().pmp().set_addr(0, 0x8000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
-                                cvm::detail::vram::pmp_file::w |
-                                cvm::detail::vram::pmp_file::x |
-                                cvm::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
+                                cvm2::detail::vram::pmp_file::w |
+                                cvm2::detail::vram::pmp_file::x |
+                                cvm2::detail::vram::pmp_file::a_tor);
 
     // An empty Sv39 root makes the masked user VA fault during the actual LD.
     c.csr.write(reg::csr_addr::satp, (std::uint64_t{8} << 60) | (root >> 12));
     c.csr.write(reg::csr_addr::mtvec, mtvec);
     // MPRV=1 and the default MPP=U: instruction fetch stays in M, data uses U.
     c.csr.write(reg::csr_addr::mstatus, reg::status_bits::mprv);
-    cvm::detail::deliver::sync(c, m.mem());
+    cvm2::detail::deliver::sync(c, m.mem());
     m.regs().pc = code;
 
     const auto trap = m.step();
     check(!trap, "machine mode delivers the MPRV load page fault internally");
-    check(c.csr.level() == cvm::mode_m, "load page fault is delivered to machine mode");
+    check(c.csr.level() == cvm2::mode_m, "load page fault is delivered to machine mode");
     check(m.pc() == mtvec, "load page fault redirects execution to mtvec");
 
     std::uint64_t mcause = 0;
@@ -326,5 +326,5 @@ CVMT_CASE(mprv_tagged_misaligned_load_uses_masked_address) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

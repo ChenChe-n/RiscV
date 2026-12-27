@@ -5,20 +5,20 @@
 
 #include <cstdio>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 #include "../framework/framework.hpp"
 
 namespace {
 
-    namespace isa = cvm::isa;
-    namespace enc = cvm::detail::decode;
+    namespace isa = cvm2::isa;
+    namespace enc = cvm2::detail::decode;
 
-    using cvmtest::check;
-    using cvm::mode;
-    using cvm::mode_m;
-    using cvm::mode_s;
-    using cvm::mode_u;
+    using cvm2test::check;
+    using cvm2::mode;
+    using cvm2::mode_m;
+    using cvm2::mode_s;
+    using cvm2::mode_u;
 
     constexpr std::uint64_t mem_size = 1u << 20;
 
@@ -93,11 +93,11 @@ namespace {
     // ---- 机器形态 ----------------------------------------------------------
 
     /// 分页 + 串口 + 块设备：MMIO 访问要先过页表再命中窗口
-    using paged_dev_t = cvm::vm<isa::rv64i, isa::zicsr, isa::sv39, isa::mode_s, isa::mode_u,
+    using paged_dev_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::sv39, isa::mode_s, isa::mode_u,
                                 isa::vio_uart, isa::vio_virtio_blk>;
 
     /// 分页 + 浮点：浮点访存要在 MPRV 降权之下过权限判定
-    using paged_fp_t = cvm::vm<isa::rv64i, isa::f, isa::zicsr, isa::sv39, isa::mode_s,
+    using paged_fp_t = cvm2::vm<isa::rv64i, isa::f, isa::zicsr, isa::sv39, isa::mode_s,
                                isa::mode_u, isa::zifencei>;
 
     static_assert(paged_dev_t::windowed);
@@ -130,7 +130,7 @@ namespace {
             return;
         }
         if (m.regs().csr.write(addr, v))
-            cvm::detail::deliver::sync(m.regs(), m.mem());
+            cvm2::detail::deliver::sync(m.regs(), m.mem());
     }
 
     template <class VM>
@@ -194,14 +194,14 @@ namespace {
         // 串口 LSR 经翻译读：VA == PA 的恒等大页把地址送进窗口，
         // 窗口命中即转发给设备。发送恒空 + 发送完成 = 0x60
         put(m, s_code, {lbu(9, 7, 0)});
-        m.regs().x.st(7, cvm::uart::base_addr + 5);
+        m.regs().x.st(7, cvm2::uart::base_addr + 5);
         m.regs().pc = static_cast<decltype(m.regs().pc)>(s_code);
         check(!m.step(), "翻译后的 MMIO 读不该交给宿主");
         check(m.regs().x.ld(9) == 0x60, "经页表翻译的 LSR 读应命中窗口");
 
         // 经翻译写字节到 THR：宿主侧的输出缓冲应收到
         put(m, s_code, {sb(7, 8, 0)});
-        m.regs().x.st(7, cvm::uart::base_addr);
+        m.regs().x.st(7, cvm2::uart::base_addr);
         m.regs().x.st(8, 'x');
         m.regs().pc = static_cast<decltype(m.regs().pc)>(s_code);
         check(!m.step(), "翻译后的 MMIO 写不该交给宿主");
@@ -209,19 +209,19 @@ namespace {
 
         // 第二个窗口：virtio 魔数经翻译读，证明多窗口在翻译路径下仍各归各
         put(m, s_code, {lwu(9, 7, 0)});
-        m.regs().x.st(7, cvm::virtio_blk::base_addr);
+        m.regs().x.st(7, cvm2::virtio_blk::base_addr);
         m.regs().pc = static_cast<decltype(m.regs().pc)>(s_code);
         check(!m.step(), "翻译后的 virtio 读不该交给宿主");
         check(m.regs().x.ld(9) == 0x7472'6976, "经翻译的魔数读应命中块设备窗口");
 
         // 经翻译写设备状态寄存器，宿主从物理地址直读应看到同一个量
         put(m, s_code, {sw(7, 8, 0x70)});
-        m.regs().x.st(7, cvm::virtio_blk::base_addr);
+        m.regs().x.st(7, cvm2::virtio_blk::base_addr);
         m.regs().x.st(8, 1);
         m.regs().pc = static_cast<decltype(m.regs().pc)>(s_code);
         check(!m.step(), "翻译后的状态寄存器写不该交给宿主");
-        const cvm::load_result<std::uint32_t> st =
-            m.mem().load<std::uint32_t>(cvm::virtio_blk::base_addr + 0x70);
+        const cvm2::load_result<std::uint32_t> st =
+            m.mem().load<std::uint32_t>(cvm2::virtio_blk::base_addr + 0x70);
         check(!st.err && st.value == 1, "设备状态应经翻译写进来");
     }
 
@@ -246,12 +246,12 @@ namespace {
         // 设备的物理地址，这道闸门先行，访问必须失败。写访问的原因号
         // 是 store access fault（7），mtval 是出错的物理地址
         put(m, s_code, {sb(7, 8, 0)});
-        m.regs().x.st(7, cvm::uart::base_addr);
+        m.regs().x.st(7, cvm2::uart::base_addr);
         m.regs().x.st(8, 'x');
         m.regs().pc = static_cast<decltype(m.regs().pc)>(s_code);
         check(!m.step(), "保护拦截不该交给宿主");
         check(mcause_of(m) == 7, "保护拦截的写应是 store access fault");
-        check(mtval_of(m) == cvm::uart::base_addr, "mtval 应为被拦的物理地址");
+        check(mtval_of(m) == cvm2::uart::base_addr, "mtval 应为被拦的物理地址");
 
         // 保护放开之后，同一条指令经同样的页表命中窗口
         set_pmp0(m, napot_all);
@@ -267,7 +267,7 @@ namespace {
         m.regs().x.st(8, 0x55);
         m.regs().pc = static_cast<decltype(m.regs().pc)>(s_code);
         check(!m.step(), "RAM 写不该陷入");
-        const cvm::load_result<std::uint32_t> v =
+        const cvm2::load_result<std::uint32_t> v =
             m.mem().load<std::uint32_t>(pa_data);
         check(!v.err && v.value == 0x55, "RAM 写应落到内存");
     }
@@ -301,7 +301,7 @@ namespace {
         m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
         check(!m.step(), "用户页上的浮点存不该陷入");
         // 宿主校验走物理路径：MPRV 仍开着，普通 load 会把 PA 当 VA 翻译
-        const cvm::load_result<std::uint32_t> stored =
+        const cvm2::load_result<std::uint32_t> stored =
             m.mem().load_phys<std::uint32_t>(pa_data);
         check(!stored.err && stored.value == 0x4049'0FDBull, "浮点存应按翻译落到物理页");
 
@@ -327,7 +327,7 @@ namespace {
         m.regs().x.st(7, pa_sup);
         m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
         check(!m.step(), "MPRV=0 时机器模式浮点存不该陷入");
-        const cvm::load_result<std::uint32_t> direct =
+        const cvm2::load_result<std::uint32_t> direct =
             m.mem().load_phys<std::uint32_t>(pa_sup);
         check(!direct.err && direct.value == 0x4049'0FDBull, "裸物理路径的浮点存应直落");
     }
@@ -335,5 +335,5 @@ namespace {
 } // namespace
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

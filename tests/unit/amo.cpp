@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <utility>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 #include "../framework/framework.hpp"
 
@@ -18,16 +18,16 @@
 
 namespace {
 
-    using cvmtest::check;
+    using cvm2test::check;
 
-    namespace ci  = cvm::detail::exec;
-    namespace enc = cvm::detail::decode;
-    namespace isa = cvm::isa;
+    namespace ci  = cvm2::detail::exec;
+    namespace enc = cvm2::detail::decode;
+    namespace isa = cvm2::isa;
 
-    using cpu32 = cvm::vcpu<isa::rv32i, isa::a>;
-    using cpu64 = cvm::vcpu<isa::rv64i, isa::a>;
-    using cpu64_noa = cvm::vcpu<isa::rv64i>;
-    using cpu64_za64rs = cvm::vcpu<isa::rv64i, isa::a, isa::za64rs>;
+    using cpu32 = cvm2::vcpu<isa::rv32i, isa::a>;
+    using cpu64 = cvm2::vcpu<isa::rv64i, isa::a>;
+    using cpu64_noa = cvm2::vcpu<isa::rv64i>;
+    using cpu64_za64rs = cvm2::vcpu<isa::rv64i, isa::a, isa::za64rs>;
     using mem32 = cpu32::vram_t;
     using mem64 = cpu64::vram_t;
 
@@ -67,7 +67,7 @@ namespace {
 
     /// 执行一条指令；测试里都由返回值的类型判断结果
     template <class Cpu>
-    cvm::trap_ptr exec1(typename Cpu::regs_t& h, typename Cpu::vram_t& mem,
+    cvm2::trap_ptr exec1(typename Cpu::regs_t& h, typename Cpu::vram_t& mem,
                         typename Cpu::vio_t& io, std::uint32_t inst) {
         return ci::execute(Cpu::inst_map, h, mem, io, inst);
     }
@@ -79,7 +79,7 @@ namespace {
     /// 表达式是否返回了指定类型的陷入
     template <class E, class F>
     bool throws(F f) {
-        const cvm::trap_ptr t = f();
+        const cvm2::trap_ptr t = f();
         return t && std::holds_alternative<E>(*t);
     }
 
@@ -162,7 +162,7 @@ namespace {
     // ---------------------------------------------------------------- LR / SC
 
     /// LR 取回值并登记保留；随后的 SC 成功，再一次 SC 失败（保留已解除）
-    void lr_sc_basic(mem32& mem, cvm::vio& io) {
+    void lr_sc_basic(mem32& mem, cvm2::vio& io) {
         cpu32::regs_t h{};
         h.x.st(5, base);
         h.x.st(6, 0x1234'5678);
@@ -184,7 +184,7 @@ namespace {
     }
 
     /// 保留以 8 字节块为粒度：同块内不同地址仍算命中，跨块即失败
-    void sc_block_granularity(mem32& mem, cvm::vio& io) {
+    void sc_block_granularity(mem32& mem, cvm2::vio& io) {
         cpu32::regs_t h{};
         h.x.st(5, base);
         h.x.st(9, base + 4);
@@ -201,7 +201,7 @@ namespace {
     }
 
     /// 客户机写落在保留块内 → 保留失效
-    void store_invalidates(mem32& mem, cvm::vio& io) {
+    void store_invalidates(mem32& mem, cvm2::vio& io) {
         cpu32::regs_t h{};
         h.x.st(5, base);
         h.x.st(6, 0xBAD);
@@ -216,7 +216,7 @@ namespace {
     }
 
     /// 客户机写落在保留块之外 → 保留仍然有效
-    void store_elsewhere_keeps(mem32& mem, cvm::vio& io) {
+    void store_elsewhere_keeps(mem32& mem, cvm2::vio& io) {
         cpu32::regs_t h{};
         h.x.st(5, base);
         h.x.st(4, other);
@@ -231,7 +231,7 @@ namespace {
     }
 
     /// AMO 也是写：它同样让保留失效
-    void amo_invalidates(mem32& mem, cvm::vio& io) {
+    void amo_invalidates(mem32& mem, cvm2::vio& io) {
         cpu32::regs_t h{};
         h.x.st(5, base);
         h.x.st(6, 1);
@@ -247,7 +247,7 @@ namespace {
 
     /// 宿主装载镜像走 vram::write（物理视图）：它同样是「外部改了内存」，必须让保留失效，
     /// 否则宿主在 LR 之后补丁了数据，客户机的 SC 仍会成功并覆盖掉那次修改
-    void host_write_invalidates(mem32& mem, cvm::vio& io) {
+    void host_write_invalidates(mem32& mem, cvm2::vio& io) {
         cpu32::regs_t h{};
         h.x.st(5, base);
         h.x.st(6, 0x11);
@@ -268,33 +268,33 @@ namespace {
     }
 
     /// 对齐要求：LR / SC / AMO 都抛 misaligned_access，普通 load/store 不管
-    void alignment(mem32& mem, cvm::vio& io) {
+    void alignment(mem32& mem, cvm2::vio& io) {
         cpu32::regs_t h{};
         h.x.st(5, base + 2);
         h.x.st(6, 1);
 
-        check(throws<cvm::misaligned_access>(
+        check(throws<cvm2::misaligned_access>(
                   [&] { return exec1<cpu32>(h, mem, io, amo_encode(f5_lr, w, 7, 5, 0)); }),
               "lr.w 未对齐抛 misaligned_access");
-        check(throws<cvm::misaligned_access>(
+        check(throws<cvm2::misaligned_access>(
                   [&] { return exec1<cpu32>(h, mem, io, amo_encode(f5_amoadd, w, 7, 5, 6)); }),
               "amo* 未对齐抛 misaligned_access");
 
-        const cvm::trap_ptr plain = mem.template store<std::uint16_t>(base + 2, 0x1234);
+        const cvm2::trap_ptr plain = mem.template store<std::uint16_t>(base + 2, 0x1234);
         check(!plain, "普通 store 未对齐仍可执行");
     }
 
     /// .D 在 RV32 上不注册：funct3 = 3 那一格是空的
-    void dword_illegal_on_rv32(mem32& mem, cvm::vio& io) {
+    void dword_illegal_on_rv32(mem32& mem, cvm2::vio& io) {
         cpu32::regs_t h{};
         h.x.st(5, base);
-        check(throws<cvm::illegal_instruction>(
+        check(throws<cvm2::illegal_instruction>(
                   [&] { return exec1<cpu32>(h, mem, io, amo_encode(f5_amoadd, d, 7, 5, 6)); }),
               "rv32 上的 amo*.d 抛 illegal_instruction");
     }
 
     /// RV64A 编码边界：所有保留 funct5 / funct3、LR 的 rs2 保留字段，以及 A 扩展门控
-    void encoding_and_extension_gating(mem64& mem, cvm::vio& io) {
+    void encoding_and_extension_gating(mem64& mem, cvm2::vio& io) {
         cpu64::regs_t h{};
         h.x.st(5, base);
         h.x.st(6, 1);
@@ -309,7 +309,7 @@ namespace {
             for (const auto candidate : valid_funct5)
                 valid = valid || funct5 == candidate;
             if (!valid) {
-                check(throws<cvm::illegal_instruction>([&] {
+                check(throws<cvm2::illegal_instruction>([&] {
                           return exec1<cpu64>(h, mem, io, amo_encode(funct5, d, 7, 5, 6));
                       }),
                       "RV64A 保留 funct5 必须非法");
@@ -317,13 +317,13 @@ namespace {
         }
         for (std::uint8_t width = 0; width < 8; ++width) {
             if (width != w && width != d)
-                check(throws<cvm::illegal_instruction>([&] {
+                check(throws<cvm2::illegal_instruction>([&] {
                           return exec1<cpu64>(h, mem, io, amo_encode(f5_amoadd, width, 7, 5, 6));
                       }),
                       "RV64A 保留 funct3 必须非法");
         }
 
-        check(throws<cvm::illegal_instruction>([&] {
+        check(throws<cvm2::illegal_instruction>([&] {
                   return exec1<cpu64>(h, mem, io, amo_encode(f5_lr, d, 7, 5, 6));
               }),
               "LR.D 的 rs2 非零保留编码必须非法");
@@ -331,14 +331,14 @@ namespace {
         cpu64_noa::regs_t no_a_regs{};
         cpu64_noa::vram_t no_a_mem{mem_size};
         no_a_regs.x.st(5, base);
-        check(throws<cvm::illegal_instruction>([&] {
+        check(throws<cvm2::illegal_instruction>([&] {
                   return exec1<cpu64_noa>(no_a_regs, no_a_mem, io, amo_encode(f5_amoadd, d, 7, 5, 6));
               }),
               "未启用 A 扩展时 RV64 AMO.D 必须非法");
     }
 
     /// RV64 的 .W 结果（AMO 旧值与 LR 值）必须符号扩展到 XLEN
-    void word_results_sign_extend(mem64& mem, cvm::vio& io) {
+    void word_results_sign_extend(mem64& mem, cvm2::vio& io) {
         cpu64::regs_t h{};
         h.x.st(5, base);
         h.x.st(6, 1);
@@ -355,26 +355,26 @@ namespace {
     }
 
     /// RV64 .D 的 LR / SC / AMO 都按 8 字节自然对齐检查
-    void dword_alignment(mem64& mem, cvm::vio& io) {
+    void dword_alignment(mem64& mem, cvm2::vio& io) {
         cpu64::regs_t h{};
         h.x.st(5, base + 4);
         h.x.st(6, 1);
-        check(throws<cvm::misaligned_access>([&] {
+        check(throws<cvm2::misaligned_access>([&] {
                   return exec1<cpu64>(h, mem, io, amo_encode(f5_lr, d, 7, 5, 0));
               }),
               "LR.D 未对齐抛 misaligned_access");
-        check(throws<cvm::misaligned_access>([&] {
+        check(throws<cvm2::misaligned_access>([&] {
                   return exec1<cpu64>(h, mem, io, amo_encode(f5_sc, d, 7, 5, 6));
               }),
               "SC.D 未对齐抛 misaligned_access");
-        check(throws<cvm::misaligned_access>([&] {
+        check(throws<cvm2::misaligned_access>([&] {
                   return exec1<cpu64>(h, mem, io, amo_encode(f5_amoadd, d, 7, 5, 6));
               }),
               "AMO.D 未对齐抛 misaligned_access");
     }
 
     /// aq / rl 只加屏障，不改结果
-    void aq_rl_same_result(mem32& mem, cvm::vio& io) {
+    void aq_rl_same_result(mem32& mem, cvm2::vio& io) {
         for (bool aq : {false, true}) {
             for (bool rl : {false, true}) {
                 cpu32::regs_t h{};
@@ -395,21 +395,21 @@ namespace {
 
 
 CVMT_CASE(amo_rejects_mmio_without_device_side_effects) {
-    using cpu = cvm::vcpu<isa::rv64i, isa::a, isa::zicsr, isa::vio_uart>;
+    using cpu = cvm2::vcpu<isa::rv64i, isa::a, isa::zicsr, isa::vio_uart>;
     cpu::vram_t mem{0x2000'0000};
     cpu::regs_t regs{};
     cpu::vio_t io{};
-    regs.x.st(5, cvm::uart::base_addr);
+    regs.x.st(5, cvm2::uart::base_addr);
     regs.x.st(6, 1);
 
     const auto trap = exec1<cpu>(regs, mem, io, amo_encode(f5_amoadd, w, 7, 5, 6));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap),
           "AMO to a device window faults before forwarding a read or write");
 }
 
 CVMT_CASE(rv64_sc_without_reservation_still_checks_store_address) {
     mem64 mem{mem_size};
-    cvm::vio io;
+    cvm2::vio io;
     cpu64::regs_t regs{};
     regs.x.st(5, mem_size); // aligned, but outside installed RAM
     regs.x.st(6, 0x1122'3344'5566'7788ull);
@@ -417,7 +417,7 @@ CVMT_CASE(rv64_sc_without_reservation_still_checks_store_address) {
     regs.pc = 0x100;
 
     const auto trap = exec1<cpu64>(regs, mem, io, amo_encode(f5_sc, d, 7, 5, 6));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap),
           "SC.D without a reservation still raises a store access fault for out-of-range RAM");
     check(regs.pc == 0x100 && regs.x.ld(7) == 0xA5A5'5A5A'DEAD'BEEFull,
           "faulting SC.D does not retire or write rd");
@@ -425,7 +425,7 @@ CVMT_CASE(rv64_sc_without_reservation_still_checks_store_address) {
 
 CVMT_CASE(rv64_amo_access_fault_preserves_architectural_state) {
     mem64 mem{mem_size};
-    cvm::vio io;
+    cvm2::vio io;
     cpu64::regs_t regs{};
     mem.template store<std::uint64_t>(base, 0x0123'4567'89AB'CDEFULL);
 
@@ -436,7 +436,7 @@ CVMT_CASE(rv64_amo_access_fault_preserves_architectural_state) {
         regs.pc = 0x180;
 
         const auto trap = exec1<cpu64>(regs, mem, io, amo_encode(f5_amoadd, width, 7, 5, 6));
-        check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+        check(trap && std::holds_alternative<cvm2::memory_fault>(*trap),
               "out-of-range AMO.W/AMO.D raises a memory access fault");
         check(regs.pc == 0x180 && regs.x.ld(7) == 0xA5A5'5A5A'DEAD'BEEFULL,
               "faulting AMO.W/AMO.D does not retire or write rd");
@@ -448,7 +448,7 @@ CVMT_CASE(rv64_amo_access_fault_preserves_architectural_state) {
 CVMT_CASE(rv32_amo) {
     const int before = fails;
     mem32          mem{mem_size};
-    cvm::vio       io;
+    cvm2::vio       io;
     amo_ops<cpu32>(mem, io, w, 0xFFFF'FFFFull, 'W');
     lr_sc_basic(mem, io);
     sc_block_granularity(mem, io);
@@ -459,14 +459,14 @@ CVMT_CASE(rv32_amo) {
     alignment(mem, io);
     dword_illegal_on_rv32(mem, io);
     aq_rl_same_result(mem, io);
-    cvmtest::check(fails == before, "rv32 保留集与 AMO 组内应无失败项");
+    cvm2test::check(fails == before, "rv32 保留集与 AMO 组内应无失败项");
 }
 
 
 
 CVMT_CASE(ziccrse_constrained_lr_sc_progress) {
     mem32 mem{mem_size};
-    cvm::vio io;
+    cvm2::vio io;
     cpu32::regs_t regs{};
     regs.x.st(5, static_cast<std::uint32_t>(base));
     regs.x.st(6, 0x1357'9BDF);
@@ -485,7 +485,7 @@ CVMT_CASE(ziccrse_constrained_lr_sc_progress) {
 
 CVMT_CASE(host_physical_store_invalidates_lr_sc_reservation) {
     mem32 mem{mem_size};
-    cvm::vio io;
+    cvm2::vio io;
     cpu32::regs_t regs{};
     regs.x.st(5, static_cast<std::uint32_t>(base));
     regs.x.st(6, 0x55AA);
@@ -503,7 +503,7 @@ CVMT_CASE(host_physical_store_invalidates_lr_sc_reservation) {
 }
 
 CVMT_CASE(za64rs_reservation_bound_and_lr_sc_d) {
-    using reservation = cvm::detail::vram::reservation;
+    using reservation = cvm2::detail::vram::reservation;
     check(reservation::granule <= 64, "LR/SC reservation granule meets Za64rs");
     check(reservation::granule <= 128, "LR/SC reservation granule meets Za128rs");
     check((reservation::granule & (reservation::granule - 1)) == 0,
@@ -514,7 +514,7 @@ CVMT_CASE(za64rs_reservation_bound_and_lr_sc_d) {
           "Za64rs adds no dispatch table storage");
 
     cpu64_za64rs::vram_t mem{mem_size};
-    cvm::vio io;
+    cvm2::vio io;
     cpu64_za64rs::regs_t regs{};
     regs.x.st(5, static_cast<std::uint64_t>(base));
     regs.x.st(6, 0x1122'3344'5566'7788ull);
@@ -537,15 +537,15 @@ CVMT_CASE(za64rs_reservation_bound_and_lr_sc_d) {
 CVMT_CASE(rv64_amo) {
     const int before = fails;
     mem64          mem{mem_size};
-    cvm::vio       io;
+    cvm2::vio       io;
     amo_ops<cpu64>(mem, io, w, 0xFFFF'FFFFull, 'W');
     amo_ops<cpu64>(mem, io, d, ~0ull, 'D');
     encoding_and_extension_gating(mem, io);
     word_results_sign_extend(mem, io);
     dword_alignment(mem, io);
-    cvmtest::check(fails == before, "rv64 字与双字 AMO 组内应无失败项");
+    cvm2test::check(fails == before, "rv64 字与双字 AMO 组内应无失败项");
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

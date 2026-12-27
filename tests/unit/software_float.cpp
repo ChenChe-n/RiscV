@@ -11,33 +11,33 @@
 #include <utility>
 
 #include "../framework/framework.hpp"
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 namespace {
-    namespace isa = cvm::isa;
-    using cvmtest::check;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
 
-    using machine = cvm::vm<isa::rv64i, isa::f>;
-    using machine_d = cvm::vm<isa::rv64i, isa::f, isa::d>;
-    using machine_zfa_s = cvm::vm<isa::rv64i, isa::f, isa::zfa>;
-    using machine_zfa_d = cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa>;
-    using machine_zfhmin = cvm::vm<isa::rv64i, isa::f, isa::zfhmin>;
-    using machine_zfhmin_d = cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfhmin>;
+    using machine = cvm2::vm<isa::rv64i, isa::f>;
+    using machine_d = cvm2::vm<isa::rv64i, isa::f, isa::d>;
+    using machine_zfa_s = cvm2::vm<isa::rv64i, isa::f, isa::zfa>;
+    using machine_zfa_d = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfa>;
+    using machine_zfhmin = cvm2::vm<isa::rv64i, isa::f, isa::zfhmin>;
+    using machine_zfhmin_d = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfhmin>;
     using privileged_machine =
-        cvm::vm<isa::rv64i, isa::mode_u, isa::mode_s, isa::f, isa::d, isa::zicsr>;
+        cvm2::vm<isa::rv64i, isa::mode_u, isa::mode_s, isa::f, isa::d, isa::zicsr>;
 
     template <int From, int To>
-    auto convert_with_flags(typename cvm::detail::exec::softfp::api<From>::raw x,
+    auto convert_with_flags(typename cvm2::detail::exec::softfp::api<From>::raw x,
                             std::uint32_t rm = 0) {
-        using namespace cvm::detail::exec::softfp;
-        typename cvm::detail::exec::softfp::api<To>::raw result{};
+        using namespace cvm2::detail::exec::softfp;
+        typename cvm2::detail::exec::softfp::api<To>::raw result{};
         const auto flags = with_round(rm, [&] { result = convert<From, To>(x); });
         return std::pair{result, flags};
     }
 
     constexpr std::uint32_t r_inst(std::uint8_t rd, std::uint8_t rm, std::uint8_t rs1,
                                    std::uint8_t rs2, std::uint8_t funct7) {
-        return cvm::detail::decode::R::encode(0x53, rd, rm, rs1, rs2, funct7);
+        return cvm2::detail::decode::R::encode(0x53, rd, rm, rs1, rs2, funct7);
     }
 } // namespace
 
@@ -79,7 +79,7 @@ CVMT_CASE(softfloat_host_independence_and_state) {
 }
 
 CVMT_CASE(softfloat_rounding_and_flags_are_isolated_between_threads) {
-    using namespace cvm::detail::exec::softfp;
+    using namespace cvm2::detail::exec::softfp;
     std::barrier sync{2};
     std::array<std::uint32_t, 2> result{};
     std::array<std::uint32_t, 2> flags{};
@@ -383,18 +383,18 @@ CVMT_CASE(softfloat_f_d_instruction_families_through_step) {
 
     s.regs().x.st(6, 0x100);
     s.mem().store<std::uint32_t>(0x100, 0x3F80'0000u);
-    check(!run_s(cvm::detail::decode::I::encode(0x07, 12, 2, 6, 0)) &&
+    check(!run_s(cvm2::detail::decode::I::encode(0x07, 12, 2, 6, 0)) &&
               s.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull,
           "FLW loads and NaN-boxes a single-precision value");
-    check(!run_s(cvm::detail::decode::S::encode(0x27, 2, 6, 12, 4)) &&
+    check(!run_s(cvm2::detail::decode::S::encode(0x27, 2, 6, 12, 4)) &&
               s.mem().load<std::uint32_t>(0x104).value == 0x3F80'0000u,
           "FSW stores the low single-precision payload");
     d.regs().x.st(6, 0x108);
     d.mem().store<std::uint64_t>(0x108, 0x4008'0000'0000'0000ull);
-    check(!run_d(cvm::detail::decode::I::encode(0x07, 12, 3, 6, 0)) &&
+    check(!run_d(cvm2::detail::decode::I::encode(0x07, 12, 3, 6, 0)) &&
               d.regs().f.ld(12) == 0x4008'0000'0000'0000ull,
           "FLD loads a double-precision value");
-    check(!run_d(cvm::detail::decode::S::encode(0x27, 3, 6, 12, 8)) &&
+    check(!run_d(cvm2::detail::decode::S::encode(0x27, 3, 6, 12, 8)) &&
               d.mem().load<std::uint64_t>(0x110).value == 0x4008'0000'0000'0000ull,
           "FSD stores a double-precision value");
 }
@@ -442,7 +442,7 @@ CVMT_CASE(softfloat_fsgnj_reserved_funct3_traps_precisely) {
     s.regs().pc = 0x100;
     s.mem().store<std::uint32_t>(0x100, r_inst(12, 3, 10, 11, 0x10));
     const auto trap_s = s.step();
-    check(trap_s && std::holds_alternative<cvm::illegal_instruction>(*trap_s),
+    check(trap_s && std::holds_alternative<cvm2::illegal_instruction>(*trap_s),
           "FSGNJ.S rejects reserved funct3=3");
     check(s.regs().pc == 0x100 && s.regs().f.ld(12) == 0xFFFF'FFFF'4120'0000ull &&
               s.regs().f.fcsr == 0xDB,
@@ -454,7 +454,7 @@ CVMT_CASE(softfloat_fsgnj_reserved_funct3_traps_precisely) {
     d.regs().pc = 0x100;
     d.mem().store<std::uint32_t>(0x100, r_inst(12, 3, 10, 11, 0x11));
     const auto trap_d = d.step();
-    check(trap_d && std::holds_alternative<cvm::illegal_instruction>(*trap_d),
+    check(trap_d && std::holds_alternative<cvm2::illegal_instruction>(*trap_d),
           "FSGNJ.D rejects reserved funct3=3");
     check(d.regs().pc == 0x100 && d.regs().f.ld(12) == 0x4012'3456'789A'BCDEull &&
               d.regs().f.fcsr == 0xB7,
@@ -679,7 +679,7 @@ CVMT_CASE(softfloat_d_gating_and_reserved_scalar_encodings) {
     constexpr std::uint32_t fadd_d = r_inst(12, 0, 10, 11, 0x01);
     f_only.mem().store<std::uint32_t>(0, fadd_d);
     auto trap = f_only.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
               f_only.regs().pc == 0 && f_only.regs().f.ld(12) == 0xFFFF'FFFF'4120'0000ull,
           "D-format arithmetic traps when the D extension is absent");
 
@@ -693,11 +693,11 @@ CVMT_CASE(softfloat_d_gating_and_reserved_scalar_encodings) {
         return d.step();
     };
     trap = run_d(r_inst(12, 0, 10, 1, 0x2D)); // FSQRT.D requires rs2=0.
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) && d.regs().pc == 0 &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) && d.regs().pc == 0 &&
               d.regs().f.ld(12) == 0x4008'0000'0000'0000ull && d.regs().f.fcsr == 0x02,
           "FSQRT.D rejects nonzero rs2 without changing destination or flags");
     trap = run_d(r_inst(12, 0, 10, 0, 0x20)); // FCVT.S.D requires rs2=1.
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) && d.regs().pc == 0 &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) && d.regs().pc == 0 &&
               d.regs().f.ld(12) == 0x4008'0000'0000'0000ull && d.regs().f.fcsr == 0x02,
           "FCVT.S.D rejects a reserved source-format field before writeback");
 }
@@ -706,14 +706,14 @@ CVMT_CASE(softfloat_fs_off_fadd_traps_through_step) {
     privileged_machine m{0x4000};
     constexpr std::uint32_t fadd_d = r_inst(12, 0, 10, 11, 0x01);
     m.mem().store<std::uint32_t>(0, fadd_d);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, 0x100);
-    check(m.regs().csr.write(cvm::detail::reg::csr_addr::mstatus, 0),
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, 0x100);
+    check(m.regs().csr.write(cvm2::detail::reg::csr_addr::mstatus, 0),
           "FS can be cleared before executing FADD.D");
     check(!m.step(), "FS-Off FADD.D trap is delivered by machine.step()");
     std::uint64_t mcause = 0, mepc = 0, mtval = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
     check(mcause == 2 && mepc == 0 && mtval == fadd_d && m.regs().pc == 0x100,
           "FS-Off FADD.D records illegal-instruction cause and exact trap PC/value");
 }
@@ -725,7 +725,7 @@ CVMT_CASE(softfloat_reserved_rounding_modes_trap_through_step) {
     s.regs().f.st(12, 0xFFFF'FFFF'4120'0000ull); // Preserve destination on trap.
     s.mem().store<std::uint32_t>(0, r_inst(12, 5, 10, 11, 0x00)); // FADD.S rm=5.
     auto trap = s.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) && s.pc() == 0 &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) && s.pc() == 0 &&
               s.regs().f.ld(12) == 0xFFFF'FFFF'4120'0000ull && s.regs().f.fcsr == 0,
           "reserved static rounding mode traps before changing FP state");
 
@@ -736,14 +736,14 @@ CVMT_CASE(softfloat_reserved_rounding_modes_trap_through_step) {
     d.regs().f.fcsr = 6u << 5; // Reserved dynamic frm=6.
     d.mem().store<std::uint32_t>(0, r_inst(12, 7, 10, 11, 0x01)); // FADD.D, dyn.
     trap = d.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) && d.pc() == 0 &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) && d.pc() == 0 &&
               d.regs().f.ld(12) == 0x4008'0000'0000'0000ull && d.regs().f.fcsr == (6u << 5),
           "reserved dynamic frm traps without changing destination or accrued flags");
 
     d.regs().f.fcsr = 0;
     d.mem().store<std::uint32_t>(0, r_inst(12, 5, 10, 1, 0x20)); // FCVT.S.D rm=5.
     trap = d.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) && d.pc() == 0,
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) && d.pc() == 0,
           "format conversion rejects reserved rounding mode");
 }
 
@@ -836,7 +836,7 @@ CVMT_CASE(softfloat_zfhmin_nan_boxing_nan_flags_and_reserved_rs2) {
         h.regs().f.st(12, 0xFFFF'FFFF'3F80'0000ull);
         h.regs().f.fcsr = 0x0B;
         const auto trap = run_h(inst);
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
                   h.regs().pc == 0 && h.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull &&
                   h.regs().f.fcsr == 0x0B,
               label);
@@ -875,7 +875,7 @@ CVMT_CASE(softfloat_zfhmin_nan_boxing_nan_flags_and_reserved_rs2) {
         d.regs().f.fcsr = 0x0B;
         d.mem().store<std::uint32_t>(0, inst);
         const auto trap = d.step();
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
                   d.regs().pc == 0 && d.regs().f.ld(12) == 0x0123'4567'89AB'CDEFull &&
                   d.regs().f.fcsr == 0x0B,
               label);
@@ -890,14 +890,14 @@ CVMT_CASE(softfloat_zfhmin_nan_boxing_nan_flags_and_reserved_rs2) {
     no_d.regs().f.fcsr = 0x0B;
     no_d.mem().store<std::uint32_t>(0, r_inst(12, 0, 10, 2, 0x21)); // FCVT.D.H
     const auto no_d_trap = no_d.step();
-    check(no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
+    check(no_d_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap) &&
               no_d.regs().pc == 0 && no_d.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull &&
               no_d.regs().f.fcsr == 0x0B,
           "FCVT.D.H without D traps and preserves destination, flags, and PC");
     no_d.regs().pc = 0;
     no_d.mem().store<std::uint32_t>(0, r_inst(12, 0, 10, 1, 0x22)); // FCVT.H.D
     const auto no_d_trap_reverse = no_d.step();
-    check(no_d_trap_reverse && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap_reverse) &&
+    check(no_d_trap_reverse && std::holds_alternative<cvm2::illegal_instruction>(*no_d_trap_reverse) &&
               no_d.regs().pc == 0 && no_d.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull &&
               no_d.regs().f.fcsr == 0x0B,
           "FCVT.H.D without D traps and preserves destination, flags, and PC");
@@ -908,7 +908,7 @@ CVMT_CASE(softfloat_underflow_and_invalid_conversion) {
     m.regs().f.st(10, 0xFFFF'FFFF'0000'0001ull); // minimum positive f32 subnormal
     m.regs().f.st(11, 0xFFFF'FFFF'3F00'0000ull); // 0.5f
     const auto mul = r_inst(13, 0, 10, 11, 0x08); // FMUL.S
-    const auto mul_trap = cvm::detail::exec::f::fp::binop<32, cvm::detail::exec::f::fp::arith::mul>::exec(
+    const auto mul_trap = cvm2::detail::exec::f::fp::binop<32, cvm2::detail::exec::f::fp::arith::mul>::exec(
         m.regs(), m.mem(), m.io(), mul);
     check(!mul_trap, "FMUL.S should execute");
     check(static_cast<std::uint32_t>(m.regs().f.ld(13)) == 0,
@@ -918,7 +918,7 @@ CVMT_CASE(softfloat_underflow_and_invalid_conversion) {
 
     m.regs().f.st(10, 0xFFFF'FFFF'7FC0'0000ull); // canonical qNaN
     const auto cvt = r_inst(5, 0, 10, 0, 0x60); // FCVT.W.S
-    const auto cvt_trap = cvm::detail::exec::f::fp::to_int<32>::exec(m.regs(), m.mem(), m.io(), cvt);
+    const auto cvt_trap = cvm2::detail::exec::f::fp::to_int<32>::exec(m.regs(), m.mem(), m.io(), cvt);
     check(!cvt_trap, "FCVT.W.S should execute");
     check(static_cast<std::uint64_t>(m.regs().x.ld(5)) == 0x7FFF'FFFFu,
           "RISC-V NaN-to-signed-integer conversion saturates to INT_MAX");
@@ -1148,7 +1148,7 @@ CVMT_CASE(softfloat_zfa_fli_s_d_all_selectors_and_reserved_fields) {
         m.regs().f.fcsr = 0xDB;
         m.mem().template store<std::uint32_t>(0, inst);
         const auto trap = m.step();
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
                   m.regs().pc == 0 && m.regs().f.ld(12) == 0x0123'4567'89AB'CDEFull &&
                   m.regs().f.fcsr == 0xDB,
               label);
@@ -1204,7 +1204,7 @@ CVMT_CASE(softfloat_zfa_fcvtmod_w_d_modulo_and_flags) {
     m.regs().f.st(10, 0x3FF8'0000'0000'0000ull); // 1.5
     m.regs().f.fcsr = 0;
     const auto bad_rm = run(r_inst(5, 0, 10, 8, 0x61));
-    check(bad_rm && std::holds_alternative<cvm::illegal_instruction>(*bad_rm) &&
+    check(bad_rm && std::holds_alternative<cvm2::illegal_instruction>(*bad_rm) &&
               m.regs().pc == 0 && m.regs().f.fcsr == 0,
           "FCVTMOD.W.D rejects any encoding other than fixed RTZ without changing state");
 }
@@ -1259,7 +1259,7 @@ CVMT_CASE(softfloat_zfa_round_aliases_and_zfhmin_conversion_matrix) {
     zd.regs().f.fcsr = 6u << 5;
     zd.regs().f.st(12, 0x4008'0000'0000'0000ull);
     const auto bad_dynamic = run_zd(r_inst(12, 7, 10, 4, 0x21));
-    check(bad_dynamic && std::holds_alternative<cvm::illegal_instruction>(*bad_dynamic) &&
+    check(bad_dynamic && std::holds_alternative<cvm2::illegal_instruction>(*bad_dynamic) &&
               zd.regs().pc == 0 && zd.regs().f.ld(12) == 0x4008'0000'0000'0000ull &&
               zd.regs().f.fcsr == (6u << 5),
           "FROUND.D rejects reserved dynamic frm before writeback or flag changes");
@@ -1289,7 +1289,7 @@ CVMT_CASE(softfloat_zfa_round_aliases_and_zfhmin_conversion_matrix) {
     zh.regs().f.st(12, 0xFFFF'FFFF'3F80'0000ull);
     zh.regs().f.fcsr = 0;
     const auto bad_static = run_zh(r_inst(12, 5, 10, 0, 0x22));
-    check(bad_static && std::holds_alternative<cvm::illegal_instruction>(*bad_static) &&
+    check(bad_static && std::holds_alternative<cvm2::illegal_instruction>(*bad_static) &&
               zh.regs().pc == 0 && zh.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull &&
               zh.regs().f.fcsr == 0,
           "Zfhmin FCVT.H.S rejects reserved rm without changing destination or flags");
@@ -1317,7 +1317,7 @@ CVMT_CASE(softfloat_fclass_s_d_reject_nonzero_rs2_precisely) {
     s.regs().x.st(5, 0x1234'5678'9ABC'DEF0ull);
     s.mem().store<std::uint32_t>(0, r_inst(5, 1, 10, 1, 0x70)); // FCLASS.S, reserved rs2=1.
     const auto trap_s = s.step();
-    check(trap_s && std::holds_alternative<cvm::illegal_instruction>(*trap_s) &&
+    check(trap_s && std::holds_alternative<cvm2::illegal_instruction>(*trap_s) &&
               s.regs().pc == 0 && s.regs().x.ld(5) == 0x1234'5678'9ABC'DEF0ull,
           "FCLASS.S rejects nonzero rs2 without advancing PC or changing rd");
 
@@ -1325,7 +1325,7 @@ CVMT_CASE(softfloat_fclass_s_d_reject_nonzero_rs2_precisely) {
     d.regs().x.st(5, 0xFEDC'BA98'7654'3210ull);
     d.mem().store<std::uint32_t>(0, r_inst(5, 1, 10, 1, 0x71)); // FCLASS.D, reserved rs2=1.
     const auto trap_d = d.step();
-    check(trap_d && std::holds_alternative<cvm::illegal_instruction>(*trap_d) &&
+    check(trap_d && std::holds_alternative<cvm2::illegal_instruction>(*trap_d) &&
               d.regs().pc == 0 && d.regs().x.ld(5) == 0xFEDC'BA98'7654'3210ull,
           "FCLASS.D rejects nonzero rs2 without advancing PC or changing rd");
 }
@@ -1458,46 +1458,46 @@ CVMT_CASE(softfloat_fp_load_store_alignment_fault_precision_and_d_gating) {
     // Misaligned ordinary FP accesses are supported and transfer their full payload.
     d.regs().x.st(6, 0x101);
     d.mem().store<std::uint32_t>(0x101, 0x3F80'0000u);
-    check(!run_d(cvm::detail::decode::I::encode(0x07, 12, 2, 6, 0)) &&
+    check(!run_d(cvm2::detail::decode::I::encode(0x07, 12, 2, 6, 0)) &&
               d.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull,
           "misaligned FLW loads and NaN-boxes all four bytes");
     d.regs().f.st(12, 0xFFFF'FFFF'4040'0000ull);
-    check(!run_d(cvm::detail::decode::S::encode(0x27, 2, 6, 12, 0)) &&
+    check(!run_d(cvm2::detail::decode::S::encode(0x27, 2, 6, 12, 0)) &&
               d.mem().load<std::uint32_t>(0x101).value == 0x4040'0000u,
           "misaligned FSW stores all four payload bytes");
     d.regs().x.st(6, 0x109);
     d.mem().store<std::uint64_t>(0x109, 0x4008'0000'0000'0000ull);
-    check(!run_d(cvm::detail::decode::I::encode(0x07, 12, 3, 6, 0)) &&
+    check(!run_d(cvm2::detail::decode::I::encode(0x07, 12, 3, 6, 0)) &&
               d.regs().f.ld(12) == 0x4008'0000'0000'0000ull,
           "misaligned FLD loads all eight bytes");
     d.regs().f.st(12, 0xC008'0000'0000'0000ull);
-    check(!run_d(cvm::detail::decode::S::encode(0x27, 3, 6, 12, 0)) &&
+    check(!run_d(cvm2::detail::decode::S::encode(0x27, 3, 6, 12, 0)) &&
               d.mem().load<std::uint64_t>(0x109).value == 0xC008'0000'0000'0000ull,
           "misaligned FSD stores all eight payload bytes");
 
     // Faulting accesses cross the RAM boundary and report their full width without writeback.
     d.regs().f.st(12, 0x0123'4567'89AB'CDEFull);
     for (const auto& [inst, addr, width, label] : {
-             std::tuple{cvm::detail::decode::I::encode(0x07, 12, 2, 6, 0), 0x3FFDu, 4ull, "FLW"},
-             std::tuple{cvm::detail::decode::I::encode(0x07, 12, 3, 6, 0), 0x3FF9u, 8ull, "FLD"}}) {
+             std::tuple{cvm2::detail::decode::I::encode(0x07, 12, 2, 6, 0), 0x3FFDu, 4ull, "FLW"},
+             std::tuple{cvm2::detail::decode::I::encode(0x07, 12, 3, 6, 0), 0x3FF9u, 8ull, "FLD"}}) {
         d.regs().x.st(6, addr);
         const auto trap = run_d(inst);
-        const auto* fault = trap ? std::get_if<cvm::memory_fault>(trap.get()) : nullptr;
+        const auto* fault = trap ? std::get_if<cvm2::memory_fault>(trap.get()) : nullptr;
         check(fault && fault->addr == addr && fault->len == width &&
-                  fault->kind == cvm::memory_fault::access::load &&
+                  fault->kind == cvm2::memory_fault::access::load &&
                   d.regs().pc == 0 && d.regs().f.ld(12) == 0x0123'4567'89AB'CDEFull,
               std::format("{} fault reports exact address/width/kind and preserves PC/destination", label));
     }
     d.regs().f.st(12, 0xA1B2'C3D4'E5F6'0718ull);
     for (const auto& [inst, addr, width, label] : {
-             std::tuple{cvm::detail::decode::S::encode(0x27, 2, 6, 12, 0), 0x3FFDu, 4ull, "FSW"},
-             std::tuple{cvm::detail::decode::S::encode(0x27, 3, 6, 12, 0), 0x3FF9u, 8ull, "FSD"}}) {
+             std::tuple{cvm2::detail::decode::S::encode(0x27, 2, 6, 12, 0), 0x3FFDu, 4ull, "FSW"},
+             std::tuple{cvm2::detail::decode::S::encode(0x27, 3, 6, 12, 0), 0x3FF9u, 8ull, "FSD"}}) {
         d.regs().x.st(6, addr);
         d.mem().store<std::uint64_t>(0x3FF8, 0xDEAD'BEEF'1234'5678ull);
         const auto trap = run_d(inst);
-        const auto* fault = trap ? std::get_if<cvm::memory_fault>(trap.get()) : nullptr;
+        const auto* fault = trap ? std::get_if<cvm2::memory_fault>(trap.get()) : nullptr;
         check(fault && fault->addr == addr && fault->len == width &&
-                  fault->kind == cvm::memory_fault::access::store && d.regs().pc == 0 &&
+                  fault->kind == cvm2::memory_fault::access::store && d.regs().pc == 0 &&
                   d.mem().load<std::uint64_t>(0x3FF8).value == 0xDEAD'BEEF'1234'5678ull,
               std::format("{} fault reports exact address/width/kind and preserves memory/PC", label));
     }
@@ -1507,14 +1507,14 @@ CVMT_CASE(softfloat_fp_load_store_alignment_fault_precision_and_d_gating) {
     f_only.regs().f.st(12, 0x0123'4567'89AB'CDEFull);
     f_only.mem().store<std::uint32_t>(0x100, 0xDEAD'BEEFu);
     for (const auto inst : {
-             cvm::detail::decode::I::encode(0x07, 12, 3, 6, 0), // FLD
-             cvm::detail::decode::S::encode(0x27, 3, 6, 12, 0), // FSD
+             cvm2::detail::decode::I::encode(0x07, 12, 3, 6, 0), // FLD
+             cvm2::detail::decode::S::encode(0x27, 3, 6, 12, 0), // FSD
              r_inst(12, 0, 10, 0, 0x21)                         // FCVT.D.S
          }) {
         f_only.regs().pc = 0;
         f_only.mem().store<std::uint32_t>(0, inst);
         const auto trap = f_only.step();
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
                   f_only.regs().pc == 0 && f_only.regs().f.ld(12) == 0x0123'4567'89AB'CDEFull &&
                   f_only.mem().load<std::uint32_t>(0x100).value == 0xDEAD'BEEFu,
               "FLD/FSD and FCVT.D.S trap without D and preserve architectural state");
@@ -1522,5 +1522,5 @@ CVMT_CASE(softfloat_fp_load_store_alignment_fault_precision_and_d_gating) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

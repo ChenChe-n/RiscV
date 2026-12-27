@@ -14,17 +14,17 @@
 #include <string>
 #include <vector>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 #include "../framework/framework.hpp"
 
 namespace {
 
-    using cvmtest::check;
-    using cvmtest::check_eq;
+    using cvm2test::check;
+    using cvm2test::check_eq;
 
-    namespace isa = cvm::isa;
-    using net_t   = cvm::virtio_net;
+    namespace isa = cvm2::isa;
+    using net_t   = cvm2::virtio_net;
 
     constexpr std::uint64_t kBase     = 0x8000'0000;
     constexpr std::uint64_t kMemSize  = 1ull << 22; // 4 MiB
@@ -50,7 +50,7 @@ namespace {
     static_assert(net_t::device_id == 1);
     static_assert(net_t::queue_count == 2);
 
-    using vm_t = cvm::vm<isa::rv64i, isa::zicsr, isa::vio_virtio_net>;
+    using vm_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::vio_virtio_net>;
     static_assert(vm_t::windowed);
     static_assert(vm_t::vram_t::window_layout().size() == 1);
     static_assert(vm_t::vram_t::window_layout()[0].base == net_t::base_addr);
@@ -88,8 +88,8 @@ namespace {
             return n;
         }
 
-        cvm::net_backend view() {
-            return cvm::net_backend{this, &on_transmit, &on_receive};
+        cvm2::net_backend view() {
+            return cvm2::net_backend{this, &on_transmit, &on_receive};
         }
     };
 
@@ -135,13 +135,13 @@ namespace {
         }
 
         void wr(std::uint32_t off, std::uint32_t v) {
-            const cvm::trap_ptr e =
+            const cvm2::trap_ptr e =
                 m.mem().template store<std::uint32_t>(net_t::base_addr + off, v);
             check(!e, "设备寄存器写失败");
         }
 
         std::uint32_t rd(std::uint32_t off) {
-            const cvm::load_result<std::uint32_t> r =
+            const cvm2::load_result<std::uint32_t> r =
                 m.mem().template load<std::uint32_t>(net_t::base_addr + off);
             check(!r.err, "设备寄存器读失败");
             return r.value;
@@ -167,47 +167,47 @@ namespace {
             std::memcpy(b + 8, &len, 4);
             std::memcpy(b + 12, &flags, 2);
             std::memcpy(b + 14, &next, 2);
-            const cvm::trap_ptr e = m.mem().write(base + 16ull * i, b, 16);
+            const cvm2::trap_ptr e = m.mem().write(base + 16ull * i, b, 16);
             check(!e, "写描述符失败");
         }
 
         void push_avail(std::uint64_t base, std::uint16_t& idx, std::uint16_t head) {
             const std::uint16_t slot = static_cast<std::uint16_t>(idx % kQueueNum);
-            const cvm::trap_ptr e1 = m.mem().write(base + 4 + 2ull * slot, &head, 2);
+            const cvm2::trap_ptr e1 = m.mem().write(base + 4 + 2ull * slot, &head, 2);
             check(!e1, "写 avail 环失败");
             ++idx;
-            const cvm::trap_ptr e2 = m.mem().write(base + 2, &idx, 2);
+            const cvm2::trap_ptr e2 = m.mem().write(base + 2, &idx, 2);
             check(!e2, "推进 avail.idx 失败");
         }
 
         std::uint16_t used_idx(std::uint64_t base) {
             std::uint16_t v = 0;
-            const cvm::trap_ptr e = m.mem().read(base + 2, &v, 2);
+            const cvm2::trap_ptr e = m.mem().read(base + 2, &v, 2);
             check(!e, "读 used.idx 失败");
             return v;
         }
 
         std::uint32_t used_len(std::uint64_t base, unsigned slot) {
             std::uint32_t v = 0;
-            const cvm::trap_ptr e = m.mem().read(base + 4 + 8ull * slot + 4, &v, 4);
+            const cvm2::trap_ptr e = m.mem().read(base + 4 + 8ull * slot + 4, &v, 4);
             check(!e, "读 used 项失败");
             return v;
         }
 
         std::uint16_t used_id(std::uint64_t base, unsigned slot) {
             std::uint16_t v = 0;
-            const cvm::trap_ptr e = m.mem().read(base + 4 + 8ull * slot, &v, 2);
+            const cvm2::trap_ptr e = m.mem().read(base + 4 + 8ull * slot, &v, 2);
             check(!e, "读 used 项失败");
             return v;
         }
 
         void put_bytes(std::uint64_t pa, const void* p, std::size_t n) {
-            const cvm::trap_ptr e = m.mem().write(pa, p, n);
+            const cvm2::trap_ptr e = m.mem().write(pa, p, n);
             check(!e, "写内存失败");
         }
 
         void get_bytes(std::uint64_t pa, void* p, std::size_t n) {
-            const cvm::trap_ptr e = m.mem().read(pa, p, n);
+            const cvm2::trap_ptr e = m.mem().read(pa, p, n);
             check(!e, "读内存失败");
         }
 
@@ -271,13 +271,13 @@ CVMT_CASE(virtio_net_config_space) {
 
     const std::uint8_t mac[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
     for (std::uint32_t i = 0; i < 6; ++i) {
-        const cvm::load_result<std::uint8_t> r =
+        const cvm2::load_result<std::uint8_t> r =
             f.m.mem().template load<std::uint8_t>(net_t::base_addr + net_t::reg_config + i);
         check(!r.err, "配置区应允许逐字节读（Linux 的 virtio_cread_bytes 就这么读）");
         check_eq(r.value, mac[i], "MAC 第 " + std::to_string(i) + " 字节");
     }
 
-    const cvm::load_result<std::uint16_t> st =
+    const cvm2::load_result<std::uint16_t> st =
         f.m.mem().template load<std::uint16_t>(net_t::base_addr + net_t::reg_config + 6);
     check(!st.err, "status 应按半字读");
     check((st.value & 1u) != 0, "后端挂上时链路应为 up");
@@ -285,13 +285,13 @@ CVMT_CASE(virtio_net_config_space) {
     // 摘掉后端：链路立刻 down，配置代号推进（驱动据此知道要重读配置）
     const std::uint32_t gen = f.rd(net_t::reg_config_generation);
     f.net().detach_backend();
-    const cvm::load_result<std::uint16_t> st2 =
+    const cvm2::load_result<std::uint16_t> st2 =
         f.m.mem().template load<std::uint16_t>(net_t::base_addr + net_t::reg_config + 6);
     check((st2.value & 1u) == 0, "没有后端时应报链路 down");
     check(f.rd(net_t::reg_config_generation) != gen, "配置变化应推进代号");
 
     // 8 字节访问超出配置区宽度：必须报错，不能悄悄返回半截
-    const cvm::load_result<std::uint64_t> wide =
+    const cvm2::load_result<std::uint64_t> wide =
         f.m.mem().template load<std::uint64_t>(net_t::base_addr + net_t::reg_config);
     check(static_cast<bool>(wide.err), "8 字节读配置区应被拒");
 }
@@ -559,12 +559,12 @@ CVMT_CASE(virtio_net_mac_override) {
     const std::uint8_t mac[6] = {0x02, 0x00, 0x00, 0xAB, 0xCD, 0xEF};
     f.net().set_mac(mac);
     for (std::uint32_t i = 0; i < 6; ++i) {
-        const cvm::load_result<std::uint8_t> r =
+        const cvm2::load_result<std::uint8_t> r =
             f.m.mem().template load<std::uint8_t>(net_t::base_addr + net_t::reg_config + i);
         check_eq(r.value, mac[i], "改过的 MAC 应立刻从配置区读到");
     }
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

@@ -6,13 +6,13 @@
 #include <variant>
 
 #include "../framework/framework.hpp"
-#include "cvm/cvm.hpp"
-#include "cvm/cpu/exec/modules/zicbop.hpp"
+#include "cvm2/cvm.hpp"
+#include "cvm2/cpu/exec/modules/zicbop.hpp"
 
 namespace {
-    namespace zicbop = cvm::detail::exec::zicbop;
-    namespace isa = cvm::isa;
-    using cvmtest::check;
+    namespace zicbop = cvm2::detail::exec::zicbop;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
 
     constexpr std::uint64_t start_pc = 0x12345678;
 
@@ -33,7 +33,7 @@ namespace {
                ((rs1 & 0x1Fu) << 15) | (6u << 12) | 0x13u;
     }
 
-    cvm::trap_ptr run(test_regs& regs, test_mem& mem, test_io& io, std::uint32_t raw) {
+    cvm2::trap_ptr run(test_regs& regs, test_mem& mem, test_io& io, std::uint32_t raw) {
         return zicbop::dispatcher::exec<test_regs, test_mem, test_io>(regs, mem, io, raw);
     }
 } // namespace
@@ -98,7 +98,7 @@ CVMT_CASE(zicbop_rejects_non_prefetch_encodings) {
         test_mem mem{};
         test_io io{};
         const auto trap = run(regs, mem, io, raw);
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
               "noncanonical encoding is not claimed as a prefetch hint");
         check(regs.pc == start_pc, "invalid encoding does not advance PC");
         check(mem.calls == 0 && io.calls == 0, "invalid encoding has no memory or I/O effect");
@@ -107,8 +107,8 @@ CVMT_CASE(zicbop_rejects_non_prefetch_encodings) {
 
 
 CVMT_CASE(zicbop_isa_gating) {
-    using plain = cvm::vcpu<isa::rv64i>;
-    using with_ext = cvm::vcpu<isa::rv64i, isa::zicbop>;
+    using plain = cvm2::vcpu<isa::rv64i>;
+    using with_ext = cvm2::vcpu<isa::rv64i, isa::zicbop>;
     check(sizeof(typename plain::regs_t) == sizeof(typename with_ext::regs_t),
           "Zicbop does not add register state");
     check(sizeof(plain::inst_map) == sizeof(with_ext::inst_map),
@@ -120,14 +120,14 @@ CVMT_CASE(zicbop_isa_gating) {
 
 CVMT_CASE(zicbop_vm_dispatch) {
     constexpr std::uint64_t pc = 0x1000;
-    cvm::vm<isa::rv64i, isa::zicbop> machine{0x4000};
+    cvm2::vm<isa::rv64i, isa::zicbop> machine{0x4000};
     machine.regs().pc = pc;
     machine.mem().template store<std::uint32_t>(pc, 0x00106013u); // PREFETCH.R
     const auto trap = machine.step();
     check(!trap, "enabled Zicbop encoding executes through normal vm dispatch");
     check(machine.pc() == pc + 4, "vm dispatch advances PC");
 
-    cvm::vm<isa::rv64i, isa::zicbop> invalid_address_machine{0x4000};
+    cvm2::vm<isa::rv64i, isa::zicbop> invalid_address_machine{0x4000};
     invalid_address_machine.regs().pc = pc;
     invalid_address_machine.regs().x.st(5, UINT64_MAX);
     invalid_address_machine.mem().template store<std::uint32_t>(
@@ -140,5 +140,5 @@ CVMT_CASE(zicbop_vm_dispatch) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

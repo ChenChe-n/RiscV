@@ -4,19 +4,19 @@
 #include <cstdio>
 #include <format>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    namespace enc = cvm::detail::decode;
-    namespace isa = cvm::isa;
-    using cvmtest::check;
+    namespace enc = cvm2::detail::decode;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
 
     constexpr std::uint64_t base = 0x1000;
 
     template <class... Ext>
     std::uint64_t run(std::uint32_t inst, std::uint64_t a, std::uint64_t b = 0) {
-        cvm::vm<Ext...> machine{0x4000};
+        cvm2::vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         machine.regs().x.st(6, a);
         machine.regs().x.st(7, b);
@@ -38,27 +38,27 @@ namespace {
 
     template <class... Ext>
     bool illegal(std::uint32_t inst) {
-        cvm::vm<Ext...> machine{0x4000};
+        cvm2::vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         constexpr std::uint64_t destination_before = 0xA5A5'5A5A'D3C7'19E1ull;
         machine.regs().x.st(5, destination_before);
         machine.mem().template store<std::uint32_t>(base, inst);
         const auto trap = machine.step();
-        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+        return trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
                machine.regs().pc == base && machine.regs().x.ld(5) == destination_before;
     }
 }
 
 CVMT_CASE(zbb_gating) {
-    using rv64_plain = cvm::vcpu<isa::rv64i>;
-    using rv64_zbb = cvm::vcpu<isa::rv64i, isa::zbb>;
+    using rv64_plain = cvm2::vcpu<isa::rv64i>;
+    using rv64_zbb = cvm2::vcpu<isa::rv64i, isa::zbb>;
     check(sizeof(typename rv64_plain::regs_t) == sizeof(typename rv64_zbb::regs_t),
           "Zbb 不应增加寄存器状态");
     check(sizeof(rv64_zbb::inst_map) > sizeof(rv64_plain::inst_map),
           "启用 Zbb 后应增加指令表项");
-    check(cvm::detail::exec::lookup(rv64_plain::inst_map, r(0x33, 0x7, 0x20)) == nullptr,
+    check(cvm2::detail::exec::lookup(rv64_plain::inst_map, r(0x33, 0x7, 0x20)) == nullptr,
           "未启用 Zbb 时 ANDN 不应注册");
-    check(cvm::detail::exec::lookup(rv64_plain::inst_map, i(0x13, 0x1, 0x600)) == nullptr,
+    check(cvm2::detail::exec::lookup(rv64_plain::inst_map, i(0x13, 0x1, 0x600)) == nullptr,
           "未启用 Zbb 时 CLZ 不应注册");
 }
 
@@ -179,5 +179,5 @@ CVMT_CASE(zbb_reserved_encodings) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

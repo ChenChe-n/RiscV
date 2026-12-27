@@ -6,18 +6,18 @@
 #include <cstdio>
 #include <type_traits>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 #include "../framework/framework.hpp"
 
 namespace {
 
-    using cvmtest::check;
+    using cvm2test::check;
 
-    namespace isa = cvm::isa;
-    namespace enc = cvm::detail::decode;
+    namespace isa = cvm2::isa;
+    namespace enc = cvm2::detail::decode;
 
-    using call = cvm::environment_call;
+    using call = cvm2::environment_call;
 
 
 
@@ -33,7 +33,7 @@ namespace {
     template <class VM>
     void take_call(VM& m, call::type want, std::uint32_t inst, std::uint8_t len) {
         const std::uint64_t before = m.pc();
-        const cvm::trap_ptr t      = m.step();
+        const cvm2::trap_ptr t      = m.step();
         const call*         e      = t ? std::get_if<call>(t.get()) : nullptr;
         check(e != nullptr, "应返回 environment_call");
         if (e == nullptr)
@@ -46,12 +46,12 @@ namespace {
 
 CVMT_CASE(ecall_contract) {
         std::printf("-- ECALL --\n");
-        cvm::vm<isa::rv32i> m{mem_size};
+        cvm2::vm<isa::rv32i> m{mem_size};
         m.mem().store<std::uint32_t>(base, ecall);
         m.mem().store<std::uint32_t>(base + 4, addi);
         m.regs().pc = base;
 
-        const cvm::trap_ptr t = m.step();
+        const cvm2::trap_ptr t = m.step();
         const call*         e = t ? std::get_if<call>(t.get()) : nullptr;
         check(e != nullptr, "ECALL 应返回陷入");
         std::uint64_t resume = 0;
@@ -64,7 +64,7 @@ CVMT_CASE(ecall_contract) {
         }
 
         // 宿主不改 pc：精确异常允许重放，不会悄悄跳过指令
-        const cvm::trap_ptr again = m.step();
+        const cvm2::trap_ptr again = m.step();
         const call*         e2    = again ? std::get_if<call>(again.get()) : nullptr;
         check(e2 != nullptr && e2->kind == call::type::ecall && m.pc() == base,
               "宿主不推进 pc 时应可重放同一条陷入");
@@ -79,19 +79,19 @@ CVMT_CASE(ecall_contract) {
 CVMT_CASE(variants) {
         std::printf("-- 变体 --\n");
         {
-            cvm::vm<isa::rv32i> m{mem_size};
+            cvm2::vm<isa::rv32i> m{mem_size};
             m.mem().store<std::uint32_t>(base, ebreak);
             m.regs().pc = base;
             take_call(m, call::type::ebreak, ebreak, 4);
         }
         {
-            cvm::vm<isa::rv64i> m{mem_size};
+            cvm2::vm<isa::rv64i> m{mem_size};
             m.mem().store<std::uint32_t>(base, ecall);
             m.regs().pc = base;
             take_call(m, call::type::ecall, ecall, 4);
         }
         {
-            cvm::vm<isa::rv32i, isa::c> m{mem_size};
+            cvm2::vm<isa::rv32i, isa::c> m{mem_size};
             m.mem().store<std::uint16_t>(base, c_ebreak);
             m.regs().pc = base;
             take_call(m, call::type::ebreak, c_ebreak, 2);
@@ -108,12 +108,12 @@ CVMT_CASE(reserved) {
         constexpr std::uint32_t mret = 0x3020'0073u;
 
         for (const std::uint32_t inst : {rs2_2, rd_1, rs1_1, wfi, mret}) {
-            cvm::vm<isa::rv32i> m{mem_size};
+            cvm2::vm<isa::rv32i> m{mem_size};
             m.mem().store<std::uint32_t>(base, inst);
             m.regs().pc = base;
-            const cvm::trap_ptr         t = m.step();
-            const cvm::illegal_instruction* e =
-                t ? std::get_if<cvm::illegal_instruction>(t.get()) : nullptr;
+            const cvm2::trap_ptr         t = m.step();
+            const cvm2::illegal_instruction* e =
+                t ? std::get_if<cvm2::illegal_instruction>(t.get()) : nullptr;
             check(e != nullptr && e->inst == inst && m.pc() == base,
                   "保留/未实现编码应是非法指令且 pc 不动");
         }
@@ -121,11 +121,11 @@ CVMT_CASE(reserved) {
 
 CVMT_CASE(counters) {
         std::printf("-- 计数 --\n");
-        cvm::vm<isa::rv32i, isa::zicntr> m{mem_size};
+        cvm2::vm<isa::rv32i, isa::zicntr> m{mem_size};
         m.mem().store<std::uint32_t>(base, ecall);
         m.mem().store<std::uint32_t>(base + 4, addi);
         m.regs().pc = base;
-        if (const cvm::trap_ptr t = m.step()) {
+        if (const cvm2::trap_ptr t = m.step()) {
             const call* e = std::get_if<call>(t.get());
             if (e != nullptr)
                 m.regs().pc = static_cast<decltype(m.regs().pc)>(m.pc() + e->len);
@@ -137,8 +137,8 @@ CVMT_CASE(counters) {
         check(m.regs().ctr.instret == 1, "宿主推进后正常指令才计入");
         check(m.regs().ctr.cycle == 2, "正常指令再推进一个周期");
 
-        using ctr_off = cvm::detail::reg::counters<false>;
-        using ctr_on = cvm::detail::reg::counters<true>;
+        using ctr_off = cvm2::detail::reg::counters<false>;
+        using ctr_on = cvm2::detail::reg::counters<true>;
         static_assert(sizeof(ctr_off) == sizeof(ctr_on),
                       "只读零 HPM 实现不应增加 counters 实例空间");
 
@@ -150,7 +150,7 @@ CVMT_CASE(counters) {
         constexpr std::uint16_t mhpmevent3 = 0x323;
 
         // Zihpm 关闭时地址不存在，读写均触发非法指令。
-        cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr> closed{mem_size};
+        cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr> closed{mem_size};
         closed.regs().x.st(1, 0x55);
         closed.mem().store<std::uint32_t>(base, csr_inst(2, 2, 0, mhpmcounter3));
         closed.regs().pc = base;
@@ -177,7 +177,7 @@ CVMT_CASE(counters) {
               "独立 PMU 兼容存根应读零且忽略写入");
 
         // Zihpm 开启时计数器与 event selector 都是硬连零；M 写入成功但无效果。
-        cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::zihpm> open{mem_size};
+        cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::zihpm> open{mem_size};
         open.regs().x.st(1, 0x55);
         open.mem().store<std::uint32_t>(base, csr_inst(1, 0, 1, mhpmcounter3));
         open.mem().store<std::uint32_t>(base + 4, csr_inst(2, 2, 0, mhpmcounter3));
@@ -193,7 +193,7 @@ CVMT_CASE(counters) {
         check(static_cast<bool>(open.step()), "RV64 不应实现 RV32 HPM 高半部 CSR");
 
         // RV32 的机器 counter/event 高半部也必须存在为零，写入被忽略。
-        cvm::vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::zihpm> rv32{mem_size};
+        cvm2::vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::zihpm> rv32{mem_size};
         constexpr std::uint16_t mhpmcounter3h = 0xB83;
         constexpr std::uint16_t mhpmevent3h = 0x723;
         rv32.regs().x.st(1, 0x1234);
@@ -209,26 +209,26 @@ CVMT_CASE(counters) {
 
         constexpr std::uint64_t hpm3_enable = std::uint64_t{1} << 3;
         constexpr std::uint16_t u_hpmcounter3 = 0xC03;
-        cvm::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::zihpm, isa::mode_s, isa::mode_u>
+        cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::zihpm, isa::mode_s, isa::mode_u>
             priv64{mem_size};
         priv64.mem().pmp().set_addr(0, 0x4000 >> 2);
-        priv64.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
-                                        cvm::detail::vram::pmp_file::w |
-                                        cvm::detail::vram::pmp_file::x |
-                                        cvm::detail::vram::pmp_file::a_tor);
-        static_assert(cvm::detail::reg::has_hpm_counters<
+        priv64.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
+                                        cvm2::detail::vram::pmp_file::w |
+                                        cvm2::detail::vram::pmp_file::x |
+                                        cvm2::detail::vram::pmp_file::a_tor);
+        static_assert(cvm2::detail::reg::has_hpm_counters<
                           std::remove_reference_t<decltype(priv64.regs())>>::value,
                       "test VM should compile in HPM counter classification");
-        static_assert(cvm::detail::exec::zicsr::detail::counter_index<true>(u_hpmcounter3) == 3,
+        static_assert(cvm2::detail::exec::zicsr::detail::counter_index<true>(u_hpmcounter3) == 3,
                       "U HPM CSR should classify as counter 3");
         check(priv64.regs().csr.write(0x306, 0), "设置测试初始 mcounteren");
         priv64.mem().store<std::uint32_t>(base, csr_inst(2, 6, 0, u_hpmcounter3));
         priv64.regs().pc = base;
         check(!priv64.step() && priv64.regs().x.ld(6) == 0,
               "M-mode 读取 HPM U 视图不受 counteren 限制");
-        priv64.regs().csr.set_level(cvm::mode_s);
+        priv64.regs().csr.set_level(cvm2::mode_s);
         check(priv64.regs().csr.write(0x106, hpm3_enable), "设置测试初始 scounteren");
-        priv64.regs().csr.set_level(cvm::mode_u);
+        priv64.regs().csr.set_level(cvm2::mode_u);
         check(!priv64.regs().csr.counter_ok(3), "测试状态应关闭 U-mode HPM counteren");
         priv64.regs().pc = base;
         priv64.step();
@@ -237,44 +237,44 @@ CVMT_CASE(counters) {
         check(priv64.regs().csr.read(0x342, cause) && cause == 2 &&
                   priv64.regs().csr.read(0x341, epc) && epc == base,
               "U-mode HPM 读在 mcounteren 关闭时应因非法 CSR 陷入");
-        priv64.regs().csr.set_level(cvm::mode_m);
+        priv64.regs().csr.set_level(cvm2::mode_m);
         check(priv64.regs().csr.write(0x306, hpm3_enable), "开启 HPM counteren bit 3");
-        priv64.regs().csr.set_level(cvm::mode_s);
+        priv64.regs().csr.set_level(cvm2::mode_s);
         check(priv64.regs().csr.write(0x106, 0), "关闭 scounteren bit 3");
-        priv64.regs().csr.set_level(cvm::mode_u);
+        priv64.regs().csr.set_level(cvm2::mode_u);
         priv64.regs().pc = base;
         priv64.step();
         epc = 0;
         check(priv64.regs().csr.read(0x342, cause) && cause == 2 &&
                   priv64.regs().csr.read(0x341, epc) && epc == base,
               "U-mode HPM 读在 scounteren 关闭时应因非法 CSR 陷入");
-        priv64.regs().csr.set_level(cvm::mode_s);
+        priv64.regs().csr.set_level(cvm2::mode_s);
         check(priv64.regs().csr.write(0x106, hpm3_enable), "开启 scounteren bit 3");
-        priv64.regs().csr.set_level(cvm::mode_u);
+        priv64.regs().csr.set_level(cvm2::mode_u);
         priv64.regs().pc = base;
         check(!priv64.step() && priv64.regs().x.ld(6) == 0,
               "U-mode HPM 读在两级 counteren 开启后应返回零");
 
         // RV32 的高半部用户视图也按计数器编号 3 检查 mcounteren/scounteren。
         constexpr std::uint16_t u_hpmcounter3h = 0xC83;
-        cvm::vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::zihpm, isa::mode_s, isa::mode_u>
+        cvm2::vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::zihpm, isa::mode_s, isa::mode_u>
             priv32{mem_size};
         priv32.mem().pmp().set_addr(0, 0x4000 >> 2);
-        priv32.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
-                                        cvm::detail::vram::pmp_file::w |
-                                        cvm::detail::vram::pmp_file::x |
-                                        cvm::detail::vram::pmp_file::a_tor);
+        priv32.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
+                                        cvm2::detail::vram::pmp_file::w |
+                                        cvm2::detail::vram::pmp_file::x |
+                                        cvm2::detail::vram::pmp_file::a_tor);
         check(priv32.regs().csr.write(0x306, hpm3_enable), "RV32 开启 mcounteren bit 3");
-        priv32.regs().csr.set_level(cvm::mode_s);
+        priv32.regs().csr.set_level(cvm2::mode_s);
         check(priv32.regs().csr.write(0x106, hpm3_enable), "RV32 开启 scounteren bit 3");
         priv32.mem().store<std::uint32_t>(base, csr_inst(2, 6, 0, u_hpmcounter3h));
-        priv32.regs().csr.set_level(cvm::mode_u);
+        priv32.regs().csr.set_level(cvm2::mode_u);
         priv32.regs().pc = base;
         check(!priv32.step() && priv32.regs().x.ld(6) == 0,
               "RV32 U-mode 高半部 HPM CSR 在 counteren 开启后应返回零");
-        priv32.regs().csr.set_level(cvm::mode_m);
+        priv32.regs().csr.set_level(cvm2::mode_m);
         check(priv32.regs().csr.write(0x306, 0), "RV32 关闭 mcounteren bit 3");
-        priv32.regs().csr.set_level(cvm::mode_u);
+        priv32.regs().csr.set_level(cvm2::mode_u);
         priv32.regs().pc = base;
         priv32.step();
         cause = 0;
@@ -287,5 +287,5 @@ CVMT_CASE(counters) {
 } // namespace
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

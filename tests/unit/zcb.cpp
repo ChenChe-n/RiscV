@@ -5,16 +5,16 @@
 #include <format>
 
 #include "../framework/framework.hpp"
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 namespace {
-    namespace isa = cvm::isa;
-    using cvmtest::check;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
     constexpr std::uint64_t base = 0x1000;
 
     template <class... Ext>
     auto make_machine(std::uint16_t inst, std::uint64_t a = 0, std::uint64_t b = 0) {
-        cvm::vm<Ext...> m{0x5000};
+        cvm2::vm<Ext...> m{0x5000};
         m.regs().pc = static_cast<decltype(m.regs().pc)>(base);
         m.regs().x.st(10, a);
         m.regs().x.st(11, b);
@@ -42,17 +42,17 @@ namespace {
 
     template <class... Ext>
     bool illegal(std::uint16_t inst) {
-        cvm::vm<Ext...> m{0x5000};
+        cvm2::vm<Ext...> m{0x5000};
         m.regs().pc = static_cast<decltype(m.regs().pc)>(base);
         m.mem().template store<std::uint16_t>(base, inst);
         const auto trap = m.step();
-        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+        return trap && std::holds_alternative<cvm2::illegal_instruction>(*trap);
     }
 } // namespace
 
 CVMT_CASE(zcb_gate_and_no_table_growth) {
-    using c_only = cvm::vcpu<isa::rv64i, isa::c>;
-    using c_zcb  = cvm::vcpu<isa::rv64i, isa::c, isa::zcb>;
+    using c_only = cvm2::vcpu<isa::rv64i, isa::c>;
+    using c_zcb  = cvm2::vcpu<isa::rv64i, isa::c, isa::zcb>;
     static_assert(!decltype(c_only::inst_map)::has_zcb);
     static_assert(decltype(c_zcb::inst_map)::has_zcb);
     check(sizeof(typename c_only::regs_t) == sizeof(typename c_zcb::regs_t),
@@ -62,13 +62,13 @@ CVMT_CASE(zcb_gate_and_no_table_growth) {
     constexpr std::uint16_t lbu = 0x8000 | reg_field | dst_field;
     constexpr std::uint16_t zextb = 0x9C61 | reg_field;
     constexpr std::uint16_t notv = 0x9C75 | reg_field;
-    check(cvm::detail::exec::lookup(c_only::inst_map, lbu) == nullptr,
+    check(cvm2::detail::exec::lookup(c_only::inst_map, lbu) == nullptr,
           "未启用 Zcb 时 C.LBU 不应注册");
     check(illegal<isa::rv64i, isa::c>(zextb),
           "未启用 Zcb 时 C.ZEXT.B 编码应非法");
     check(illegal<isa::rv64i, isa::c>(notv),
           "未启用 Zcb 时 C.NOT 编码应非法");
-    check(cvm::detail::exec::lookup(c_zcb::inst_map, lbu) != nullptr,
+    check(cvm2::detail::exec::lookup(c_zcb::inst_map, lbu) != nullptr,
           "启用 Zcb 后 C.LBU 应可分派");
     check(!illegal<isa::rv64i, isa::c, isa::zcb>(zextb),
           "启用 Zcb 后不依赖 Zbb 的 C.ZEXT.B 应执行");
@@ -81,7 +81,7 @@ CVMT_CASE(zcb_reserved_alu_encoding_traps_without_retirement) {
     auto m = make_machine<isa::rv64i, isa::c, isa::zcb, isa::zbb, isa::zba, isa::m>(
         reserved, 0x1234'5678'9ABC'DEF0ull);
     const auto trap = m.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "Zcb 依赖全部开启时保留 C.ALU 编码仍应非法");
     check(m.pc() == base, "保留 C.ALU 编码陷阱时 PC 不应退休前进");
     check(m.regs().x.ld(10) == 0x1234'5678'9ABC'DEF0ull,
@@ -169,5 +169,5 @@ CVMT_CASE(zcb_bit_ops_and_dependencies) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

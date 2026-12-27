@@ -1,7 +1,7 @@
 #pragma once
 
 /// 客户机测试骨架（库之外）：编译裸机程序、单步到停表点。
-/// 装载不在这里——那是库侧的自动化接口 cvm::tools::load_vm。
+/// 装载不在这里——那是库侧的自动化接口 cvm2::tools::load_vm。
 /// target 决定编译目标，run_until_stop 决定运行实现。
 
 #include <chrono>

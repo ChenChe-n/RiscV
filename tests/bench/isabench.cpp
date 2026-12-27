@@ -11,7 +11,7 @@
 #include <functional>
 #include <vector>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 // 版本串要能进 printf，所以数字宏得先转成字符串：MSVC 只给 _MSC_FULL_VER
 #define CVM_STR_(x) #x
@@ -28,9 +28,9 @@
 
 namespace {
 
-    namespace ci  = cvm::detail::exec;
-    namespace enc = cvm::detail::decode;
-    namespace isa = cvm::isa;
+    namespace ci  = cvm2::detail::exec;
+    namespace enc = cvm2::detail::decode;
+    namespace isa = cvm2::isa;
 
     using clock_ = std::chrono::steady_clock;
 
@@ -173,7 +173,7 @@ namespace {
 
     template <class... Ext>
     Result run(const char* name, int reps, const std::vector<std::uint32_t>& code = prog_alu()) {
-        using VM  = cvm::vm<Ext...>;
+        using VM  = cvm2::vm<Ext...>;
         using Cpu = typename VM::cpu_t;
 
         const std::size_t cpu_sz = sizeof(Cpu);
@@ -199,7 +199,7 @@ namespace {
     /// 单独量取指：同一片 32 位代码，HasC 决定是否多读一次半字
     template <bool HasC>
     double bench_fetch() {
-        using VM = cvm::vm<isa::rv32i>;
+        using VM = cvm2::vm<isa::rv32i>;
         VM vm(mem_size);
         load(vm, prog_alu());
 

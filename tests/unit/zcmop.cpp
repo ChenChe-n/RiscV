@@ -4,26 +4,26 @@
 #include <cstdio>
 
 #include "../framework/framework.hpp"
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 namespace {
-    namespace isa = cvm::isa;
-    using cvmtest::check;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
     constexpr std::uint64_t base = 0x1000;
 
     template <class... Ext>
     bool illegal(std::uint16_t inst) {
-        cvm::vm<Ext...> m{0x4000};
+        cvm2::vm<Ext...> m{0x4000};
         m.regs().pc = static_cast<decltype(m.regs().pc)>(base);
         m.mem().template store<std::uint16_t>(base, inst);
         const auto trap = m.step();
-        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+        return trap && std::holds_alternative<cvm2::illegal_instruction>(*trap);
     }
 } // namespace
 
 CVMT_CASE(zcmop_gate_and_no_table_growth) {
-    using plain   = cvm::vcpu<isa::rv64i, isa::c>;
-    using enabled = cvm::vcpu<isa::rv64i, isa::c, isa::zcmop>;
+    using plain   = cvm2::vcpu<isa::rv64i, isa::c>;
+    using enabled = cvm2::vcpu<isa::rv64i, isa::c, isa::zcmop>;
     static_assert(!decltype(plain::inst_map)::has_zcmop);
     static_assert(decltype(enabled::inst_map)::has_zcmop);
     check(sizeof(typename plain::regs_t) == sizeof(typename enabled::regs_t),
@@ -37,7 +37,7 @@ CVMT_CASE(zcmop_all_hints_are_noops) {
         const auto inst = static_cast<std::uint16_t>(0x6081u + (((n - 1) / 2) << 8));
         check(illegal<isa::rv64i, isa::c>(inst), "未启用 Zcmop 时 C.MOP.N 编码应保留/非法");
 
-        cvm::vm<isa::rv64i, isa::c, isa::zcmop> m{0x4000};
+        cvm2::vm<isa::rv64i, isa::c, isa::zcmop> m{0x4000};
         m.regs().pc                = static_cast<decltype(m.regs().pc)>(base);
         const std::uint64_t before = 0x1234'5678'9ABC'0000ull | n;
         m.regs().x.st(static_cast<std::uint8_t>(n), before);
@@ -51,5 +51,5 @@ CVMT_CASE(zcmop_all_hints_are_noops) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

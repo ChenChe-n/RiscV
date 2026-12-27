@@ -5,25 +5,25 @@
 #include <cstdio>
 #include <type_traits>
 
-#include "cvm/cvm.hpp"
-#include "cvm/cpu/reg/supm.hpp"
+#include "cvm2/cvm.hpp"
+#include "cvm2/cpu/reg/supm.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    using cvmtest::check;
-    namespace isa = cvm::isa;
+    using cvm2test::check;
+    namespace isa = cvm2::isa;
 
-    using regs_without_supm = cvm::vcpu<isa::rv64i, isa::zicsr, isa::mode_u>::regs_t;
-    using regs_with_supm = cvm::vcpu<isa::rv64i, isa::zicsr, isa::mode_u, isa::supm>::regs_t;
-    using rv32_regs_with_supm = cvm::vcpu<isa::rv32i, isa::zicsr, isa::mode_u, isa::supm>::regs_t;
+    using regs_without_supm = cvm2::vcpu<isa::rv64i, isa::zicsr, isa::mode_u>::regs_t;
+    using regs_with_supm = cvm2::vcpu<isa::rv64i, isa::zicsr, isa::mode_u, isa::supm>::regs_t;
+    using rv32_regs_with_supm = cvm2::vcpu<isa::rv32i, isa::zicsr, isa::mode_u, isa::supm>::regs_t;
 
-    static_assert(!cvm::detail::reg::has_upm_state<regs_without_supm>::value);
-    static_assert(cvm::detail::reg::has_upm_state<regs_with_supm>::value);
-    static_assert(cvm::detail::reg::has_upm_state<rv32_regs_with_supm>::value);
+    static_assert(!cvm2::detail::reg::has_upm_state<regs_without_supm>::value);
+    static_assert(cvm2::detail::reg::has_upm_state<regs_with_supm>::value);
+    static_assert(cvm2::detail::reg::has_upm_state<rv32_regs_with_supm>::value);
 }
 
 CVMT_CASE(default_and_supported_pmlen_values) {
-    cvm::vm<isa::rv64i, isa::zicsr, isa::mode_u, isa::supm> m{0x1000};
+    cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_u, isa::supm> m{0x1000};
     auto& upm = m.regs().upm;
 
     check(upm.pmlen() == 0, "PMLEN defaults to disabled");
@@ -34,7 +34,7 @@ CVMT_CASE(default_and_supported_pmlen_values) {
 }
 
 CVMT_CASE(reject_unsupported_pmlen_without_changing_state) {
-    cvm::vm<isa::rv64i, isa::zicsr, isa::mode_u, isa::supm> m{0x1000};
+    cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_u, isa::supm> m{0x1000};
     auto& upm = m.regs().upm;
     check(upm.set_pmlen(7), "set a supported baseline before invalid values");
 
@@ -47,7 +47,7 @@ CVMT_CASE(reject_unsupported_pmlen_without_changing_state) {
 
 
 CVMT_CASE(rv32_rejects_pointer_masking_without_changing_state) {
-    cvm::vm<isa::rv32i, isa::zicsr, isa::mode_u, isa::supm> m{0x1000};
+    cvm2::vm<isa::rv32i, isa::zicsr, isa::mode_u, isa::supm> m{0x1000};
     auto& upm = m.regs().upm;
 
     check(upm.pmlen() == 0, "RV32 PMLEN defaults to disabled");
@@ -57,5 +57,5 @@ CVMT_CASE(rv32_rejects_pointer_masking_without_changing_state) {
     check(upm.pmlen() == 0, "rejected RV32 selection still leaves configuration unchanged");
 }
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

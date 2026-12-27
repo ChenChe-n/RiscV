@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 namespace {
 
@@ -417,14 +417,14 @@ namespace {
                             const std::string& data,
                             std::uint64_t      end_pc,
                             std::size_t        out_len) {
-        cvm::vm<Ext...> machine{kMemSize};
+        cvm2::vm<Ext...> machine{kMemSize};
         machine.mem().write(kBase, text.data(), text.size());
         machine.mem().write(kData, data.data(), data.size());
         machine.regs().pc = kBase;
 
         for (std::uint64_t i = 0; i < 4'000'000 && machine.pc() != end_pc; ++i) {
-            if (cvm::trap_ptr t = machine.step()) {
-                if (const auto* e = std::get_if<cvm::illegal_instruction>(t.get()))
+            if (cvm2::trap_ptr t = machine.step()) {
+                if (const auto* e = std::get_if<cvm2::illegal_instruction>(t.get()))
                     std::printf("  未实现指令 inst=0x%08x pc=0x%llx\n", e->inst,
                                 static_cast<unsigned long long>(machine.pc()));
                 break;
@@ -526,34 +526,34 @@ int main(int argc, char** argv) {
         auto                run = [&]() -> std::string {
             if (j.compressed) {
                 if (!j.xlen64 && !j.with_d)
-                    return run_machine<cvm::isa::rv32i,
-                                       cvm::isa::f,
-                                       cvm::isa::c,
-                                       cvm::isa::zicsr>(text, data, end, want.size());
+                    return run_machine<cvm2::isa::rv32i,
+                                       cvm2::isa::f,
+                                       cvm2::isa::c,
+                                       cvm2::isa::zicsr>(text, data, end, want.size());
                 if (!j.xlen64)
-                    return run_machine<cvm::isa::rv32i,
-                                       cvm::isa::f,
-                                       cvm::isa::d,
-                                       cvm::isa::c,
-                                       cvm::isa::zicsr>(text, data, end, want.size());
-                return run_machine<cvm::isa::rv64i,
-                                   cvm::isa::f,
-                                   cvm::isa::d,
-                                   cvm::isa::c,
-                                   cvm::isa::zicsr>(text, data, end, want.size());
+                    return run_machine<cvm2::isa::rv32i,
+                                       cvm2::isa::f,
+                                       cvm2::isa::d,
+                                       cvm2::isa::c,
+                                       cvm2::isa::zicsr>(text, data, end, want.size());
+                return run_machine<cvm2::isa::rv64i,
+                                   cvm2::isa::f,
+                                   cvm2::isa::d,
+                                   cvm2::isa::c,
+                                   cvm2::isa::zicsr>(text, data, end, want.size());
             }
             if (!j.xlen64)
-                return run_machine<cvm::isa::rv32i,
-                                   cvm::isa::f,
-                                   cvm::isa::zicsr>(text, data, end, want.size());
+                return run_machine<cvm2::isa::rv32i,
+                                   cvm2::isa::f,
+                                   cvm2::isa::zicsr>(text, data, end, want.size());
             if (j.with_d)
-                return run_machine<cvm::isa::rv64i,
-                                   cvm::isa::f,
-                                   cvm::isa::d,
-                                   cvm::isa::zicsr>(text, data, end, want.size());
-            return run_machine<cvm::isa::rv64i,
-                               cvm::isa::f,
-                               cvm::isa::zicsr>(text, data, end, want.size());
+                return run_machine<cvm2::isa::rv64i,
+                                   cvm2::isa::f,
+                                   cvm2::isa::d,
+                                   cvm2::isa::zicsr>(text, data, end, want.size());
+            return run_machine<cvm2::isa::rv64i,
+                               cvm2::isa::f,
+                               cvm2::isa::zicsr>(text, data, end, want.size());
         };
 
         fails += report(j.name, run(), want, j.cases) == 0 ? 0 : 1;

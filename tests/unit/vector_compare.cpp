@@ -2,16 +2,16 @@
 #include <cstdint>
 #include <cstddef>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    using cvmtest::check;
-    namespace isa = cvm::isa;
-    using vm64_zvkt = cvm::vm<isa::rv64i, isa::v, isa::zvkt>;
-    using vm64_v = cvm::vm<isa::rv64i, isa::v>;
-    using vm32_v = cvm::vm<isa::rv32i, isa::v>;
-    using vm64_plain = cvm::vm<isa::rv64i>;
+    using cvm2test::check;
+    namespace isa = cvm2::isa;
+    using vm64_zvkt = cvm2::vm<isa::rv64i, isa::v, isa::zvkt>;
+    using vm64_v = cvm2::vm<isa::rv64i, isa::v>;
+    using vm32_v = cvm2::vm<isa::rv32i, isa::v>;
+    using vm64_plain = cvm2::vm<isa::rv64i>;
     constexpr std::uint64_t code = 0x1000;
     constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
 
@@ -146,7 +146,7 @@ CVMT_CASE(vector_compare_v1_width_signedness_forms_and_base_v_gating) {
 
     vm64_plain no_v{0x4000};
     const auto no_v_trap = execute(no_v, compare_inst(0x18, 0, vd, vs1, vs2));
-    check(no_v_trap && std::holds_alternative<cvm::illegal_instruction>(*no_v_trap),
+    check(no_v_trap && std::holds_alternative<cvm2::illegal_instruction>(*no_v_trap),
           "comparison instruction is gated on the V extension");
 }
 
@@ -306,7 +306,7 @@ CVMT_CASE(vector_compare_reserved_encodings_are_illegal) {
 
     for (const auto inst : reserved) {
         const auto trap = execute(m, inst);
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
               "reserved vector compare encoding traps as illegal");
         check(m.regs().pc == code && m.regs().v.csr.vstart == 1 &&
                   m.regs().v.reg[vd] == destination_before,
@@ -329,7 +329,7 @@ CVMT_CASE(vector_compare_lmul_group_overlap_boundary) {
     const auto destination_before = invalid.regs().v.reg[interior_destination];
     const auto overlap = execute(invalid,
                                  compare_inst(0x18, 4, interior_destination, 3, rhs));
-    check(overlap && std::holds_alternative<cvm::illegal_instruction>(*overlap),
+    check(overlap && std::holds_alternative<cvm2::illegal_instruction>(*overlap),
           "mask destination cannot overlap the interior register of an LMUL=2 source group");
     check(invalid.regs().pc == code && invalid.regs().v.csr.vstart == 1 &&
               invalid.regs().v.reg[interior_destination] == destination_before,
@@ -347,7 +347,7 @@ CVMT_CASE(vector_compare_lmul_group_overlap_boundary) {
           "lowest-register overlap compares source lanes before writing mask results");
 }
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }
 
 

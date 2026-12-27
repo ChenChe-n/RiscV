@@ -4,17 +4,17 @@
 #include <cstdio>
 
 #include "../framework/framework.hpp"
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 namespace {
-    namespace enc = cvm::detail::exec::zimop;
-    namespace isa = cvm::isa;
-    using cvmtest::check;
+    namespace enc = cvm2::detail::exec::zimop;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
     constexpr std::uint64_t base = 0x1000;
 
     template <class... Ext>
     void run(std::uint32_t inst, std::uint8_t rd) {
-        cvm::vm<Ext...> m{0x4000};
+        cvm2::vm<Ext...> m{0x4000};
         m.regs().pc = static_cast<decltype(m.regs().pc)>(base);
         m.regs().x.st(rd, 0xDEAD'BEEF);
         m.regs().x.st(6, 0x1234);
@@ -41,26 +41,26 @@ namespace {
 
     template <class... Ext>
     bool illegal(std::uint32_t inst) {
-        cvm::vm<Ext...> m{0x4000};
+        cvm2::vm<Ext...> m{0x4000};
         m.regs().pc = static_cast<decltype(m.regs().pc)>(base);
         m.mem().template store<std::uint32_t>(base, inst);
         const auto trap = m.step();
-        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+        return trap && std::holds_alternative<cvm2::illegal_instruction>(*trap);
     }
 } // namespace
 
 CVMT_CASE(zimop_gate_and_no_table_growth) {
-    using plain   = cvm::vcpu<isa::rv64i>;
-    using enabled = cvm::vcpu<isa::rv64i, isa::zimop>;
+    using plain   = cvm2::vcpu<isa::rv64i>;
+    using enabled = cvm2::vcpu<isa::rv64i, isa::zimop>;
     static_assert(!decltype(plain::inst_map)::has_zimop);
     static_assert(decltype(enabled::inst_map)::has_zimop);
     check(sizeof(typename plain::regs_t) == sizeof(typename enabled::regs_t),
           "Zimop 不应增加寄存器状态");
     check(sizeof(plain::inst_map) == sizeof(enabled::inst_map),
           "Zimop 专用识别不应增加分派表空间");
-    check(cvm::detail::exec::lookup(plain::inst_map, r_code(0)) == nullptr,
+    check(cvm2::detail::exec::lookup(plain::inst_map, r_code(0)) == nullptr,
           "未启用 Zimop 时 MOP.R 编码不应注册");
-    check(cvm::detail::exec::lookup(plain::inst_map, rr_code(0)) == nullptr,
+    check(cvm2::detail::exec::lookup(plain::inst_map, rr_code(0)) == nullptr,
           "未启用 Zimop 时 MOP.RR 编码不应注册");
     check(illegal<isa::rv64i>(r_code(0)),
           "未启用 Zimop 时执行 MOP.R 应报非法指令");
@@ -90,5 +90,5 @@ CVMT_CASE(zimop_all_selector_values) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

@@ -5,19 +5,19 @@
 #include <cstdio>
 #include <format>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    namespace enc = cvm::detail::decode;
-    namespace isa = cvm::isa;
-    using cvmtest::check;
+    namespace enc = cvm2::detail::decode;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
 
     constexpr std::uint64_t base = 0x1000;
 
     template <class... Ext>
     std::uint64_t run(std::uint32_t inst, std::uint64_t a, std::uint64_t b = 0) {
-        cvm::vm<Ext...> machine{0x4000};
+        cvm2::vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         machine.regs().x.st(6, a);
         machine.regs().x.st(7, b);
@@ -34,8 +34,8 @@ namespace {
 }
 
 CVMT_CASE(zba_gating) {
-    using rv64_plain = cvm::vcpu<isa::rv64i>;
-    using rv64_zba = cvm::vcpu<isa::rv64i, isa::zba>;
+    using rv64_plain = cvm2::vcpu<isa::rv64i>;
+    using rv64_zba = cvm2::vcpu<isa::rv64i, isa::zba>;
     const auto sh1add = r(0x33, 0x2, 0x10);
     const auto add_uw = r(0x3B, 0x0, 0x04);
     const auto sh1add_uw = r(0x3B, 0x2, 0x10);
@@ -46,10 +46,10 @@ CVMT_CASE(zba_gating) {
           "Zba 不应增加寄存器状态");
     check(sizeof(rv64_zba::inst_map) > sizeof(rv64_plain::inst_map),
           "启用 Zba 后应只增加对应的指令表项");
-    check(cvm::detail::exec::lookup(rv64_plain::inst_map, sh1add) == nullptr,
+    check(cvm2::detail::exec::lookup(rv64_plain::inst_map, sh1add) == nullptr,
           "未启用 Zba 时 SH1ADD 不应注册");
     for (const auto inst : {add_uw, sh1add_uw, sh2add_uw, sh3add_uw, slli_uw})
-        check(cvm::detail::exec::lookup(rv64_plain::inst_map, inst) == nullptr,
+        check(cvm2::detail::exec::lookup(rv64_plain::inst_map, inst) == nullptr,
               "未启用 Zba 时 RV64 专属指令不应注册");
     check(run<isa::rv64i, isa::zba>(sh1add, 9, 3) == 21,
           "SH1ADD 应计算 (rs1 << 1) + rs2");
@@ -79,11 +79,11 @@ CVMT_CASE(zba_rv64) {
     check(run<isa::rv64i, isa::zba>(slli_uw, 0xFFFF'FFFF'8000'0001ull) == 0x100'0000'0000ull,
           "SLLI.UW 应使用 6 位移位量并对 rs1 零扩展");
     const auto bad_slli_uw = enc::I::encode(0x1B, 5, 0x1, 6, ((2 << 6) | 8)) | (1u << 26);
-    cvm::vm<isa::rv64i, isa::zba> machine{0x4000};
+    cvm2::vm<isa::rv64i, isa::zba> machine{0x4000};
     machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
     machine.mem().template store<std::uint32_t>(base, bad_slli_uw);
     const auto trap = machine.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "SLLI.UW 保留的高位编码必须非法");
 }
 
@@ -94,14 +94,14 @@ CVMT_CASE(zba_slli_uw_max_shamt_and_reserved_precise_trap) {
           "SLLI.UW accepts shamt=63 after zero-extending the low word");
 
     const auto reserved = enc::I::encode(0x1B, 5, 0x1, 6, ((2u << 6) | 8u)) | (1u << 26);
-    cvm::vm<isa::rv64i, isa::zba> machine{0x4000};
+    cvm2::vm<isa::rv64i, isa::zba> machine{0x4000};
     machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
     constexpr std::uint64_t destination_before = 0x1234'5678'9ABC'DEF0ull;
     machine.regs().x.st(5, destination_before);
     machine.regs().x.st(6, 0xFFFF'FFFF'8000'0001ull);
     machine.mem().template store<std::uint32_t>(base, reserved);
     const auto trap = machine.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "SLLI.UW rejects reserved immediate high bits");
     check(machine.regs().pc == base && machine.regs().x.ld(5) == destination_before,
           "reserved SLLI.UW preserves PC and destination register");
@@ -116,21 +116,21 @@ CVMT_CASE(zba_rv32_sh1_sh2_forms_and_xlen_wraparound) {
           "RV32 SH2ADD executes and wraps at XLEN");
 }
 CVMT_CASE(zba_rv32_subset) {
-    using rv32_zba = cvm::vcpu<isa::rv32i, isa::zba>;
+    using rv32_zba = cvm2::vcpu<isa::rv32i, isa::zba>;
     const auto sh3add = r(0x33, 0x6, 0x10);
     const std::uint32_t rv64_only[] = {
         r(0x3B, 0x0, 0x04), r(0x3B, 0x2, 0x10), r(0x3B, 0x4, 0x10),
         r(0x3B, 0x6, 0x10), enc::I::encode(0x1B, 5, 0x1, 6, ((2 << 6) | 40)),
     };
-    check(cvm::detail::exec::lookup(rv32_zba::inst_map, sh3add) != nullptr,
+    check(cvm2::detail::exec::lookup(rv32_zba::inst_map, sh3add) != nullptr,
           "RV32 Zba 应提供 SH3ADD");
     for (const auto inst : rv64_only)
-        check(cvm::detail::exec::lookup(rv32_zba::inst_map, inst) == nullptr,
+        check(cvm2::detail::exec::lookup(rv32_zba::inst_map, inst) == nullptr,
               "RV32 不应注册任何 RV64 专属 Zba 指令");
     check(run<isa::rv32i, isa::zba>(sh3add, 0xFFFF'FFFFu, 2) == 0xFFFF'FFFAu,
           "RV32 SH3ADD 应按 32 位回绕");
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

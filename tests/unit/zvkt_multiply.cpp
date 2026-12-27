@@ -1,11 +1,11 @@
 // Fixed-round Zvkt multiplication primitive: compile-time and hand-known results.
 #include <cstdint>
-#include "cvm/cpu/exec/modules/vector_fixed_multiply.hpp"
+#include "cvm2/cpu/exec/modules/vector_fixed_multiply.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    using cvm::detail::exec::vector::fixed_product;
-    using cvm::detail::exec::vector::multiply_fixed;
+    using cvm2::detail::exec::vector::fixed_product;
+    using cvm2::detail::exec::vector::multiply_fixed;
 
     static_assert(multiply_fixed<8>(0xFF, 0xFF) == fixed_product<8>{0xFE01, 0});
     static_assert(multiply_fixed<8>(0x81, 0x80) == fixed_product<8>{0x4080, 0});
@@ -27,7 +27,7 @@ namespace {
 }
 
 CVMT_CASE(zvkt_fixed_round_unsigned_multiply_known_results) {
-    using cvmtest::check;
+    using cvm2test::check;
 
     check(multiply_fixed<8>(0, 0xFF) == fixed_product<8>{0, 0},
           "8-bit zero product has zero limbs");
@@ -52,5 +52,5 @@ CVMT_CASE(zvkt_fixed_round_unsigned_multiply_known_results) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

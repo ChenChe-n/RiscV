@@ -3,16 +3,16 @@
 #include <variant>
 #include <utility>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    using cvmtest::check;
-    namespace isa = cvm::isa;
-    using vm64 = cvm::vm<isa::rv64i, isa::v>;
-    using vm64_zvkt = cvm::vm<isa::rv64i, isa::v, isa::zvkt>;
-    using vm32 = cvm::vm<isa::rv32i, isa::v>;
-    using vm_plain = cvm::vm<isa::rv64i>;
+    using cvm2test::check;
+    namespace isa = cvm2::isa;
+    using vm64 = cvm2::vm<isa::rv64i, isa::v>;
+    using vm64_zvkt = cvm2::vm<isa::rv64i, isa::v, isa::zvkt>;
+    using vm32 = cvm2::vm<isa::rv32i, isa::v>;
+    using vm_plain = cvm2::vm<isa::rv64i>;
     constexpr std::uint64_t code = 0x1000;
 
     constexpr std::uint32_t vsetvli(unsigned rd, unsigned rs1, unsigned vtype) {
@@ -53,7 +53,7 @@ namespace {
         check(!execute(m, vsetvli(2, 1, vtype)), "vsetvli configures MAC test");
     }
     bool illegal(auto&& trap) {
-        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+        return trap && std::holds_alternative<cvm2::illegal_instruction>(*trap);
     }
 }
 
@@ -365,4 +365,4 @@ CVMT_CASE(vector_integer_zvkt_mac_all_widths_and_forms) {
     }
 }
 
-int main(int argc, char** argv) { return cvmtest::main_all(argc, argv); }
+int main(int argc, char** argv) { return cvm2test::main_all(argc, argv); }

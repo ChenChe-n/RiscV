@@ -15,20 +15,20 @@
 #include <string>
 #include <vector>
 
-#include "cvm/net/nat.hpp"
+#include "cvm2/net/nat.hpp"
 
 #include "../framework/framework.hpp"
 
 namespace {
 
-    using cvmtest::check;
-    using cvmtest::check_eq;
+    using cvm2test::check;
+    using cvm2test::check_eq;
 
-    using nat_t = cvm::ip_nat;
+    using nat_t = cvm2::ip_nat;
 
-    constexpr cvm::ip4 kGuest = nat_t::guest_ip;
-    constexpr cvm::ip4 kGw    = nat_t::gw_ip;
-    constexpr cvm::ip4 kDns   = nat_t::dns_ip;
+    constexpr cvm2::ip4 kGuest = nat_t::guest_ip;
+    constexpr cvm2::ip4 kGw    = nat_t::gw_ip;
+    constexpr cvm2::ip4 kDns   = nat_t::dns_ip;
 
     // ---- 帧字段辅助（大端）----
     void put16(std::uint8_t* p, std::uint16_t v) {
@@ -63,20 +63,20 @@ namespace {
 
         struct udg {
             struct pkt {
-                cvm::ip4                  src = 0;
+                cvm2::ip4                  src = 0;
                 std::uint16_t             sport = 0;
                 std::vector<std::uint8_t> data;
             };
             std::vector<pkt> replies; ///< 测试注入的应答，recvfrom 弹出
         };
         struct sent_udp {
-            cvm::ip4                  dst = 0;
+            cvm2::ip4                  dst = 0;
             std::uint16_t             dport = 0;
             std::vector<std::uint8_t> data;
         };
 
         struct pend_ping {
-            cvm::ip4                  dst = 0;
+            cvm2::ip4                  dst = 0;
             std::uint16_t             seq = 0;
             std::vector<std::uint8_t> data;   ///< 请求载荷
             bool                      has = false; ///< 测试已填好回应
@@ -89,22 +89,22 @@ namespace {
         std::vector<conn*>     conns;
         bool                   icmp_ok    = true;
         bool                   resolve_ok = true;
-        cvm::ip4               resolved   = 0x0808'0808;
+        cvm2::ip4               resolved   = 0x0808'0808;
         std::string            resolved_name;
 
-        static cvm::net_handle udp_open(void* self) {
+        static cvm2::net_handle udp_open(void* self) {
             auto* h = static_cast<fake_host*>(self);
             h->udps.push_back(new udg);
-            return reinterpret_cast<cvm::net_handle>(h->udps.back());
+            return reinterpret_cast<cvm2::net_handle>(h->udps.back());
         }
-        static int udp_sendto(void* self, cvm::net_handle, const std::uint8_t* d,
-                              std::uint32_t n, cvm::ip4 dst, std::uint16_t dport) {
+        static int udp_sendto(void* self, cvm2::net_handle, const std::uint8_t* d,
+                              std::uint32_t n, cvm2::ip4 dst, std::uint16_t dport) {
             auto* h = static_cast<fake_host*>(self);
             h->udp_sent.push_back({dst, dport, std::vector<std::uint8_t>(d, d + n)});
             return static_cast<int>(n);
         }
-        static int udp_recvfrom(void* self, cvm::net_handle h, std::uint8_t* buf,
-                                std::uint32_t cap, cvm::ip4* src, std::uint16_t* sport) {
+        static int udp_recvfrom(void* self, cvm2::net_handle h, std::uint8_t* buf,
+                                std::uint32_t cap, cvm2::ip4* src, std::uint16_t* sport) {
             auto* u = reinterpret_cast<udg*>(h);
             for (auto* e : static_cast<fake_host*>(self)->udps)
                 if (e == u) {
@@ -123,7 +123,7 @@ namespace {
                 }
             return -1;
         }
-        static void udp_close(void* self, cvm::net_handle h) {
+        static void udp_close(void* self, cvm2::net_handle h) {
             auto* u = reinterpret_cast<udg*>(h);
             auto& v = static_cast<fake_host*>(self)->udps;
             for (std::size_t i = 0; i < v.size(); ++i)
@@ -134,17 +134,17 @@ namespace {
                 }
         }
 
-        static cvm::net_handle tcp_connect(void* self, cvm::ip4, std::uint16_t) {
+        static cvm2::net_handle tcp_connect(void* self, cvm2::ip4, std::uint16_t) {
             auto* h = static_cast<fake_host*>(self);
             h->conns.push_back(new conn);
-            return reinterpret_cast<cvm::net_handle>(h->conns.back());
+            return reinterpret_cast<cvm2::net_handle>(h->conns.back());
         }
-        static int tcp_status(void* self, cvm::net_handle h) {
+        static int tcp_status(void* self, cvm2::net_handle h) {
             auto* c = reinterpret_cast<conn*>(h);
             (void)self;
             return c->broken ? -1 : (c->connecting ? 0 : 1);
         }
-        static int tcp_send(void* self, cvm::net_handle h, const std::uint8_t* d,
+        static int tcp_send(void* self, cvm2::net_handle h, const std::uint8_t* d,
                             std::uint32_t n) {
             auto* c = reinterpret_cast<conn*>(h);
             (void)self;
@@ -153,7 +153,7 @@ namespace {
             c->to_app.insert(c->to_app.end(), d, d + n);
             return static_cast<int>(n);
         }
-        static int tcp_recv(void* self, cvm::net_handle h, std::uint8_t* buf,
+        static int tcp_recv(void* self, cvm2::net_handle h, std::uint8_t* buf,
                             std::uint32_t cap) {
             auto* c = reinterpret_cast<conn*>(h);
             (void)self;
@@ -168,7 +168,7 @@ namespace {
                 c->from_app.erase(c->from_app.begin()); // 读空的块要弹掉，否则下次误报关闭
             return static_cast<int>(n);
         }
-        static void tcp_close(void* self, cvm::net_handle h) {
+        static void tcp_close(void* self, cvm2::net_handle h) {
             auto* c = reinterpret_cast<conn*>(h);
             (void)self;
             for (std::size_t i = 0; i < static_cast<fake_host*>(self)->conns.size(); ++i)
@@ -176,7 +176,7 @@ namespace {
                     static_cast<fake_host*>(self)->conns[i] = nullptr;
             delete c;
         }
-        static bool resolve(void* self, const char* name, cvm::ip4* out) {
+        static bool resolve(void* self, const char* name, cvm2::ip4* out) {
             auto* h = static_cast<fake_host*>(self);
             h->resolved_name = name;
             if (!h->resolve_ok)
@@ -185,15 +185,15 @@ namespace {
             return true;
         }
 
-        static cvm::net_handle icmp_ping(void* self, cvm::ip4 dst, std::uint16_t seq,
+        static cvm2::net_handle icmp_ping(void* self, cvm2::ip4 dst, std::uint16_t seq,
                                          const std::uint8_t* d, std::uint32_t n) {
             auto* h = static_cast<fake_host*>(self);
             if (!h->icmp_ok)
-                return cvm::net_handle_none;
+                return cvm2::net_handle_none;
             h->pings.push_back({dst, seq, std::vector<std::uint8_t>(d, d + n), false, {}});
             return seq;
         }
-        static int icmp_result(void* self, cvm::net_handle, std::uint16_t seq,
+        static int icmp_result(void* self, cvm2::net_handle, std::uint16_t seq,
                                std::uint8_t* buf, std::uint32_t cap) {
             auto* h = static_cast<fake_host*>(self);
             for (std::size_t i = 0; i < h->pings.size(); ++i) {
@@ -210,7 +210,7 @@ namespace {
             }
             return 0;
         }
-        static void icmp_cancel(void* self, cvm::net_handle req) {
+        static void icmp_cancel(void* self, cvm2::net_handle req) {
             auto* h = static_cast<fake_host*>(self);
             const auto seq = static_cast<std::uint16_t>(req);
             for (std::size_t i = 0; i < h->pings.size(); ++i)
@@ -231,8 +231,8 @@ namespace {
                 }
         }
 
-        cvm::net_host view() {
-            cvm::net_host h{};
+        cvm2::net_host view() {
+            cvm2::net_host h{};
             h.self         = this;
             h.udp_open     = &udp_open;
             h.udp_sendto   = &udp_sendto;
@@ -295,7 +295,7 @@ namespace {
         }
     };
 
-    std::uint8_t* ip_udp(std::vector<std::uint8_t>& f, cvm::ip4 src, cvm::ip4 dst,
+    std::uint8_t* ip_udp(std::vector<std::uint8_t>& f, cvm2::ip4 src, cvm2::ip4 dst,
                          std::uint16_t sport, std::uint16_t dport,
                          const std::uint8_t* payload, unsigned n) {
         const unsigned ip_len = 20 + 8 + n;
@@ -321,7 +321,7 @@ namespace {
     }
 
     /// 造一条 guest 发出的 TCP 帧
-    std::vector<std::uint8_t> tcp_frame(cvm::ip4 dst, std::uint16_t sport,
+    std::vector<std::uint8_t> tcp_frame(cvm2::ip4 dst, std::uint16_t sport,
                                         std::uint16_t dport, std::uint32_t seq,
                                         std::uint32_t ack, std::uint8_t flags,
                                         std::uint16_t wnd, const std::uint8_t* data,
@@ -376,7 +376,7 @@ namespace {
     }
 
     /// TCP/UDP 校验和：伪首部 + 报文一起求反码和应为全 1
-    bool l4_cksum_ok(cvm::ip4 src, cvm::ip4 dst, std::uint8_t proto,
+    bool l4_cksum_ok(cvm2::ip4 src, cvm2::ip4 dst, std::uint8_t proto,
                      const std::uint8_t* p, unsigned n) {
         std::uint8_t hdr[12];
         put32(hdr, src);
@@ -409,7 +409,7 @@ namespace {
     }
 
     /// 造一条 guest 发出的 ICMP echo request 帧
-    std::vector<std::uint8_t> icmp_frame(cvm::ip4 dst, std::uint16_t id,
+    std::vector<std::uint8_t> icmp_frame(cvm2::ip4 dst, std::uint16_t id,
                                          std::uint16_t seq, const void* data,
                                          unsigned n) {
         std::vector<std::uint8_t> f(14 + 20 + 8 + n, 0);
@@ -581,7 +581,7 @@ CVMT_CASE(nat_dns_nx) {
 
 // 握手辅助：SYN → pump → SYN-ACK → guest 确认。返回 guest 侧期望的
 // 发送基址；最后一步确认把 guest 的接收窗口开到 64K，宿主数据才流得动
-std::uint32_t handshake(fixture& f, cvm::ip4 dst, std::uint16_t sport,
+std::uint32_t handshake(fixture& f, cvm2::ip4 dst, std::uint16_t sport,
                         std::uint16_t dport, std::uint32_t isn) {
     f.feed(tcp_frame(dst, sport, dport, isn, 0, 0x02, 0xFFFF, nullptr, 0));
     check(f.host.conns.size() == 1, "SYN 应建立宿主连接");
@@ -888,5 +888,5 @@ CVMT_CASE(nat_icmp_unreachable) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

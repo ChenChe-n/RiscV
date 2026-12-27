@@ -2,16 +2,16 @@
 #include <cstdint>
 #include <variant>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    using cvmtest::check;
-    namespace isa = cvm::isa;
-    using vm32 = cvm::vm<isa::rv32i, isa::v>;
-    using vm64 = cvm::vm<isa::rv64i, isa::v>;
-    using vm64_zvkt = cvm::vm<isa::rv64i, isa::v, isa::zvkt>;
-    using vm_plain = cvm::vm<isa::rv64i>;
+    using cvm2test::check;
+    namespace isa = cvm2::isa;
+    using vm32 = cvm2::vm<isa::rv32i, isa::v>;
+    using vm64 = cvm2::vm<isa::rv64i, isa::v>;
+    using vm64_zvkt = cvm2::vm<isa::rv64i, isa::v, isa::zvkt>;
+    using vm_plain = cvm2::vm<isa::rv64i>;
     constexpr std::uint64_t code = 0x1000;
 
     constexpr std::uint32_t vsetvli(unsigned rd, unsigned rs1, unsigned vtype) {
@@ -55,7 +55,7 @@ namespace {
         check(!execute(m, vsetvli(2, 1, vtype)), "vsetvli configures vector type");
     }
     bool illegal(auto&& trap) {
-        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+        return trap && std::holds_alternative<cvm2::illegal_instruction>(*trap);
     }
 }
 
@@ -172,19 +172,19 @@ CVMT_CASE(vector_carry_chain_rv32_scalar_sign_extends_to_sew64) {
     m.regs().v.reg[0][0] = 0b10; // Carry/borrow input is set only for lane 1.
     put(m.regs().v.reg, vs2, 0, 64, 0);
     put(m.regs().v.reg, vs2, 1, 64, 0x7FFF'FFFFull);
-    cvmtest::check_eq(m.regs().x.ld(3), std::uint32_t{0x8000'0000u},
+    cvm2test::check_eq(m.regs().x.ld(3), std::uint32_t{0x8000'0000u},
                       "RV32 scalar source retains its sign bit");
-    cvmtest::check_eq(cvm::detail::exec::vector::sign_extend_scalar<decltype(m.regs())>(
+    cvm2test::check_eq(cvm2::detail::exec::vector::sign_extend_scalar<decltype(m.regs())>(
                           m.regs().x.ld(3), 64), 0xFFFF'FFFF'8000'0000ull,
                       "RV32 scalar helper sign-extends to SEW64");
-    cvmtest::check_eq(get(m.regs().v.reg, vs2, 0, 64), 0ull,
+    cvm2test::check_eq(get(m.regs().v.reg, vs2, 0, 64), 0ull,
                       "SEW64 vector source lane 0 is initialized");
 
     check(!execute(m, carry_inst(0x10, 4, vd, 3, vs2, false)),
           "RV32 vadc.vx accepts an e64,m2 vector type");
-    cvmtest::check_eq(get(m.regs().v.reg, vd, 0, 64), 0xFFFF'FFFF'8000'0000ull,
+    cvm2test::check_eq(get(m.regs().v.reg, vd, 0, 64), 0xFFFF'FFFF'8000'0000ull,
                       "vadc.vx sign-extends RV32 scalar at lane 0");
-    cvmtest::check_eq(get(m.regs().v.reg, vd, 1, 64), 0ull,
+    cvm2test::check_eq(get(m.regs().v.reg, vd, 1, 64), 0ull,
                       "vadc.vx adds lane 1 carry-in after sign extension");
 
     put(m.regs().v.reg, vs2, 0, 64, 0x8000'0000ull);
@@ -195,11 +195,11 @@ CVMT_CASE(vector_carry_chain_rv32_scalar_sign_extends_to_sew64) {
           "vsbc.vx sign-extends the RV32 scalar and subtracts per-lane borrow-in");
 
     put(m.regs().v.reg, vs2, 0, 64, 0);
-    cvmtest::check_eq(m.regs().v.reg[0][0] & 3u, 2ull,
+    cvm2test::check_eq(m.regs().v.reg[0][0] & 3u, 2ull,
                       "vmadc input carry mask has only lane 1 set");
     check(!execute(m, carry_inst(0x11, 4, 20, 3, vs2, false)),
           "RV32 vmadc.vx executes with carry-in");
-    cvmtest::check_eq(m.regs().v.reg[20][0] & 3u, 2ull,
+    cvm2test::check_eq(m.regs().v.reg[20][0] & 3u, 2ull,
                       "vmadc.vx reports carry from the sign-extended scalar");
     check(!execute(m, carry_inst(0x11, 4, 20, 3, vs2, true)),
           "RV32 vmadc.vx executes without carry-in");
@@ -617,5 +617,5 @@ CVMT_CASE(vector_carry_vstart_equal_vl_preserves_data_and_mask_tails) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

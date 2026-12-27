@@ -13,16 +13,16 @@
 #include <stdexcept>
 #include <string>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../support/guest.hpp"
 
 #include "../framework/framework.hpp"
 
 namespace {
 
-    using cvmtest::check;
+    using cvm2test::check;
 
-    namespace isa = cvm::isa;
+    namespace isa = cvm2::isa;
 
     constexpr std::uint64_t kBase     = 0x8000'0000;
     constexpr std::uint64_t kMemSize  = 1ull << 26;   // 64 MiB：结果字在 0x8200'0000，上界必须盖过它
@@ -35,14 +35,14 @@ namespace {
 } // namespace
 
 CVMT_CASE(virtio_flow) {
-    cvmtest::require_tool("riscv64-unknown-elf-gcc");
+    cvm2test::require_tool("riscv64-unknown-elf-gcc");
     const std::string out = "tests/.build/virtio";
 
     const guest::target t{"rv64imac_zicsr", "lp64", "tests/guest/virtio/blk.c",
                           "tests/guest/primebench/prime.ld", "blk.elf"};
     guest::build(t, out);
 
-    using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
+    using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
                          isa::mode_s, isa::mode_u, isa::mode_m, isa::vio_virtio_blk>;
     vm_t m{kMemLimit};
 
@@ -50,10 +50,10 @@ CVMT_CASE(virtio_flow) {
     // 扇区 7 留给客户机写。文件背板下宿主直接改背板不同步文件，
     // 所以扇区 5 只用于客户机读，持久化校验只看客户机写出的扇区 7
     // 装载：库侧接口一次完成拷段与指入口；返回镜像只为拿停表点
-    cvm::load::loaded res = cvm::load::load_vm(m, out + "/blk.elf");
-    if (res.err.state != cvm::load::load_fault::kind::none)
+    cvm2::load::loaded res = cvm2::load::load_vm(m, out + "/blk.elf");
+    if (res.err.state != cvm2::load::load_fault::kind::none)
         throw std::runtime_error("装载失败：blk.elf");
-    const cvm::load::image& img = res.img;
+    const cvm2::load::image& img = res.img;
     const std::string img_path = out + "/disk.img";
     std::remove(img_path.c_str());
     auto& blk = m.io().get<isa::vio_virtio_blk>();
@@ -68,7 +68,7 @@ CVMT_CASE(virtio_flow) {
     if (!r.err.empty()) {
         std::printf("virtio  失败：%s（步数 %llu）\n", r.err.c_str(),
                     static_cast<unsigned long long>(r.steps));
-        throw cvmtest::check_failed{"见上一行输出"};
+        throw cvm2test::check_failed{"见上一行输出"};
     }
 
     // 结果字：客户机的错误码或全过标记
@@ -81,18 +81,18 @@ CVMT_CASE(virtio_flow) {
         std::printf("virtio  失败：客户机错误码 %#x；DATA 前 8 字节 ", verdict);
         for (int i = 0; i < 8; ++i) std::printf("%02x ", d[i]);
         std::printf("（期望 05 0c 13 1a 21 28 2f 36）\n");
-        throw cvmtest::check_failed{"见上一行输出"};
+        throw cvm2test::check_failed{"见上一行输出"};
     }
 
     // 背板校验：扇区 5 应原样保留，扇区 7 应是客户机写进来的 pattern
     for (std::size_t i = 0; i < 512; ++i) {
         if (std::to_integer<unsigned>(disk[5 * 512 + i]) != ((i * 7u + 5u) & 0xFFu)) {
             std::printf("virtio  失败：扇区 5 被改写（第 %zu 字节）\n", i);
-            throw cvmtest::check_failed{"见上一行输出"};
+            throw cvm2test::check_failed{"见上一行输出"};
         }
         if (std::to_integer<unsigned>(disk[7 * 512 + i]) != ((i * 11u + 7u) & 0xFFu)) {
             std::printf("virtio  失败：扇区 7 写入不一致（第 %zu 字节）\n", i);
-            throw cvmtest::check_failed{"见上一行输出"};
+            throw cvm2test::check_failed{"见上一行输出"};
         }
     }
 
@@ -109,7 +109,7 @@ CVMT_CASE(virtio_flow) {
     for (std::size_t i = 0; i < 512; ++i)
         if (std::to_integer<unsigned>(from_file[i]) != ((i * 11u + 7u) & 0xFFu)) {
             std::printf("virtio  失败：宿主文件里的扇区 7 不一致（第 %zu 字节）\n", i);
-            throw cvmtest::check_failed{"见上一行输出"};
+            throw cvm2test::check_failed{"见上一行输出"};
         }
 
     std::printf("virtio  OK（握手 / 建环 / 读 / 写 / flush 落盘 / 中断交付，文件背板已校验，%llu 步 %.2f 秒）\n",
@@ -117,5 +117,5 @@ CVMT_CASE(virtio_flow) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

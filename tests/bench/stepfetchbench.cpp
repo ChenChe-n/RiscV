@@ -7,13 +7,13 @@
 #include <cstdlib>
 #include <cstdio>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 namespace {
 
-    namespace isa = cvm::isa;
-    namespace enc = cvm::detail::decode;
-    using vm_t = cvm::vm<isa::rv64i, isa::c, isa::zicsr, isa::mode_s,
+    namespace isa = cvm2::isa;
+    namespace enc = cvm2::detail::decode;
+    using vm_t = cvm2::vm<isa::rv64i, isa::c, isa::zicsr, isa::mode_s,
                          isa::mode_u, isa::sv39, isa::vio_mtime, isa::vio_mtimecmp>;
     using steady_clock = std::chrono::steady_clock;
 
@@ -57,7 +57,7 @@ namespace {
         vm.mem().template store<std::uint32_t>(mret_site, 0x3020'0073u);
 
         vm.io().mtimecmp = ~std::uint64_t{0};
-        namespace ca = cvm::detail::reg::csr_addr;
+        namespace ca = cvm2::detail::reg::csr_addr;
         vm.regs().csr.write(ca::mtvec, trap_site);
         vm.regs().csr.write(ca::mepc, code_base);
         vm.regs().csr.write(ca::mstatus, 1ull << 11);

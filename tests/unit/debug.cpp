@@ -1,19 +1,19 @@
 #include <cstdint>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 #include "../framework/framework.hpp"
 
 namespace {
 
-    using cvmtest::check;
-    namespace isa = cvm::isa;
+    using cvm2test::check;
+    namespace isa = cvm2::isa;
 
-    using plain = cvm::vm<isa::rv32i>;
-    using stat  = cvm::vm<isa::rv32i, isa::dbg_steps>;
-    using memory_stat = cvm::vm<isa::rv32i, isa::dbg_memory>;
-    using decode_stat = cvm::vm<isa::rv32i, isa::c, isa::dbg_decode>;
-    using paged = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::sv39,
+    using plain = cvm2::vm<isa::rv32i>;
+    using stat  = cvm2::vm<isa::rv32i, isa::dbg_steps>;
+    using memory_stat = cvm2::vm<isa::rv32i, isa::dbg_memory>;
+    using decode_stat = cvm2::vm<isa::rv32i, isa::c, isa::dbg_decode>;
+    using paged = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::sv39,
                           isa::dbg_translate, isa::dbg_protection>;
 
     CVMT_CASE(debug_slots_are_compile_time_optional) {
@@ -22,7 +22,7 @@ namespace {
         check(stat::debug_t::has_steps, "启用 dbg_steps 后应有步进统计");
         check(decode_stat::debug_t::has_decode, "启用 dbg_decode 后应有译码统计");
         check(sizeof(plain::debug_t) == 1, "未启用 debug 槽应为空类型");
-        check(sizeof(stat::debug_t) >= sizeof(cvm::detail::debug::step_stats),
+        check(sizeof(stat::debug_t) >= sizeof(cvm2::detail::debug::step_stats),
               "启用 dbg_steps 后应保留统计状态");
     }
 
@@ -97,7 +97,7 @@ namespace {
         for (std::uint64_t i = 0; i < mem_size / 4096; ++i)
             m.mem().store<std::uint64_t>(leaf + i * 8, pte(i * 4096, rwxa));
 
-        namespace ca = cvm::detail::reg::csr_addr;
+        namespace ca = cvm2::detail::reg::csr_addr;
         m.mem().store<std::uint32_t>(code, 0x00700293u); // addi t0, zero, 7
         m.mem().store<std::uint32_t>(mret_site, 0x30200073u); // mret
         m.regs().csr.write(ca::mtvec, mret_site);
@@ -120,5 +120,5 @@ namespace {
 } // namespace
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

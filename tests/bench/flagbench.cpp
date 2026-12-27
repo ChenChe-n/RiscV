@@ -9,13 +9,13 @@
 #include <cstdio>
 #include <vector>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 namespace {
 
-    namespace ci  = cvm::detail::exec;
-    namespace enc = cvm::detail::decode;
-    namespace isa = cvm::isa;
+    namespace ci  = cvm2::detail::exec;
+    namespace enc = cvm2::detail::decode;
+    namespace isa = cvm2::isa;
 
     using clock_ = std::chrono::steady_clock;
 
@@ -143,7 +143,7 @@ namespace {
 
     /// 只取指：同一片 32 位代码，无 C 时一次整字读
     double run_fetch() {
-        cvm::vm<isa::rv32i> vm(mem_size);
+        cvm2::vm<isa::rv32i> vm(mem_size);
         load(vm, prog_alu());
         return measure([&] {
             std::uint64_t acc = 0;
@@ -157,7 +157,7 @@ namespace {
 
     /// 只查表：两级解码，间接调用目标地址的取数成本
     double run_lookup() {
-        using Cpu = cvm::vcpu<isa::rv32i>;
+        using Cpu = cvm2::vcpu<isa::rv32i>;
         const auto& tab = Cpu::inst_map;
         const auto  mix = prog_alu();
         return measure([&] {
@@ -173,8 +173,8 @@ namespace {
 } // namespace
 
 int main() {
-    cvm::vm<isa::rv32i>    vm_i(mem_size);
-    cvm::vm<isa::rv32i, isa::f> vm_f(mem_size);
+    cvm2::vm<isa::rv32i>    vm_i(mem_size);
+    cvm2::vm<isa::rv32i, isa::f> vm_f(mem_size);
 
     const double t_int    = run_step(vm_i, prog_alu(), [](auto& vm) { reset_x(vm); });
     const double t_fp     = run_step(vm_f, prog_fadd(), [](auto& vm) { reset_f(vm); });

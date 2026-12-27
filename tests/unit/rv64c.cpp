@@ -5,13 +5,13 @@
 #include <cstdio>
 #include <variant>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    namespace isa = cvm::isa;
-    using cvmtest::check;
-    using machine = cvm::vm<isa::rv64i, isa::c, isa::f, isa::d>;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
+    using machine = cvm2::vm<isa::rv64i, isa::c, isa::f, isa::d>;
     constexpr std::uint64_t code = 0x1000;
     constexpr std::uint64_t data = 0x2000;
 
@@ -99,14 +99,14 @@ namespace {
     }
 
     void reset(machine& m, std::uint64_t pc = code) { m.regs().pc = pc; }
-    cvm::trap_ptr step16(machine& m, std::uint16_t inst) {
+    cvm2::trap_ptr step16(machine& m, std::uint16_t inst) {
         m.mem().template store<std::uint16_t>(m.pc(), inst);
         return m.step();
     }
     bool illegal(machine& m, std::uint16_t inst) {
         reset(m);
         auto trap = step16(m, inst);
-        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+        return trap && std::holds_alternative<cvm2::illegal_instruction>(*trap);
     }
 
     void illegal_preserves_state(machine& m, std::uint16_t inst, unsigned rd,
@@ -114,7 +114,7 @@ namespace {
         reset(m);
         m.regs().x.st(rd, value);
         const auto trap = step16(m, inst);
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
               "reserved C encoding must trap as illegal instruction");
         check(m.pc() == code, "illegal C instruction must leave PC unchanged");
         check(m.regs().x.ld(rd) == value, "illegal C instruction must not write rd");
@@ -297,7 +297,7 @@ CVMT_CASE(rv64c_q2_stack_register_and_d_memory_families) {
           "C.ADD adds the encoded source to rd");
     reset(m);
     const auto ebreak = step16(m, cr(4, true, 0, 0));
-    check(ebreak && std::holds_alternative<cvm::environment_call>(*ebreak) && m.pc() == code,
+    check(ebreak && std::holds_alternative<cvm2::environment_call>(*ebreak) && m.pc() == code,
           "C.EBREAK traps without advancing the PC");
 
     reset(m);
@@ -327,17 +327,17 @@ CVMT_CASE(rv64c_reserved_encodings_and_extension_gating) {
     check(illegal(m, ca(2, true, 10, 11)), "C.ALU with bit12=1 and funct2=10 is reserved");
     check(illegal(m, ca(3, true, 10, 11)), "C.ALU with bit12=1 and funct2=11 is reserved");
     illegal_preserves_state(m, ca(2, true, 10, 11), 10, 0x1234'5678'9ABC'DEF0ull);
-    using c_only = cvm::vcpu<isa::rv64i, isa::c>;
+    using c_only = cvm2::vcpu<isa::rv64i, isa::c>;
     constexpr auto c_fld = cldcsd(1, 10, 8, 0);
     constexpr auto c_fsdsp = stack_store(5, 10, 0, true);
-    check(cvm::detail::exec::lookup(c_only::inst_map, c_fld) == nullptr,
+    check(cvm2::detail::exec::lookup(c_only::inst_map, c_fld) == nullptr,
           "C.FLD is unavailable without D");
-    check(cvm::detail::exec::lookup(c_only::inst_map, c_fsdsp) == nullptr,
+    check(cvm2::detail::exec::lookup(c_only::inst_map, c_fsdsp) == nullptr,
           "C.FSDSP is unavailable without D");
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }
 
 

@@ -6,16 +6,16 @@
 #include <variant>
 #include <string>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    using cvmtest::check;
-    namespace isa = cvm::isa;
-    using vm64 = cvm::vm<isa::rv64i, isa::v>;
-    using vm64_no_v = cvm::vm<isa::rv64i>;
-    using vm64_zicclsm = cvm::vm<isa::rv64i, isa::zicclsm, isa::v>;
-    using vm64_supm = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::v, isa::supm>;
+    using cvm2test::check;
+    namespace isa = cvm2::isa;
+    using vm64 = cvm2::vm<isa::rv64i, isa::v>;
+    using vm64_no_v = cvm2::vm<isa::rv64i>;
+    using vm64_zicclsm = cvm2::vm<isa::rv64i, isa::zicclsm, isa::v>;
+    using vm64_supm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::v, isa::supm>;
     constexpr std::uint64_t code = 0x1000;
 
     constexpr std::uint32_t vsetvli(unsigned rd, unsigned rs1, unsigned vtype) {
@@ -181,7 +181,7 @@ CVMT_CASE(vector_whole_register_load_store_all_counts_and_widths) {
         const unsigned bytes = eew / 8u;
         for (const unsigned nregs : {1u, 2u, 4u, 8u}) {
             const unsigned base_reg = 8;
-            const unsigned elements_per_reg = cvm::detail::reg::vector_vlen_bits / eew;
+            const unsigned elements_per_reg = cvm2::detail::reg::vector_vlen_bits / eew;
             const unsigned elements = nregs * elements_per_reg;
             configure(m, 1u << 31, 0); // Whole-register memory ignores vill and vl.
             m.regs().v.csr.vstart = 0;
@@ -228,16 +228,16 @@ CVMT_CASE(vector_whole_register_alignment_encoding_and_fault_restart) {
     configure(m, 1u << 31, 0);
     m.regs().x.st(3, 0x2200);
     auto trap = execute(m, whole_register(32, 2, false, 1, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "whole-register load rejects a register group misaligned to its count");
     trap = execute(m, whole_register(32, 3, false, 8, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "whole-register load rejects a non-power-of-two register count");
     trap = execute(m, whole_register(32, 1, false, 8, 3, false));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "whole-register load requires vm=1");
     trap = execute(m, whole_register(32, 1, false, 8, 3, true, 9));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "whole-register load rejects reserved lumop");
     // EVL=4 for one 128-bit register at EEW=32. vstart >= EVL is reserved
     // by the current spec; this checks the implementation's existing no-op behavior.
@@ -284,7 +284,7 @@ CVMT_CASE(vector_whole_register_alignment_encoding_and_fault_restart) {
     set_vector_element(m.regs().v.reg, 8, 0, 32, 0xA0A0A0A0u);
     set_vector_element(m.regs().v.reg, 8, 1, 32, 0xB0B0B0B0u);
     trap = execute(m, whole_register(32, 1, false, 8, 3));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap) &&
               m.regs().v.csr.vstart == 2 && m.regs().pc == code,
           "whole-register load records the failing element for restart");
     check(get_vector_element(m.regs().v.reg, 8, 0, 32) == 0x11223344u &&
@@ -305,7 +305,7 @@ CVMT_CASE(vector_whole_register_alignment_encoding_and_fault_restart) {
     for (unsigned lane = 0; lane < 4; ++lane)
         set_vector_element(m.regs().v.reg, 8, lane, 32, 0xA0A0A000u + lane);
     trap = execute(m, whole_register(32, 1, true, 8, 3));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap) &&
               m.regs().v.csr.vstart == 2 && m.regs().pc == code,
           "whole-register store records the failing element for restart");
     check(m.mem().template load<std::uint32_t>(0x3FF8).value == 0xA0A0A000u &&
@@ -361,7 +361,7 @@ CVMT_CASE(vector_fault_only_first_element_zero_fault_preserves_vl) {
     set_byte(m.regs().v.reg, 8, 0, 0xA5);
 
     const auto trap = execute(m, vleff(8, 8, 3));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap),
           "fault-only-first load traps when architectural element zero faults");
     check(m.regs().v.csr.vl == 3 && m.regs().v.csr.vstart == 0 && m.regs().pc == code,
           "element-zero fault preserves vl and vstart and leaves the instruction unretired");
@@ -443,7 +443,7 @@ CVMT_CASE(vector_fault_only_first_fault_suppression_vstart_and_gating) {
     m.regs().x.st(3, 0x4000);
     set_byte(m.regs().v.reg, 11, 0, 0xA5);
     trap = execute(m, vleff(8, 11, 3));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap) &&
               m.regs().v.csr.vstart == 0 && m.regs().pc == code,
           "fault at architectural element zero traps and leaves instruction unretired");
     m.regs().x.st(3, 0x2400);
@@ -454,18 +454,18 @@ CVMT_CASE(vector_fault_only_first_fault_suppression_vstart_and_gating) {
     configure(m, 0, 1);
     m.regs().v.csr.vtype = std::uint64_t{1} << 63;
     trap = execute(m, vleff(8, 8, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "fault-only-first rejects vill vtype");
     configure(m, 0, 1);
     trap = execute(m, vleff(64, 9, 3)); // e8,m1 gives EMUL=8; vd=9 is misaligned
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "fault-only-first validates EEW-derived EMUL alignment");
 
     vm64_no_v no_v{0x4000};
     no_v.mem().template store<std::uint32_t>(code, vleff(8, 8, 3));
     no_v.regs().pc = code;
     trap = no_v.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "fault-only-first encoding is illegal when V is disabled");
 }
 
@@ -553,7 +553,7 @@ CVMT_CASE(vlm_vsm_vstart_fault_restart_and_disabled_gate) {
     m.regs().v.csr.vstart = 1;
     set_byte(m.regs().v.reg, 9, 0, 0xAA);
     auto trap = execute(m, vlm(9, 3));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap),
           "vlm reports a fault at the first unavailable packed byte");
     check(m.regs().v.csr.vstart == 1 && m.regs().pc == code &&
               get_byte(m.regs().v.reg, 9, 0) == 0xAA,
@@ -573,7 +573,7 @@ CVMT_CASE(vlm_vsm_vstart_fault_restart_and_disabled_gate) {
     set_byte(m.regs().v.reg, 10, 0, 0x51);
     set_byte(m.regs().v.reg, 10, 1, 0x62);
     trap = execute(m, vsm(10, 3));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap) &&
               m.regs().v.csr.vstart == 1 && m.regs().pc == code,
           "vsm fault records the failing byte and leaves PC unchanged");
     m.regs().x.st(3, 0x2500);
@@ -603,23 +603,23 @@ CVMT_CASE(vlm_vsm_vstart_fault_restart_and_disabled_gate) {
     m.regs().v.csr.vtype = std::uint64_t{1} << 63; // vill for RV64
     set_byte(m.regs().v.reg, 12, 0, 0x5A);
     trap = execute(m, vlm(12, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
               get_byte(m.regs().v.reg, 12, 0) == 0x5A,
           "vlm is illegal with vill and leaves its destination unchanged");
     trap = execute(m, vsm(12, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "vsm is illegal with vill");
 
     vm64_no_v no_v{0x4000};
     no_v.mem().template store<std::uint32_t>(code, vlm(1, 3));
     no_v.regs().pc = code;
     trap = no_v.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "vlm is illegal when V is disabled");
     no_v.mem().template store<std::uint32_t>(code, vsm(1, 3));
     no_v.regs().pc = code;
     trap = no_v.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "vsm is illegal when V is disabled");
 }
 
@@ -776,7 +776,7 @@ CVMT_CASE(vector_memory_partial_fault_restart_and_store_mask) {
     m.mem().template store<std::uint8_t>(0x3FFF, 0x22);
     m.regs().v.csr.vstart = 0;
     auto trap = execute(m, vle8(8, 3));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap),
           "load returns the original memory fault at the first invalid active element");
     check(m.regs().v.csr.vstart == 2 && m.regs().pc == code,
           "partial load records the failing element and leaves PC unchanged");
@@ -813,7 +813,7 @@ CVMT_CASE(vector_unit_stride_store_nonzero_vstart_fault_restart) {
     m.mem().template store<std::uint8_t>(0x3FFF, 0x52);
 
     auto trap = execute(m, vse8(8, 3));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap),
           "unit-stride store faults when active lane 2 reaches the end of RAM");
     check(m.regs().v.csr.vstart == 2 && m.regs().pc == code,
           "unit-stride store fault records lane 2 and leaves the instruction unretired");
@@ -848,12 +848,12 @@ CVMT_CASE(vector_byte_load_rejects_nonordinary_encodings_and_bad_emul) {
 
     configure(m, 2u, 1); // e8,m2 -> byte EMUL=2
     trap = execute(m, vle8(3, 3)); // integer EMUL=2 requires even vd.
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "integer EMUL group alignment is checked before memory access");
 
     configure(m, 0, 1);
     trap = execute(m, vle8(0, 3, false));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "masked vector load with vd=v0 is rejected");
 }
 
@@ -903,7 +903,7 @@ CVMT_CASE(vle16_mask_and_partial_fault_restart) {
     m.mem().template store<std::uint16_t>(0x3FFC, 0x1234);
     m.mem().template store<std::uint16_t>(0x3FFE, 0x5678);
     auto trap = execute(m, vle16(8, 3));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap),
           "vle16.v returns the fault on the first inaccessible halfword");
     check(m.regs().v.csr.vstart == 2 && m.regs().pc == code,
           "halfword load fault records element vstart and leaves PC unchanged");
@@ -1046,8 +1046,8 @@ CVMT_CASE(zicclsm_vector_unaligned_strided_halfword_access) {
 CVMT_CASE(supm_vector_unit_stride_masks_tagged_pointer) {
     vm64_supm m{0x4000};
     m.regs().upm.set_pmlen(7);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mstatus,
-                       cvm::detail::reg::status_bits::mprv | cvm::detail::reg::status_bits::vs);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mstatus,
+                       cvm2::detail::reg::status_bits::mprv | cvm2::detail::reg::status_bits::vs);
     m.regs().x.st(3, 0xFE00'0000'0000'2000ull);
     m.regs().v.csr.vtype = 0;
     m.regs().v.csr.vl = 2;
@@ -1067,8 +1067,8 @@ CVMT_CASE(supm_vector_unit_stride_masks_tagged_pointer) {
 CVMT_CASE(supm_vector_indexed_segment_masks_each_tagged_field_address) {
     vm64_supm m{0x4000};
     m.regs().upm.set_pmlen(7);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mstatus,
-                       cvm::detail::reg::status_bits::mprv | cvm::detail::reg::status_bits::vs);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mstatus,
+                       cvm2::detail::reg::status_bits::mprv | cvm2::detail::reg::status_bits::vs);
     configure(m, 0, 2); // e8,m1; two fields and two indexed segments.
     m.regs().x.st(3, 0xFE00'0000'0000'2000ull);
     set_vector_element(m.regs().v.reg, 16, 0, 8, 0);
@@ -1184,10 +1184,10 @@ CVMT_CASE(vector_unordered_indexed_all_index_ee_and_data_sew_combinations) {
 
     configure(m, 2u, 1); // e8,m2; EI64 gives EMUL=16, which is reserved.
     auto trap = execute(m, indexed(64, false, 8, 3, 16));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "indexed load rejects EMUL greater than eight");
     trap = execute(m, indexed(64, true, 8, 3, 16));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "indexed store rejects EMUL greater than eight");
 
     configure(m, 3u << 3, 1); // e64,m1; EI8 gives EMUL=1/8.
@@ -1217,7 +1217,7 @@ CVMT_CASE(vector_unordered_indexed_wide_masks_and_fault_restart) {
         m.mem().template store<std::uint32_t>(0x3FFC, 0x11223344u);
         m.regs().v.csr.vstart = 1;
         auto trap = execute(m, indexed(index_eew, false, 8, 3, 16, false));
-        check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+        check(trap && std::holds_alternative<cvm2::memory_fault>(*trap),
               "wide-index masked load reaches the first active fault");
         check(m.regs().v.csr.vstart == 2 && m.regs().pc == code,
               "wide-index fault saves the element vstart and faulting PC");
@@ -1246,7 +1246,7 @@ CVMT_CASE(vector_unordered_indexed_mask_fault_restart_and_overlap) {
     m.mem().template store<std::uint8_t>(0x3FFE, 0x41);
     m.regs().v.csr.vstart = 1;
     auto trap = execute(m, indexed(8, false, 8, 3, 16, false));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap), "indexed load faults on active lane");
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap), "indexed load faults on active lane");
     check(m.regs().v.csr.vstart == 2 && m.regs().pc == code,
           "indexed fault records lane and preserves faulting PC");
     check(get_byte(m.regs().v.reg, 8, 1) == 0xFF,
@@ -1267,7 +1267,7 @@ CVMT_CASE(vector_unordered_indexed_mask_fault_restart_and_overlap) {
     const auto fractional_overlap_before = m.regs().v.reg;
     const auto fractional_overlap = execute(m, indexed(8, false, 8, 3, 8));
     check(fractional_overlap &&
-              std::holds_alternative<cvm::illegal_instruction>(*fractional_overlap) &&
+              std::holds_alternative<cvm2::illegal_instruction>(*fractional_overlap) &&
               m.regs().v.reg == fractional_overlap_before,
           "indexed load rejects e32,m1 vd/index overlap with fractional index EMUL");
 
@@ -1277,7 +1277,7 @@ CVMT_CASE(vector_unordered_indexed_mask_fault_restart_and_overlap) {
     set_vector_element(m.regs().v.reg, 8, 0, 8, 0);
     const auto low_overlap_before = m.regs().v.reg;
     const auto low_overlap = execute(m, indexed(8, false, 8, 3, 8));
-    check(low_overlap && std::holds_alternative<cvm::illegal_instruction>(*low_overlap) &&
+    check(low_overlap && std::holds_alternative<cvm2::illegal_instruction>(*low_overlap) &&
               m.regs().v.reg == low_overlap_before,
           "indexed load rejects low-end overlap when the destination EEW is wider");
 
@@ -1304,7 +1304,7 @@ CVMT_CASE(vector_unordered_indexed_mask_fault_restart_and_overlap) {
     const auto high_index_overlap_before = m.regs().v.reg;
     const auto high_index_overlap = execute(m, indexed(16, false, 9, 3, 8));
     check(high_index_overlap &&
-              std::holds_alternative<cvm::illegal_instruction>(*high_index_overlap) &&
+              std::holds_alternative<cvm2::illegal_instruction>(*high_index_overlap) &&
               m.regs().v.reg == high_index_overlap_before,
           "indexed load rejects high-end overlap when the destination EEW is narrower");
 
@@ -1339,7 +1339,7 @@ CVMT_CASE(vector_indexed_high_end_overlap_fault_restart_preserves_future_indices
                                   : indexed(16, false, 8, 3, 14);
 
         auto trap = execute(m, inst);
-        check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+        check(trap && std::holds_alternative<cvm2::memory_fault>(*trap) &&
                   m.regs().v.csr.vstart == 14 && m.regs().pc == code,
               "legal high-end overlap records the faulting lane and preserves restart PC");
         check(get_vector_element(m.regs().v.reg, 14, 0, 16) != 0,
@@ -1414,7 +1414,7 @@ CVMT_CASE(vector_ordered_indexed_width_mask_vstart_overlap_and_gating) {
     m.mem().template store<std::uint8_t>(0x3FFE, 0x51);
     m.regs().v.csr.vstart = 1;
     auto trap = execute(m, ordered_indexed(8, false, 8, 3, 16, false));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap) &&
               m.regs().v.csr.vstart == 2 && m.regs().pc == code,
           "ordered indexed load skips masked lane and records the active faulting lane");
     check(get_byte(m.regs().v.reg, 8, 0) == 0xA0 &&
@@ -1450,7 +1450,7 @@ CVMT_CASE(vector_ordered_indexed_width_mask_vstart_overlap_and_gating) {
     configure(m, (3u << 3) | 3u, 1); // e64,m8; EI16 EMUL=m2.
     const auto ordered_low_overlap_before = m.regs().v.reg;
     trap = execute(m, ordered_indexed(16, false, 8, 3, 12));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
               m.regs().v.reg == ordered_low_overlap_before,
           "ordered indexed load rejects a multi-register low-end overlap");
 
@@ -1460,27 +1460,27 @@ CVMT_CASE(vector_ordered_indexed_width_mask_vstart_overlap_and_gating) {
     set_vector_element(m.regs().v.reg, 8, 1, 8, 8);
     const auto ordered_overlap_before = m.regs().v.reg;
     trap = execute(m, ordered_indexed(8, false, 8, 3, 8));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
               m.regs().v.reg == ordered_overlap_before,
           "ordered indexed load rejects overlap with fractional-EMUL indices");
 
     configure(m, 2u, 1); // e8,m2; EI64 has reserved EMUL=16.
     trap = execute(m, ordered_indexed(64, false, 8, 3, 16));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "ordered indexed load rejects index EMUL greater than eight");
     configure(m, 0, 1);
     trap = execute(m, ordered_indexed(8, false, 0, 3, 16, false));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "masked ordered indexed load rejects vd=v0");
     trap = execute(m, ordered_indexed(8, false, 8, 3, 16) | (1u << 28));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "ordered indexed encoding rejects reserved mew");
 
     vm64_no_v no_v{0x4000};
     no_v.mem().template store<std::uint32_t>(code, ordered_indexed(8, false, 8, 3, 16));
     no_v.regs().pc = code;
     trap = no_v.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "ordered indexed encoding is illegal when V is disabled");
 }
 
@@ -1506,7 +1506,7 @@ CVMT_CASE(vector_ordered_indexed_load_ei32_high_end_overlap) {
     // high end (v15), so the encoding is illegal and must not write any lane.
     const auto before = m.regs().v.reg;
     const auto trap = execute(m, ordered_indexed(32, false, 8, 3, 8));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
               m.regs().v.reg == before,
           "ordered indexed load rejects non-high-end overlap without partial write");
 }
@@ -1606,7 +1606,7 @@ CVMT_CASE(vector_indexed_segment_mask_vstart_fault_restart_and_validation) {
     m.mem().template store<std::uint8_t>(0x3FF9, 0x61);
     m.regs().v.csr.vstart = 1;
     auto trap = execute(m, indexed_segment(8, 2, false, false, 8, 3, 16, false));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap) &&
               m.regs().v.csr.vstart == 2 && m.regs().pc == code,
           "indexed segment load skips masked lanes and records the faulting segment index");
     check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0xA0 &&
@@ -1641,7 +1641,7 @@ CVMT_CASE(vector_indexed_segment_mask_vstart_fault_restart_and_validation) {
     m.mem().template store<std::uint8_t>(0x3FFF, 0x71); // lane 1 field 0.
     const auto ei64_segment = indexed_segment(64, 2, false, false, 8, 3, 16, false);
     trap = execute(m, ei64_segment);
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap) &&
               m.regs().v.csr.vstart == 1 && m.regs().pc == code,
           "EI64 indexed segment records vstart when its second field faults");
     check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0x51 &&
@@ -1665,15 +1665,15 @@ CVMT_CASE(vector_indexed_segment_mask_vstart_fault_restart_and_validation) {
           "EI64 restart reloads both fields, skips masked address, and retires");
     configure(m, 2u, 1); // e8,m2; NF=5 makes NF*data EMUL exceed eight.
     trap = execute(m, indexed_segment(8, 5, false, false, 8, 3, 16));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "indexed segment rejects NF times data EMUL above eight");
     configure(m, 1u, 1); // e8,m1; group crosses v31.
     trap = execute(m, indexed_segment(8, 2, true, true, 31, 3, 16));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "indexed segment rejects field groups extending beyond v31");
     configure(m, 2u, 1); // e8,m2; each field group requires m2 alignment.
     trap = execute(m, indexed_segment(8, 2, false, false, 9, 3, 16));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "indexed segment rejects misaligned data field groups");
 
     vm64_no_v no_v{0x4000};
@@ -1681,14 +1681,14 @@ CVMT_CASE(vector_indexed_segment_mask_vstart_fault_restart_and_validation) {
         indexed_segment(8, 2, false, false, 8, 3, 16));
     no_v.regs().pc = code;
     trap = no_v.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "indexed segment encoding is illegal when V is disabled");
 }
 
 
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }
 
 
@@ -1715,7 +1715,7 @@ CVMT_CASE(vector_indexed_segment_ei64_max_emul_masked_vstart_fault_restart) {
 
     const auto inst = indexed_segment(64, 2, false, false, 8, 3, 16, false);
     auto trap = execute(m, inst);
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap) &&
               m.regs().v.csr.vstart == 3 && m.regs().pc == code,
           "EI64 EMUL=8 indexed segment records the active faulting lane after nonzero vstart");
     check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0xA0 &&
@@ -1745,7 +1745,7 @@ CVMT_CASE(vector_indexed_segment_overlap_obeys_restart_and_eew_rules) {
     m.regs().x.st(3, 0x2200);
     set_vector_element(m.regs().v.reg, 8, 0, 8, 0);
     auto trap = execute(m, indexed_segment(8, 2, false, false, 8, 3, 8));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "indexed segment load rejects destination overlap with its index group");
 
     configure(m, 1u, 1); // e8,m2; EI16 index EMUL=m4, NF=2 data occupies v10-v13.
@@ -1766,7 +1766,7 @@ CVMT_CASE(vector_indexed_segment_overlap_obeys_restart_and_eew_rules) {
     m.regs().v.csr.vstart = 1;
     const auto overlap_before = m.regs().v.reg;
     trap = execute(m, indexed_segment(16, 2, false, false, 10, 3, 8));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap) &&
               m.regs().v.reg == overlap_before && m.regs().v.csr.vstart == 1 &&
               m.regs().pc == code,
           "indexed segment load rejects partial overlap without changing data or restart state");
@@ -1782,7 +1782,7 @@ CVMT_CASE(vector_indexed_segment_overlap_obeys_restart_and_eew_rules) {
 
     configure(m, 1u << 3, 1); // e16,m1; EI8 index group overlaps e16 data group.
     trap = execute(m, indexed_segment(8, 2, true, false, 8, 3, 8));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "indexed segment store rejects overlap when the shared register has different EEWs");
 }
 
@@ -1856,7 +1856,7 @@ CVMT_CASE(vector_strided_mask_vstart_fault_and_restart) {
     m.regs().x.st(4, 2);
     m.mem().template store<std::uint8_t>(0x3FFE, 0x41);
     trap = execute(m, strided(8, false, 11, 3, 4));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap),
           "strided load returns the original fault at the first failing element");
     check(m.regs().v.csr.vstart == 1 && m.regs().pc == code,
           "strided load records the failing element and leaves PC unchanged");
@@ -1872,8 +1872,8 @@ CVMT_CASE(vector_strided_mask_vstart_fault_and_restart) {
 CVMT_CASE(supm_vector_strided_masks_each_tagged_element_address) {
     vm64_supm m{0x4000};
     m.regs().upm.set_pmlen(7);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mstatus,
-                       cvm::detail::reg::status_bits::mprv | cvm::detail::reg::status_bits::vs);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mstatus,
+                       cvm2::detail::reg::status_bits::mprv | cvm2::detail::reg::status_bits::vs);
     configure(m, 0, 3);
     m.regs().x.st(3, 0xFE00'0000'0000'2000ull);
     m.regs().x.st(4, 2);
@@ -1907,7 +1907,7 @@ CVMT_CASE(supm_vector_indexed_ei8_ei16_masks_tagged_element_addresses) {
     m.regs().upm.set_pmlen(7);
     constexpr std::uint64_t mstatus_mprv = (1ull << 17) | (3ull << 9); // Keep VS enabled in vector cases.
     constexpr std::uint64_t mstatus_mpp_u = 0ull << 11;
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mstatus,
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mstatus,
                        mstatus_mprv | mstatus_mpp_u);
 
     for (const unsigned index_eew : {8u, 16u}) {
@@ -2010,8 +2010,8 @@ CVMT_CASE(vector_strided_segment_xlen_wrap) {
 CVMT_CASE(supm_vector_strided_segment_masks_each_tagged_field_address) {
     vm64_supm m{0x4000};
     m.regs().upm.set_pmlen(7);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mstatus,
-                       cvm::detail::reg::status_bits::mprv | cvm::detail::reg::status_bits::vs);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mstatus,
+                       cvm2::detail::reg::status_bits::mprv | cvm2::detail::reg::status_bits::vs);
     configure(m, 0, 2);
     m.regs().x.st(3, 0xFE00'0000'0000'2000ull);
     m.regs().x.st(4, 8);
@@ -2092,28 +2092,28 @@ CVMT_CASE(vector_strided_segment_mask_vstart_fault_and_validation) {
 
     configure(m, 0, 2); // e8,m1 gives EMUL=8 for EEW=64.
     trap = execute(m, strided_segment(64, 2, false, 8, 3, 4));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "strided segment rejects NF times EMUL above eight");
     trap = execute(m, strided_segment(16, 2, false, 31, 3, 4));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "strided segment rejects register groups extending beyond v31");
     trap = execute(m, strided_segment(16, 2, false, 9, 3, 4));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "strided segment rejects misaligned field EMUL groups");
     trap = execute(m, strided_segment(16, 2, false, 8, 3, 4) | (1u << 28));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "strided segment rejects reserved mew encoding");
 
     configure(m, 0, 1); // e8,m1; EEW=16 gives EMUL=2 and a multi-register destination.
     m.regs().x.st(3, 0x2200);
     m.regs().x.st(4, 2);
     trap = execute(m, strided_segment(16, 2, false, 0, 3, 4, false));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "masked strided segment load rejects a destination group overlapping v0");
     check(!execute(m, strided_segment(16, 2, false, 0, 3, 4, true)),
           "unmasked strided segment load accepts a destination group starting at v0");
     trap = execute(m, strided_segment(16, 2, true, 0, 3, 4, false));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "masked strided segment store rejects source group overlapping mask register v0");
     check(!execute(m, strided_segment(16, 2, true, 0, 3, 4, true)),
           "unmasked strided segment store accepts source group starting at v0");
@@ -2121,7 +2121,7 @@ CVMT_CASE(vector_strided_segment_mask_vstart_fault_and_validation) {
     no_v.mem().template store<std::uint32_t>(code, strided_segment(16, 2, false, 8, 3, 4));
     no_v.regs().pc = code;
     trap = no_v.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "strided segment remains illegal when V is disabled");
 }
 
@@ -2322,7 +2322,7 @@ CVMT_CASE(vector_masked_memory_sources_cannot_overlap_v0) {
     configure(m, 2u << 3, 1); // e32,m1; vector data and index EEWs differ from mask EEW=1.
     const auto expect_illegal = [&](std::uint32_t inst, const char* message) {
         const auto trap = execute(m, inst);
-        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap), message);
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap), message);
     };
 
     expect_illegal(vse32(0, 3, false),
@@ -2434,27 +2434,27 @@ CVMT_CASE(vector_unit_stride_segment_mask_vstart_tail_and_validation) {
 
     configure(m, 0, 3); // e8,m1 gives EMUL=8 for EEW=64.
     auto trap = execute(m, segment(64, 2, false, 8, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "segment rejects NFIELDS times EMUL above eight");
     trap = execute(m, segment(16, 2, false, 31, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "segment rejects field registers extending beyond v31");
     trap = execute(m, segment(16, 2, false, 9, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "segment rejects misaligned EMUL register groups");
     trap = execute(m, segment(16, 2, false, 8, 3) | (1u << 28));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "segment rejects reserved mew encoding");
 
     configure(m, 0, 1); // e8,m1; EEW=16 gives EMUL=2 and a multi-register destination.
     m.regs().x.st(3, 0x2200);
     trap = execute(m, segment(16, 2, false, 0, 3, false));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "masked unit-stride segment load rejects a destination group overlapping v0");
     check(!execute(m, segment(16, 2, false, 0, 3, true)),
           "unmasked unit-stride segment load accepts a destination group starting at v0");
     trap = execute(m, segment(16, 2, true, 0, 3, false));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "masked unit-stride segment store rejects data group overlapping mask register v0");
     check(!execute(m, segment(16, 2, true, 0, 3, true)),
           "unmasked unit-stride segment store accepts data group starting at v0");
@@ -2463,7 +2463,7 @@ CVMT_CASE(vector_unit_stride_segment_mask_vstart_tail_and_validation) {
     no_v.mem().template store<std::uint32_t>(code, segment(16, 2, false, 8, 3));
     no_v.regs().pc = code;
     trap = no_v.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "segment instructions remain illegal when V is disabled");
 }
 
@@ -2591,7 +2591,7 @@ CVMT_CASE(vector_unit_stride_segment_fault_only_first_all_nf_eew_and_tail) {
     set_vector_element(m.regs().v.reg, 8, 0, 8, 0xA1);
     set_vector_element(m.regs().v.reg, 9, 0, 8, 0xA2);
     auto trap = execute(m, segment_ff(8, 2, 8, 3));
-    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+    check(trap && std::holds_alternative<cvm2::memory_fault>(*trap) &&
               m.regs().v.csr.vstart == 0 && m.regs().pc == code &&
               get_vector_element(m.regs().v.reg, 8, 0, 8) == 0x71 &&
               get_vector_element(m.regs().v.reg, 9, 0, 8) == 0xA2,
@@ -2599,23 +2599,23 @@ CVMT_CASE(vector_unit_stride_segment_fault_only_first_all_nf_eew_and_tail) {
 
     configure(m, 0, 1);
     trap = execute(m, segment_ff(16, 2, 8, 3) | (1u << 28));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "segment fault-only-first rejects reserved mew encoding");
     trap = execute(m, segment_ff(16, 2, 9, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "segment fault-only-first rejects misaligned EMUL register groups");
     trap = execute(m, segment_ff(64, 2, 8, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "segment fault-only-first rejects NF times EMUL above eight");
     trap = execute(m, segment_ff(8, 2, 0, 3, false));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "masked segment fault-only-first rejects a destination overlapping v0");
 
     vm64_no_v no_v{0x4000};
     no_v.mem().template store<std::uint32_t>(code, segment_ff(8, 2, 8, 3));
     no_v.regs().pc = code;
     trap = no_v.step();
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "segment fault-only-first is illegal when V is disabled");
 }
 
@@ -2696,9 +2696,9 @@ CVMT_CASE(vector_segment_fault_only_first_mask_vstart_and_fault_interaction) {
           "segment FOF leaves faulting and vta-undisturbed tail fields unchanged");
 }
 namespace {
-    using vm64_zicclsm_sv39 = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using vm64_zicclsm_sv39 = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                                           isa::sv39, isa::zicclsm, isa::v>;
-    using vm64_supm_sv39 = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using vm64_supm_sv39 = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                                    isa::sv39, isa::supm, isa::v>;
     constexpr std::uint64_t sv39_root = 0x10000;
     constexpr std::uint64_t sv39_l1 = 0x11000;
@@ -2716,7 +2716,7 @@ namespace {
     auto execute_vector_handler(VM& m, std::uint32_t inst) {
         using cpu = typename VM::cpu_t;
         m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
-        return cvm::detail::exec::execute(cpu::inst_map, m.regs(), m.mem(), m.io(), inst);
+        return cvm2::detail::exec::execute(cpu::inst_map, m.regs(), m.mem(), m.io(), inst);
     }
     template <class VM>
     void set_sv39_page(VM& m, unsigned vpn, std::uint64_t pa) {
@@ -2747,7 +2747,7 @@ namespace {
               "Sv39 SATP accepts the root page table");
         check(m.regs().csr.write(sv39_mstatus, mstatus_mprv | mstatus_mpp_s),
               "MPRV selects supervisor translation for vector data accesses");
-        cvm::detail::deliver::sync(m.regs(), m.mem());
+        cvm2::detail::deliver::sync(m.regs(), m.mem());
     }
     template <class VM, class T>
     void store_sv39_pa(VM& m, std::uint64_t pa, T value) {
@@ -2772,8 +2772,8 @@ CVMT_CASE(zicclsm_sv39_unit_segment_field_cross_page_fault_and_restart) {
     set_vector_element(m.regs().v.reg, 9, 0, 16, 0xBBBB);
 
     auto trap = execute_vector_handler(m, segment(16, 2, false, 8, 3));
-    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
-              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1,
+    check(trap && std::holds_alternative<cvm2::page_fault>(*trap) &&
+              std::get<cvm2::page_fault>(*trap).vaddr == sv39_va1,
           "segment load reports the missing second page while one field crosses the boundary");
     check(m.regs().v.csr.vstart == 0 && m.regs().pc == code &&
               get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1234 &&
@@ -2810,8 +2810,8 @@ CVMT_CASE(zicclsm_sv39_unit_segment_nonzero_vstart_cross_page_fault_mask_restart
 
     const auto inst = segment(16, 2, false, 8, 3, false);
     const auto trap = execute_vector_handler(m, inst);
-    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
-              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1,
+    check(trap && std::holds_alternative<cvm2::page_fault>(*trap) &&
+              std::get<cvm2::page_fault>(*trap).vaddr == sv39_va1,
           "nonzero-vstart segment reports the missing page in the active lane's crossing field");
     check(m.regs().v.csr.vstart == 1 && m.regs().pc == code,
           "segment fault preserves the active segment index and instruction PC");
@@ -2849,8 +2849,8 @@ CVMT_CASE(zicclsm_sv39_unit_segment_store_field_cross_page_fault_and_restart) {
     store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xEE});
 
     auto trap = execute_vector_handler(m, segment(16, 2, true, 8, 3));
-    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
-              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1,
+    check(trap && std::holds_alternative<cvm2::page_fault>(*trap) &&
+              std::get<cvm2::page_fault>(*trap).vaddr == sv39_va1,
           "segment store reports the missing second page inside a field");
     check(m.regs().v.csr.vstart == 0 && m.regs().pc == code &&
               load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFFD).value ==
@@ -2890,15 +2890,15 @@ CVMT_CASE(zicclsm_sv39_unit_segment_store_nonzero_vstart_cross_page_fault_restar
 
     const auto inst = segment(16, 2, true, 8, 3, false);
     const auto trap = execute_vector_handler(m, inst);
-    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
-              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1,
+    check(trap && std::holds_alternative<cvm2::page_fault>(*trap) &&
+              std::get<cvm2::page_fault>(*trap).vaddr == sv39_va1,
           "nonzero-vstart segment store faults when the active lane's second field crosses VPN 9");
     check(m.regs().v.csr.vstart == 1 && m.regs().pc == code,
           "segment store fault records lane 1 and leaves the instruction unretired");
-    cvmtest::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFFD).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFFD).value,
                       std::uint16_t{0xA1A1},
                       "segment store commits lane 1 field 0 before the later field faults");
-    cvmtest::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
                       std::uint8_t{0xB1},
                       "cross-page segment store commits the mapped byte of lane 1 field 1");
 
@@ -2931,7 +2931,7 @@ CVMT_CASE(zicclsm_sv39_indexed_access_cross_page_fault_and_restart) {
     set_vector_element(m.regs().v.reg, 8, 1, 16, 0xBBBB);
 
     auto trap = execute_vector_handler(m, indexed(16, false, 8, 3, 16));
-    check(trap && std::holds_alternative<cvm::page_fault>(*trap),
+    check(trap && std::holds_alternative<cvm2::page_fault>(*trap),
           "unordered indexed load reports a fault on the second byte across an unmapped page");
     check(m.regs().v.csr.vstart == 1 && m.regs().pc == code &&
               get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1234 &&
@@ -2990,9 +2990,9 @@ CVMT_CASE(zicclsm_sv39_indexed_store_cross_page_fault_and_restart) {
         const auto inst = ordered ? ordered_indexed(16, true, 8, 3, 16)
                                   : indexed(16, true, 8, 3, 16);
         auto trap = execute_vector_handler(m, inst);
-        check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
-                  std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::store &&
-                  std::get<cvm::page_fault>(*trap).vaddr == sv39_va1,
+        check(trap && std::holds_alternative<cvm2::page_fault>(*trap) &&
+                  std::get<cvm2::page_fault>(*trap).kind == cvm2::page_fault::access::store &&
+                  std::get<cvm2::page_fault>(*trap).vaddr == sv39_va1,
               ordered ? "ordered indexed store faults on the second byte across an unmapped page"
                       : "unordered indexed store faults on the second byte across an unmapped page");
         check(m.regs().v.csr.vstart == 1 && m.regs().pc == code &&
@@ -3053,8 +3053,8 @@ CVMT_CASE(zicclsm_sv39_indexed_segment_field_cross_page_fault_restart_and_mask) 
 
             const auto inst = indexed_segment(16, 2, store, ordered, 8, 3, 16, false);
             auto trap = execute_vector_handler(m, inst);
-            check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
-                      std::get<cvm::page_fault>(*trap).vaddr == sv39_va1,
+            check(trap && std::holds_alternative<cvm2::page_fault>(*trap) &&
+                      std::get<cvm2::page_fault>(*trap).vaddr == sv39_va1,
                   store ? "indexed segment store faults on the second page of a field"
                         : "indexed segment load faults on the second page of a field");
             check(m.regs().v.csr.vstart == 1 && m.regs().pc == code,
@@ -3190,11 +3190,11 @@ CVMT_CASE(zicclsm_sv39_vector_cross_page_and_restart) {
     store_sv39_pa(m, sv39_data0 + 0xFFC, std::uint16_t{0x1234});
     store_sv39_pa(m, sv39_data0 + 0xFFE, std::uint16_t{0x5678});
     auto trap = execute_vector_handler(m, vle16(8, 3));
-    check(trap && std::holds_alternative<cvm::page_fault>(*trap),
+    check(trap && std::holds_alternative<cvm2::page_fault>(*trap),
           "vector load returns the page fault at the first missing element");
-    if (trap && std::holds_alternative<cvm::page_fault>(*trap)) {
-        const auto& fault = std::get<cvm::page_fault>(*trap);
-        check(fault.kind == cvm::page_fault::access::load && fault.vaddr == sv39_va1,
+    if (trap && std::holds_alternative<cvm2::page_fault>(*trap)) {
+        const auto& fault = std::get<cvm2::page_fault>(*trap);
+        check(fault.kind == cvm2::page_fault::access::load && fault.vaddr == sv39_va1,
               "vector page fault reports load access and exact faulting VA");
     }
     check(m.regs().v.csr.vstart == 2 && m.regs().pc == code,
@@ -3225,9 +3225,9 @@ CVMT_CASE(sv39_vlm_vsm_fault_and_restart_across_page_boundary) {
     check(!m.mem().template store_phys<std::uint32_t>(code, vlm(8, 3)),
           "Sv39 vlm instruction is installed physically");
     auto trap = execute_vector_handler(m, vlm(8, 3));
-    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
-              std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::load &&
-              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1 &&
+    check(trap && std::holds_alternative<cvm2::page_fault>(*trap) &&
+              std::get<cvm2::page_fault>(*trap).kind == cvm2::page_fault::access::load &&
+              std::get<cvm2::page_fault>(*trap).vaddr == sv39_va1 &&
               m.regs().v.csr.vstart == 1 && m.regs().pc == code,
           "vlm page fault reports the first missing packed byte and restart index");
     check(get_byte(m.regs().v.reg, 8, 0) == 0xA5,
@@ -3255,9 +3255,9 @@ CVMT_CASE(sv39_vlm_vsm_fault_and_restart_across_page_boundary) {
     check(!m.mem().template store_phys<std::uint32_t>(code, vsm(8, 3)),
           "Sv39 vsm instruction is installed physically");
     trap = execute_vector_handler(m, vsm(8, 3));
-    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
-              std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::store &&
-              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1 &&
+    check(trap && std::holds_alternative<cvm2::page_fault>(*trap) &&
+              std::get<cvm2::page_fault>(*trap).kind == cvm2::page_fault::access::store &&
+              std::get<cvm2::page_fault>(*trap).vaddr == sv39_va1 &&
               m.regs().v.csr.vstart == 1 && m.regs().pc == code,
           "vsm page fault reports the first missing packed byte and restart index");
     check(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value == 0x11,
@@ -3283,9 +3283,9 @@ CVMT_CASE(sv39_whole_register_nonzero_vstart_cross_page_element_fault_restart) {
     store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xC3});
 
     auto trap = execute_vector_handler(m, whole_register(32, 1, false, 8, 3));
-    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
-              std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::load &&
-              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1 &&
+    check(trap && std::holds_alternative<cvm2::page_fault>(*trap) &&
+              std::get<cvm2::page_fault>(*trap).kind == cvm2::page_fault::access::load &&
+              std::get<cvm2::page_fault>(*trap).vaddr == sv39_va1 &&
               m.regs().v.csr.vstart == 2 && m.regs().pc == code,
           "whole-register load reports the second-page fault VA at nonzero vstart");
     check(get_vector_element(m.regs().v.reg, 8, 0, 32) == 0xA0A00000u &&
@@ -3313,16 +3313,16 @@ CVMT_CASE(sv39_whole_register_nonzero_vstart_cross_page_element_fault_restart) {
     store_sv39_pa(m, sv39_data1, std::uint16_t{0x8877});
 
     trap = execute_vector_handler(m, whole_register(32, 1, true, 8, 3));
-    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
-              std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::store &&
-              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1 &&
+    check(trap && std::holds_alternative<cvm2::page_fault>(*trap) &&
+              std::get<cvm2::page_fault>(*trap).kind == cvm2::page_fault::access::store &&
+              std::get<cvm2::page_fault>(*trap).vaddr == sv39_va1 &&
               m.regs().v.csr.vstart == 2 && m.regs().pc == code,
           "whole-register store reports the second-page fault VA at nonzero vstart");
-    cvmtest::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value,
                       std::uint8_t{0x42}, "cross-page store commits the first byte before the page fault");
-    cvmtest::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
                       std::uint8_t{0x33}, "cross-page store commits the second byte before the page fault");
-    cvmtest::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data1).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data1).value,
                       std::uint16_t{0x8877}, "cross-page store preserves mapped second-page bytes");
 
     set_sv39_page(m, 9, sv39_data1);
@@ -3346,9 +3346,9 @@ CVMT_CASE(sv39_whole_register_fault_and_restart_across_page_boundary) {
     store_sv39_pa(m, sv39_data0 + 0xFFC, std::uint32_t{0x55667788u});
 
     auto trap = execute_vector_handler(m, whole_register(32, 1, false, 8, 3));
-    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
-              std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::load &&
-              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1 &&
+    check(trap && std::holds_alternative<cvm2::page_fault>(*trap) &&
+              std::get<cvm2::page_fault>(*trap).kind == cvm2::page_fault::access::load &&
+              std::get<cvm2::page_fault>(*trap).vaddr == sv39_va1 &&
               m.regs().v.csr.vstart == 2 && m.regs().pc == code,
           "whole-register load page fault records the first missing element for restart");
     check(get_vector_element(m.regs().v.reg, 8, 0, 32) == 0x11223344u &&
@@ -3377,9 +3377,9 @@ CVMT_CASE(sv39_whole_register_fault_and_restart_across_page_boundary) {
     store_sv39_pa(m, sv39_data1, std::uint32_t{0xDEADBEEFu});
     store_sv39_pa(m, sv39_data1 + 4, std::uint32_t{0xCAFEBABEu});
     trap = execute_vector_handler(m, whole_register(32, 1, true, 8, 3));
-    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
-              std::get<cvm::page_fault>(*trap).kind == cvm::page_fault::access::store &&
-              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1 &&
+    check(trap && std::holds_alternative<cvm2::page_fault>(*trap) &&
+              std::get<cvm2::page_fault>(*trap).kind == cvm2::page_fault::access::store &&
+              std::get<cvm2::page_fault>(*trap).vaddr == sv39_va1 &&
               m.regs().v.csr.vstart == 2 && m.regs().pc == code,
           "whole-register store page fault records the first missing element for restart");
     check(load_sv39_pa<vm64_zicclsm_sv39, std::uint32_t>(m, sv39_data0 + 0xFF8).value ==
@@ -3414,14 +3414,14 @@ CVMT_CASE(sv39_whole_register_load_trap_csrs_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(
               code, whole_register(32, 1, false, 8, 3)),
           "whole-register load instruction is installed physically for trap test");
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "whole-register page fault is delivered through m.step");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code &&
               static_cast<std::uint64_t>(m.regs().pc) == code + 0x100 &&
               m.regs().v.csr.vstart == 2,
@@ -3436,7 +3436,7 @@ CVMT_CASE(sv39_whole_register_load_trap_csrs_and_restart) {
     store_sv39_pa(m, sv39_data1 + 4, std::uint32_t{0xDDEEFF00u});
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv | mstatus_mpp_s),
           "whole-register retry restores MPRV supervisor translation");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code; // Resume the faulting instruction as a trap handler would via mepc.
     check(!m.step(), "whole-register load restarts through m.step after mapping the page");
     check(m.regs().v.csr.vstart == 0 &&
@@ -3461,11 +3461,11 @@ CVMT_CASE(zicclsm_sv39_fault_only_first_cross_page_element_restart) {
     const auto inst = vleff(16, 8, 3);
 
     const auto first_fault = execute_vector_handler(m, inst);
-    check(first_fault && std::holds_alternative<cvm::page_fault>(*first_fault),
+    check(first_fault && std::holds_alternative<cvm2::page_fault>(*first_fault),
           "fault-only-first element-zero cross-page fault is not suppressed");
-    if (first_fault && std::holds_alternative<cvm::page_fault>(*first_fault)) {
-        const auto& fault = std::get<cvm::page_fault>(*first_fault);
-        check(fault.kind == cvm::page_fault::access::load && fault.vaddr == sv39_va1,
+    if (first_fault && std::holds_alternative<cvm2::page_fault>(*first_fault)) {
+        const auto& fault = std::get<cvm2::page_fault>(*first_fault);
+        check(fault.kind == cvm2::page_fault::access::load && fault.vaddr == sv39_va1,
               "fault-only-first reports the missing second byte of element zero");
     }
     check(m.regs().v.csr.vstart == 0 && m.regs().v.csr.vl == 2 && m.regs().pc == code &&
@@ -3527,15 +3527,15 @@ CVMT_CASE(supm_sv39_cross_page_vector_element_fault_mtval_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code + 4, vse16(8, 3)),
           "cross-page e16 store instruction is installed physically");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "cross-page e16 load faults on its unmapped second byte");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code &&
               m.regs().v.csr.vstart == 0,
           "cross-page e16 load reports the exact faulting byte and keeps element vstart");
@@ -3545,7 +3545,7 @@ CVMT_CASE(supm_sv39_cross_page_vector_element_fault_mtval_and_restart) {
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1, std::uint8_t{0x12});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "cross-page e16 load restarts after mapping the second byte");
     check(m.regs().v.csr.vstart == 0 &&
@@ -3559,12 +3559,12 @@ CVMT_CASE(supm_sv39_cross_page_vector_element_fault_mtval_and_restart) {
     set_vector_element(m.regs().v.reg, 8, 0, 16, 0xBEEF);
     store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0x77});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code + 4;
     check(!m.step(), "cross-page e16 store faults on its unmapped second byte");
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 15 && mtval == sv39_va1 && mepc == code + 4 &&
               m.regs().v.csr.vstart == 0,
           "cross-page e16 store reports the exact faulting byte and keeps element vstart");
@@ -3573,7 +3573,7 @@ CVMT_CASE(supm_sv39_cross_page_vector_element_fault_mtval_and_restart) {
 
     map_user_page(9, sv39_data1);
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code + 4;
     check(!m.step(), "cross-page e16 store restarts after mapping the second byte");
     check(m.regs().v.csr.vstart == 0 &&
@@ -3608,15 +3608,15 @@ CVMT_CASE(supm_sv39_strided_e16_cross_page_fault_partial_commit_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code, load_inst),
           "strided e16 load instruction is installed physically");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "strided e16 load faults on the unmapped second page");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code &&
               m.regs().v.csr.vstart == 1,
           "strided e16 load reports the faulting byte and lane precisely");
@@ -3627,7 +3627,7 @@ CVMT_CASE(supm_sv39_strided_e16_cross_page_fault_partial_commit_and_restart) {
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1, std::uint8_t{0x44});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "strided e16 load restarts at the faulting lane");
     check(m.regs().v.csr.vstart == 0 && static_cast<std::uint64_t>(m.regs().pc) == code + 4 &&
@@ -3648,12 +3648,12 @@ CVMT_CASE(supm_sv39_strided_e16_cross_page_fault_partial_commit_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code, store_inst),
           "strided e16 store instruction is installed physically");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "strided e16 store faults on the unmapped second page");
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 15 && mtval == sv39_va1 && mepc == code &&
               m.regs().v.csr.vstart == 1,
           "strided e16 store reports the faulting byte and lane precisely");
@@ -3664,7 +3664,7 @@ CVMT_CASE(supm_sv39_strided_e16_cross_page_fault_partial_commit_and_restart) {
 
     map_user_page(9, sv39_data1);
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "strided e16 store restarts at the faulting lane");
     check(m.regs().v.csr.vstart == 0 && static_cast<std::uint64_t>(m.regs().pc) == code + 4 &&
@@ -3672,7 +3672,7 @@ CVMT_CASE(supm_sv39_strided_e16_cross_page_fault_partial_commit_and_restart) {
           "strided e16 store restart completes the faulting lane and retires");
 }
 CVMT_CASE(supm_sv39_fp_payload_vector_load_fault_and_restart) {
-    using vm64_supm_fp_sv39 = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using vm64_supm_fp_sv39 = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                                       isa::sv39, isa::supm, isa::v, isa::f>;
     vm64_supm_fp_sv39 m{0x40000};
     init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.
@@ -3687,7 +3687,7 @@ CVMT_CASE(supm_sv39_fp_payload_vector_load_fault_and_restart) {
     map_user_page(8, sv39_data0);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm vector data accesses");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
 
     constexpr std::uint64_t payload0 = 0x7FF8000000000042ull;
     constexpr std::uint64_t payload1 = 0xFFF0000000000001ull;
@@ -3699,28 +3699,28 @@ CVMT_CASE(supm_sv39_fp_payload_vector_load_fault_and_restart) {
     store_sv39_pa(m, sv39_data0 + 0xFF8, payload0);
     check(!m.mem().template store_phys<std::uint32_t>(code, vle64(8, 3)),
           "ordinary vle64 instruction is installed physically");
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "later-lane Supm page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "payload load fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "payload load fault records the failing lane in vstart");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code,
           "payload load page fault reports cause 13 and mtval 0x9000");
-    cvmtest::check_eq(get_vector_element(m.regs().v.reg, 8, 0, 64), payload0,
+    cvm2test::check_eq(get_vector_element(m.regs().v.reg, 8, 0, 64), payload0,
                       "completed floating-point payload bits survive the later-lane fault");
 
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1, payload1);
     store_sv39_pa(m, sv39_data1 + 8, payload2);
     m.regs().csr.write(sv39_mstatus, mstatus_mprv); // MPP=U after trap return setup.
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "payload load restarts after mapping the missing page");
     check(m.regs().v.csr.vstart == 0 &&
@@ -3736,7 +3736,7 @@ CVMT_CASE(supm_sv39_unit_segment_fault_reports_masked_mtval_and_restarts) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for segment data accesses");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -3759,18 +3759,18 @@ CVMT_CASE(supm_sv39_unit_segment_fault_reports_masked_mtval_and_restarts) {
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "segment instruction is installed through physical memory while MPRV is active");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "segment load page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "segment fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "segment fault records the failing segment in vstart");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code,
           "segment Supm page fault reports the masked field VA in mtval");
     check(get_byte(m.regs().v.reg, 8, 0) == 0x41 &&
@@ -3783,12 +3783,12 @@ CVMT_CASE(supm_sv39_unit_segment_fault_reports_masked_mtval_and_restarts) {
     store_sv39_pa(m, sv39_data1, std::uint8_t{0x51});
     store_sv39_pa(m, sv39_data1 + 1, std::uint8_t{0x52});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "segment load restarts after mapping the missing masked page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "segment restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "segment restart retires the instruction");
     check(get_byte(m.regs().v.reg, 8, 1) == 0x51 &&
               get_byte(m.regs().v.reg, 9, 1) == 0x52,
@@ -3812,7 +3812,7 @@ CVMT_CASE(supm_sv39_unit_segment_nf3_field2_fault_partial_writeback_and_restart)
         m.regs().upm.set_pmlen(7);
         check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
               "MPRV with MPP=U enables Supm for NF=3 loads");
-        cvm::detail::deliver::sync(m.regs(), m.mem());
+        cvm2::detail::deliver::sync(m.regs(), m.mem());
         map_user_page(m, 8, sv39_data0);
         m.regs().v.csr.vtype = 0; // e8,m1
         m.regs().v.csr.vl = 2;
@@ -3829,14 +3829,14 @@ CVMT_CASE(supm_sv39_unit_segment_nf3_field2_fault_partial_writeback_and_restart)
         check(!m.mem().template store_phys<std::uint32_t>(code, inst),
               "NF=3 segment load instruction is installed physically");
         m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-        m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+        m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
         m.regs().pc = code;
 
         check(!m.step(), "NF=3 third-field load fault is delivered to M mode");
         std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-        m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-        m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-        m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+        m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+        m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
         check(mcause == 13, "NF=3 load reports a load page fault");
         check(mtval == sv39_va1, std::format("NF=3 load reports third field address (got {:#x})", mtval));
         check(mepc == code, "NF=3 load reports the segment instruction PC");
@@ -3853,7 +3853,7 @@ CVMT_CASE(supm_sv39_unit_segment_nf3_field2_fault_partial_writeback_and_restart)
         map_user_page(m, 9, sv39_data1);
         store_sv39_pa(m, sv39_data1, std::uint8_t{0x46});
         m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-        cvm::detail::deliver::sync(m.regs(), m.mem());
+        cvm2::detail::deliver::sync(m.regs(), m.mem());
         m.regs().pc = code;
         check(!m.step() && m.regs().v.csr.vstart == 0 &&
                   static_cast<std::uint64_t>(m.regs().pc) == code + 4 &&
@@ -3867,7 +3867,7 @@ CVMT_CASE(supm_sv39_unit_segment_nf3_field2_fault_partial_writeback_and_restart)
         m.regs().upm.set_pmlen(7);
         check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
               "MPRV with MPP=U enables Supm for NF=3 stores");
-        cvm::detail::deliver::sync(m.regs(), m.mem());
+        cvm2::detail::deliver::sync(m.regs(), m.mem());
         map_user_page(m, 8, sv39_data0);
         m.regs().v.csr.vtype = 0; // e8,m1
         m.regs().v.csr.vl = 2;
@@ -3881,14 +3881,14 @@ CVMT_CASE(supm_sv39_unit_segment_nf3_field2_fault_partial_writeback_and_restart)
         check(!m.mem().template store_phys<std::uint32_t>(code, inst),
               "NF=3 segment store instruction is installed physically");
         m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-        m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+        m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
         m.regs().pc = code;
 
         check(!m.step(), "NF=3 third-field store fault is delivered to M mode");
         std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-        m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-        m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-        m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+        m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+        m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
         check(mcause == 15 && mtval == sv39_va1 && mepc == code &&
                   m.regs().v.csr.vstart == 1,
               "NF=3 store reports the third field page fault and segment vstart");
@@ -3904,7 +3904,7 @@ CVMT_CASE(supm_sv39_unit_segment_nf3_field2_fault_partial_writeback_and_restart)
 
         map_user_page(m, 9, sv39_data1);
         m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-        cvm::detail::deliver::sync(m.regs(), m.mem());
+        cvm2::detail::deliver::sync(m.regs(), m.mem());
         m.regs().pc = code;
         check(!m.step() && m.regs().v.csr.vstart == 0 &&
                   static_cast<std::uint64_t>(m.regs().pc) == code + 4,
@@ -3921,7 +3921,7 @@ CVMT_CASE(supm_sv39_unit_segment_load_nonzero_field_fault_mask_and_restart) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for unit-segment loads");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -3948,14 +3948,14 @@ CVMT_CASE(supm_sv39_unit_segment_load_nonzero_field_fault_mask_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "unit-segment load instruction is installed physically");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "unit-segment load field page fault is delivered to M mode");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code &&
               m.regs().v.csr.vstart == 1,
           "unit-segment load reports field VA, load-page-fault cause, and failing lane");
@@ -3972,7 +3972,7 @@ CVMT_CASE(supm_sv39_unit_segment_load_nonzero_field_fault_mask_and_restart) {
     store_sv39_pa(m, sv39_data1 + 1, std::uint8_t{0xE1});
     store_sv39_pa(m, sv39_data1 + 2, std::uint8_t{0xE2});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "unit-segment load restarts after mapping the missing field page");
     check(m.regs().v.csr.vstart == 0 &&
@@ -3993,7 +3993,7 @@ CVMT_CASE(supm_sv39_unit_segment_store_field_fault_mtval_vstart_and_restart) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for unit-segment stores");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4016,14 +4016,14 @@ CVMT_CASE(supm_sv39_unit_segment_store_field_fault_mtval_vstart_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "unit-segment store instruction is installed physically");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "unit-segment store field page fault is delivered to M mode");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 15 && mtval == sv39_va1 && mepc == code &&
               m.regs().v.csr.vstart == 1,
           "unit-segment store reports exact field VA, store-page-fault cause, and failing lane");
@@ -4036,7 +4036,7 @@ CVMT_CASE(supm_sv39_unit_segment_store_field_fault_mtval_vstart_and_restart) {
     store_sv39_pa(m, sv39_data1 + 1, std::uint8_t{0x61});
     store_sv39_pa(m, sv39_data1 + 2, std::uint8_t{0x62});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "unit-segment store restarts after mapping the missing field page");
     check(m.regs().v.csr.vstart == 0 &&
@@ -4058,7 +4058,7 @@ CVMT_CASE(supm_sv39_indexed_load_fault_reports_masked_mtval_and_restarts) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for indexed data accesses");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4071,7 +4071,7 @@ CVMT_CASE(supm_sv39_indexed_load_fault_reports_masked_mtval_and_restarts) {
     m.regs().v.csr.vl = 2;
     m.regs().v.csr.vstart = 0;
     m.regs().x.st(3, 0xFE00'0000'0000'8FFEull);
-    check(cvm::detail::exec::mask_user_data_pointer(m.regs(),
+    check(cvm2::detail::exec::mask_user_data_pointer(m.regs(),
               m.regs().x.ld(3)) == sv39_va1 - 2,
           "Supm indexed base strips the tag to the expected Sv39 VA");
     set_vector_element(m.regs().v.reg, 16, 0, 8, 0);
@@ -4083,18 +4083,18 @@ CVMT_CASE(supm_sv39_indexed_load_fault_reports_masked_mtval_and_restarts) {
     check(!m.mem().template store_phys<std::uint32_t>(code, indexed(8, false, 8, 3, 16)),
           "indexed instruction is installed through physical memory while MPRV is active");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "indexed load page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "indexed fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "indexed fault records the failing lane in vstart");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code,
           "indexed Supm page fault reports the masked VA in mtval");
     check(get_byte(m.regs().v.reg, 8, 0) == 0x41,
@@ -4103,14 +4103,14 @@ CVMT_CASE(supm_sv39_indexed_load_fault_reports_masked_mtval_and_restarts) {
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1, std::uint8_t{0x52});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv); // MPP=U after trap return setup.
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "indexed load restarts after mapping the missing masked page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "indexed restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "indexed restart retires the instruction");
-    cvmtest::check_eq(static_cast<unsigned>(get_byte(m.regs().v.reg, 8, 1)), 0x52u,
+    cvm2test::check_eq(static_cast<unsigned>(get_byte(m.regs().v.reg, 8, 1)), 0x52u,
                       "indexed restart loads the previously faulting lane");
 }
 
@@ -4120,7 +4120,7 @@ CVMT_CASE(supm_sv39_ordered_indexed_load_fault_mtval_vstart_and_restart) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for ordered indexed loads");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4145,18 +4145,18 @@ CVMT_CASE(supm_sv39_ordered_indexed_load_fault_mtval_vstart_and_restart) {
               code, ordered_indexed(8, false, 8, 3, 16, false)),
           "ordered indexed load instruction is installed physically");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "ordered indexed load page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "ordered indexed load fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "ordered indexed load fault records the faulting element");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code,
           "ordered indexed load reports cause 13 and masked fault VA in mtval");
     check(get_byte(m.regs().v.reg, 8, 0) == 0x51 &&
@@ -4166,17 +4166,17 @@ CVMT_CASE(supm_sv39_ordered_indexed_load_fault_mtval_vstart_and_restart) {
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1, std::uint8_t{0x62});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv); // MPP=U for retried data access.
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "ordered indexed load restarts after mapping the missing page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "ordered indexed restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "ordered indexed restart retires the instruction");
     check(get_byte(m.regs().v.reg, 8, 0) == 0x51 &&
               get_byte(m.regs().v.reg, 8, 1) == 0x62,
           "ordered indexed restart loads the faulting lane and preserves the committed lane");
-    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+    cvm2test::check_eq(m.mem().template load_phys<std::uint64_t>(
                           sv39_l0 + 10 * sizeof(std::uint64_t)).value,
                       std::uint64_t{0},
                       "masked ordered indexed lane remains unmapped and does not fault");
@@ -4188,7 +4188,7 @@ CVMT_CASE(supm_sv39_ordered_indexed_store_fault_mtval_vstart_mask_and_restart) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for ordered indexed stores");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4217,45 +4217,45 @@ CVMT_CASE(supm_sv39_ordered_indexed_store_fault_mtval_vstart_mask_and_restart) {
               code, ordered_indexed(32, true, 8, 3, 16, false)),
           "ordered indexed store is installed physically while MPRV is active");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "ordered indexed store page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "ordered indexed store fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "ordered indexed store fault records lane 1 in vstart");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 15 && mtval == sv39_va1 && mepc == code,
           "ordered indexed store reports cause 15 and exact fault VA in mtval");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(
                           m, sv39_data0 + 0xFFF).value,
                       std::uint8_t{0xA1},
                       "ordered indexed store preserves lane 0 write before the fault");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
                       std::uint8_t{0x52},
                       "ordered indexed store does not write faulting lane 1");
-    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+    cvm2test::check_eq(m.mem().template load_phys<std::uint64_t>(
                           sv39_l0 + 10 * sizeof(std::uint64_t)).value,
                       std::uint64_t{0},
                       "masked ordered indexed lane 2 remains unmapped after the fault");
 
     map_user_page(9, sv39_data1);
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "ordered indexed store restarts after mapping lane 1 page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "ordered indexed store restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "ordered indexed store restart advances PC");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
                       std::uint8_t{0xB2},
                       "ordered indexed store restart writes lane 1");
-    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+    cvm2test::check_eq(m.mem().template load_phys<std::uint64_t>(
                           sv39_l0 + 10 * sizeof(std::uint64_t)).value,
                       std::uint64_t{0},
                       "masked ordered indexed lane 2 remains unmapped after restart");
@@ -4267,7 +4267,7 @@ CVMT_CASE(supm_sv39_indexed_unordered_store_fault_reports_masked_mtval_and_resta
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for indexed store accesses");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4293,37 +4293,37 @@ CVMT_CASE(supm_sv39_indexed_unordered_store_fault_reports_masked_mtval_and_resta
     check(!m.mem().template store_phys<std::uint32_t>(code, indexed(32, true, 8, 3, 16, false)),
           "indexed-unordered store is installed physically while MPRV is active");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "indexed-unordered store page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "indexed-unordered store fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "indexed-unordered store fault records the failing lane in vstart");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 15 && mtval == sv39_va1 && mepc == code,
           "indexed-unordered store page fault reports cause 15 and exact masked VA in mtval");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
                       std::uint8_t{0xA1},
                       "indexed-unordered store preserves the element committed before the fault");
 
     map_user_page(9, sv39_data1);
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "indexed-unordered store restarts after mapping the missing page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "indexed-unordered store restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "indexed-unordered store restart retires the instruction");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
                       std::uint8_t{0xB2},
                       "indexed-unordered store restart writes the previously faulting lane");
-    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+    cvm2test::check_eq(m.mem().template load_phys<std::uint64_t>(
                           sv39_l0 + 10 * sizeof(std::uint64_t)).value,
                       std::uint64_t{0},
                       "masked-off indexed store lane remains unmapped and does not fault");
@@ -4335,7 +4335,7 @@ CVMT_CASE(supm_sv39_indexed_segment_store_nonzero_field_fault_restarts_and_skips
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for indexed segment stores");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4367,47 +4367,47 @@ CVMT_CASE(supm_sv39_indexed_segment_store_nonzero_field_fault_restarts_and_skips
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "indexed segment-store instruction is installed physically");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "indexed segment-store field page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "indexed segment-store fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "indexed segment-store fault records the failing nonzero lane");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 15 && mtval == sv39_va1 && mepc == code,
           "indexed segment-store fault reports cause 15 and exact masked field VA in mtval");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFD).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFD).value,
                       std::uint8_t{0xA1},
                       "indexed segment store preserves lane 0 field 0 before the fault");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value,
                       std::uint8_t{0xA2},
                       "indexed segment store preserves lane 0 field 1 before the fault");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
                       std::uint8_t{0xB1},
                       "indexed segment store commits lane 1 field 0 before field 1 faults");
 
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1, std::uint8_t{0x44});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "indexed segment store restarts after mapping the missing field page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "indexed segment-store restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "indexed segment-store restart retires the instruction");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
                       std::uint8_t{0xB1},
                       "indexed segment-store restart correctly replays lane 1 field 0");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
                       std::uint8_t{0xB2},
                       "indexed segment-store restart writes the faulting field at VPN 9");
-    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+    cvm2test::check_eq(m.mem().template load_phys<std::uint64_t>(
                           sv39_l0 + 10 * sizeof(std::uint64_t)).value,
                       std::uint64_t{0},
                       "masked-off indexed segment lane remains unmapped and does not fault");
@@ -4419,7 +4419,7 @@ CVMT_CASE(supm_sv39_ordered_indexed_segment_store_later_lane_field_fault_restart
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for ordered indexed segment stores");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4451,47 +4451,47 @@ CVMT_CASE(supm_sv39_ordered_indexed_segment_store_later_lane_field_fault_restart
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "ordered indexed segment-store instruction is installed physically");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "ordered indexed segment-store field page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "ordered indexed segment-store fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "ordered indexed segment-store fault records the failing nonzero lane");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 15 && mtval == sv39_va1 && mepc == code,
           "ordered indexed segment-store fault reports cause 15 and exact masked field VA in mtval");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFD).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFD).value,
                       std::uint8_t{0xA1},
                       "ordered indexed segment store preserves lane 0 field 0 before the fault");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value,
                       std::uint8_t{0xA2},
                       "ordered indexed segment store preserves lane 0 field 1 before the fault");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
                       std::uint8_t{0xB1},
                       "ordered indexed segment store commits lane 1 field 0 before field 1 faults");
 
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1, std::uint8_t{0x44});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "ordered indexed segment store restarts after mapping the missing field page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "ordered indexed segment-store restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "ordered indexed segment-store restart retires the instruction");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
                       std::uint8_t{0xB1},
                       "ordered indexed segment-store restart correctly replays lane 1 field 0");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
                       std::uint8_t{0xB2},
                       "ordered indexed segment-store restart writes the faulting field at VPN 9");
-    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+    cvm2test::check_eq(m.mem().template load_phys<std::uint64_t>(
                           sv39_l0 + 10 * sizeof(std::uint64_t)).value,
                       std::uint64_t{0},
                       "masked-off indexed segment lane remains unmapped and does not fault");
@@ -4503,7 +4503,7 @@ CVMT_CASE(supm_sv39_indexed_segment_load_later_lane_field_fault_restarts_and_ski
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables indexed segment loads");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4534,18 +4534,18 @@ CVMT_CASE(supm_sv39_indexed_segment_load_later_lane_field_fault_restarts_and_ski
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "indexed segment-load instruction is installed physically");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "later indexed segment field page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "indexed segment-load fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "indexed segment-load fault records the failing nonzero lane");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code,
           "indexed segment-load fault reports cause 13 and exact masked field VA");
     check(get_byte(m.regs().v.reg, 8, 0) == 0x41 &&
@@ -4557,19 +4557,19 @@ CVMT_CASE(supm_sv39_indexed_segment_load_later_lane_field_fault_restarts_and_ski
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1, std::uint8_t{0x52});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "indexed segment load restarts after mapping the missing field page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "indexed segment-load restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "indexed segment-load restart retires the instruction");
     check(get_byte(m.regs().v.reg, 8, 0) == 0x41 &&
               get_byte(m.regs().v.reg, 9, 0) == 0x42 &&
               get_byte(m.regs().v.reg, 8, 1) == 0x43 &&
               get_byte(m.regs().v.reg, 9, 1) == 0x52,
           "restart replays the faulting lane and completes both segment fields");
-    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+    cvm2test::check_eq(m.mem().template load_phys<std::uint64_t>(
                           sv39_l0 + 10 * sizeof(std::uint64_t)).value,
                       std::uint64_t{0},
                       "masked indexed segment lane remains unmapped and does not fault");
@@ -4581,7 +4581,7 @@ CVMT_CASE(supm_sv39_indexed_segment_field_fault_reports_masked_mtval_and_restart
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for indexed segment accesses");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4602,18 +4602,18 @@ CVMT_CASE(supm_sv39_indexed_segment_field_fault_reports_masked_mtval_and_restart
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "indexed segment instruction is installed physically while MPRV is active");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "indexed segment field page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "indexed segment fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "indexed segment field fault records the failing segment in vstart");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code,
           "indexed segment field page fault reports exact masked VA in mtval");
     check(get_byte(m.regs().v.reg, 8, 0) == 0x41 &&
@@ -4623,12 +4623,12 @@ CVMT_CASE(supm_sv39_indexed_segment_field_fault_reports_masked_mtval_and_restart
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1, std::uint8_t{0x52});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "indexed segment load restarts after mapping the missing field page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "indexed segment restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "indexed segment restart retires the instruction");
     check(get_byte(m.regs().v.reg, 8, 0) == 0x41 &&
               get_byte(m.regs().v.reg, 9, 0) == 0x52,
@@ -4641,7 +4641,7 @@ CVMT_CASE(supm_sv39_ordered_indexed_segment_field_fault_mtval_and_restart) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for ordered indexed segment accesses");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4662,18 +4662,18 @@ CVMT_CASE(supm_sv39_ordered_indexed_segment_field_fault_mtval_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "ordered indexed segment instruction is installed physically while MPRV is active");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "ordered indexed segment field page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "ordered indexed segment fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "ordered indexed segment field fault records the failing segment in vstart");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code,
           "ordered indexed segment field page fault reports exact masked VA in mtval");
     check(get_byte(m.regs().v.reg, 8, 0) == 0x41 &&
@@ -4683,12 +4683,12 @@ CVMT_CASE(supm_sv39_ordered_indexed_segment_field_fault_mtval_and_restart) {
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1, std::uint8_t{0x52});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "ordered indexed segment load restarts after mapping the missing field page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "ordered indexed segment restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "ordered indexed segment restart retires the instruction");
     check(get_byte(m.regs().v.reg, 8, 0) == 0x41 &&
               get_byte(m.regs().v.reg, 9, 0) == 0x52,
@@ -4701,7 +4701,7 @@ CVMT_CASE(supm_sv39_fault_only_first_suppression_mtval_and_restart) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for fault-only-first data accesses");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4719,7 +4719,7 @@ CVMT_CASE(supm_sv39_fault_only_first_suppression_mtval_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code, vleff(8, 8, 3)),
           "fault-only-first instruction is installed physically");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "later Sv39 page fault is suppressed by fault-only-first");
     check(m.regs().v.csr.vl == 2 && m.regs().v.csr.vstart == 0 &&
@@ -4733,13 +4733,13 @@ CVMT_CASE(supm_sv39_fault_only_first_suppression_mtval_and_restart) {
     m.regs().x.st(3, 0xFE00'0000'0000'9000ull);
     m.regs().pc = code;
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     check(!m.step(), "fault on FOF element zero is delivered to M mode");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code &&
               m.regs().v.csr.vstart == 0,
           "Supm element-zero page fault reports masked mtval and retains vstart zero");
@@ -4747,7 +4747,7 @@ CVMT_CASE(supm_sv39_fault_only_first_suppression_mtval_and_restart) {
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1, std::uint8_t{0x53});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "FOF element-zero load restarts after mapping the masked page");
     check(m.regs().v.csr.vl == 1 && m.regs().v.csr.vstart == 0 &&
@@ -4768,7 +4768,7 @@ CVMT_CASE(supm_sv39_segment_fault_only_first_later_lane_field_fault_is_suppresse
     m.mem().bump_version();
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with U effective privilege enables Supm segment FOF accesses");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().v.csr.vtype = 0; // e8,m1; vma=0, vta=0.
     m.regs().v.csr.vl = 3;
     m.regs().v.csr.vstart = 0;
@@ -4785,7 +4785,7 @@ CVMT_CASE(supm_sv39_segment_fault_only_first_later_lane_field_fault_is_suppresse
     check(!m.mem().template store_phys<std::uint32_t>(code, segment_ff(8, 2, 8, 3, false)),
           "segment FOF instruction is installed physically");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
 
     check(!m.step(), "later-lane segment field page fault is suppressed by FOF");
@@ -4822,7 +4822,7 @@ CVMT_CASE(zicclsm_sv39_segment_fof_e16_field_cross_page_fault_is_suppressed) {
           "Sv39 e16 segment FOF instruction is installed physically");
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv | mstatus_mpp_s),
           "MPRV selects supervisor translation for the e16 segment FOF");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
 
     check(!m.step(), "Sv39 page fault in a later e16 segment is suppressed by FOF");
@@ -4851,7 +4851,7 @@ CVMT_CASE(zicclsm_sv39_segment_fof_e16_cross_page_fault_after_vstart) {
           "Sv39 restarted e16 segment FOF instruction is installed physically");
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv | mstatus_mpp_s),
           "MPRV selects supervisor translation for restarted e16 segment FOF");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
 
     check(!m.step(), "cross-page field fault at restarted segment lane one is suppressed");
@@ -4870,7 +4870,7 @@ CVMT_CASE(supm_sv39_segment_fault_only_first_partial_fault_and_restart) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with U effective privilege enables Supm segment data accesses");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4890,15 +4890,15 @@ CVMT_CASE(supm_sv39_segment_fault_only_first_partial_fault_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "segment fault-only-first instruction is installed physically");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "fault in the zeroth segment is delivered to M mode");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code &&
               m.regs().v.csr.vstart == 0 && m.regs().v.csr.vl == 2,
           "faulting field reports its masked VA precisely and preserves vstart and vl");
@@ -4909,7 +4909,7 @@ CVMT_CASE(supm_sv39_segment_fault_only_first_partial_fault_and_restart) {
     map_user_page(9, sv39_data1);
     store_sv39_pa(m, sv39_data1, std::uint8_t{0x52});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "segment fault-only-first restarts after the missing page is mapped");
     check(m.regs().v.csr.vstart == 0 && m.regs().v.csr.vl == 2 &&
@@ -4925,7 +4925,7 @@ CVMT_CASE(supm_sv39_strided_store_fault_mtval_vstart_mask_and_restart) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for strided store accesses");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -4949,37 +4949,37 @@ CVMT_CASE(supm_sv39_strided_store_fault_mtval_vstart_mask_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "strided store instruction is installed physically while MPRV is active");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "strided store page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "strided store fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "strided store fault records the failing lane in vstart");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 15 && mtval == sv39_va1 && mepc == code,
           "strided store page fault reports cause 15 and exact masked VA in mtval");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
                       std::uint8_t{0xA1},
                       "strided store preserves the element committed before the fault");
 
     map_user_page(9, sv39_data1);
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "strided store restarts after mapping the missing page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "strided store restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "strided store restart retires the instruction");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
                       std::uint8_t{0xB2},
                       "strided store restart writes the previously faulting lane");
-    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+    cvm2test::check_eq(m.mem().template load_phys<std::uint64_t>(
                           sv39_l0 + 10 * sizeof(std::uint64_t)).value,
                       std::uint64_t{0},
                       "masked-off strided lane remains unmapped and does not fault");
@@ -4992,7 +4992,7 @@ CVMT_CASE(supm_sv39_unit_stride_store_fault_mtval_vstart_mask_and_restart) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for unit-stride store accesses");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -5014,40 +5014,40 @@ CVMT_CASE(supm_sv39_unit_stride_store_fault_mtval_vstart_mask_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code, vse8(8, 3, false)),
           "unit-stride store instruction is installed physically while MPRV is active");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "unit-stride store page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "unit-stride store fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{2},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{2},
                       "unit-stride store fault records lane 2 in vstart after skipping masked lane 1");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 15 && mtval == sv39_va1 + 1 && mepc == code,
           "unit-stride store page fault reports cause 15 and exact masked VA 0x9001 in mtval");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
                       std::uint8_t{0xA1},
                       "unit-stride store preserves the element committed before the fault");
 
     map_user_page(9, sv39_data1);
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "unit-stride store restarts after mapping the missing page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "unit-stride store restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "unit-stride store restart retires the instruction");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1 + 1).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1 + 1).value,
                       std::uint8_t{0xC3},
                       "unit-stride store restart writes the previously faulting lane");
-    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+    cvm2test::check_eq(m.mem().template load_phys<std::uint64_t>(
                           sv39_l0 + 9 * sizeof(std::uint64_t)).value != 0,
                       true, "faulting unit-stride lane is mapped for restart");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
                       std::uint8_t{0},
                       "masked-off unit-stride lane left its mapped byte unchanged on restart");
 }
@@ -5058,7 +5058,7 @@ CVMT_CASE(supm_sv39_strided_load_fault_mtval_vstart_mask_and_restart) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for strided load accesses");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -5083,18 +5083,18 @@ CVMT_CASE(supm_sv39_strided_load_fault_mtval_vstart_mask_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "strided load instruction is installed physically while MPRV is active");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "strided load page fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "strided load fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "strided load fault records the failing lane in vstart");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code,
           "strided load page fault reports cause 13 and exact masked VA in mtval");
     check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0xA1 &&
@@ -5105,18 +5105,18 @@ CVMT_CASE(supm_sv39_strided_load_fault_mtval_vstart_mask_and_restart) {
     store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xB2});
     store_sv39_pa(m, sv39_data1, std::uint8_t{0xA2});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "strided load restarts after mapping the missing page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "strided load restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "strided load restart retires the instruction");
     check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0xA1 &&
               get_vector_element(m.regs().v.reg, 8, 1, 8) == 0xA2 &&
               get_vector_element(m.regs().v.reg, 8, 2, 8) == 0xEE,
           "strided restart resumes at vstart and skips the unmapped masked lane");
-    cvmtest::check_eq(m.mem().template load_phys<std::uint64_t>(
+    cvm2test::check_eq(m.mem().template load_phys<std::uint64_t>(
                           sv39_l0 + 10 * sizeof(std::uint64_t)).value,
                       std::uint64_t{0},
                       "masked-off strided load lane remains unmapped without faulting");
@@ -5128,7 +5128,7 @@ CVMT_CASE(supm_sv39_strided_segment_load_field_fault_and_restart) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for strided segment loads");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -5158,18 +5158,18 @@ CVMT_CASE(supm_sv39_strided_segment_load_field_fault_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "strided-segment load instruction is installed physically while MPRV is active");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "strided-segment load field fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "strided-segment fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "strided-segment fault records the failing segment in vstart");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 13 && mtval == sv39_va1 && mepc == code,
           "strided-segment fault reports cause 13 and exact faulting-field VA in mtval");
     check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0xA1 &&
@@ -5184,12 +5184,12 @@ CVMT_CASE(supm_sv39_strided_segment_load_field_fault_and_restart) {
     store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xC3});
     store_sv39_pa(m, sv39_data1, std::uint8_t{0xB2});
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "strided-segment load restarts after mapping the missing page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "strided-segment restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "strided-segment restart retires the instruction");
     check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0xA1 &&
               get_vector_element(m.regs().v.reg, 9, 0, 8) == 0xA2 &&
@@ -5206,7 +5206,7 @@ CVMT_CASE(supm_sv39_strided_segment_store_field_fault_and_restart) {
     m.regs().upm.set_pmlen(7);
     check(m.regs().csr.write(sv39_mstatus, mstatus_mprv),
           "MPRV with MPP=U enables Supm for strided segment stores");
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     const auto map_user_page = [&](unsigned vpn, std::uint64_t pa) {
         const std::uint64_t pte = ((pa >> 12) << 10) | (sv39_leaf_rw_ad | 0x10u);
         check(!m.mem().template store_phys<std::uint64_t>(
@@ -5237,27 +5237,27 @@ CVMT_CASE(supm_sv39_strided_segment_store_field_fault_and_restart) {
     check(!m.mem().template store_phys<std::uint32_t>(code, inst),
           "strided-segment store instruction is installed physically while MPRV is active");
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    m.regs().csr.write(cvm::detail::reg::csr_addr::mtvec, code + 0x100);
+    m.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, code + 0x100);
     m.regs().pc = code;
 
     check(!m.step(), "strided-segment store field fault is delivered to M mode");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 0x100,
                       "strided-segment store fault redirects PC to mtvec");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{1},
                       "strided-segment store records the failing segment in vstart");
     std::uint64_t mcause = 0, mtval = 0, mepc = 0;
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
-    m.regs().csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, mcause);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mtval, mtval);
+    m.regs().csr.read(cvm2::detail::reg::csr_addr::mepc, mepc);
     check(mcause == 15 && mtval == sv39_va1 && mepc == code,
           "strided-segment store fault reports cause 15 and exact faulting-field VA in mtval");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFD).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFD).value,
                       std::uint8_t{0xA1}, "strided-segment store commits lane 0 field 0");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value,
                       std::uint8_t{0xA2}, "strided-segment store commits lane 0 field 1");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
                       std::uint8_t{0xB1}, "strided-segment store commits lane 1 field 0 before field 1 faults");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value,
                       std::uint8_t{0xE0}, "strided-segment store leaves the faulting field unchanged");
 
     map_user_page(9, sv39_data1);
@@ -5267,21 +5267,21 @@ CVMT_CASE(supm_sv39_strided_segment_store_field_fault_and_restart) {
     set_vector_element(m.regs().v.reg, 9, 0, 8, 0xC2);
     set_vector_element(m.regs().v.reg, 8, 1, 8, 0xB3);
     m.regs().csr.write(sv39_mstatus, mstatus_mprv);
-    cvm::detail::deliver::sync(m.regs(), m.mem());
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
     m.regs().pc = code;
     check(!m.step(), "strided-segment store restarts after mapping the missing page");
-    cvmtest::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
+    cvm2test::check_eq(m.regs().v.csr.vstart, std::uint64_t{0},
                       "strided-segment store restart clears vstart");
-    cvmtest::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
+    cvm2test::check_eq(static_cast<std::uint64_t>(m.regs().pc), code + 4,
                       "strided-segment store restart retires the instruction");
     check(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFD).value == 0xA1 &&
               load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFE).value == 0xA2 &&
               load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value == 0xB3 &&
               load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1).value == 0xB2,
           "restart preserves completed lane, replays faulting segment, and stores its second field");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1 + 1).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1 + 1).value,
                       std::uint8_t{0xE1}, "masked lane skips its first field after restart");
-    cvmtest::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1 + 2).value,
+    cvm2test::check_eq(load_sv39_pa<vm64_supm_sv39, std::uint8_t>(m, sv39_data1 + 2).value,
                       std::uint8_t{0xE2}, "masked lane skips its second field after restart");
 }
 
@@ -5309,13 +5309,13 @@ CVMT_CASE(vector_segment_widening_eew_emul_boundary_matrix) {
           "widening strided segment transfers each field at the configured stride");
 
     trap = execute(m, segment(32, 3, false, 24, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "widening unit segment rejects NF times EMUL above eight");
     trap = execute(m, strided_segment(32, 2, false, 28, 3, 4));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "widening strided segment rejects a final field group extending beyond v31");
     trap = execute(m, segment(32, 2, false, 25, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "widening unit segment rejects a base misaligned to data EMUL");
 
     // e8,m1 with EEW=64 gives EMUL=8; a single field group at v24
@@ -5327,7 +5327,7 @@ CVMT_CASE(vector_segment_widening_eew_emul_boundary_matrix) {
                       0x0123456789ABCDEFull,
           "EEW=64 segment accepts its maximum legal EMUL=8 field group");
     trap = execute(m, segment(64, 2, false, 24, 3));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "EEW=64 segment rejects a second field beyond the EMUL limit");
 }
 
@@ -5351,7 +5351,7 @@ CVMT_CASE(vector_indexed_segment_register_group_boundary_matrix) {
           "indexed segment loads every field through the final legal vector register");
 
     trap = execute(m, indexed_segment(64, 8, false, true, 25, 3, 16));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "ordered indexed segment rejects an eight-field group extending beyond v31");
 
     // EI64 reaches the exact index EMUL=8 limit at e8,m1. The adjacent
@@ -5368,13 +5368,13 @@ CVMT_CASE(vector_indexed_segment_register_group_boundary_matrix) {
 
     configure(m, 1u, 1); // e8,m2; data EMUL=2, index EMUL=16.
     trap = execute(m, indexed_segment(64, 1, false, false, 8, 3, 16));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "indexed segment rejects index EMUL above eight independently of data EMUL");
 
     // At e8,m2, NF=4 reaches data NF*EMUL=8 while NF=5 is reserved.
     trap = execute(m, indexed_segment(8, 4, false, false, 8, 3, 16));
     check(!trap, "indexed segment accepts NF times data EMUL equal to eight");
     trap = execute(m, indexed_segment(8, 5, false, false, 8, 3, 16));
-    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
           "indexed segment rejects NF times data EMUL above eight");
 }

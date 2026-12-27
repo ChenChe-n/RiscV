@@ -4,39 +4,39 @@
 #include <cstdio>
 
 #include "../framework/framework.hpp"
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 namespace {
-    namespace isa = cvm::isa;
-    using cvmtest::check;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
 
     constexpr std::uint32_t r(std::uint8_t rd, std::uint8_t rm, std::uint8_t rs1,
                               std::uint8_t rs2, std::uint8_t funct7) {
-        return cvm::detail::decode::R::encode(0x53, rd, rm, rs1, rs2, funct7);
+        return cvm2::detail::decode::R::encode(0x53, rd, rm, rs1, rs2, funct7);
     }
     constexpr std::uint32_t load_h(std::uint8_t rd, std::uint8_t rs1, std::int16_t imm = 0) {
-        return cvm::detail::decode::I::encode(0x07, rd, 1, rs1, imm);
+        return cvm2::detail::decode::I::encode(0x07, rd, 1, rs1, imm);
     }
     constexpr std::uint32_t store_h(std::uint8_t rs2, std::uint8_t rs1, std::int16_t imm = 0) {
-        return cvm::detail::decode::S::encode(0x27, 1, rs1, rs2, imm);
+        return cvm2::detail::decode::S::encode(0x27, 1, rs1, rs2, imm);
     }
 
     template <class... Ext>
-    cvm::trap_ptr run(cvm::vm<Ext...>& m, std::uint32_t inst) {
-        using cpu_t = typename cvm::vm<Ext...>::cpu_t;
-        return cvm::detail::exec::execute(cpu_t::inst_map, m.regs(), m.mem(), m.io(), inst);
+    cvm2::trap_ptr run(cvm2::vm<Ext...>& m, std::uint32_t inst) {
+        using cpu_t = typename cvm2::vm<Ext...>::cpu_t;
+        return cvm2::detail::exec::execute(cpu_t::inst_map, m.regs(), m.mem(), m.io(), inst);
     }
 } // namespace
 
 CVMT_CASE(zfhmin_gating_and_table_state) {
-    using f_only = cvm::vcpu<isa::rv64i, isa::f>;
-    using h_enabled = cvm::vcpu<isa::rv64i, isa::f, isa::zfhmin>;
+    using f_only = cvm2::vcpu<isa::rv64i, isa::f>;
+    using h_enabled = cvm2::vcpu<isa::rv64i, isa::f, isa::zfhmin>;
     static_assert(sizeof(typename f_only::regs_t) == sizeof(typename h_enabled::regs_t));
     check(sizeof(f_only::inst_map) < sizeof(h_enabled::inst_map),
           "Zfhmin adds handlers without adding register state");
 
-    cvm::vm<isa::rv64i, isa::f> without{0x4000};
-    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> with{0x4000};
+    cvm2::vm<isa::rv64i, isa::f> without{0x4000};
+    cvm2::vm<isa::rv64i, isa::f, isa::zfhmin> with{0x4000};
     const auto flh = load_h(10, 1);
     check(static_cast<bool>(run(without, flh)), "FLH is illegal without Zfhmin");
     with.regs().x.st(1, 0x200);
@@ -52,7 +52,7 @@ CVMT_CASE(zfhmin_gating_and_table_state) {
 }
 
 CVMT_CASE(zfhmin_moves_and_s_conversions) {
-    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
+    cvm2::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
     m.regs().f.st(10, 0xFFFFFFFFFFFFBC00ull); // -1.0h
     check(!run(m, r(11, 0, 10, 0, 0x72)), "FMV.X.H executes");
     check(m.regs().x.ld(11) == 0xFFFFFFFFFFFFBC00ull, "FMV.X.H sign-extends the raw 16-bit value");
@@ -85,7 +85,7 @@ CVMT_CASE(zfhmin_moves_and_s_conversions) {
 }
 
 CVMT_CASE(zfhmin_s_to_h_all_rounding_modes_and_accrued_flags) {
-    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
+    cvm2::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
     constexpr std::uint8_t modes[] = {0, 1, 2, 3, 4}; // RNE, RTZ, RDN, RUP, RMM
     constexpr std::uint16_t positive_tie[] = {0x3C00, 0x3C00, 0x3C00, 0x3C01, 0x3C01};
     constexpr std::uint16_t negative_tie[] = {0xBC00, 0xBC00, 0xBC01, 0xBC00, 0xBC01};
@@ -110,7 +110,7 @@ CVMT_CASE(zfhmin_s_to_h_all_rounding_modes_and_accrued_flags) {
 }
 
 CVMT_CASE(zfhmin_s_to_h_underflow_rounding_and_flags) {
-    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
+    cvm2::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
 
     // 2^-25 is exactly halfway between zero and the minimum H subnormal.
     m.regs().f.st(10, 0xFFFF'FFFF'3300'0000ull);
@@ -145,7 +145,7 @@ CVMT_CASE(zfhmin_s_to_h_underflow_rounding_and_flags) {
 }
 
 CVMT_CASE(zfhmin_h_s_malformed_source_box_uses_canonical_nan) {
-    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
+    cvm2::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
 
     m.regs().f.st(10, 0x0000'0000'7F80'0001ull); // sNaN bits without valid S NaN-boxing.
     m.regs().f.fcsr = 0x08; // Accrued DZ must survive a quiet canonical-NaN conversion.
@@ -162,7 +162,7 @@ CVMT_CASE(zfhmin_h_s_malformed_source_box_uses_canonical_nan) {
 }
 
 CVMT_CASE(zfhmin_dynamic_rounding_mode_and_reserved_frm) {
-    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
+    cvm2::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
     m.regs().f.st(10, 0xFFFF'FFFF'3F80'1000ull); // midpoint: 1 + 1/2048
     m.regs().f.fcsr = 0x68; // frm=RUP, accrued DZ.
     check(!run(m, r(15, 7, 10, 0, 0x22)), "FCVT.H.S uses frm when rm is dynamic");
@@ -180,7 +180,7 @@ CVMT_CASE(zfhmin_dynamic_rounding_mode_and_reserved_frm) {
 }
 
 CVMT_CASE(zfhmin_d_conversions_and_boxing) {
-    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfhmin> m{0x4000};
+    cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfhmin> m{0x4000};
     m.regs().f.st(10, 0xFFFFFFFFFFFF3E00ull); // 1.5h
     check(!run(m, r(11, 0, 10, 2, 0x21)), "FCVT.D.H executes when D is enabled");
     check(m.regs().f.ld(11) == 0x3FF8000000000000ull, "FCVT.D.H converts 1.5 exactly");
@@ -188,7 +188,7 @@ CVMT_CASE(zfhmin_d_conversions_and_boxing) {
     check(!run(m, r(12, 0, 11, 1, 0x22)), "FCVT.H.D executes when D is enabled");
     check(m.regs().f.ld(12) == 0xFFFFFFFFFFFF3E00ull, "FCVT.H.D converts 1.5 exactly");
 
-    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> without_d{0x4000};
+    cvm2::vm<isa::rv64i, isa::f, isa::zfhmin> without_d{0x4000};
     check(static_cast<bool>(run(without_d, r(12, 0, 10, 2, 0x21))),
           "FCVT.D.H is illegal without D");
     check(static_cast<bool>(run(without_d, r(12, 0, 10, 1, 0x22))),
@@ -202,7 +202,7 @@ CVMT_CASE(zfhmin_d_conversions_and_boxing) {
 }
 
 CVMT_CASE(zfhmin_d_to_h_rounding_flags_and_nan_boxing) {
-    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfhmin> m{0x4000};
+    cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfhmin> m{0x4000};
     constexpr std::uint8_t modes[] = {0, 1, 2, 3, 4}; // RNE, RTZ, RDN, RUP, RMM
     constexpr std::uint16_t positive_tie[] = {0x3C00, 0x3C00, 0x3C00, 0x3C01, 0x3C01};
     constexpr std::uint16_t negative_tie[] = {0xBC00, 0xBC00, 0xBC01, 0xBC00, 0xBC01};
@@ -242,5 +242,5 @@ CVMT_CASE(zfhmin_d_to_h_rounding_flags_and_nan_boxing) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

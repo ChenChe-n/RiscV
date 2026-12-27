@@ -48,18 +48,18 @@
 #include <string>
 #include <vector>
 
-#include "cvm/cvm.hpp"
-#include "cvm/debug/debug.hpp"
-#include "cvm/dt/dtb.hpp"
-#include "cvm/net/nat.hpp"
+#include "cvm2/cvm.hpp"
+#include "cvm2/debug/debug.hpp"
+#include "cvm2/dt/dtb.hpp"
+#include "cvm2/net/nat.hpp"
 
 /// 宿主 socket 绑定：Linux 在 tools/net/sock_posix.cpp，
 /// Windows 在 tools/net/sock_win.cpp，链接哪个由平台定
-namespace cvm {
+namespace cvm2 {
     net_host make_net_host();
 }
 
-namespace isa = cvm::isa;
+namespace isa = cvm2::isa;
 
 #ifdef CVM_CONSOLE_DEBUG_STATS
 #    define CVM_CONSOLE_DEBUG_EXT isa::dbg_steps, isa::dbg_translate, isa::dbg_memory, isa::dbg_protection, isa::dbg_interrupt, isa::dbg_trap, isa::dbg_decode,
@@ -219,7 +219,7 @@ std::vector<feed_step> load_feed(const char* path) {
 /// UART，随后把文件清空——外部进程追加多少，这里就消费多少。文件
 /// 不存在当作这一轮为空（外部还没建它），不报错。读取与清空之间的
 /// 追加会丢失，约定写入方一次写完整一段。
-void drain_file_input(const char* path, cvm::uart& uart) {
+void drain_file_input(const char* path, cvm2::uart& uart) {
     std::FILE* f = std::fopen(path, "rb");
     if (f == nullptr)
         return;
@@ -272,7 +272,7 @@ std::uint64_t idle_slice(VM& m) {
 }
 
 #ifdef CVM_CONSOLE_DEBUG_STATS
-void print_decode_histogram(const cvm::detail::debug::decode_stats& stats) {
+void print_decode_histogram(const cvm2::detail::debug::decode_stats& stats) {
     struct item {
         std::uint64_t count = 0;
         unsigned key = 0;
@@ -330,7 +330,7 @@ int main(int argc, char** argv) {
     if (opensbi == nullptr || *opensbi == '\0')
         opensbi = default_sbi;
 
-    using vm_t = cvm::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
+    using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
                          isa::f, isa::d, isa::zihpm, isa::smstateen, isa::zifencei,
                          CVM_CONSOLE_PROFILE_EXT isa::sv39, isa::mode_s, isa::mode_u, isa::vio_uart,
                          isa::vio_plic, isa::vio_msip, isa::vio_mtime,
@@ -354,17 +354,17 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "警告：磁盘 %s 不存在，无盘引导\n", disk);
 
     // 固件链：OpenSBI → U-Boot → 盘上引导器
-    if (cvm::load::load_flat(m, opensbi, 0x8000'0000ull).err.state !=
-        cvm::load::load_fault::kind::none) {
+    if (cvm2::load::load_flat(m, opensbi, 0x8000'0000ull).err.state !=
+        cvm2::load::load_fault::kind::none) {
         std::fprintf(stderr, "OpenSBI 装载失败\n");
         return 1;
     }
-    if (cvm::load::load_flat(m, uboot, kNextStage).err.state !=
-        cvm::load::load_fault::kind::none) {
+    if (cvm2::load::load_flat(m, uboot, kNextStage).err.state !=
+        cvm2::load::load_fault::kind::none) {
         std::fprintf(stderr, "U-Boot 装载失败\n");
         return 1;
     }
-    auto blob  = cvm::dt::generate(m);
+    auto blob  = cvm2::dt::generate(m);
     m.mem().write(kDtbAddr, blob.data(), blob.size());
     std::uint64_t dyn[10] = {};
     put64(&dyn[0], 0x4942'534Full); // fw_dynamic magic
@@ -388,13 +388,13 @@ int main(int argc, char** argv) {
         return v != nullptr && v[0] != '\0' && v[0] != '0';
     }();
     // NAT 的出口帧队列是定长数组，同样只能在堆上承载
-    auto           nat_owner = std::make_unique<cvm::ip_nat>();
+    auto           nat_owner = std::make_unique<cvm2::ip_nat>();
     auto&          nat       = *nat_owner;
-    cvm::net_host  net_host{};
+    cvm2::net_host  net_host{};
     auto&          netdev = m.io().get<isa::vio_virtio_net>();
     const auto     net_t0 = std::chrono::steady_clock::now();
     if (net_on) {
-        net_host = cvm::make_net_host();
+        net_host = cvm2::make_net_host();
         nat.attach(nat.device_view(), net_host);
         netdev.attach_backend(nat.device_view());
         std::fprintf(stderr, "[net] 用户态 NAT 已挂：guest 10.0.2.15，网关 10.0.2.2\n");
@@ -460,7 +460,7 @@ int main(int argc, char** argv) {
 
     while (!quit) {
         // 跑 100 万步（约几十毫秒），期间输出经回调直上屏幕
-        auto rep = cvm::debug::run_until(m, 0xdead'beef'0000'0000ull, 1'000'000ull);
+        auto rep = cvm2::debug::run_until(m, 0xdead'beef'0000'0000ull, 1'000'000ull);
         total += rep.steps;
         // 网络推进：TCP 流维护与帧交换。WFI 等待分支里也要来一轮，
         // 否则客户机睡觉期间到的包要等它醒来才被看见

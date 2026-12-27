@@ -4,19 +4,19 @@
 #include <cstdio>
 #include <format>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
-    namespace enc = cvm::detail::decode;
-    namespace isa = cvm::isa;
-    using cvmtest::check;
+    namespace enc = cvm2::detail::decode;
+    namespace isa = cvm2::isa;
+    using cvm2test::check;
 
     constexpr std::uint64_t base = 0x1000;
 
     template <class... Ext>
     std::uint64_t run(std::uint32_t inst, std::uint64_t value, std::uint64_t condition) {
-        cvm::vm<Ext...> machine{0x4000};
+        cvm2::vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         machine.regs().x.st(6, value);
         machine.regs().x.st(7, condition);
@@ -33,15 +33,15 @@ namespace {
 }
 
 CVMT_CASE(zicond_gating) {
-    using plain = cvm::vcpu<isa::rv64i>;
-    using with_ext = cvm::vcpu<isa::rv64i, isa::zicond>;
+    using plain = cvm2::vcpu<isa::rv64i>;
+    using with_ext = cvm2::vcpu<isa::rv64i, isa::zicond>;
     check(sizeof(typename plain::regs_t) == sizeof(typename with_ext::regs_t),
           "Zicond 不应增加寄存器状态");
     check(sizeof(with_ext::inst_map) > sizeof(plain::inst_map),
           "启用 Zicond 后应增加指令表项");
-    check(cvm::detail::exec::lookup(plain::inst_map, r(5)) == nullptr,
+    check(cvm2::detail::exec::lookup(plain::inst_map, r(5)) == nullptr,
           "未启用 Zicond 时 CZERO.EQZ 不应注册");
-    check(cvm::detail::exec::lookup(plain::inst_map, r(7)) == nullptr,
+    check(cvm2::detail::exec::lookup(plain::inst_map, r(7)) == nullptr,
           "未启用 Zicond 时 CZERO.NEZ 不应注册");
 }
 
@@ -73,5 +73,5 @@ CVMT_CASE(zicond_rv32) {
 }
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

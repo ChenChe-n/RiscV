@@ -17,9 +17,9 @@
 #include <cstring>
 #include <vector>
 
-#include "cvm/net/host.hpp"
+#include "cvm2/net/host.hpp"
 
-namespace cvm {
+namespace cvm2 {
 namespace {
 
     /// 文件级单例：ICMP ping socket 一进程一条。console 单实例，够用；
@@ -253,4 +253,4 @@ net_host make_net_host() {
     return h;
 }
 
-} // namespace cvm
+} // namespace cvm2

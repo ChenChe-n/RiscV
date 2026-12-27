@@ -6,18 +6,18 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 #include "../framework/framework.hpp"
-#include "cvm/vram/bare.hpp"
-#include "cvm/vram/window.hpp"
+#include "cvm2/vram/bare.hpp"
+#include "cvm2/vram/window.hpp"
 
 namespace {
 
-    using cvmtest::check;
+    using cvm2test::check;
 
-    namespace isa  = cvm::isa;
-    namespace vram = cvm::detail::vram;
+    namespace isa  = cvm2::isa;
+    namespace vram = cvm2::detail::vram;
 
 
     /// 窗口里的一台假设备：记住最后一次访问的偏移与写值，
@@ -33,14 +33,14 @@ namespace {
         unsigned      stores   = 0;
 
         template <class T>
-        cvm::load_result<T> load(std::uint64_t off) {
+        cvm2::load_result<T> load(std::uint64_t off) {
             ++loads;
             last_off = off;
             return {static_cast<T>(static_cast<std::uint64_t>(Tag) + off), nullptr};
         }
 
         template <class T>
-        cvm::trap_ptr store(std::uint64_t off, T v) {
+        cvm2::trap_ptr store(std::uint64_t off, T v) {
             ++stores;
             last_off = off;
             last_val = static_cast<std::uint32_t>(v);
@@ -78,19 +78,19 @@ namespace {
     template <class M>
     concept has_layout = requires { M::window_layout(); };
 
-    using with_device = cvm::vram<isa::rv32i, isa::zicsr, isa::vio_virtio_blk>;
-    using no_device   = cvm::vram<isa::rv32i>;
+    using with_device = cvm2::vram<isa::rv32i, isa::zicsr, isa::vio_virtio_blk>;
+    using no_device   = cvm2::vram<isa::rv32i>;
     static_assert(has_layout<with_device>, "带设备的内存应导出窗口布局");
     static_assert(!has_layout<no_device>, "没有设备的内存不该有布局接口");
     static_assert(with_device::window_layout().size() == 1);
-    static_assert(with_device::window_layout()[0].base == cvm::virtio_blk::base_addr);
+    static_assert(with_device::window_layout()[0].base == cvm2::virtio_blk::base_addr);
 
 CVMT_CASE(probe) {
         windows w;
         dev_a   a;
         dev_b   b;
-        cvm::load_result<std::uint32_t> r{};
-        cvm::trap_ptr                   e;
+        cvm2::load_result<std::uint32_t> r{};
+        cvm2::trap_ptr                   e;
 
         // 槽位没挂设备：窗口在，但一律不命中
         check(!w.in_range(dev_a::base_addr + 4), "未装配时第一台不应命中");
@@ -130,8 +130,8 @@ CVMT_CASE(sorted_probe) {
         dev_a       a;
         dev_b       b;
         dev_c       c;
-        cvm::load_result<std::uint32_t> r{};
-        cvm::trap_ptr                   e;
+        cvm2::load_result<std::uint32_t> r{};
+        cvm2::trap_ptr                   e;
 
         // 只挂排序后中间那台：未装配的槽位不该被当成命中
         w.attach(b);
@@ -177,8 +177,8 @@ CVMT_CASE(edge_probe) {
         dev_top      t;
         w.attach(z);
         w.attach(t);
-        cvm::load_result<std::uint32_t> r{};
-        cvm::trap_ptr                   e;
+        cvm2::load_result<std::uint32_t> r{};
+        cvm2::trap_ptr                   e;
 
         check(w.try_load<std::uint32_t>(0x10, r) && r.value == 0xD0u + 0x10u,
               "地址零的设备应命中");
@@ -247,5 +247,5 @@ CVMT_CASE(through_memory) {
 } // namespace
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

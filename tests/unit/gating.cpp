@@ -13,17 +13,17 @@
 #include <type_traits>
 #include <utility>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 #include "../framework/framework.hpp"
 
 namespace {
 
-    using cvmtest::check;
+    using cvm2test::check;
 
-    namespace ci  = cvm::detail::exec;
-    namespace enc = cvm::detail::decode;
-    namespace isa = cvm::isa;
+    namespace ci  = cvm2::detail::exec;
+    namespace enc = cvm2::detail::decode;
+    namespace isa = cvm2::isa;
 
     static_assert(!ci::has_duplicate(std::array{
         ci::inst_info{0x13, 0, 0, 0x7F}, ci::inst_info{0x13, 0, 1, 0x7F},
@@ -36,30 +36,30 @@ namespace {
 
     using rv32    = isa::rv32i;
     using rv64    = isa::rv64i;
-    using cpu32    = cvm::vcpu<rv32>;
-    using cpu32c   = cvm::vcpu<rv32, isa::c>;
-    using cpu32z   = cvm::vcpu<rv32, isa::zicsr>;
-    using cpu32zv  = cvm::vcpu<rv32, isa::zicsr, isa::v>;
-    using cpu32m   = cvm::vcpu<rv32, isa::m>;
-    using cpu32zif = cvm::vcpu<rv32, isa::zifencei>;
-    using cpu32f   = cvm::vcpu<rv32, isa::f>;
-    using cpu32fd  = cvm::vcpu<rv32, isa::f, isa::d>;
-    using cpu32fc  = cvm::vcpu<rv32, isa::f, isa::c>;
-    using cpu32fdc = cvm::vcpu<rv32, isa::f, isa::d, isa::c>;
-    using cpu64fdc = cvm::vcpu<rv64, isa::f, isa::d, isa::c>;
-    using cpu32ctr = cvm::vcpu<rv32, isa::zicsr, isa::zicntr>;
-    using cpu32ctrhpm = cvm::vcpu<rv32, isa::zicsr, isa::zicntr, isa::zihpm>;
-    using cpu32a   = cvm::vcpu<rv32, isa::a>;
-    using cpu64    = cvm::vcpu<rv64>;
-    using cpu64a   = cvm::vcpu<rv64, isa::a>;
+    using cpu32    = cvm2::vcpu<rv32>;
+    using cpu32c   = cvm2::vcpu<rv32, isa::c>;
+    using cpu32z   = cvm2::vcpu<rv32, isa::zicsr>;
+    using cpu32zv  = cvm2::vcpu<rv32, isa::zicsr, isa::v>;
+    using cpu32m   = cvm2::vcpu<rv32, isa::m>;
+    using cpu32zif = cvm2::vcpu<rv32, isa::zifencei>;
+    using cpu32f   = cvm2::vcpu<rv32, isa::f>;
+    using cpu32fd  = cvm2::vcpu<rv32, isa::f, isa::d>;
+    using cpu32fc  = cvm2::vcpu<rv32, isa::f, isa::c>;
+    using cpu32fdc = cvm2::vcpu<rv32, isa::f, isa::d, isa::c>;
+    using cpu64fdc = cvm2::vcpu<rv64, isa::f, isa::d, isa::c>;
+    using cpu32ctr = cvm2::vcpu<rv32, isa::zicsr, isa::zicntr>;
+    using cpu32ctrhpm = cvm2::vcpu<rv32, isa::zicsr, isa::zicntr, isa::zihpm>;
+    using cpu32a   = cvm2::vcpu<rv32, isa::a>;
+    using cpu64    = cvm2::vcpu<rv64>;
+    using cpu64a   = cvm2::vcpu<rv64, isa::a>;
     /// 只写机器模式标签：机器级恒在，这一档不该改变任何东西
-    using cpu32mm = cvm::vcpu<rv32, isa::mode_m>;
+    using cpu32mm = cvm2::vcpu<rv32, isa::mode_m>;
     // S 依赖 U（特权规范卷 II），监督级那半寄存器用 M+U+S 全集量
-    using cpu32s  = cvm::vcpu<rv32, isa::zicsr, isa::mode_s, isa::mode_u>;
-    using cpu32u  = cvm::vcpu<rv32, isa::zicsr, isa::mode_u>;
-    using cpu32usupm = cvm::vcpu<rv32, isa::zicsr, isa::mode_u, isa::supm>;
+    using cpu32s  = cvm2::vcpu<rv32, isa::zicsr, isa::mode_s, isa::mode_u>;
+    using cpu32u  = cvm2::vcpu<rv32, isa::zicsr, isa::mode_u>;
+    using cpu32usupm = cvm2::vcpu<rv32, isa::zicsr, isa::mode_u, isa::supm>;
     /// 设备标签依赖 zicsr；一台设备对应一个窗口槽位
-    using cpu32dev = cvm::vcpu<rv32, isa::zicsr, isa::vio_virtio_blk>;
+    using cpu32dev = cvm2::vcpu<rv32, isa::zicsr, isa::vio_virtio_blk>;
     using regs32    = cpu32::regs_t;
     using regs32c   = cpu32c::regs_t;
     using regs32z   = cpu32z::regs_t;
@@ -69,19 +69,19 @@ namespace {
     using regs32ctr = cpu32ctr::regs_t;
     using regs32a   = cpu32a::regs_t;
 
-    static_assert(!cvm::detail::reg::has_counters<cpu32::regs_t>::value &&
-                      !cvm::detail::reg::has_counters<regs32z>::value,
+    static_assert(!cvm2::detail::reg::has_counters<cpu32::regs_t>::value &&
+                      !cvm2::detail::reg::has_counters<regs32z>::value,
                   "Zicntr disabled must omit the counter register group entirely");
-    static_assert(sizeof(cvm::detail::reg::counters<false>) ==
-                      sizeof(cvm::detail::reg::counters<true>),
+    static_assert(sizeof(cvm2::detail::reg::counters<false>) ==
+                      sizeof(cvm2::detail::reg::counters<true>),
                   "Zihpm's hardwired-zero implementation must not add counter state");
     static_assert(sizeof(cpu32ctr::regs_t) == sizeof(cpu32ctrhpm::regs_t),
                   "enabling Zihpm must not add runtime register storage");
     static_assert(sizeof(cpu32ctr::inst_map) == sizeof(cpu32ctrhpm::inst_map),
                   "Zihpm must not add dispatch entries or table storage");
-    static_assert(!cvm::detail::reg::has_vreg<regs32z>::value,
+    static_assert(!cvm2::detail::reg::has_vreg<regs32z>::value,
                   "V disabled must omit vector register and CSR state");
-    static_assert(cvm::detail::reg::has_vreg<regs32zv>::value,
+    static_assert(cvm2::detail::reg::has_vreg<regs32zv>::value,
                   "V enabled must contribute vector register and CSR state");
     static_assert(sizeof(cpu32zv::inst_map) > sizeof(cpu32z::inst_map),
                   "V disabled must omit vector dispatch table entries");
@@ -102,12 +102,12 @@ namespace {
                   "F disabled must omit floating-point register and CSR state");
     static_assert(has_freg<cpu32f::regs_t>::value && has_freg<cpu32fd::regs_t>::value,
                   "F and F+D configurations must both contain the shared FP state");
-    static_assert(!cvm::detail::reg::reg_groups_of<isa::d, rv32, isa::f, isa::d>::present,
+    static_assert(!cvm2::detail::reg::reg_groups_of<isa::d, rv32, isa::f, isa::d>::present,
                   "D must reuse F state instead of contributing another register group");
 
-    static_assert(!cvm::detail::reg::has_upm_state<cpu32u::regs_t>::value,
+    static_assert(!cvm2::detail::reg::has_upm_state<cpu32u::regs_t>::value,
                   "Supm disabled must omit pointer-masking state");
-    static_assert(cvm::detail::reg::has_upm_state<cpu32usupm::regs_t>::value,
+    static_assert(cvm2::detail::reg::has_upm_state<cpu32usupm::regs_t>::value,
                   "Supm enabled must contribute pointer-masking state");
 
     template <class R, class = void>
@@ -160,8 +160,8 @@ CVMT_CASE(struct_checks) {
         check(!has_csr<regs32>::value, "未启用 Zicsr 时不应有 csr 成员");
         check(has_csr<regs32z>::value, "启用 Zicsr 后应有 csr 成员");
         check(sizeof(regs32z) > sizeof(regs32), "启用 Zicsr 后寄存器组应变大");
-        check(!cvm::detail::reg::has_vreg<regs32z>::value &&
-                  cvm::detail::reg::has_vreg<regs32zv>::value,
+        check(!cvm2::detail::reg::has_vreg<regs32z>::value &&
+                  cvm2::detail::reg::has_vreg<regs32zv>::value,
               "关闭 V 时没有向量状态，启用后才有向量状态");
         check(sizeof(regs32zv) > sizeof(regs32z), "启用 V 后寄存器组增加向量状态");
         check(!has_handler(cpu32z::inst_map, 0x0000F157u),
@@ -202,7 +202,7 @@ CVMT_CASE(struct_checks) {
         // 保留集本身 16 B，但末端成员可以落进基类尾部的填充里，实际多出来的
         // 是 8 还是 16 由 ABI 决定（MSVC 复用尾部填充）。要守的性质是
         // 「A 只带来保留集、不带来别的状态」，所以取上界而不是等号
-        constexpr std::size_t resv_bytes = sizeof(cvm::detail::vram::reservation);
+        constexpr std::size_t resv_bytes = sizeof(cvm2::detail::vram::reservation);
         check(sizeof(cpu32a::vram_t) - sizeof(cpu32::vram_t) <= resv_bytes,
               "启用 A 只给内存加保留集本身");
         check(sizeof(cpu64a::vram_t) - sizeof(cpu64::vram_t) <= resv_bytes,
@@ -231,14 +231,14 @@ CVMT_CASE(struct_checks) {
         check(sizeof(cpu32u::vram_t) == sizeof(cpu32s::vram_t), "保护条目随特权级出现，与级数无关");
 
         // 设备窗口：一台设备一个编译期槽位，没有设备标签时整块消失
-        check(std::is_same_v<cpu32z::vio_t, cvm::vio>, "无设备时总线仍是基础形态本身");
+        check(std::is_same_v<cpu32z::vio_t, cvm2::vio>, "无设备时总线仍是基础形态本身");
         check(!cpu32z::vio_t::has_devices && cpu32dev::vio_t::has_devices,
               "has_devices 应随设备标签变化");
         check(sizeof(cpu32dev::vram_t) - sizeof(cpu32z::vram_t) == sizeof(void*),
               "一台设备只给内存加一个窗口槽位指针");
         check(!has_layout<cpu32z::vram_t>::value, "无设备时不应有窗口布局接口");
         check(cpu32dev::vram_t::window_layout().size() == 1, "一台设备对应一段窗口布局");
-        check(cpu32dev::vram_t::window_layout()[0].base == cvm::virtio_blk::base_addr,
+        check(cpu32dev::vram_t::window_layout()[0].base == cvm2::virtio_blk::base_addr,
               "布局里的地址应来自设备自身");
 
         std::printf("  vcpu<rv32i>=%zu B  vcpu<rv32i,c>=%zu B  vcpu<rv32i,zicsr>=%zu B\n",
@@ -254,20 +254,20 @@ CVMT_CASE(struct_checks) {
     /// 在给定 pc 上放一条指令并单步；返回是否得到指定类型的陷入
     template <class Ex, class... Ext>
     bool steps_to_trap(std::uint64_t pc, std::uint32_t inst, std::uint16_t width) {
-        cvm::vm<Ext...> machine{mem_size};
+        cvm2::vm<Ext...> machine{mem_size};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(pc);
         if (width == 2)
             machine.mem().template store<std::uint16_t>(base, static_cast<std::uint16_t>(inst));
         else
             machine.mem().template store<std::uint32_t>(base, inst);
-        const cvm::trap_ptr t = machine.step();
+        const cvm2::trap_ptr t = machine.step();
         return t && std::holds_alternative<Ex>(*t);
     }
 
     /// 放一条指令单步后取 pc；抛异常返回 0
     template <class... Ext>
     std::uint64_t step_pc(std::uint32_t inst, std::uint16_t width) {
-        cvm::vm<Ext...> machine{mem_size};
+        cvm2::vm<Ext...> machine{mem_size};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         if (width == 2)
             machine.mem().template store<std::uint16_t>(base, static_cast<std::uint16_t>(inst));
@@ -286,19 +286,19 @@ CVMT_CASE(behavior_checks) {
 
         // 未启用 C：32 位指令照常，16 位编码非法
         check(step_pc<rv32>(addi, 4) == base + 4, "未启用 C：addi 应前进 4");
-        check(steps_to_trap<cvm::illegal_instruction, rv32>(base, cnop, 2),
+        check(steps_to_trap<cvm2::illegal_instruction, rv32>(base, cnop, 2),
               "未启用 C：16 位编码应报非法指令");
 
         // 未启用 C：pc 必须 4 字节对齐
-        check(steps_to_trap<cvm::misaligned_fetch, rv32>(base + 2, addi, 4),
+        check(steps_to_trap<cvm2::misaligned_fetch, rv32>(base + 2, addi, 4),
               "未启用 C：pc 非 4 对齐应报 misaligned_fetch");
 
         // 启用 C：16 位指令可执行，pc 前进 2；奇数 pc 仍非法
         check(step_pc<rv32, isa::c>(cnop, 2) == base + 2, "启用 C：c.nop 应前进 2");
-        check(steps_to_trap<cvm::misaligned_fetch, rv32, isa::c>(base + 1, addi, 4),
+        check(steps_to_trap<cvm2::misaligned_fetch, rv32, isa::c>(base + 1, addi, 4),
               "启用 C：pc 奇数应报 misaligned_fetch");
         {
-            cvm::vm<rv32, isa::c> machine{mem_size};
+            cvm2::vm<rv32, isa::c> machine{mem_size};
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base + 2);
             machine.mem().template store<std::uint32_t>(base + 2, addi);
             machine.step();
@@ -307,11 +307,11 @@ CVMT_CASE(behavior_checks) {
         }
 
         // 未启用 Zicsr：csrr* 不在表里
-        check(steps_to_trap<cvm::illegal_instruction, rv32>(base, csrrw, 4),
+        check(steps_to_trap<cvm2::illegal_instruction, rv32>(base, csrrw, 4),
               "未启用 Zicsr：csrrw 应报非法指令");
         // 启用 Zicsr：能执行并读到 mscratch
         {
-            cvm::vm<rv32, isa::zicsr> machine{mem_size};
+            cvm2::vm<rv32, isa::zicsr> machine{mem_size};
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.regs().csr.write(0x340, 0x1234'5678u);
             machine.mem().template store<std::uint32_t>(base, csrrw);
@@ -325,10 +325,10 @@ CVMT_CASE(behavior_checks) {
 
         // 未启用 M：乘除编码不在表里；启用后能算出低 32 位乘积
         const std::uint32_t mul = enc::R::encode(0x33, 5, 0, 6, 7, 0x01);
-        check(steps_to_trap<cvm::illegal_instruction, rv32>(base, mul, 4),
+        check(steps_to_trap<cvm2::illegal_instruction, rv32>(base, mul, 4),
               "未启用 M：mul 应报非法指令");
         {
-            cvm::vm<rv32, isa::m> machine{mem_size};
+            cvm2::vm<rv32, isa::m> machine{mem_size};
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.regs().x.st(6, 0xFFFF'FFFFu);
             machine.regs().x.st(7, 2u);
@@ -339,21 +339,21 @@ CVMT_CASE(behavior_checks) {
 
         // 浮点的 fcsr 属于 F，与 Zicsr 无关：启用 F 就该有
         check(!has_freg<regs32z>::value, "只启用 Zicsr 不应带来浮点寄存器");
-        check(has_freg<cvm::vcpu<rv32, isa::f>::regs_t>::value, "启用 F 应带浮点寄存器组");
+        check(has_freg<cvm2::vcpu<rv32, isa::f>::regs_t>::value, "启用 F 应带浮点寄存器组");
 
         // FENCE.TSO is a mandatory FENCE encoding and uses the same, stronger host fence.
         check(has_handler(cpu32::inst_map, fence_tso), "base I implementation registers FENCE.TSO");
         check(step_pc<rv32>(fence_tso, 4) == base + 4, "FENCE.TSO completes and advances pc");
 
         // ------------------------------------------------ Zifencei
-        check(steps_to_trap<cvm::illegal_instruction, rv32>(base, fence_i, 4),
+        check(steps_to_trap<cvm2::illegal_instruction, rv32>(base, fence_i, 4),
               "未启用 Zifencei：fence.i 应报非法指令");
         check(step_pc<rv32, isa::zifencei>(fence_i, 4) == base + 4,
               "启用 Zifencei：fence.i 应前进 4");
 
         // RV64 的 Q0/3 是 C.LD，不能被 C.FLW 顶掉
         {
-            cvm::vm<rv64, isa::f, isa::d, isa::c> machine{mem_size};
+            cvm2::vm<rv64, isa::f, isa::d, isa::c> machine{mem_size};
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.regs().x.st(8, base + 16);
             machine.mem().template store<std::uint16_t>(base, 0x6000u); // c.ld x8, 0(x8)
@@ -366,13 +366,13 @@ CVMT_CASE(behavior_checks) {
         // ------------------------------------------------ A
         const std::uint32_t amoadd_w = enc::R::encode(0x2F, 7, 2, 5, 6, 0x00);
         const std::uint32_t amoadd_d = enc::R::encode(0x2F, 7, 3, 5, 6, 0x00);
-        check(steps_to_trap<cvm::illegal_instruction, rv32>(base, amoadd_w, 4),
+        check(steps_to_trap<cvm2::illegal_instruction, rv32>(base, amoadd_w, 4),
               "未启用 A：amoadd.w 应报非法指令");
-        check(steps_to_trap<cvm::illegal_instruction, rv32, isa::a>(base, amoadd_d, 4),
+        check(steps_to_trap<cvm2::illegal_instruction, rv32, isa::a>(base, amoadd_d, 4),
               "RV32 启用 A：amoadd.d 仍应非法（只有 RV64 注册）");
 
         {
-            cvm::vm<rv32, isa::a> machine{mem_size};
+            cvm2::vm<rv32, isa::a> machine{mem_size};
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.regs().x.st(5, 0x100);
             machine.regs().x.st(6, 5);
@@ -386,8 +386,8 @@ CVMT_CASE(behavior_checks) {
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.regs().x.st(5, 0x102);
             machine.mem().template store<std::uint32_t>(base, amoadd_w);
-            const cvm::trap_ptr t = machine.step();
-            check(t && std::holds_alternative<cvm::misaligned_access>(*t),
+            const cvm2::trap_ptr t = machine.step();
+            check(t && std::holds_alternative<cvm2::misaligned_access>(*t),
                   "启用 A：未对齐的 amoadd.w 应报 misaligned_access");
         }
 
@@ -402,24 +402,24 @@ CVMT_CASE(behavior_checks) {
         constexpr std::uint32_t csrr_minstret = enc::I::encode(0x73, 7, 2, 0, 0xB02);
         constexpr std::uint32_t csrrw_mcycle = enc::I::encode(0x73, 0, 1, 0, 0xB00);
         constexpr std::uint32_t csrrw_minstret = enc::I::encode(0x73, 0, 1, 0, 0xB02);
-        check(steps_to_trap<cvm::illegal_instruction, rv32, isa::zicsr>(base, csrr_cycle, 4),
+        check(steps_to_trap<cvm2::illegal_instruction, rv32, isa::zicsr>(base, csrr_cycle, 4),
               "未启用 Zicntr：读 cycle 应报非法指令");
-        check(steps_to_trap<cvm::illegal_instruction, rv32, isa::zicsr>(base, csrr_mcycle, 4),
+        check(steps_to_trap<cvm2::illegal_instruction, rv32, isa::zicsr>(base, csrr_mcycle, 4),
               "未启用 Zicntr：读 mcycle 应报非法指令");
-        check(steps_to_trap<cvm::illegal_instruction, rv32, isa::zicsr>(base, csrr_minstret, 4),
+        check(steps_to_trap<cvm2::illegal_instruction, rv32, isa::zicsr>(base, csrr_minstret, 4),
               "未启用 Zicntr：读 minstret 应报非法指令");
-        check(steps_to_trap<cvm::illegal_instruction, rv32, isa::zicsr>(base, csrrw_mcycle, 4),
+        check(steps_to_trap<cvm2::illegal_instruction, rv32, isa::zicsr>(base, csrrw_mcycle, 4),
               "未启用 Zicntr：写 mcycle 应报非法指令");
-        check(steps_to_trap<cvm::illegal_instruction, rv32, isa::zicsr>(base, csrrw_minstret, 4),
+        check(steps_to_trap<cvm2::illegal_instruction, rv32, isa::zicsr>(base, csrrw_minstret, 4),
               "未启用 Zicntr：写 minstret 应报非法指令");
-        check(steps_to_trap<cvm::illegal_instruction, rv64, isa::zicsr, isa::zicntr>(
+        check(steps_to_trap<cvm2::illegal_instruction, rv64, isa::zicsr, isa::zicntr>(
                   base, csrr_high, 4),
               "RV64 上 cycleh 是保留地址，应报非法指令");
-        check(steps_to_trap<cvm::illegal_instruction, rv64, isa::zicsr, isa::zicntr>(
+        check(steps_to_trap<cvm2::illegal_instruction, rv64, isa::zicsr, isa::zicntr>(
                   base, csrr_timeh, 4),
               "RV64 上 timeh 是保留地址，应报非法指令");
         {
-            cvm::vm<rv32, isa::zicsr, isa::zicntr> machine{mem_size};
+            cvm2::vm<rv32, isa::zicsr, isa::zicntr> machine{mem_size};
             const std::uint32_t addi0 = enc::I::encode(0x13, 0, 0, 0, 0);
             for (int i = 0; i < 10; ++i) {
                 machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
@@ -457,8 +457,8 @@ CVMT_CASE(behavior_checks) {
             const auto gap_before     = cycle_before - instret_before;
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.mem().template store<std::uint32_t>(base, csrrw_cycle);
-            const cvm::trap_ptr ro = machine.step();
-            check(ro && std::holds_alternative<cvm::illegal_instruction>(*ro),
+            const cvm2::trap_ptr ro = machine.step();
+            check(ro && std::holds_alternative<cvm2::illegal_instruction>(*ro),
                   "写只读计数器应报非法指令");
             check(machine.regs().ctr.cycle == cycle_before + 1,
                   "异常周期仍应推进周期计数");
@@ -494,7 +494,7 @@ CVMT_CASE(behavior_checks) {
         }
         // 计数器是每台机器自己的状态，两台机器互不干扰
         {
-            cvm::vm<rv32, isa::zicsr, isa::zicntr> a{mem_size}, b{mem_size};
+            cvm2::vm<rv32, isa::zicsr, isa::zicntr> a{mem_size}, b{mem_size};
             const std::uint32_t addi0 = enc::I::encode(0x13, 0, 0, 0, 0);
             for (auto* m : {&a, &a, &a, &b}) {
                 m->regs().pc = static_cast<decltype(m->regs().pc)>(base);
@@ -506,7 +506,7 @@ CVMT_CASE(behavior_checks) {
         }
         // RV64 的 rdtime 直接给出完整 64 位，不需要 *h
         {
-            cvm::vm<rv64, isa::zicsr, isa::zicntr> machine{mem_size};
+            cvm2::vm<rv64, isa::zicsr, isa::zicntr> machine{mem_size};
             machine.regs().ctr.time_frozen = true;
             machine.regs().ctr.time_base   = 0x1'0000'0042ull;
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
@@ -520,5 +520,5 @@ CVMT_CASE(behavior_checks) {
 } // namespace
 
 int main(int argc, char** argv) {
-    return cvmtest::main_all(argc, argv);
+    return cvm2test::main_all(argc, argv);
 }

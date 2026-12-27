@@ -1,5 +1,5 @@
 // riscv-tests 差分：同一份 ELF 分别交给 cvm 与 qemu 执行，停在同一个 test_end，
-// 再逐字节比对物理内存。装载走库的 cvm::load，单步循环走库的 cvm::debug——
+// 再逐字节比对物理内存。装载走库的 cvm2::load，单步循环走库的 cvm2::debug——
 // 差分驱动只负责编译用例、起 qemu 与判卷。
 //
 // 停靠点由 tests/guest/rvtests/env/riscv_test.h 定义的 test_end 决定（测试末尾的死循环）：
@@ -28,8 +28,8 @@
 #include <thread>
 #include <vector>
 
-#include "cvm/cvm.hpp"
-#include "cvm/debug/debug.hpp"
+#include "cvm2/cvm.hpp"
+#include "cvm2/debug/debug.hpp"
 #include "../framework/framework.hpp"
 
 namespace {
@@ -52,30 +52,30 @@ namespace {
         std::vector<std::byte> mem;
     };
 
-    using isa32     = cvm::isa::rv32i;
-    using isa64     = cvm::isa::rv64i;
-    using isa_c     = cvm::isa::c;
-    using isa_zicsr = cvm::isa::zicsr;
-    using isa_zicntr = cvm::isa::zicntr;
-    using isa_sv32   = cvm::isa::sv32;
-    using isa_sv39   = cvm::isa::sv39;
-    using isa_m     = cvm::isa::m;
-    using isa_f     = cvm::isa::f;
-    using isa_d     = cvm::isa::d;
-    using isa_a     = cvm::isa::a;
-    using isa_u     = cvm::isa::mode_u;
-    using isa_s     = cvm::isa::mode_s;
+    using isa32     = cvm2::isa::rv32i;
+    using isa64     = cvm2::isa::rv64i;
+    using isa_c     = cvm2::isa::c;
+    using isa_zicsr = cvm2::isa::zicsr;
+    using isa_zicntr = cvm2::isa::zicntr;
+    using isa_sv32   = cvm2::isa::sv32;
+    using isa_sv39   = cvm2::isa::sv39;
+    using isa_m     = cvm2::isa::m;
+    using isa_f     = cvm2::isa::f;
+    using isa_d     = cvm2::isa::d;
+    using isa_a     = cvm2::isa::a;
+    using isa_u     = cvm2::isa::mode_u;
+    using isa_s     = cvm2::isa::mode_s;
     // p 系列的链接骨架里有 fence.i，Zifencei 独立后每个配置都得挂上
-    using isa_zif   = cvm::isa::zifencei;
+    using isa_zif   = cvm2::isa::zifencei;
 
     // 超集：一位宽一组，基准配置里有的它都有，用来证明「多启用不改变结果」
     // 超集只在基准配置上加「不改解码宽度」的扩展：C 会改变指令流的
     // 取指宽度，对含裸字写入的镜像（如 icache-alias）不是正交增量，
     // 所以默认超集不带 C；带 C 的版本专供压缩指令套件复跑
-    using all32 = cvm::vm<isa32, isa_m, isa_a, isa_f, isa_d, isa_zicsr, isa_zif>;
-    using all64 = cvm::vm<isa64, isa_m, isa_a, isa_f, isa_d, isa_zicsr, isa_zif>;
-    using all32c = cvm::vm<isa32, isa_m, isa_a, isa_f, isa_d, isa_c, isa_zicsr, isa_zif>;
-    using all64c = cvm::vm<isa64, isa_m, isa_a, isa_f, isa_d, isa_c, isa_zicsr, isa_zif>;
+    using all32 = cvm2::vm<isa32, isa_m, isa_a, isa_f, isa_d, isa_zicsr, isa_zif>;
+    using all64 = cvm2::vm<isa64, isa_m, isa_a, isa_f, isa_d, isa_zicsr, isa_zif>;
+    using all32c = cvm2::vm<isa32, isa_m, isa_a, isa_f, isa_d, isa_c, isa_zicsr, isa_zif>;
+    using all64c = cvm2::vm<isa64, isa_m, isa_a, isa_f, isa_d, isa_c, isa_zicsr, isa_zif>;
 
     enum class IsaKind {
         rv32i, rv32ic, rv32im, rv32ia, rv32mi, rv32si, rv32f, rv32d,
@@ -88,23 +88,23 @@ namespace {
     };
 
     /// 访存失败的三种类别，报告里按它写「读 / 写 / 取指」
-    constexpr const char* acc_name(cvm::memory_fault::access a) noexcept {
-        return a == cvm::memory_fault::access::store         ? "写"
-               : a == cvm::memory_fault::access::instruction ? "取指"
+    constexpr const char* acc_name(cvm2::memory_fault::access a) noexcept {
+        return a == cvm2::memory_fault::access::store         ? "写"
+               : a == cvm2::memory_fault::access::instruction ? "取指"
                                                              : "读";
     }
 
     /// 把陷入对象翻成一行现场说明
-    std::string note_of(const cvm::trap& t, std::uint64_t pc) {
-        if (const auto* e = std::get_if<cvm::illegal_instruction>(&t))
+    std::string note_of(const cvm2::trap& t, std::uint64_t pc) {
+        if (const auto* e = std::get_if<cvm2::illegal_instruction>(&t))
             return std::format("非法指令 {:#010x} @ {:#x}", e->inst, pc);
-        if (const auto* e = std::get_if<cvm::memory_fault>(&t))
+        if (const auto* e = std::get_if<cvm2::memory_fault>(&t))
             return std::format("{}访问 {:#x} 长 {}", acc_name(e->kind), e->addr, e->len);
-        if (const auto* e = std::get_if<cvm::misaligned_access>(&t))
+        if (const auto* e = std::get_if<cvm2::misaligned_access>(&t))
             return std::format("{}地址 {:#x} 未对齐", e->store ? "写" : "读", e->addr);
-        if (const auto* e = std::get_if<cvm::page_fault>(&t))
+        if (const auto* e = std::get_if<cvm2::page_fault>(&t))
             return std::format("页错误 @ {:#x}", e->vaddr);
-        if (const auto* e = std::get_if<cvm::environment_call>(&t))
+        if (const auto* e = std::get_if<cvm2::environment_call>(&t))
             return std::format("主动陷入 长度 {}", e->len);
         return std::format("取指地址未对齐 @ {:#x}", pc);
     }
@@ -114,21 +114,21 @@ namespace {
     Result run_machine(const std::string& elf) {
         Result r;
         VM machine{kMemSize};
-        auto loaded = cvm::load::load_vm(machine, elf, false);
-        if (loaded.err.state != cvm::load::load_fault::kind::none) {
+        auto loaded = cvm2::load::load_vm(machine, elf, false);
+        if (loaded.err.state != cvm2::load::load_fault::kind::none) {
             r.note = std::format("装载失败（kind={}）", static_cast<int>(loaded.err.state));
             return r;
         }
-        const auto rep = cvm::debug::run_until(machine, loaded.img.stop, kMaxSteps);
+        const auto rep = cvm2::debug::run_until(machine, loaded.img.stop, kMaxSteps);
         switch (rep.how) {
-        case cvm::debug::stop::reached:
+        case cvm2::debug::stop::reached:
             r.verdict = Verdict::pass;
             break;
-        case cvm::debug::stop::trap:
+        case cvm2::debug::stop::trap:
             r.verdict = Verdict::unsupported;
             r.note    = note_of(*rep.err, machine.pc());
             break;
-        case cvm::debug::stop::budget:
+        case cvm2::debug::stop::budget:
             r.verdict = Verdict::fail;
             r.note    = std::format("超出 {} 步仍未到 test_end", kMaxSteps);
             break;
@@ -146,34 +146,34 @@ namespace {
 
     Result run_one(IsaKind kind, const std::string& elf) {
         switch (kind) {
-        case IsaKind::rv32i:   return run_machine<cvm::vm<isa32, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv32ic:  return run_machine<cvm::vm<isa32, isa_c, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv32im:  return run_machine<cvm::vm<isa32, isa_m, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv32ia:  return run_machine<cvm::vm<isa32, isa_a, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv32mi:  return run_machine<cvm::vm<isa32, isa_c, isa_zicsr, isa_zicntr, isa_sv32, isa_s, isa_u, isa_zif>>(elf);
-        case IsaKind::rv32si:  return run_machine<cvm::vm<isa32, isa_c, isa_zicsr, isa_zicntr, isa_sv32, isa_s, isa_u, isa_zif>>(elf);
-        case IsaKind::rv32f:   return run_machine<cvm::vm<isa32, isa_f, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv32d:   return run_machine<cvm::vm<isa32, isa_f, isa_d, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32i:   return run_machine<cvm2::vm<isa32, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32ic:  return run_machine<cvm2::vm<isa32, isa_c, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32im:  return run_machine<cvm2::vm<isa32, isa_m, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32ia:  return run_machine<cvm2::vm<isa32, isa_a, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32mi:  return run_machine<cvm2::vm<isa32, isa_c, isa_zicsr, isa_zicntr, isa_sv32, isa_s, isa_u, isa_zif>>(elf);
+        case IsaKind::rv32si:  return run_machine<cvm2::vm<isa32, isa_c, isa_zicsr, isa_zicntr, isa_sv32, isa_s, isa_u, isa_zif>>(elf);
+        case IsaKind::rv32f:   return run_machine<cvm2::vm<isa32, isa_f, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32d:   return run_machine<cvm2::vm<isa32, isa_f, isa_d, isa_zicsr, isa_zif>>(elf);
         case IsaKind::rv32all: return run_machine<all32>(elf);
         case IsaKind::rv32allc: return run_machine<all32c>(elf);
-        case IsaKind::rv32ma: return run_machine<cvm::vm<isa32, isa_m, isa_a, isa_zicsr,
+        case IsaKind::rv32ma: return run_machine<cvm2::vm<isa32, isa_m, isa_a, isa_zicsr,
                                                    isa_zif>>(elf);
-        case IsaKind::rv32allsu: return run_machine<cvm::vm<isa32, isa_m, isa_a, isa_f, isa_d,
+        case IsaKind::rv32allsu: return run_machine<cvm2::vm<isa32, isa_m, isa_a, isa_f, isa_d,
                                                      isa_c, isa_zicsr, isa_zicntr, isa_sv32,
                                                      isa_zif, isa_s, isa_u>>(elf);
-        case IsaKind::rv64i:   return run_machine<cvm::vm<isa64, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv64ic:  return run_machine<cvm::vm<isa64, isa_c, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv64im:  return run_machine<cvm::vm<isa64, isa_m, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv64ia:  return run_machine<cvm::vm<isa64, isa_a, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv64mi:  return run_machine<cvm::vm<isa64, isa_c, isa_zicsr, isa_zicntr, isa_sv39, isa_s, isa_u, isa_zif>>(elf);
-        case IsaKind::rv64si:  return run_machine<cvm::vm<isa64, isa_c, isa_zicsr, isa_zicntr, isa_sv39, isa_s, isa_u, isa_zif>>(elf);
-        case IsaKind::rv64f:   return run_machine<cvm::vm<isa64, isa_f, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv64d:   return run_machine<cvm::vm<isa64, isa_f, isa_d, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64i:   return run_machine<cvm2::vm<isa64, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64ic:  return run_machine<cvm2::vm<isa64, isa_c, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64im:  return run_machine<cvm2::vm<isa64, isa_m, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64ia:  return run_machine<cvm2::vm<isa64, isa_a, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64mi:  return run_machine<cvm2::vm<isa64, isa_c, isa_zicsr, isa_zicntr, isa_sv39, isa_s, isa_u, isa_zif>>(elf);
+        case IsaKind::rv64si:  return run_machine<cvm2::vm<isa64, isa_c, isa_zicsr, isa_zicntr, isa_sv39, isa_s, isa_u, isa_zif>>(elf);
+        case IsaKind::rv64f:   return run_machine<cvm2::vm<isa64, isa_f, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64d:   return run_machine<cvm2::vm<isa64, isa_f, isa_d, isa_zicsr, isa_zif>>(elf);
         case IsaKind::rv64all: return run_machine<all64>(elf);
         case IsaKind::rv64allc: return run_machine<all64c>(elf);
-        case IsaKind::rv64ma: return run_machine<cvm::vm<isa64, isa_m, isa_a, isa_zicsr,
+        case IsaKind::rv64ma: return run_machine<cvm2::vm<isa64, isa_m, isa_a, isa_zicsr,
                                                    isa_zif>>(elf);
-        case IsaKind::rv64allsu: return run_machine<cvm::vm<isa64, isa_m, isa_a, isa_f, isa_d,
+        case IsaKind::rv64allsu: return run_machine<cvm2::vm<isa64, isa_m, isa_a, isa_f, isa_d,
                                                      isa_c, isa_zicsr, isa_zicntr, isa_sv39,
                                                      isa_zif, isa_s, isa_u>>(elf);
         }
@@ -247,7 +247,7 @@ namespace {
     // 所有配置都挂 Zicsr + Zifencei：陷入骨架要写 mtvec，fence.i 已拆出 I。
     // mi 套件要陷入交付（交付层随监督/用户标签出现），配置挂 mode_u；
     // si 套件再挂 mode_s，骨架里放开 PMP。
-    // UF/UD 用上游原版用例源码，只有 env 的启动骨架做了 cvm/qemu 两侧对齐；
+    // UF/UD 用上游原版用例源码，只有 env 的启动骨架做了 cvm2/qemu 两侧对齐；
     // 上游 isa/Makefile 的 march 是 rv32g/rv64g，这里按 cvm 的 ISA 标签拆开写。
     // rv32ud/move.S 上游自带 TODO（用了仅 RV64 的 fmv.d.x/fmv.x.d），RV32 汇编不过。
     // 最后两组是本仓库自带的 CSR 用例（qemu 侧走 system 链路，同其余套件）。
@@ -394,8 +394,8 @@ int main(int argc, char** argv) {
 
     // 用例逐个靠交叉 gcc 现编；工具链缺失时整档跳过，不逐条报编译失败
     try {
-        cvmtest::require_tool("riscv64-unknown-elf-gcc");
-    } catch (const cvmtest::skipped& s) {
+        cvm2test::require_tool("riscv64-unknown-elf-gcc");
+    } catch (const cvm2test::skipped& s) {
         std::printf("SKIP  %s\n", s.why.c_str());
         return 77;
     }

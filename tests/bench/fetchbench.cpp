@@ -9,13 +9,13 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "cvm/cvm.hpp"
+#include "cvm2/cvm.hpp"
 
 namespace {
 
-    namespace isa = cvm::isa;
-    namespace enc = cvm::detail::decode;
-    using vm_t = cvm::vm<isa::rv64i, isa::c>;
+    namespace isa = cvm2::isa;
+    namespace enc = cvm2::detail::decode;
+    using vm_t = cvm2::vm<isa::rv64i, isa::c>;
     using steady_clock = std::chrono::steady_clock;
 
     constexpr std::uint64_t mem_size = 1u << 20;
@@ -55,7 +55,7 @@ namespace {
             sink = 0;
             for (std::uint64_t i = 0; i < n; ++i) {
                 const std::uint64_t pc = code_base + 2 + (i & 15u) * 8;
-                sink += cvm::detail::exec::fetch<true>(vm.mem(), pc).inst;
+                sink += cvm2::detail::exec::fetch<true>(vm.mem(), pc).inst;
             }
         });
         g_sink = sink;
