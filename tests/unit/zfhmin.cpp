@@ -109,6 +109,41 @@ CVMT_CASE(zfhmin_s_to_h_all_rounding_modes_and_accrued_flags) {
     }
 }
 
+CVMT_CASE(zfhmin_s_to_h_underflow_rounding_and_flags) {
+    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
+
+    // 2^-25 is exactly halfway between zero and the minimum H subnormal.
+    m.regs().f.st(10, 0xFFFF'FFFF'3300'0000ull);
+    m.regs().f.fcsr = 0x08; // Preserve accrued DZ while adding UF|NX.
+    check(!run(m, r(15, 0, 10, 0, 0x22)), "FCVT.H.S accepts a tiny RNE tie");
+    check(m.regs().f.ld(15) == 0xFFFF'FFFF'FFFF'0000ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x0B,
+          "tiny RNE tie rounds to zero and accrues UF|NX");
+
+    m.regs().f.fcsr = 0x08;
+    m.regs().pc = 0;
+    check(!run(m, r(15, 3, 10, 0, 0x22)), "FCVT.H.S accepts RUP for a tiny value");
+    check(m.regs().f.ld(15) == 0xFFFF'FFFF'FFFF'0001ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x0B,
+          "positive tiny RUP rounds to minimum H subnormal and accrues UF|NX");
+
+    m.regs().f.st(10, 0xFFFF'FFFF'B300'0000ull);
+    m.regs().f.fcsr = 0x08;
+    m.regs().pc = 0;
+    check(!run(m, r(15, 2, 10, 0, 0x22)), "FCVT.H.S accepts RDN for a negative tiny value");
+    check(m.regs().f.ld(15) == 0xFFFF'FFFF'FFFF'8001ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x0B,
+          "negative tiny RDN rounds to minimum negative H subnormal and accrues UF|NX");
+
+    m.regs().f.st(10, 0xFFFF'FFFF'3380'0000ull); // Exactly 2^-24, minimum H subnormal.
+    m.regs().f.fcsr = 0x08;
+    m.regs().pc = 0;
+    check(!run(m, r(15, 0, 10, 0, 0x22)), "FCVT.H.S accepts an exact minimum subnormal");
+    check(m.regs().f.ld(15) == 0xFFFF'FFFF'FFFF'0001ull &&
+              (m.regs().f.fcsr & 0x1Fu) == 0x08,
+          "exact minimum H subnormal raises neither UF nor NX and preserves accrued DZ");
+}
+
 CVMT_CASE(zfhmin_dynamic_rounding_mode_and_reserved_frm) {
     cvm::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
     m.regs().f.st(10, 0xFFFF'FFFF'3F80'1000ull); // midpoint: 1 + 1/2048

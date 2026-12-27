@@ -528,6 +528,36 @@ CVMT_CASE(vector_carry_zvkt_mask_results_all_widths_and_forms) {
 }
 
 
+
+CVMT_CASE(vector_carry_vstart_equal_vl_preserves_data_and_mask_tails) {
+    constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
+    vm64 m{0x4000};
+    configure(m, 1u << 6); // e8,m1; vta=1 makes accidental tail updates visible.
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 4;
+    m.regs().v.reg[vd] = {0x0123456789ABCDEFull, 0xFEDCBA9876543210ull};
+    const auto data_before = m.regs().v.reg[vd];
+    put(m.regs().v.reg, vs1, 0, 8, 0xFF);
+    put(m.regs().v.reg, vs2, 0, 8, 1);
+
+    check(!execute(m, carry_inst(0x10, 0, vd, vs1, vs2, false)),
+          "vadc executes when vstart equals vl");
+    check(m.regs().v.reg[vd] == data_before,
+          "vadc leaves body and agnostic tail elements untouched when vstart equals vl");
+    check(m.regs().v.csr.vstart == 0,
+          "vadc clears vstart when vstart equals vl");
+
+    m.regs().v.csr.vstart = 4;
+    m.regs().v.reg[vd] = {0xA55AA55A3CC3C33Cull, 0x5AA55AA5C33C3CC3ull};
+    const auto mask_before = m.regs().v.reg[vd];
+    check(!execute(m, carry_inst(0x11, 0, vd, vs1, vs2, false)),
+          "vmadc executes when vstart equals vl");
+    check(m.regs().v.reg[vd] == mask_before,
+          "vmadc leaves body and agnostic mask tail elements untouched when vstart equals vl");
+    check(m.regs().v.csr.vstart == 0,
+          "vmadc clears vstart when vstart equals vl");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

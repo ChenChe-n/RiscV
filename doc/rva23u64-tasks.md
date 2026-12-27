@@ -37,6 +37,8 @@
 - **Zfa 舍入状态补测**：FROUND.S/D 的负零、负无穷，FROUNDNX.S/D 五种静态舍入模式、NX/sticky flags/frm 保持、精确输入和 reserved rm trap 均有新增回归；FLI.S 32 个 selector 核对完整 NaN-boxed 64 位结果。GCC Release `zfa` 通过，未发现实现缺陷。
 - **U-mode MRET 权限补测**：新增真实取指路径测试，验证 U-mode MRET 以非法指令陷入并精确写入 mcause/mepc/mtval；GCC Release `priv` 通过。
 - **Zbb/Zbs precise-trap 补测**：reserved RV32 BSETI 和已有非法 Zbb 编码现在核对 faulting PC 与 rd 不变；GCC Release `zbb`、`zbs` 定向测试 2/2 通过。
+- **RVV carry vstart 边界**：补 `vstart == vl` 时 VADC/VMADC 完整目标向量保持（含 vta 尾部）并清零 vstart 的回归；GCC Release `vector_carry` 通过。
+- **Zfhmin underflow**：补 FCVT.H.S 正负最小次正规数附近的 RNE/RUP/RDN、UF|NX 与 sticky flags 检查；GCC Release `zfhmin` 通过，未发现实现缺陷。
 - **本轮 RVV 增量**：补上缺失的 `vrsub.vi` handler，按 5-bit signed immediate 执行 `simm5 - vs2`，覆盖四种 SEW、mask/tail policy、vstart、重叠、V gating；新增 RVA23U64 profile 的 U-mode 指令取址集成测试。`vector_integer` 与 `rva23_profile` 定向测试通过，GCC Release `unit` 标签 48/48 通过。RVV 整数全指令矩阵仍未验收，因此对应待办保留。
 - **本轮 FCLASS 编码修正**：FCLASS.S/D 现在拒绝保留的非零 `rs2` 编码；新增精确非法指令测试，确认 PC 与目标寄存器不变。GCC Release 全量构建 118/118 成功，`software_float`、`vector_integer`、`rva23_profile` 定向测试 3/3 通过，unit 标签 48/48 通过。
 - **最近统一验收（2026-12-27）**：GCC Release `cmake --build build-rva23-gcc -j 8` 全量构建 116/116 成功；完整 unit 标签 CTest 48/48 通过。之前 118/118 是旧构建图的计数，本次实际构建为 116/116。
