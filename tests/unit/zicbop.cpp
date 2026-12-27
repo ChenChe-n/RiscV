@@ -126,6 +126,17 @@ CVMT_CASE(zicbop_vm_dispatch) {
     const auto trap = machine.step();
     check(!trap, "enabled Zicbop encoding executes through normal vm dispatch");
     check(machine.pc() == pc + 4, "vm dispatch advances PC");
+
+    cvm::vm<isa::rv64i, isa::zicbop> invalid_address_machine{0x4000};
+    invalid_address_machine.regs().pc = pc;
+    invalid_address_machine.regs().x.st(5, UINT64_MAX);
+    invalid_address_machine.mem().template store<std::uint32_t>(
+        pc, zicbop::encode(zicbop::kind::read, 5, 0x7F));
+    const auto invalid_address_trap = invalid_address_machine.step();
+    check(!invalid_address_trap,
+          "PREFETCH.R to an inaccessible address does not raise a synchronous exception");
+    check(invalid_address_machine.pc() == pc + 4,
+          "inaccessible-address prefetch still advances PC");
 }
 
 int main(int argc, char** argv) {

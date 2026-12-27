@@ -110,6 +110,20 @@ CVMT_CASE(zvkt_zvbc_vclmul_preserves_masked_and_tail_lanes) {
           "vta=0 preserves the tail destination lane");
 }
 
+CVMT_CASE(zvbc_allows_v0_as_masked_source) {
+    auto m = start<isa::rv64i, isa::v, isa::zvbc>(opv(4, 3, 0, 2, 0x0C, false), 2);
+    auto& v = m.regs().v;
+    v.reg[0][0] = 0b11; // Active lanes 0 and 1; also source element 0 is 3.
+    cvm::detail::exec::vector::set_element(v, 3, 0, 64, 5);
+    cvm::detail::exec::vector::set_element(v, 3, 1, 64, 7);
+
+    check(step_ok(m), "masked vclmul.vv permits v0 as a source operand");
+    check(cvm::detail::exec::vector::element(v, 4, 0, 64) == 0x0F,
+          "v0 source data participates in the active lane carry-less product");
+    check(cvm::detail::exec::vector::element(v, 4, 1, 64) == 0,
+          "v0 source data is read for the second active lane");
+}
+
 CVMT_CASE(zvbc_rejects_non_e64_and_preserves_overlapping_sources) {
     auto invalid = start<isa::rv64i, isa::v, isa::zvbc>(opv(4, 3, 2, 2, 0x0C), 1);
     invalid.regs().v.csr.vtype = 0;

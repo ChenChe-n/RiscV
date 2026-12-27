@@ -8,11 +8,14 @@
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+find_package(Threads REQUIRED)
+
 # Release keeps the project's measured optimization level. F/D operations use
 # Berkeley SoftFloat and do not depend on host rounding modes or fenv compiler flags.
 # /utf-8 is required because source comments contain Chinese text.
 
 add_library(cvm_flags INTERFACE)
+target_link_libraries(cvm_flags INTERFACE Threads::Threads)
 if(MSVC)
     # /wd4458、/wd4459 是「局部名遮蔽成员 / 遮蔽全局」，对应 gcc 的 -Wshadow——
     # 那一档在 gcc 侧本来就没开，MSVC 侧也不单方面加码。
@@ -33,7 +36,7 @@ function(cvm_test name dir label)
     add_test(NAME ${name} COMMAND ${name})
     set_tests_properties(${name} PROPERTIES
         LABELS "${label}"
-        TIMEOUT 5
+        TIMEOUT 1
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         SKIP_RETURN_CODE 77)
 endfunction()

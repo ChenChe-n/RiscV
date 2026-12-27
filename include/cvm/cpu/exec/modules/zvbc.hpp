@@ -37,7 +37,7 @@ namespace cvm::detail::exec {
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!valid_group(vd, type) || !valid_group(vs2, type) ||
                     (!Scalar && !valid_group(rs1, type)) ||
-                    (!vm && (vd == 0 || vs2 == 0 || (!Scalar && rs1 == 0))))
+                    (!vm && vd == 0))
                     return make_trap(illegal_instruction{raw});
 
                 const auto snapshot = c.v.reg;

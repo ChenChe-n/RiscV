@@ -1,7 +1,10 @@
 // Software floating-point integration checks: bit-exact results, flags, and state isolation.
 
+#include <array>
+#include <barrier>
 #include <cfenv>
 #include <cstdint>
+#include <thread>
 #include <cstdio>
 #include <format>
 #include <tuple>
@@ -75,6 +78,47 @@ CVMT_CASE(softfloat_host_independence_and_state) {
     softfloat_exceptionFlags = old_flags;
 }
 
+CVMT_CASE(softfloat_rounding_and_flags_are_isolated_between_threads) {
+    using namespace cvm::detail::exec::softfp;
+    std::barrier sync{2};
+    std::array<std::uint32_t, 2> result{};
+    std::array<std::uint32_t, 2> flags{};
+    std::array<bool, 2> restored{};
+
+    std::thread rne{[&] {
+        softfloat_roundingMode = softfloat_round_max;
+        softfloat_detectTininess = softfloat_tininess_beforeRounding;
+        softfloat_exceptionFlags = softfloat_flag_invalid;
+        flags[0] = with_round(0, [&] {
+            sync.arrive_and_wait();
+            result[0] = api<32>::add(0x3F800000u, 0x33800000u); // 1 + 2^-24
+            sync.arrive_and_wait();
+        });
+        restored[0] = softfloat_roundingMode == softfloat_round_max &&
+                      softfloat_detectTininess == softfloat_tininess_beforeRounding &&
+                      softfloat_exceptionFlags == softfloat_flag_invalid;
+    }};
+    std::thread rup{[&] {
+        softfloat_roundingMode = softfloat_round_min;
+        softfloat_detectTininess = softfloat_tininess_afterRounding;
+        softfloat_exceptionFlags = softfloat_flag_infinite;
+        flags[1] = with_round(3, [&] {
+            sync.arrive_and_wait();
+            result[1] = api<32>::add(0x3F800000u, 0x33800000u); // 1 + 2^-24
+            sync.arrive_and_wait();
+        });
+        restored[1] = softfloat_roundingMode == softfloat_round_min &&
+                      softfloat_detectTininess == softfloat_tininess_afterRounding &&
+                      softfloat_exceptionFlags == softfloat_flag_infinite;
+    }};
+    rne.join();
+    rup.join();
+
+    check(result[0] == 0x3F800000u && result[1] == 0x3F800001u,
+          "concurrent RNE and RUP operations use independent SoftFloat rounding state");
+    check(flags[0] == 1u && flags[1] == 1u && restored[0] && restored[1],
+          "each thread accrues only its own flags and restores its SoftFloat TLS state");
+}
 CVMT_CASE(softfloat_fadd_s_d_rounding_and_flags_through_step) {
     machine s{0x4000};
     s.regs().f.st(10, 0xFFFF'FFFF'3F80'0000ull); // 1.0f
