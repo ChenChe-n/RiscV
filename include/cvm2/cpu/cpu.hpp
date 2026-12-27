@@ -66,7 +66,7 @@ namespace cvm2 {
 
         /// 这套扩展对应的内存与设备总线类型。指令层的 Mem / Io 就是它们，
         /// 由同样的扩展列表唯一确定，所以两边不会错配
-        using vram_t = ::cvm2::vram<Ext...>;
+        using memory_t = ::cvm2::memory<Ext...>;
         using vio_t  = ::cvm2::detail::vio_of<Ext...>;
 
         /// 是否启用压缩指令；决定取指宽度、对齐要求与是否建 by_quadrant
@@ -74,6 +74,6 @@ namespace cvm2 {
 
         /// 本 CPU 的指令表。类内建表要求键类型完整，基类正好满足
         static constexpr auto inst_map =
-            detail::exec::make_inst_map<regs_t, vram_t, vio_t, xlen, Ext...>();
+            detail::exec::make_inst_map<regs_t, memory_t, vio_t, xlen, Ext...>();
     };
 } // namespace cvm2

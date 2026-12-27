@@ -3,7 +3,7 @@
 // 与 Windows 侧的 sock_win.cpp 实现同一组函数指针，差异只有句柄类型、
 // 非阻塞开关与错误码，全部收在这里，库与 NAT 都看不到。
 //
-// 编译：g++ -std=c++23 -I include -c tools/net/sock_posix.cpp
+// 编译：g++ -std=c++23 -I include -c examples/linux-console/net/sock_posix.cpp
 
 #include <arpa/inet.h>
 #include <cerrno>

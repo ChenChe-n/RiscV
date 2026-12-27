@@ -299,7 +299,7 @@ namespace cvm2::isa {
         /// 平台约束：推测执行下的内存权限模型（按需选择模型，不引入指令）
         struct supm {};
 
-        /// 标签是否在扩展列表里；供 vram / vio 推导策略用
+        /// 标签是否在扩展列表里；供 memory / vio 推导策略用
         template <class E, class... Ext>
         inline constexpr bool has = (std::is_same_v<E, Ext> || ...);
 

@@ -52,8 +52,8 @@ namespace {
 
     using vm_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::vio_virtio_net>;
     static_assert(vm_t::windowed);
-    static_assert(vm_t::vram_t::window_layout().size() == 1);
-    static_assert(vm_t::vram_t::window_layout()[0].base == net_t::base_addr);
+    static_assert(vm_t::memory_t::window_layout().size() == 1);
+    static_assert(vm_t::memory_t::window_layout()[0].base == net_t::base_addr);
 
     /// 宿主侧网络的替身：形状与将来的 NAT 后端完全一致——两个函数指针、
     /// 一个 void* 上下文。这里只是把帧放进内存队列，不代表设备接口为测试

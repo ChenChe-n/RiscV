@@ -17,10 +17,10 @@ namespace {
     using base_cpu_type = cvm2::vcpu<isa::rv64i>;
     using cpu_type = cvm2::vcpu<isa::rv64i, isa::zicclsm>;
     using atomic_cpu_type = cvm2::vcpu<isa::rv64i, isa::a, isa::zicclsm>;
-    using atomic_mem_type = atomic_cpu_type::vram_t;
+    using atomic_mem_type = atomic_cpu_type::memory_t;
     using atomic_io_type = atomic_cpu_type::vio_t;
     using regs_type = cpu_type::regs_t;
-    using mem_type = cpu_type::vram_t;
+    using mem_type = cpu_type::memory_t;
     using io_type = cpu_type::vio_t;
 
     constexpr std::uint64_t base_addr = 0x1000;

@@ -34,7 +34,7 @@ CVMT_CASE(zihintntl_gating) {
           "Zihintntl 门控不应增加分派表空间");
 
     using regs_t = typename enabled::regs_t;
-    using mem_t = typename enabled::vram_t;
+    using mem_t = typename enabled::memory_t;
     using io_t = typename enabled::vio_t;
     for (const auto inst : ntl) {
         check(cvm2::detail::exec::lookup(plain::inst_map, inst) != nullptr,
@@ -45,7 +45,7 @@ CVMT_CASE(zihintntl_gating) {
     }
 
     using c_regs_t = typename c_enabled::regs_t;
-    using c_mem_t = typename c_enabled::vram_t;
+    using c_mem_t = typename c_enabled::memory_t;
     using c_io_t = typename c_enabled::vio_t;
     for (const auto inst : c_ntl) {
         check(cvm2::detail::exec::lookup(c_plain::inst_map, inst) != nullptr,

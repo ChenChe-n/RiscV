@@ -26,7 +26,7 @@
 
 namespace cvm2 {
 
-    namespace detail::vram {
+    namespace detail::memory {
         /// 不启用 A 时占零空间的占位
         struct no_reservation {};
 
@@ -67,12 +67,12 @@ namespace cvm2 {
             std::conditional_t<isa::has<isa::sv32, Ext...>,
                                sv32<protect_of<Ext...>, window_of<Ext...>, debug_of<Ext...>>,
                                base<protect_of<Ext...>, window_of<Ext...>, debug_of<Ext...>>>>;
-    } // namespace detail::vram
+    } // namespace detail::memory
 
     template <class... Ext>
-    class vram : public detail::vram::memory_model<Ext...> {
-        using base_t    = detail::vram::memory_model<Ext...>;
-        using window_t  = detail::vram::window_of<Ext...>;
+    class memory : public detail::memory::memory_model<Ext...> {
+        using base_t    = detail::memory::memory_model<Ext...>;
+        using window_t  = detail::memory::window_of<Ext...>;
         using machine_t = detail::vio_of<Ext...>;
 
         static constexpr bool has_sv32 = cvm2::isa::has<cvm2::isa::sv32, Ext...>;
@@ -83,11 +83,11 @@ namespace cvm2 {
         static constexpr bool has_debug_memory =
             cvm2::isa::has<cvm2::isa::dbg_memory, Ext...>;
 
-        static_assert(!(has_sv32 && has_sv39), "vram: sv32 与 sv39 不能共存");
+        static_assert(!(has_sv32 && has_sv39), "memory: sv32 与 sv39 不能共存");
         static_assert(!(has_sv32 && cvm2::isa::has<cvm2::isa::rv64i, Ext...>),
-                      "vram: sv32 只用于 RV32");
+                      "memory: sv32 只用于 RV32");
         static_assert(!(has_sv39 && cvm2::isa::has<cvm2::isa::rv32i, Ext...>),
-                      "vram: sv39 只用于 RV64");
+                      "memory: sv39 只用于 RV64");
 
     public:
         using base_t::fetch;
@@ -131,7 +131,7 @@ namespace cvm2 {
             return base_t::unmap(pa, len);
         }
 
-        explicit vram(std::uint64_t limit)
+        explicit memory(std::uint64_t limit)
             : base_t(limit) {}
 
         /// 物理地址上界
@@ -234,7 +234,7 @@ namespace cvm2 {
         }
 
         /// 保留集；未启用 A 时不存在
-        detail::vram::reservation& resv() noexcept
+        detail::memory::reservation& resv() noexcept
             requires has_a
         {
             return resv_;
@@ -304,7 +304,7 @@ namespace cvm2 {
                 return;
             if constexpr (base_t::has_ctx) {
                 // 跨页时两页的物理地址不相邻，末段要再翻一次。访存最大 8 字节，最多跨两页
-                if (detail::vram::page_cross(va, len)) {
+                if (detail::memory::page_cross(va, len)) {
                     const std::uint64_t room = base_t::page_size - (va & (base_t::page_size - 1));
                     resv_.note_store(first.pa, room);
                     phys_result tail = this->phys_of(va + room, page_fault::access::store);
@@ -316,8 +316,8 @@ namespace cvm2 {
             resv_.note_store(first.pa, len);
         }
 
-        CVM_NO_UNIQUE_ADDRESS std::conditional_t<has_a, detail::vram::reservation,
-                                                 detail::vram::no_reservation>
+        CVM_NO_UNIQUE_ADDRESS std::conditional_t<has_a, detail::memory::reservation,
+                                                 detail::memory::no_reservation>
             resv_{};
     };
 

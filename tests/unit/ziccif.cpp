@@ -39,7 +39,7 @@ CVMT_CASE(ziccif_aligned_word_fetch_is_single_backend_access) {
 }
 
 CVMT_CASE(ziccif_unaligned_32bit_instruction_uses_halfword_fetches) {
-    cvm2::vram<isa::rv64i, isa::c> mem{0x3000};
+    cvm2::memory<isa::rv64i, isa::c> mem{0x3000};
     constexpr std::uint64_t pc = 0x1002;
     constexpr std::uint16_t low = 0x0093;  // ADDI x1,x0,1 low half
     constexpr std::uint16_t high = 0x0010;
@@ -52,7 +52,7 @@ CVMT_CASE(ziccif_unaligned_32bit_instruction_uses_halfword_fetches) {
 }
 
 CVMT_CASE(ziccif_cross_page_halfword_fetch) {
-    cvm2::vram<isa::rv64i, isa::c> mem{0x3000};
+    cvm2::memory<isa::rv64i, isa::c> mem{0x3000};
     constexpr std::uint64_t pc = 0x0FFE;
     mem.template store<std::uint16_t>(pc, 0x0093);
     mem.template store<std::uint16_t>(pc + 2, 0x0010);
@@ -63,7 +63,7 @@ CVMT_CASE(ziccif_cross_page_halfword_fetch) {
 }
 
 CVMT_CASE(ziccif_second_half_fault_propagates) {
-    cvm2::vram<isa::rv64i, isa::c> mem{0x1000};
+    cvm2::memory<isa::rv64i, isa::c> mem{0x1000};
     constexpr std::uint64_t pc = 0x0FFE;
     mem.template store<std::uint16_t>(pc, 0x0093);
     const auto result = cvm2::detail::exec::fetch<true>(mem, pc);

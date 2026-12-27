@@ -869,8 +869,8 @@ namespace {
 
     // 用例里有 fence.i，而它已拆到 Zifencei；六张表都挂上该标签
     using fence = cvm2::isa::zifencei;
-    // 差分只验指令语义：没有分页、没有 A，裸存储就够，不必套 ISA 相关的 vram
-    using bare_mem = cvm2::detail::vram::base<cvm2::detail::vram::no_protect>;
+    // 差分只验指令语义：没有分页、没有 A，裸存储就够，不必套 ISA 相关的 memory
+    using bare_mem = cvm2::detail::memory::base<cvm2::detail::memory::no_protect>;
     constexpr auto table_rv32i =
         cvm2::detail::exec::make_inst_map<regs32, bare_mem, cvm2::vio, 32, cvm2::isa::rv32i, fence>();
     constexpr auto table_rv64i =

@@ -25,7 +25,7 @@
 
 #include "cvm2/core/trap.hpp"
 
-namespace cvm2::detail::vram {
+namespace cvm2::detail::memory {
 
     /// 没有设备的配置：零状态占位
     struct no_window {
@@ -214,4 +214,4 @@ namespace cvm2::detail::vram {
         }
     };
 
-} // namespace cvm2::detail::vram
+} // namespace cvm2::detail::memory

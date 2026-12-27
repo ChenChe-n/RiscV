@@ -101,7 +101,7 @@ namespace {
                                isa::mode_u, isa::zifencei>;
 
     static_assert(paged_dev_t::windowed);
-    static_assert(paged_dev_t::vram_t::window_layout().size() == 2);
+    static_assert(paged_dev_t::memory_t::window_layout().size() == 2);
 
     // ---- 搭台 --------------------------------------------------------------
 

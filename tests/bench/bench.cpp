@@ -31,7 +31,7 @@ namespace {
 
     using vm_t   = cvm2::vm32;
     using regs_t = typename vm_t::regs_t;
-    using mem_t  = typename vm_t::vram_t;
+    using mem_t  = typename vm_t::memory_t;
     using io_t   = typename vm_t::vio_t;
     using clock_ = std::chrono::steady_clock;
 

@@ -11,7 +11,7 @@
 
 #include "cvm2/core/mode.hpp"
 
-namespace cvm2::detail::vram {
+namespace cvm2::detail::memory {
 
     /// 页大小是存储与翻译共用的地基，真值只在这里
     inline constexpr std::uint64_t page_bits = 12;
@@ -120,4 +120,4 @@ namespace cvm2::detail::vram {
         return (va & 0xFFF) + len > 0x1000;
     }
 
-} // namespace cvm2::detail::vram
+} // namespace cvm2::detail::memory

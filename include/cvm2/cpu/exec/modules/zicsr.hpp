@@ -38,7 +38,7 @@ namespace cvm2::detail::exec {
 
             /// Mem 是否带物理内存保护；带则 pmpcfg / pmpaddr 落在这里
             template <class Mem>
-            inline constexpr bool has_pmp = ::cvm2::detail::vram::has_pmp<Mem>;
+            inline constexpr bool has_pmp = ::cvm2::detail::memory::has_pmp<Mem>;
 
             /// 计数器号：0 周期、1 时间、2 退休数；不是计数器返回 -1。
             /// HPM 范围只有 HasHpm=true 的实例才会进入编译结果。
@@ -91,7 +91,7 @@ namespace cvm2::detail::exec {
                         return true;
                     }
                     if (addr >= ca::pmpaddr0 &&
-                        addr < ca::pmpaddr0 + ::cvm2::detail::vram::pmp_entries) {
+                        addr < ca::pmpaddr0 + ::cvm2::detail::memory::pmp_entries) {
                         const unsigned i = static_cast<unsigned>(addr - ca::pmpaddr0);
                         out              = mem.pmp().addr(i);
                         return true;
@@ -112,7 +112,7 @@ namespace cvm2::detail::exec {
                         return true;
                     }
                     if (addr >= ca::pmpaddr0 &&
-                        addr < ca::pmpaddr0 + ::cvm2::detail::vram::pmp_entries) {
+                        addr < ca::pmpaddr0 + ::cvm2::detail::memory::pmp_entries) {
                         mem.pmp().set_addr(static_cast<unsigned>(addr - ca::pmpaddr0), v);
                         return true;
                     }

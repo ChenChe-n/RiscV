@@ -90,10 +90,10 @@ CVMT_CASE(rva23u64_extension_bundle_builds_and_runs_vector_and_umode) {
     cvm2test::check(c.upm.set_pmlen(0) && c.upm.pmlen() == 0,
                    "profile execution environment can select PMLEN=0");
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     // The complete profile dispatch table must accept the vector configuration
     // encoding alongside every scalar extension handler.
@@ -383,10 +383,10 @@ CVMT_CASE(rva23u64_u_mode_executes_vrsub_vi) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr std::uint32_t vrsub_vi = (0x03u << 26) | (6u << 20) | (3u << 15) |
                                        (3u << 12) | (1u << 25) | (5u << 7) | 0x57u;
 
@@ -415,10 +415,10 @@ CVMT_CASE(rva23u64_m_division_zero_and_overflow_edges) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     const auto execute = [&](unsigned funct3, bool word, std::uint64_t dividend,
                              std::uint64_t divisor, std::uint64_t expected) {
@@ -449,10 +449,10 @@ CVMT_CASE(rva23u64_u_mode_executes_scalar_double_precision) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.f.st(10, 0x3FF8000000000000ull); // 1.5
     c.f.st(11, 0x4002000000000000ull); // 2.25
     c.csr.write(cvm2::detail::reg::csr_addr::mepc, user_code);
@@ -476,10 +476,10 @@ CVMT_CASE(rva23u64_u_mode_zfhmin_uses_user_frm_and_fflags) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.x.st(9, 2); // RDN
     c.f.st(10, 0xFFFFFFFF3F801000ull); // 1 + 2^-11, inexact as binary16
     c.csr.write(cvm2::detail::reg::csr_addr::mtvec, machine_code + 0x100);
@@ -506,10 +506,10 @@ CVMT_CASE(rva23u64_u_mode_ecall_traps_in_profile_configuration) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.csr.write(cvm2::detail::reg::csr_addr::mtvec, machine_code + 0x100);
     c.csr.write(cvm2::detail::reg::csr_addr::mepc, user_code);
     c.csr.write(cvm2::detail::reg::csr_addr::mstatus, 0);
@@ -534,10 +534,10 @@ CVMT_CASE(rva23u64_u_mode_interrupt_enters_machine_mode) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr std::uint64_t meip = cvm2::detail::reg::irq_bits::meip;
     c.csr.write(cvm2::detail::reg::csr_addr::mtvec, machine_code + 0x100);
     c.csr.write(cvm2::detail::reg::csr_addr::mie, meip);
@@ -571,10 +571,10 @@ CVMT_CASE(rva23u64_u_mode_interrupt_enters_machine_mode) {
     profile_vm mie_off{0x4000};
     auto& u = mie_off.regs();
     mie_off.mem().pmp().set_addr(0, 0x4000 >> 2);
-    mie_off.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                      cvm2::detail::vram::pmp_file::w |
-                                      cvm2::detail::vram::pmp_file::x |
-                                      cvm2::detail::vram::pmp_file::a_tor);
+    mie_off.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                      cvm2::detail::memory::pmp_file::w |
+                                      cvm2::detail::memory::pmp_file::x |
+                                      cvm2::detail::memory::pmp_file::a_tor);
     u.csr.write(cvm2::detail::reg::csr_addr::mtvec, machine_code + 0x100);
     u.csr.write(cvm2::detail::reg::csr_addr::mie, meip);
     u.csr.write(cvm2::detail::reg::csr_addr::mepc, user_code);
@@ -596,10 +596,10 @@ CVMT_CASE(rva23u64_absent_supervisor_interrupt_bits_are_warl_zero) {
     auto& c = m.regs();
     constexpr std::uint64_t ssip = cvm2::detail::reg::irq_bits::ssip;
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.csr.write(cvm2::detail::reg::csr_addr::mtvec, machine_code + 0x100);
     c.csr.write(cvm2::detail::reg::csr_addr::mie, ssip);
     c.csr.write(cvm2::detail::reg::csr_addr::mip, ssip);
@@ -634,10 +634,10 @@ CVMT_CASE(rva23u64_u_mode_vector_fp_traps_when_fs_is_off) {
     constexpr auto vfadd_vv = (1u << 25) | (10u << 20) | (9u << 15) |
                               (1u << 12) | (8u << 7) | 0x57u;
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.x.st(1, 1);
     c.f.fcsr = 0x08u; // Existing sticky DZ must survive the denied vector FP instruction.
     cvm2::detail::exec::vector::set_element(c.v, 8, 0, 32, 0x40400000u);
@@ -673,10 +673,10 @@ CVMT_CASE(rva23u64_u_mode_fs_off_traps_fp_and_fcsr_access) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr std::uint32_t fadd_d = fp_r(12, 0, 10, 11, 0x01); // FADD.D f12,f10,f11
     constexpr std::uint32_t read_fflags = (0x001u << 20) | (2u << 12) | (5u << 7) | 0x73u;
     constexpr std::uint32_t write_fcsr = csr(0x003u, 1u, 0u, 9u);
@@ -737,10 +737,10 @@ CVMT_CASE(rva23u64_u_mode_mret_traps_as_illegal_instruction) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.csr.write(cvm2::detail::reg::csr_addr::mtvec, machine_code + 0x100);
     c.csr.write(cvm2::detail::reg::csr_addr::mepc, user_code);
     c.csr.write(cvm2::detail::reg::csr_addr::mstatus, 0);
@@ -765,10 +765,10 @@ CVMT_CASE(rva23u64_u_mode_zicbop_hints_ignore_inaccessible_addresses) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr auto prefetch = [](unsigned kind, unsigned rs1) {
         return ((kind & 0x1Fu) << 20) | ((rs1 & 31u) << 15) | (6u << 12) | 0x13u;
     };
@@ -799,10 +799,10 @@ CVMT_CASE(rva23u64_u_mode_zawrs_preserves_lr_reservation) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr std::uint64_t data = 0x3000;
     c.x.st(4, data);
     m.mem().template store<std::uint64_t>(data, 0x1122334455667788ull);
@@ -843,10 +843,10 @@ CVMT_CASE(rva23u64_u_mode_executes_mandatory_atomic_memory_operations) {
     constexpr std::uint64_t data = 0x3000;
     constexpr std::uint64_t initial = 0x1122334455667788ull;
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.x.st(4, data);
     c.x.st(7, 5);
     c.x.st(9, 0xAABBCCDDEEFF0011ull);
@@ -879,10 +879,10 @@ CVMT_CASE(rva23u64_zicclsm_does_not_relax_user_atomic_alignment) {
         profile_vm m{0x4000};
         auto& c = m.regs();
         m.mem().pmp().set_addr(0, 0x4000 >> 2);
-        m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                    cvm2::detail::vram::pmp_file::w |
-                                    cvm2::detail::vram::pmp_file::x |
-                                    cvm2::detail::vram::pmp_file::a_tor);
+        m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                    cvm2::detail::memory::pmp_file::w |
+                                    cvm2::detail::memory::pmp_file::x |
+                                    cvm2::detail::memory::pmp_file::a_tor);
         c.x.st(4, misaligned);
         c.x.st(7, 1);
         c.csr.write(cvm2::detail::reg::csr_addr::mtvec, machine_code + 0x100);
@@ -912,10 +912,10 @@ CVMT_CASE(rva23u64_u_mode_wfi_obeys_tw) {
         profile_vm m{0x4000};
         auto& c = m.regs();
         m.mem().pmp().set_addr(0, 0x4000 >> 2);
-        m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                    cvm2::detail::vram::pmp_file::w |
-                                    cvm2::detail::vram::pmp_file::x |
-                                    cvm2::detail::vram::pmp_file::a_tor);
+        m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                    cvm2::detail::memory::pmp_file::w |
+                                    cvm2::detail::memory::pmp_file::x |
+                                    cvm2::detail::memory::pmp_file::a_tor);
         c.csr.write(cvm2::detail::reg::csr_addr::mepc, user_code);
         c.csr.write(cvm2::detail::reg::csr_addr::mstatus, 0); // TW=0.
         m.mem().template store<std::uint32_t>(machine_code, mret);
@@ -936,10 +936,10 @@ CVMT_CASE(rva23u64_u_mode_wfi_obeys_tw) {
         profile_vm m{0x4000};
         auto& c = m.regs();
         m.mem().pmp().set_addr(0, 0x4000 >> 2);
-        m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                    cvm2::detail::vram::pmp_file::w |
-                                    cvm2::detail::vram::pmp_file::x |
-                                    cvm2::detail::vram::pmp_file::a_tor);
+        m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                    cvm2::detail::memory::pmp_file::w |
+                                    cvm2::detail::memory::pmp_file::x |
+                                    cvm2::detail::memory::pmp_file::a_tor);
         c.csr.write(cvm2::detail::reg::csr_addr::mtvec, machine_code + 0x100);
         c.csr.write(cvm2::detail::reg::csr_addr::mepc, user_code);
         c.csr.write(cvm2::detail::reg::csr_addr::mstatus, tw);
@@ -966,10 +966,10 @@ CVMT_CASE(rva23u64_m_mode_wfi_ignores_tw) {
     constexpr std::uint32_t wfi = 0x10500073u;
     constexpr std::uint64_t tw = 1ull << 21;
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.csr.write(cvm2::detail::reg::csr_addr::mstatus, tw);
     m.mem().template store<std::uint32_t>(machine_code, wfi);
     m.mem().template store<std::uint32_t>(machine_code + 4, addi_x12_1);
@@ -1070,10 +1070,10 @@ CVMT_CASE(rva23u64_u_mode_executes_zcmop_hint) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.csr.write(cvm2::detail::reg::csr_addr::mepc, user_code);
     c.x.st(1, 0xA1A2A3A4A5A6A7A8ull);
     m.mem().template store<std::uint32_t>(machine_code, mret);
@@ -1091,10 +1091,10 @@ CVMT_CASE(rva23u64_u_mode_executes_vector_instructions_and_accesses_vector_csrs)
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr std::uint64_t entry = user_code + 0x80;
     constexpr auto vsetvli_x2_x1_e8m1 = (1u << 15) | (7u << 12) | (2u << 7) | 0x57u;
     constexpr auto vadd_vv_x8_x9_x10 = (1u << 25) | (9u << 20) | (10u << 15) |
@@ -1204,10 +1204,10 @@ CVMT_CASE(rva23u64_u_mode_executes_softfloat_vector_arithmetic) {
     constexpr auto vfadd_vv = (1u << 25) | (9u << 20) | (10u << 15) |
                               (1u << 12) | (8u << 7) | 0x57u;
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.x.st(1, 2);
     cvm2::detail::exec::vector::set_element(c.v, 9, 0, 32, 0x3F800000u);
     cvm2::detail::exec::vector::set_element(c.v, 9, 1, 32, 0x40000000u);
@@ -1240,10 +1240,10 @@ CVMT_CASE(rva23u64_u_mode_vector_fp_uses_frm_and_reports_fflags) {
     constexpr auto vfadd_vv = (1u << 25) | (10u << 20) | (9u << 15) |
                               (1u << 12) | (8u << 7) | 0x57u;
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.x.st(1, 1);
     c.x.st(9, 2); // RDN.
     cvm2::detail::exec::vector::set_element(c.v, 9, 0, 32, 0x3F800000u); // 1.0
@@ -1276,10 +1276,10 @@ CVMT_CASE(rva23u64_u_mode_executes_widening_reduction) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr std::uint64_t entry = user_code + 0x100;
     constexpr auto vsetvli_x2_x1_e8m1 = (1u << 15) | (7u << 12) | (2u << 7) | 0x57u;
     constexpr auto vwredsumu_v8_v10_v9 = (0x30u << 26) | (1u << 25) | (10u << 20) |
@@ -1309,10 +1309,10 @@ CVMT_CASE(rva23u64_vs_off_traps_vector_instruction_and_csr_access) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr auto vadd_vv_x8_x9_x10 = (1u << 25) | (9u << 20) | (10u << 15) |
                                        (8u << 7) | 0x57u;
     constexpr auto csrrs_x5_vlenb = (0xC22u << 20) | (2u << 12) | (5u << 7) | 0x73u;
@@ -1376,10 +1376,10 @@ CVMT_CASE(rva23u64_u_mode_counters_follow_mcounteren_without_s_mode) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.csr.write(cvm2::detail::reg::csr_addr::mtvec, machine_code + 0x100);
     c.csr.write(cvm2::detail::reg::csr_addr::mcounteren, 0);
     c.csr.write(cvm2::detail::reg::csr_addr::mepc, user_code);
@@ -1477,10 +1477,10 @@ CVMT_CASE(rva23u64_u_mode_mcounteren_denies_each_base_counter_independently) {
         profile_vm m{0x4000};
         auto& c = m.regs();
         m.mem().pmp().set_addr(0, 0x4000 >> 2);
-        m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                    cvm2::detail::vram::pmp_file::w |
-                                    cvm2::detail::vram::pmp_file::x |
-                                    cvm2::detail::vram::pmp_file::a_tor);
+        m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                    cvm2::detail::memory::pmp_file::w |
+                                    cvm2::detail::memory::pmp_file::x |
+                                    cvm2::detail::memory::pmp_file::a_tor);
 
         const auto instruction = csr(0xC00u + index, 2, 5, 0); // CSRRS rd, counter, x0
         c.csr.write(cvm2::detail::reg::csr_addr::mtvec, machine_code + 0x100);
@@ -1554,10 +1554,10 @@ CVMT_CASE(rva23u64_u_mode_hpm_denial_does_not_retire_and_retries_after_enable) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     constexpr std::uint32_t read_hpm3_x5 = (0xC03u << 20) | (2u << 12) | (5u << 7) | 0x73u;
     c.csr.write(cvm2::detail::reg::csr_addr::mtvec, machine_code + 0x100);
@@ -1599,10 +1599,10 @@ CVMT_CASE(rva23u64_u_mode_user_counter_reads_return_exact_values) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     constexpr auto read_cycle = (0xC00u << 20) | (2u << 12) | (5u << 7) | 0x73u;
     constexpr auto read_time = (0xC01u << 20) | (2u << 12) | (6u << 7) | 0x73u;
@@ -1639,10 +1639,10 @@ CVMT_CASE(rva23u64_u_mode_instret_read_precedes_post_retirement_interrupt) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     constexpr std::uint64_t meip = cvm2::detail::reg::irq_bits::meip;
     constexpr std::uint64_t before_read = 0x1234'5678'9ABC'DEF0ull;
@@ -1793,10 +1793,10 @@ CVMT_CASE(rva23u64_without_s_mode_cbo_zero_obeys_menvcfg) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr std::uint32_t cbo_zero_x4 = 0x0040200Fu | (4u << 15);
     constexpr std::uint64_t block = 0x3000;
     for (std::uint64_t offset = 0; offset < 64; ++offset)
@@ -1845,10 +1845,10 @@ CVMT_CASE(rva23u64_u_mode_cbo_permissions_follow_menvcfg_without_s_mode) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr std::uint64_t block = 0x3000;
     for (std::uint64_t offset = 0; offset < 64; ++offset)
         m.mem().template store<std::uint8_t>(block + offset, 0xA5u);
@@ -1920,14 +1920,14 @@ CVMT_CASE(rva23u64_u_mode_cbo_permissions_follow_menvcfg_without_s_mode) {
     for (std::uint64_t offset = 0; offset < 64; ++offset)
         m.mem().template store<std::uint8_t>(block + offset, 0xA5u);
     m.mem().pmp().set_addr(0, 0x2800 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     m.mem().pmp().set_addr(1, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(1, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(1, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.x.st(5, block + 0x21);
     const std::uint64_t denied_op_pc = user_code + 12;
     c.csr.write(cvm2::detail::reg::csr_addr::mepc, denied_op_pc);
@@ -1961,13 +1961,13 @@ CVMT_CASE(rva23u64_u_mode_cbo_clean_flush_pmp_write_denial_fault_state) {
         0x0020200Fu | (5u << 15), // CBO.FLUSH x5
     };
     m.mem().pmp().set_addr(0, 0x2800 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     m.mem().pmp().set_addr(1, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(1, cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(1, cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     cvm2test::check(c.csr.write(cvm2::detail::reg::csr_addr::menvcfg, 1ull << 6),
                    "profile enables U-mode CBO.CLEAN and CBO.FLUSH while PMP denies reads and writes to the block");
     c.x.st(5, operand);
@@ -1998,10 +1998,10 @@ CVMT_CASE(rva23u64_mprv_data_access_and_mret_clear) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr std::uint64_t tagged_data = 0xFE00'0000'0000'3000ull;
     constexpr std::uint64_t expected = 0xA55A'1234'FEDC'9876ull;
     cvm2test::check(c.upm.set_pmlen(7), "profile selects PMLEN=7 for MPRV data access");
@@ -2042,10 +2042,10 @@ CVMT_CASE(rva23u64_mprv_supm_misaligned_load_store) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     constexpr std::uint64_t tagged_data = 0xFE00'0000'0000'3001ull;
     constexpr std::uint64_t initial = 0x1122334455667788ull;
@@ -2073,10 +2073,10 @@ CVMT_CASE(rva23u64_supm_does_not_mask_instruction_fetch) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr std::uint64_t tagged_pc = 0xFE00'0000'0000'2000ull;
     cvm2test::check(c.upm.set_pmlen(7), "profile enables Supm pointer masking for fetch-boundary check");
     m.mem().template store<std::uint32_t>(machine_code, mret);
@@ -2105,10 +2105,10 @@ CVMT_CASE(rva23u64_u_mode_cbo_clean_flush_follow_cbcfe) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     constexpr std::uint64_t block = 0x3000;
     constexpr std::array<std::uint32_t, 2> cbo_ops{
         0x0010200Fu | (5u << 15), // CBO.CLEAN x5
@@ -2162,10 +2162,10 @@ CVMT_CASE(rva23u64_u_mode_cbo_inval_cbie_warl) {
         profile_vm m{0x4000};
         auto& c = m.regs();
         m.mem().pmp().set_addr(0, 0x4000 >> 2);
-        m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                    cvm2::detail::vram::pmp_file::w |
-                                    cvm2::detail::vram::pmp_file::x |
-                                    cvm2::detail::vram::pmp_file::a_tor);
+        m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                    cvm2::detail::memory::pmp_file::w |
+                                    cvm2::detail::memory::pmp_file::x |
+                                    cvm2::detail::memory::pmp_file::a_tor);
         cvm2test::check(c.csr.write(cvm2::detail::reg::csr_addr::menvcfg, 1ull << 4),
                        "profile enables U-mode CBO.INVAL through CBIE=01");
         c.csr.write(cvm2::detail::reg::csr_addr::mepc, user_code);
@@ -2182,10 +2182,10 @@ CVMT_CASE(rva23u64_u_mode_cbo_inval_cbie_warl) {
         profile_vm m{0x4000};
         auto& c = m.regs();
         m.mem().pmp().set_addr(0, 0x4000 >> 2);
-        m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                    cvm2::detail::vram::pmp_file::w |
-                                    cvm2::detail::vram::pmp_file::x |
-                                    cvm2::detail::vram::pmp_file::a_tor);
+        m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                    cvm2::detail::memory::pmp_file::w |
+                                    cvm2::detail::memory::pmp_file::x |
+                                    cvm2::detail::memory::pmp_file::a_tor);
         cvm2test::check(c.csr.write(cvm2::detail::reg::csr_addr::menvcfg, 2ull << 4),
                        "profile accepts the reserved CBIE write for WARL normalization");
         std::uint64_t menvcfg = ~std::uint64_t{0};
@@ -2224,13 +2224,13 @@ CVMT_CASE(rva23u64_u_mode_cbo_inval_pmp_denial_fault_and_retry) {
     // Keep MRET, U-mode code, and the trap vector executable; deny R/W only
     // for the cache block containing the CBO.INVAL operand.
     m.mem().pmp().set_addr(0, 0x2800 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     m.mem().pmp().set_addr(1, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(1, cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(1, cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     cvm2test::check(c.csr.write(cvm2::detail::reg::csr_addr::menvcfg, 1ull << 4),
                    "profile enables CBO.INVAL through CBIE=01 for PMP fault coverage");
     c.x.st(5, operand);
@@ -2259,9 +2259,9 @@ CVMT_CASE(rva23u64_u_mode_cbo_inval_pmp_denial_fault_and_retry) {
     cvm2test::check(unchanged_after_fault,
                    "faulting CBO.INVAL leaves the complete cache block unchanged");
 
-    m.mem().pmp().set_cfg(1, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(1, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.csr.write(cvm2::detail::reg::csr_addr::mepc, user_code);
     c.csr.write(cvm2::detail::reg::csr_addr::mstatus, 0);
     c.pc = machine_code;
@@ -2281,10 +2281,10 @@ CVMT_CASE(rva23u64_u_mode_zicclsm_misaligned_ld_sd) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     constexpr std::uint64_t data = 0x3001;
     constexpr std::uint64_t initial = 0x1122334455667788ull;
@@ -2313,10 +2313,10 @@ CVMT_CASE(rva23u64_u_mode_supm_zicclsm_tagged_misaligned_ld_sd) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     constexpr std::uint64_t data = 0x3001;
     constexpr std::uint64_t tagged_data = 0xFE00'0000'0000'3001ull;
@@ -2348,10 +2348,10 @@ CVMT_CASE(rva23u64_u_mode_supm_masks_cbo_zero_pointer) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     constexpr std::uint64_t block = 0x3000;
     constexpr std::uint64_t tagged_block = 0xFE00'0000'0000'3000ull;
@@ -2384,10 +2384,10 @@ CVMT_CASE(rva23u64_u_mode_supm_masks_vector_load_store_pointers) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     constexpr std::uint64_t source = 0x2800;
     constexpr std::uint64_t destination = 0x2900;
@@ -2432,10 +2432,10 @@ CVMT_CASE(rva23u64_u_mode_zba_sh1add_executes_and_retires) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     constexpr std::uint32_t sh1add_x12_x10_x11 =
         (0x10u << 25) | (11u << 20) | (10u << 15) | (2u << 12) | (12u << 7) | 0x33u;
@@ -2457,10 +2457,10 @@ CVMT_CASE(rva23u64_u_mode_executes_scalar_extensions_in_one_path) {
     profile_vm m{0x4000};
     auto& c = m.regs();
     m.mem().pmp().set_addr(0, 0x4000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     constexpr std::uint32_t cpopw_x12_x10 =
         (0x30u << 25) | (0x602u << 20) | (10u << 15) | (1u << 12) | (12u << 7) | 0x1Bu;

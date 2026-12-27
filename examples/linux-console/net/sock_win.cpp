@@ -4,7 +4,7 @@
 // 进程一次 WSAStartup（静态标记保证）、closesocket、ioctlsocket(FIONBIO)。
 // 错误码统一翻译成接口约定的三态，调用方（NAT）看到的与 POSIX 完全一致。
 //
-// 编译：cl /std:c++20 /EHsc /I include /c tools/net/sock_win.cpp
+// 编译：cl /std:c++20 /EHsc /I include /c examples/linux-console/net/sock_win.cpp
 
 #include <winsock2.h>
 #include <ws2tcpip.h>

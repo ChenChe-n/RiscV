@@ -56,11 +56,11 @@ namespace {
     static_assert(cvm2::detail::has_mtime<both_t::vio_t>);
     static_assert(!plain_t::windowed);
     static_assert(time_t::windowed && cmp_t::windowed && both_t::windowed);
-    static_assert(!has_layout<plain_t::vram_t>);
-    static_assert(time_t::vram_t::window_layout().size() == 1);
-    static_assert(both_t::vram_t::window_layout().size() == 2);
-    static_assert(both_t::vram_t::window_layout()[0].base == cvm2::mtimecmp::base_addr);
-    static_assert(both_t::vram_t::window_layout()[1].base == cvm2::mtime::base_addr);
+    static_assert(!has_layout<plain_t::memory_t>);
+    static_assert(time_t::memory_t::window_layout().size() == 1);
+    static_assert(both_t::memory_t::window_layout().size() == 2);
+    static_assert(both_t::memory_t::window_layout()[0].base == cvm2::mtimecmp::base_addr);
+    static_assert(both_t::memory_t::window_layout()[1].base == cvm2::mtime::base_addr);
     static_assert(cvm2::mtime::freq_hz == 1'000'000);
 
     template <class VM>

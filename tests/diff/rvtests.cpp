@@ -3,7 +3,7 @@
 // 差分驱动只负责编译用例、起 qemu 与判卷。
 //
 // 停靠点由 tests/guest/rvtests/env/riscv_test.h 定义的 test_end 决定（测试末尾的死循环）：
-//   cvm：pc 落到 test_end 即停，直接读 vram；
+//   cvm：pc 落到 test_end 即停，直接读 memory；
 //   qemu：gdb 在 test_end 下断点，断下后 monitor pmemsave 导出同一段物理地址。
 //
 // 每个套件除了基准配置外再用一组超集配置复跑 cvm 侧，与同一份 qemu 快照比对：

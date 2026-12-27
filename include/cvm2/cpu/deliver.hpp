@@ -23,6 +23,7 @@
 #include "cvm2/core/time.hpp"
 #include "cvm2/core/trap.hpp"
 #include "cvm2/memory/context.hpp"
+#include "cvm2/memory/pmp.hpp"
 
 namespace cvm2::detail::deliver {
 
@@ -61,14 +62,14 @@ namespace cvm2::detail::deliver {
         const auto  cur = r.csr.level();
         const auto  acc = r.csr.data_level();
         if constexpr (Mem::has_ctx) {
-            vram::mmu_ctx c{};
+            memory::mmu_ctx c{};
             if constexpr (csr_t<Regs>::has_s)
                 c.satp = r.csr.satp_value();
             c.set_level(cur, acc);
             c.sum = r.csr.sum();
             c.mxr = r.csr.mxr();
             mem.set_ctx(c);
-        } else if constexpr (vram::has_pmp<Mem>) {
+        } else if constexpr (memory::has_pmp<Mem>) {
             mem.set_priv(cur, acc);
         }
     }

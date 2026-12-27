@@ -61,7 +61,7 @@ namespace {
                          isa::vio_uart, isa::vio_plic, isa::vio_msip>;
 
     static_assert(vm_t::windowed);
-    static_assert(vm_t::vram_t::window_layout().size() == 3);
+    static_assert(vm_t::memory_t::window_layout().size() == 3);
     static_assert(cvm2::uart::irq_source == 1 && cvm2::virtio_blk::irq_source == 2);
     static_assert(cvm2::detail::has_plic<vm_t::vio_t> && cvm2::detail::has_msip<vm_t::vio_t>);
 

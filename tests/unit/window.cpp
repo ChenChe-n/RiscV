@@ -17,7 +17,7 @@ namespace {
     using cvm2test::check;
 
     namespace isa  = cvm2::isa;
-    namespace vram = cvm2::detail::vram;
+    namespace memory = cvm2::detail::memory;
 
 
     /// 窗口里的一台假设备：记住最后一次访问的偏移与写值，
@@ -51,14 +51,14 @@ namespace {
     using dev_a   = probe_device<0x1000'0000, 0xA0>;
     using dev_b   = probe_device<0x1000'2000, 0xB0>;
     using dev_c   = probe_device<0x1000'3000, 0xC0>;
-    using windows = vram::window_set<dev_a, dev_b>;
+    using windows = memory::window_set<dev_a, dev_b>;
     /// 清单顺序故意与地址顺序不同：探测与布局都该按地址排，不受写法影响
-    using windows_rev = vram::window_set<dev_c, dev_a, dev_b>;
+    using windows_rev = memory::window_set<dev_c, dev_a, dev_b>;
     /// 两端各一台设备，中间整片留给普通内存。顶端窗口的 base + size 会回绕，
     /// 用来钉住「区间末端不许用加法算」这条边界
     using dev_zero     = probe_device<0x0000'0000'0000'0000ull, 0xD0>;
     using dev_top      = probe_device<0xFFFF'FFFF'FFFF'F000ull, 0xE0>;
-    using windows_edge = vram::window_set<dev_zero, dev_top>;
+    using windows_edge = memory::window_set<dev_zero, dev_top>;
 
     // 窗口表本身是编译期数据：布局、槽位数、不重叠全在这一层定死
     static_assert(windows::count == 2);
@@ -78,8 +78,8 @@ namespace {
     template <class M>
     concept has_layout = requires { M::window_layout(); };
 
-    using with_device = cvm2::vram<isa::rv32i, isa::zicsr, isa::vio_virtio_blk>;
-    using no_device   = cvm2::vram<isa::rv32i>;
+    using with_device = cvm2::memory<isa::rv32i, isa::zicsr, isa::vio_virtio_blk>;
+    using no_device   = cvm2::memory<isa::rv32i>;
     static_assert(has_layout<with_device>, "带设备的内存应导出窗口布局");
     static_assert(!has_layout<no_device>, "没有设备的内存不该有布局接口");
     static_assert(with_device::window_layout().size() == 1);
@@ -196,7 +196,7 @@ CVMT_CASE(edge_probe) {
               "顶端窗口内跨界的宽访问应报访存失败");
 
         // 窗口判定在地址空间判界之前：设备可以放在 RAM 上界之外
-        using edge_mem = vram::base<vram::no_protect, windows_edge>;
+        using edge_mem = memory::base<memory::no_protect, windows_edge>;
         edge_mem m{0x9000'0000};
         m.set_window(z);
         m.set_window(t);
@@ -208,7 +208,7 @@ CVMT_CASE(edge_probe) {
     }
 
 CVMT_CASE(through_memory) {
-        using mem_t = vram::base<vram::no_protect, windows>;
+        using mem_t = memory::base<memory::no_protect, windows>;
         mem_t  mem{0x5000'0000};
         dev_a  a;
         dev_b  b;
@@ -241,7 +241,7 @@ CVMT_CASE(through_memory) {
         check(!lr.err && lr.value == 0xDEAD'BEEFu, "RAM 读应拿回写值");
     }
 
-    static_assert(!has_layout<vram::base<vram::no_protect, windows>>,
+    static_assert(!has_layout<memory::base<memory::no_protect, windows>>,
                   "布局是门面的对外接口，存储层不重复暴露");
 
 } // namespace

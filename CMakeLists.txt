@@ -14,3 +14,4 @@ target_link_libraries(cvm INTERFACE BerkeleySoftFloat::softfloat)
 
 enable_testing()
 add_subdirectory(tests)
+add_subdirectory(examples)

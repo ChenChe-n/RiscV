@@ -20,7 +20,7 @@ namespace {
         std::uint64_t pc = 0;
     };
     struct test_mem {
-        cvm2::detail::vram::reservation state;
+        cvm2::detail::memory::reservation state;
     };
     struct test_io {};
 

@@ -25,7 +25,7 @@
 #include "cvm2/memory/pmp.hpp"
 #include "cvm2/memory/window.hpp"
 
-namespace cvm2::detail::vram {
+namespace cvm2::detail::memory {
 
     namespace storage_detail {
         CVM_FORCE_INLINE void reverse_bytes(std::byte* bytes, std::size_t size) noexcept {
@@ -96,8 +96,8 @@ namespace cvm2::detail::vram {
 
     public:
         /// 页粒度从翻译层引用：两处必须同一个值
-        static constexpr std::uint64_t page_bits  = vram::page_bits;
-        static constexpr std::uint64_t page_size  = vram::page_size;
+        static constexpr std::uint64_t page_bits  = memory::page_bits;
+        static constexpr std::uint64_t page_size  = memory::page_size;
         static constexpr std::uint64_t index_bits = 9;
         static constexpr std::uint64_t index_mask = (1ull << index_bits) - 1;
         static constexpr std::uint64_t span_bits  = page_bits + index_bits;
@@ -519,4 +519,4 @@ namespace cvm2::detail::vram {
         return nullptr;
     }
 
-} // namespace cvm2::detail::vram
+} // namespace cvm2::detail::memory

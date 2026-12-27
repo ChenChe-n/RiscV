@@ -29,7 +29,7 @@ namespace cvm2 {
     public:
         using cpu_t  = vcpu<Ext...>;
         using regs_t = typename cpu_t::regs_t;
-        using vram_t = typename cpu_t::vram_t;
+        using memory_t = typename cpu_t::memory_t;
         using vio_t  = typename cpu_t::vio_t;
         using debug_t = detail::debug::state<Ext...>;
 
@@ -206,10 +206,10 @@ namespace cvm2 {
             return regs_;
         }
 
-        vram_t& mem() noexcept {
+        memory_t& mem() noexcept {
             return mem_;
         }
-        const vram_t& mem() const noexcept {
+        const memory_t& mem() const noexcept {
             return mem_;
         }
 
@@ -295,7 +295,7 @@ namespace cvm2 {
             if constexpr (detail::reg::has_counters<regs_t>::value)
                 regs_.ctr.epoch = std::chrono::steady_clock::now();
             // 保护条目是机器级状态，跟寄存器一起复位；内存内容不受影响
-            if constexpr (detail::vram::has_pmp<vram_t>)
+            if constexpr (detail::memory::has_pmp<memory_t>)
                 mem_.pmp().clear();
             // 设备窗口装配：内存子系统把落在窗口里的访存转发给设备；
             // DMA 入口一并挂上——设备经宿主视图读写客户机物理内存，
@@ -310,10 +310,10 @@ namespace cvm2 {
                         d.attach_dma(
                             &mem_,
                             [](void* s, std::uint64_t pa, void* dst, std::uint64_t len) {
-                                return static_cast<vram_t*>(s)->read(pa, dst, len);
+                                return static_cast<memory_t*>(s)->read(pa, dst, len);
                             },
                             [](void* s, std::uint64_t pa, const void* src, std::uint64_t len) {
-                                return static_cast<vram_t*>(s)->write(pa, src, len);
+                                return static_cast<memory_t*>(s)->write(pa, src, len);
                             });
                     }
                 });
@@ -325,7 +325,7 @@ namespace cvm2 {
         }
 
         cpu_t  regs_{};
-        vram_t mem_;
+        memory_t mem_;
         vio_t  io_{};
         CVM_NO_UNIQUE_ADDRESS debug_t debug_{};
 

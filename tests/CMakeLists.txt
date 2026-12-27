@@ -41,7 +41,7 @@ function(cvm_test name dir label)
 endfunction()
 
 # ---- 部件级：自包含，无需外部工具 ----
-foreach(t gating dtb_isa software_float m rv64c rv64i_alu zba zbb zbs zicond zcb zcmop zimop zihintpause zihintntl zfa zfhmin zawrs zicclsm zicbop cmo ziccif vector_state vector_config vector_integer vector_compare vector_carry vector_mac vector_float zvbb zvkt_multiply vector_memory zvbc supm_config supm rva23_profile amo vram envtrap priv window mtime uart plic combo virtio_net nat debug)
+foreach(t gating dtb_isa software_float m rv64c rv64i_alu zba zbb zbs zicond zcb zcmop zimop zihintpause zihintntl zfa zfhmin zawrs zicclsm zicbop cmo ziccif vector_state vector_config vector_integer vector_compare vector_carry vector_mac vector_float zvbb zvkt_multiply vector_memory zvbc supm_config supm rva23_profile amo memory envtrap priv window mtime uart plic combo virtio_net nat debug)
     cvm_test(${t} unit unit)
 endforeach()
 # MinGW's default COFF object format caps the number of sections in a large
@@ -67,24 +67,6 @@ foreach(t difftest fptest rvtests)
     add_executable(${t} diff/${t}.cpp)
     target_link_libraries(${t} PRIVATE cvm cvm_flags)
 endforeach()
-
-# Interactive Linux console tools are explicit targets so the default build
-# does not pay their large profile-instantiation cost.
-if(WIN32)
-    set(CVM_CONSOLE_NET_SOURCE ${CMAKE_SOURCE_DIR}/tools/net/sock_win.cpp)
-else()
-    set(CVM_CONSOLE_NET_SOURCE ${CMAKE_SOURCE_DIR}/tools/net/sock_posix.cpp)
-endif()
-add_executable(console EXCLUDE_FROM_ALL
-    ${CMAKE_SOURCE_DIR}/tools/console.cpp ${CVM_CONSOLE_NET_SOURCE})
-add_executable(console_rva23 EXCLUDE_FROM_ALL
-    ${CMAKE_SOURCE_DIR}/tools/console_rva23.cpp ${CVM_CONSOLE_NET_SOURCE})
-target_link_libraries(console PRIVATE cvm cvm_flags)
-target_link_libraries(console_rva23 PRIVATE cvm cvm_flags)
-if(WIN32 AND NOT MSVC)
-    target_link_libraries(console PRIVATE ws2_32 iphlpapi)
-    target_link_libraries(console_rva23 PRIVATE ws2_32 iphlpapi)
-endif()
 
 # ---- 基准：只看退化趋势，不判对错 ----
 foreach(t bench fetchbench stepfetchbench fpbench)

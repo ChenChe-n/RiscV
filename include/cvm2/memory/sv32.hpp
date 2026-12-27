@@ -14,7 +14,7 @@
 #include "cvm2/memory/context.hpp"
 #include "cvm2/memory/storage.hpp"
 
-namespace cvm2::detail::vram {
+namespace cvm2::detail::memory {
 
     template <class Protect = no_protect, class Window = no_window,
               class Debug = ::cvm2::detail::debug::no_debug_state>
@@ -344,4 +344,4 @@ namespace cvm2::detail::vram {
         }
     };
 
-} // namespace cvm2::detail::vram
+} // namespace cvm2::detail::memory

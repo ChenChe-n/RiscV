@@ -4,7 +4,7 @@
 // 32 位两级页表、64 位三级页表。所以先测与模式无关的存储语义，
 // 再分别搭页表测翻译。
 //
-// 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include test/vram.cpp
+// 编译：g++ -std=c++23 -Wall -Wextra -Werror -I include test/memory.cpp
 
 #include <cstdint>
 #include <cstdio>
@@ -21,16 +21,16 @@ namespace {
 
     namespace isa = cvm2::isa;
 
-    using mem_plain = cvm2::vram<isa::rv32i>;
-    using mem_a     = cvm2::vram<isa::rv32i, isa::a>;
-    using mem_sv32  = cvm2::vram<isa::rv32i, isa::sv32>;
-    using mem_sv39  = cvm2::vram<isa::rv64i, isa::sv39>;
-    using mem_asv32 = cvm2::vram<isa::rv32i, isa::a, isa::sv32>;
+    using mem_plain = cvm2::memory<isa::rv32i>;
+    using mem_a     = cvm2::memory<isa::rv32i, isa::a>;
+    using mem_sv32  = cvm2::memory<isa::rv32i, isa::sv32>;
+    using mem_sv39  = cvm2::memory<isa::rv64i, isa::sv39>;
+    using mem_asv32 = cvm2::memory<isa::rv32i, isa::a, isa::sv32>;
 
 
 
     template <class M>
-    concept has_ctx = requires(M& m, cvm2::detail::vram::mmu_ctx c) { m.set_ctx(c); };
+    concept has_ctx = requires(M& m, cvm2::detail::memory::mmu_ctx c) { m.set_ctx(c); };
 
     /// 把一次访存的结果收敛成「有错就返回原因」，供下面的断言直接判断类型
     template <class T>
@@ -102,17 +102,17 @@ CVMT_CASE(guest_little_endian) {
         check(mem.fetch<std::uint32_t>(0x1FFE).value == value, "cross-page fetch decodes little-endian bytes");
 
         std::uint8_t simulated_big_endian_store[4]{};
-        cvm2::detail::vram::storage_detail::store_guest<std::uint32_t, true>(
+        cvm2::detail::memory::storage_detail::store_guest<std::uint32_t, true>(
             reinterpret_cast<std::byte*>(simulated_big_endian_store), value);
         const std::uint8_t simulated_be[] = {0x11, 0x22, 0x33, 0x44};
         check(std::memcmp(simulated_big_endian_store, simulated_be, sizeof(simulated_be)) == 0,
               "forced big-endian scalar store executes conversion branch");
         const std::uint32_t simulated_big_endian_load =
-            cvm2::detail::vram::storage_detail::load_guest<std::uint32_t, true>(
+            cvm2::detail::memory::storage_detail::load_guest<std::uint32_t, true>(
                 reinterpret_cast<const std::byte*>(le32));
         check(simulated_big_endian_load == 0x4433'2211,
               "forced big-endian scalar load executes conversion branch");
-        using forced_be_bytes = cvm2::detail::vram::storage_detail::guest_byte_array<std::uint32_t, true>;
+        using forced_be_bytes = cvm2::detail::memory::storage_detail::guest_byte_array<std::uint32_t, true>;
         const auto split_store_be = forced_be_bytes::from_value(value);
         const auto split_load_be = [&] {
             forced_be_bytes bytes{};
@@ -125,7 +125,7 @@ CVMT_CASE(guest_little_endian) {
 
         struct aggregate_bytes { std::uint8_t bytes[4]; };
         const std::uint8_t aggregate_raw[] = {0x11, 0x22, 0x33, 0x44};
-        const auto aggregate = cvm2::detail::vram::storage_detail::load_guest<aggregate_bytes, true>(
+        const auto aggregate = cvm2::detail::memory::storage_detail::load_guest<aggregate_bytes, true>(
             reinterpret_cast<const std::byte*>(aggregate_raw));
         check(std::memcmp(aggregate.bytes, aggregate_raw, sizeof(aggregate_raw)) == 0,
               "forced host endian leaves aggregate byte layout intact");
@@ -204,7 +204,7 @@ CVMT_CASE(block_mapping) {
 
 CVMT_CASE(host_view) {
         mem_plain mem{limit};
-        const char text[] = "hello vram";
+        const char text[] = "hello memory";
         mem.write(0x400, text, sizeof(text));
 
         char out[sizeof(text)]{};
@@ -224,13 +224,13 @@ CVMT_CASE(modes) {
         static_assert(mem_sv32::has_ctx);
         static_assert(mem_sv39::has_ctx);
 
-        std::printf("     sizeof(vram<rv32i>)      = %zu B\n", sizeof(mem_plain));
-        std::printf("     sizeof(vram<rv32i,a>)    = %zu B\n", sizeof(mem_a));
-        std::printf("     sizeof(vram<rv32i,sv32>) = %zu B\n", sizeof(mem_sv32));
+        std::printf("     sizeof(memory<rv32i>)      = %zu B\n", sizeof(mem_plain));
+        std::printf("     sizeof(memory<rv32i,a>)    = %zu B\n", sizeof(mem_a));
+        std::printf("     sizeof(memory<rv32i,sv32>) = %zu B\n", sizeof(mem_sv32));
         // 保留集本身 16 B，但末端成员可以落进基类尾部的填充里，实际多出来的
         // 是 8 还是 16 由 ABI 决定（MSVC 复用尾部填充）。要守的性质是
         // 「a 只带来保留集、不带来别的状态」，所以取上界而不是等号
-        check(sizeof(mem_a) - sizeof(mem_plain) <= sizeof(cvm2::detail::vram::reservation),
+        check(sizeof(mem_a) - sizeof(mem_plain) <= sizeof(cvm2::detail::memory::reservation),
               "启用 a 只多出保留集本身");
         // 裸模式只剩必需成员：两段容器 + 已用页数 + 上界。空策略对象靠
         // CVM_NO_UNIQUE_ADDRESS 折零；MSVC 在「基类子对象之上再摆空成员」这一处
@@ -267,7 +267,7 @@ CVMT_CASE(sv32_translate) {
         mem.store_phys<std::uint32_t>(root + vpn1 * 4, ((leaf_tab >> 12) << 10) | pte_v);
         mem.store_phys<std::uint32_t>(leaf_tab + vpn0 * 4, ((pa >> 12) << 10) | leaf_flags);
 
-        cvm2::detail::vram::mmu_ctx ctx{};
+        cvm2::detail::memory::mmu_ctx ctx{};
         ctx.satp  = (1u << 31) | 1u; // MODE = Sv32，根 PPN = 1
         ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
@@ -322,7 +322,7 @@ CVMT_CASE(sv39_translate) {
         mem.store_phys<std::uint64_t>(lv1 + vpn1 * 8, ((lv0 >> 12) << 10) | pte_v);
         mem.store_phys<std::uint64_t>(lv0 + vpn0 * 8, ((pa >> 12) << 10) | leaf_flags);
 
-        cvm2::detail::vram::mmu_ctx ctx{};
+        cvm2::detail::memory::mmu_ctx ctx{};
         ctx.satp  = (8ull << 60) | 1ull; // MODE = Sv39，根 PPN = 1
         ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
@@ -389,7 +389,7 @@ CVMT_CASE(sv39_fetch_cross_page) {
         mem.write(0x5000, filler, 2);
         mem.write(pa0 + 0xffe, lo, 2);
 
-        cvm2::detail::vram::mmu_ctx ctx{};
+        cvm2::detail::memory::mmu_ctx ctx{};
         ctx.satp  = (8ull << 60) | 1ull;
         ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
@@ -438,7 +438,7 @@ CVMT_CASE(sv39_fetch_cross_page) {
         mem.store_phys<std::uint64_t>(pa_big, old_value);
         mem.store_phys<std::uint64_t>(pa_alt, new_value);
 
-        cvm2::detail::vram::mmu_ctx ctx{};
+        cvm2::detail::memory::mmu_ctx ctx{};
         ctx.satp  = (8ull << 60) | (root >> 12);
         ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
@@ -458,8 +458,8 @@ CVMT_CASE(sv39_fetch_cross_page) {
     ///
     /// 用带 S/U 与 PMP 的档：没有保护策略时 allows 恒真，保护那一维测不出来
     CVMT_CASE(sv39_slot_stamp) {
-        using mem_t = cvm2::vram<isa::rv64i, isa::mode_s, isa::mode_u, isa::sv39>;
-        using pmp_t = cvm2::detail::vram::pmp_file;
+        using mem_t = cvm2::memory<isa::rv64i, isa::mode_s, isa::mode_u, isa::sv39>;
+        using pmp_t = cvm2::detail::memory::pmp_file;
 
         mem_t mem{limit};
 
@@ -482,7 +482,7 @@ CVMT_CASE(sv39_fetch_cross_page) {
         pmp.set_addr(0, ~std::uint64_t{0}); // NAPOT 全 1 = 整段物理空间
         pmp.set_cfg(0, pmp_t::r | pmp_t::w | pmp_t::x | pmp_t::a_napot);
 
-        cvm2::detail::vram::mmu_ctx ctx{};
+        cvm2::detail::memory::mmu_ctx ctx{};
         ctx.satp  = (8ull << 60) | (root >> 12);
         ctx.level = cvm2::mode_u;
         mem.set_ctx(ctx);
@@ -565,7 +565,7 @@ CVMT_CASE(sv39_fetch_cross_page) {
             m32.write(pa0, bytes, sizeof(bytes));            // 页首的整条指令
             m32.write(pa0 + 0xFFE, bytes, 2);                // 页尾那一半
             m32.write(pa1, bytes + 2, 2);                    // 下一页页首的另一半
-            cvm2::detail::vram::mmu_ctx c{};
+            cvm2::detail::memory::mmu_ctx c{};
             c.satp  = (1u << 31) | (root >> 12);
             c.level = cvm2::mode_s;
             m32.set_ctx(c);
@@ -595,7 +595,7 @@ CVMT_CASE(sv39_fetch_cross_page) {
             m39.write(pa0, bytes, sizeof(bytes));
             m39.write(pa0 + 0xFFE, bytes, 2);
             m39.write(pa1, bytes + 2, 2);
-            cvm2::detail::vram::mmu_ctx c{};
+            cvm2::detail::memory::mmu_ctx c{};
             c.satp  = (8ull << 60) | (root >> 12);
             c.level = cvm2::mode_s;
             m39.set_ctx(c);
@@ -631,7 +631,7 @@ CVMT_CASE(aliased_reservation) {
         mem.store_phys<std::uint32_t>(leaf_tab + ((va1 >> 12) & 0x3FF) * 4, ((pa >> 12) << 10) | flags);
         mem.store_phys<std::uint32_t>(leaf_tab + ((va2 >> 12) & 0x3FF) * 4, ((pa >> 12) << 10) | flags);
 
-        cvm2::detail::vram::mmu_ctx ctx{};
+        cvm2::detail::memory::mmu_ctx ctx{};
         ctx.satp  = (1u << 31) | 1u;
         ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);

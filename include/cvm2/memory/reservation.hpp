@@ -11,7 +11,7 @@
 
 #include <cstdint>
 
-namespace cvm2::detail::vram {
+namespace cvm2::detail::memory {
 
     class reservation {
     public:
@@ -67,4 +67,4 @@ namespace cvm2::detail::vram {
         bool          valid_ = false;
     };
 
-} // namespace cvm2::detail::vram
+} // namespace cvm2::detail::memory

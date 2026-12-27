@@ -36,8 +36,8 @@ namespace {
     using irq_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u, isa::vio_uart>;
 
     static_assert(vm_t::windowed);
-    static_assert(vm_t::vram_t::window_layout().size() == 1);
-    static_assert(vm_t::vram_t::window_layout()[0].base == cvm2::uart::base_addr);
+    static_assert(vm_t::memory_t::window_layout().size() == 1);
+    static_assert(vm_t::memory_t::window_layout()[0].base == cvm2::uart::base_addr);
     static_assert(cvm2::uart::irq_source == 1);
 
     template <class VM>

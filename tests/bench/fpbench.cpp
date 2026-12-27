@@ -305,11 +305,11 @@ namespace {
     template <class VM, class Func, class Reset>
     Timing bench_handler(VM& vm, std::uint32_t inst, Reset reset, std::uint64_t ops, int rounds) {
         reset(vm, code_base);
-        const ci::handler_fn<typename VM::regs_t, typename VM::vram_t, typename VM::vio_t> fn =
-            &ci::thunk<typename VM::regs_t, typename VM::vram_t, typename VM::vio_t, Func>;
+        const ci::handler_fn<typename VM::regs_t, typename VM::memory_t, typename VM::vio_t> fn =
+            &ci::thunk<typename VM::regs_t, typename VM::memory_t, typename VM::vio_t, Func>;
         const Timing t = measure(ops, rounds, [&](std::uint64_t n) {
             typename VM::regs_t& r = vm.regs();
-            typename VM::vram_t& m = vm.mem();
+            typename VM::memory_t& m = vm.mem();
             typename VM::vio_t&  o = vm.io();
             for (std::uint64_t i = 0; i < n; ++i)
                 fn(r, m, o, inst);
@@ -322,11 +322,11 @@ namespace {
     Timing bench_vector_handler(VM& vm, std::uint32_t inst, Reset reset, std::uint64_t calls,
                                 std::uint64_t lanes, unsigned eew, int rounds) {
         reset(vm, code_base);
-        const ci::handler_fn<typename VM::regs_t, typename VM::vram_t, typename VM::vio_t> fn =
-            &ci::thunk<typename VM::regs_t, typename VM::vram_t, typename VM::vio_t, Func>;
+        const ci::handler_fn<typename VM::regs_t, typename VM::memory_t, typename VM::vio_t> fn =
+            &ci::thunk<typename VM::regs_t, typename VM::memory_t, typename VM::vio_t, Func>;
         const Timing t = measure(calls, rounds, [&](std::uint64_t n) {
             typename VM::regs_t& r = vm.regs();
-            typename VM::vram_t& m = vm.mem();
+            typename VM::memory_t& m = vm.mem();
             typename VM::vio_t&  o = vm.io();
             for (std::uint64_t i = 0; i < n; ++i)
                 fn(r, m, o, inst);

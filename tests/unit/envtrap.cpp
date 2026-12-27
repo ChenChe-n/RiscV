@@ -212,10 +212,10 @@ CVMT_CASE(counters) {
         cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::zihpm, isa::mode_s, isa::mode_u>
             priv64{mem_size};
         priv64.mem().pmp().set_addr(0, 0x4000 >> 2);
-        priv64.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                        cvm2::detail::vram::pmp_file::w |
-                                        cvm2::detail::vram::pmp_file::x |
-                                        cvm2::detail::vram::pmp_file::a_tor);
+        priv64.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                        cvm2::detail::memory::pmp_file::w |
+                                        cvm2::detail::memory::pmp_file::x |
+                                        cvm2::detail::memory::pmp_file::a_tor);
         static_assert(cvm2::detail::reg::has_hpm_counters<
                           std::remove_reference_t<decltype(priv64.regs())>>::value,
                       "test VM should compile in HPM counter classification");
@@ -260,10 +260,10 @@ CVMT_CASE(counters) {
         cvm2::vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::zihpm, isa::mode_s, isa::mode_u>
             priv32{mem_size};
         priv32.mem().pmp().set_addr(0, 0x4000 >> 2);
-        priv32.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                        cvm2::detail::vram::pmp_file::w |
-                                        cvm2::detail::vram::pmp_file::x |
-                                        cvm2::detail::vram::pmp_file::a_tor);
+        priv32.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                        cvm2::detail::memory::pmp_file::w |
+                                        cvm2::detail::memory::pmp_file::x |
+                                        cvm2::detail::memory::pmp_file::a_tor);
         check(priv32.regs().csr.write(0x306, hpm3_enable), "RV32 开启 mcounteren bit 3");
         priv32.regs().csr.set_level(cvm2::mode_s);
         check(priv32.regs().csr.write(0x106, hpm3_enable), "RV32 开启 scounteren bit 3");

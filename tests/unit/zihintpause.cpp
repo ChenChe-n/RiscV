@@ -26,10 +26,10 @@ CVMT_CASE(zihintpause_gating) {
     check(cvm2::detail::exec::lookup(plain::inst_map, pause_inst) != nullptr,
           "PAUSE 编码在扩展关闭时仍是合法 FENCE 编码");
     using regs_t = typename enabled::regs_t;
-    using vram_t = typename enabled::vram_t;
+    using memory_t = typename enabled::memory_t;
     using io_t   = typename enabled::vio_t;
     check(cvm2::detail::exec::lookup(enabled::inst_map, pause_inst) ==
-              &cvm2::detail::exec::zihintpause::dispatcher::exec<regs_t, vram_t, io_t>,
+              &cvm2::detail::exec::zihintpause::dispatcher::exec<regs_t, memory_t, io_t>,
           "启用 Zihintpause 后 PAUSE 应走无副作用处理器");
     check(cvm2::detail::exec::lookup(enabled::inst_map, other_fence) ==
               cvm2::detail::exec::lookup(enabled::inst_map, 0x0200000Fu),

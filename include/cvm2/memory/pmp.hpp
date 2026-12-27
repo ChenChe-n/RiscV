@@ -14,7 +14,7 @@
 
 #include "cvm2/memory/context.hpp"
 
-namespace cvm2::detail::vram {
+namespace cvm2::detail::memory {
 
     /// 条目数固定 16，正好是 64 位上 pmpcfg0–pmpcfg1 覆盖的条数
     inline constexpr unsigned pmp_entries = 16;
@@ -215,4 +215,4 @@ namespace cvm2::detail::vram {
         mode     data_ = mode_m;
     };
 
-} // namespace cvm2::detail::vram
+} // namespace cvm2::detail::memory

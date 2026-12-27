@@ -238,10 +238,10 @@ CVMT_CASE(translated_mask_sign_extends_and_fault_reports_masked_va) {
     auto& c = m.regs();
     c.upm.set_pmlen(7);
     m.mem().pmp().set_addr(0, 0x8000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
     c.csr.write(reg::csr_addr::satp, (std::uint64_t{8} << 60) | 1);
     c.csr.write(reg::csr_addr::mstatus, reg::status_bits::mprv);
 
@@ -277,10 +277,10 @@ CVMT_CASE(mprv_tagged_load_trap_reports_masked_va) {
     m.mem().template store<std::uint32_t>(code, ld(2, 1));
     // Permit page-table walks and instruction fetch in the test RAM.
     m.mem().pmp().set_addr(0, 0x8000 >> 2);
-    m.mem().pmp().set_cfg(0, cvm2::detail::vram::pmp_file::r |
-                                cvm2::detail::vram::pmp_file::w |
-                                cvm2::detail::vram::pmp_file::x |
-                                cvm2::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
+                                cvm2::detail::memory::pmp_file::w |
+                                cvm2::detail::memory::pmp_file::x |
+                                cvm2::detail::memory::pmp_file::a_tor);
 
     // An empty Sv39 root makes the masked user VA fault during the actual LD.
     c.csr.write(reg::csr_addr::satp, (std::uint64_t{8} << 60) | (root >> 12));

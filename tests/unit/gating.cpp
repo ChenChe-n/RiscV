@@ -197,15 +197,15 @@ CVMT_CASE(struct_checks) {
         check(has_ctr<regs32ctr>::value, "启用 Zicntr 后应有计数器槽");
         check(sizeof(regs32ctr) > sizeof(regs32z), "启用 Zicntr 后寄存器组应变大");
 
-        // A：零状态扩展——保留集是内存的写监视，归 vram；编码按宽度各占一格
+        // A：零状态扩展——保留集是内存的写监视，归 memory；编码按宽度各占一格
         check(sizeof(regs32a) == sizeof(regs32), "A 是零状态扩展，不该长寄存器组");
         // 保留集本身 16 B，但末端成员可以落进基类尾部的填充里，实际多出来的
         // 是 8 还是 16 由 ABI 决定（MSVC 复用尾部填充）。要守的性质是
         // 「A 只带来保留集、不带来别的状态」，所以取上界而不是等号
-        constexpr std::size_t resv_bytes = sizeof(cvm2::detail::vram::reservation);
-        check(sizeof(cpu32a::vram_t) - sizeof(cpu32::vram_t) <= resv_bytes,
+        constexpr std::size_t resv_bytes = sizeof(cvm2::detail::memory::reservation);
+        check(sizeof(cpu32a::memory_t) - sizeof(cpu32::memory_t) <= resv_bytes,
               "启用 A 只给内存加保留集本身");
-        check(sizeof(cpu64a::vram_t) - sizeof(cpu64::vram_t) <= resv_bytes,
+        check(sizeof(cpu64a::memory_t) - sizeof(cpu64::memory_t) <= resv_bytes,
               "RV64 上同样只多保留集本身");
         check(sizeof(cpu32a::inst_map) == sizeof(cpu32::inst_map),
               "A 按宽度只占一格，不该新增 funct7 子表行");
@@ -217,28 +217,28 @@ CVMT_CASE(struct_checks) {
 
         // 特权模式：机器级恒在，标签只是把它写进清单；后两档才带来状态
         check(sizeof(cpu32mm::regs_t) == sizeof(regs32), "isa::mode_m 不应增加寄存器组大小");
-        check(sizeof(cpu32mm::vram_t) == sizeof(cpu32::vram_t), "isa::mode_m 不应改变内存子系统");
+        check(sizeof(cpu32mm::memory_t) == sizeof(cpu32::memory_t), "isa::mode_m 不应改变内存子系统");
         check(sizeof(cpu32mm::inst_map) == sizeof(cpu32::inst_map), "isa::mode_m 不应改变分派表");
         check(!has_privilege<cpu32mm::regs_t>::value, "只写机器模式标签不构成可切换的特权级");
 
         check(has_privilege<cpu32s::regs_t>::value, "启用监督模式后应有特权级");
         check(sizeof(cpu32s::regs_t) > sizeof(regs32z), "监督模式应带出监督级那半寄存器");
-        check(sizeof(cpu32s::vram_t) > sizeof(cpu32z::vram_t), "监督模式应带出物理内存保护");
+        check(sizeof(cpu32s::memory_t) > sizeof(cpu32z::memory_t), "监督模式应带出物理内存保护");
         check(sizeof(cpu32s::inst_map) > sizeof(cpu32z::inst_map), "监督模式应带出特权指令");
 
         check(has_privilege<cpu32u::regs_t>::value, "只启用用户模式也应有特权级");
         check(sizeof(cpu32u::regs_t) < sizeof(cpu32s::regs_t), "用户模式比监督模式少半套寄存器");
-        check(sizeof(cpu32u::vram_t) == sizeof(cpu32s::vram_t), "保护条目随特权级出现，与级数无关");
+        check(sizeof(cpu32u::memory_t) == sizeof(cpu32s::memory_t), "保护条目随特权级出现，与级数无关");
 
         // 设备窗口：一台设备一个编译期槽位，没有设备标签时整块消失
         check(std::is_same_v<cpu32z::vio_t, cvm2::vio>, "无设备时总线仍是基础形态本身");
         check(!cpu32z::vio_t::has_devices && cpu32dev::vio_t::has_devices,
               "has_devices 应随设备标签变化");
-        check(sizeof(cpu32dev::vram_t) - sizeof(cpu32z::vram_t) == sizeof(void*),
+        check(sizeof(cpu32dev::memory_t) - sizeof(cpu32z::memory_t) == sizeof(void*),
               "一台设备只给内存加一个窗口槽位指针");
-        check(!has_layout<cpu32z::vram_t>::value, "无设备时不应有窗口布局接口");
-        check(cpu32dev::vram_t::window_layout().size() == 1, "一台设备对应一段窗口布局");
-        check(cpu32dev::vram_t::window_layout()[0].base == cvm2::virtio_blk::base_addr,
+        check(!has_layout<cpu32z::memory_t>::value, "无设备时不应有窗口布局接口");
+        check(cpu32dev::memory_t::window_layout().size() == 1, "一台设备对应一段窗口布局");
+        check(cpu32dev::memory_t::window_layout()[0].base == cvm2::virtio_blk::base_addr,
               "布局里的地址应来自设备自身");
 
         std::printf("  vcpu<rv32i>=%zu B  vcpu<rv32i,c>=%zu B  vcpu<rv32i,zicsr>=%zu B\n",

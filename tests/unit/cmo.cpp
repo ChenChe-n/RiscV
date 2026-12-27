@@ -89,8 +89,8 @@ CVMT_CASE(cbo_zero_range_failure_is_atomic) {
 
 
 CVMT_CASE(cmo_sv39_management_and_zero_permissions) {
-    using mem_t = cvm2::vram<isa::rv64i, isa::mode_s, isa::mode_u, isa::sv39>;
-    using pmp_t = cvm2::detail::vram::pmp_file;
+    using mem_t = cvm2::memory<isa::rv64i, isa::mode_s, isa::mode_u, isa::sv39>;
+    using pmp_t = cvm2::detail::memory::pmp_file;
     constexpr std::uint64_t root = 0x1000, lv1 = 0x2000, lv0 = 0x3000, pa = 0x4000;
     constexpr std::uint64_t va = 0x8000'0000ull;
     constexpr std::uint64_t v = 1, r = 2, w = 4, a = 64, d = 128;
@@ -103,7 +103,7 @@ CVMT_CASE(cmo_sv39_management_and_zero_permissions) {
     pmp.set_addr(0, ~std::uint64_t{0});
     pmp.set_cfg(0, pmp_t::r | pmp_t::w | pmp_t::x | pmp_t::a_napot);
 
-    cvm2::detail::vram::mmu_ctx ctx{};
+    cvm2::detail::memory::mmu_ctx ctx{};
     ctx.satp = (8ull << 60) | (root >> 12);
     ctx.set_level(cvm2::mode_s, cvm2::mode_s);
     mem.set_ctx(ctx);

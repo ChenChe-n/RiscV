@@ -28,8 +28,8 @@ namespace {
     using cpu64 = cvm2::vcpu<isa::rv64i, isa::a>;
     using cpu64_noa = cvm2::vcpu<isa::rv64i>;
     using cpu64_za64rs = cvm2::vcpu<isa::rv64i, isa::a, isa::za64rs>;
-    using mem32 = cpu32::vram_t;
-    using mem64 = cpu64::vram_t;
+    using mem32 = cpu32::memory_t;
+    using mem64 = cpu64::memory_t;
 
     int fails = 0;
 
@@ -67,7 +67,7 @@ namespace {
 
     /// 执行一条指令；测试里都由返回值的类型判断结果
     template <class Cpu>
-    cvm2::trap_ptr exec1(typename Cpu::regs_t& h, typename Cpu::vram_t& mem,
+    cvm2::trap_ptr exec1(typename Cpu::regs_t& h, typename Cpu::memory_t& mem,
                         typename Cpu::vio_t& io, std::uint32_t inst) {
         return ci::execute(Cpu::inst_map, h, mem, io, inst);
     }
@@ -87,7 +87,7 @@ namespace {
 
     /// 同一条 AMO 的旧值返回与新值落盘；宽度由 funct3 决定
     template <class Cpu>
-    void amo_ops(typename Cpu::vram_t& mem, typename Cpu::vio_t& io, std::uint8_t width,
+    void amo_ops(typename Cpu::memory_t& mem, typename Cpu::vio_t& io, std::uint8_t width,
                  std::uint64_t want_mask, char tag) {
         using xr = decltype(std::declval<typename Cpu::regs_t&>().x.ld(0));
         struct Case {
@@ -245,7 +245,7 @@ namespace {
         check(h.x.ld(9) == 1, "amo 之后的 sc.w 失败");
     }
 
-    /// 宿主装载镜像走 vram::write（物理视图）：它同样是「外部改了内存」，必须让保留失效，
+    /// 宿主装载镜像走 memory::write（物理视图）：它同样是「外部改了内存」，必须让保留失效，
     /// 否则宿主在 LR 之后补丁了数据，客户机的 SC 仍会成功并覆盖掉那次修改
     void host_write_invalidates(mem32& mem, cvm2::vio& io) {
         cpu32::regs_t h{};
@@ -329,7 +329,7 @@ namespace {
               "LR.D 的 rs2 非零保留编码必须非法");
 
         cpu64_noa::regs_t no_a_regs{};
-        cpu64_noa::vram_t no_a_mem{mem_size};
+        cpu64_noa::memory_t no_a_mem{mem_size};
         no_a_regs.x.st(5, base);
         check(throws<cvm2::illegal_instruction>([&] {
                   return exec1<cpu64_noa>(no_a_regs, no_a_mem, io, amo_encode(f5_amoadd, d, 7, 5, 6));
@@ -396,7 +396,7 @@ namespace {
 
 CVMT_CASE(amo_rejects_mmio_without_device_side_effects) {
     using cpu = cvm2::vcpu<isa::rv64i, isa::a, isa::zicsr, isa::vio_uart>;
-    cpu::vram_t mem{0x2000'0000};
+    cpu::memory_t mem{0x2000'0000};
     cpu::regs_t regs{};
     cpu::vio_t io{};
     regs.x.st(5, cvm2::uart::base_addr);
@@ -503,7 +503,7 @@ CVMT_CASE(host_physical_store_invalidates_lr_sc_reservation) {
 }
 
 CVMT_CASE(za64rs_reservation_bound_and_lr_sc_d) {
-    using reservation = cvm2::detail::vram::reservation;
+    using reservation = cvm2::detail::memory::reservation;
     check(reservation::granule <= 64, "LR/SC reservation granule meets Za64rs");
     check(reservation::granule <= 128, "LR/SC reservation granule meets Za128rs");
     check((reservation::granule & (reservation::granule - 1)) == 0,
@@ -513,7 +513,7 @@ CVMT_CASE(za64rs_reservation_bound_and_lr_sc_d) {
     check(sizeof(cpu64::inst_map) == sizeof(cpu64_za64rs::inst_map),
           "Za64rs adds no dispatch table storage");
 
-    cpu64_za64rs::vram_t mem{mem_size};
+    cpu64_za64rs::memory_t mem{mem_size};
     cvm2::vio io;
     cpu64_za64rs::regs_t regs{};
     regs.x.st(5, static_cast<std::uint64_t>(base));
