@@ -36,6 +36,7 @@
 - **本轮 RVV 增量**：补上缺失的 `vrsub.vi` handler，按 5-bit signed immediate 执行 `simm5 - vs2`，覆盖四种 SEW、mask/tail policy、vstart、重叠、V gating；新增 RVA23U64 profile 的 U-mode 指令取址集成测试。`vector_integer` 与 `rva23_profile` 定向测试通过，GCC Release `unit` 标签 48/48 通过。RVV 整数全指令矩阵仍未验收，因此对应待办保留。
 - **本轮 FCLASS 编码修正**：FCLASS.S/D 现在拒绝保留的非零 `rs2` 编码；新增精确非法指令测试，确认 PC 与目标寄存器不变。GCC Release 全量构建 118/118 成功，`software_float`、`vector_integer`、`rva23_profile` 定向测试 3/3 通过，unit 标签 48/48 通过。
 - **最近统一验收（2026-12-27）**：GCC Release `cmake --build build-rva23-gcc -j 8` 全量构建 116/116 成功；完整 unit 标签 CTest 48/48 通过。之前 118/118 是旧构建图的计数，本次实际构建为 116/116。
+- **快速 CTest 时限（2026-12-27）**：默认 55 项均设 1 秒超时；GCC Release 并行回归 55/55 无失败，guest 3 项因缺少交叉工具链跳过。实际运行项目最长 0.62 秒（fpbench），bench/fetchbench/stepfetchbench 分别约 0.16/0.28/0.15 秒。`difftest` 和 `fptest` 实测约 5.50/7.97 秒，移出默认套件但保留可构建、可手动运行；`rvtests` 与 guest 项仍按现有外部依赖条件跳过。长时 isabench/mixbench/primebench 也保留构建目标，不在默认 CTest 执行。
 - **零开销复核**：本轮对 GCC Release `rv64i_alu.exe` 做 `nm --defined-only -C` 抽查，未发现 SoftFloat/F16/F32/F64 实现符号；同构建 `software_float.exe` 找到 111 个 SoftFloat 相关定义符号。结论限于这两个当前 Windows x64 Release 样本。
 - **WFI 权限补测**：精确 RVA23U64 profile 新增 M-mode `mstatus.TW=1` 的 WFI 检查：M 模式不因 TW 陷入，唤醒后退休并继续执行；`rva23_profile` 定向 CTest 通过。
 - **Zcb 保留编码补测**：新增 `0x9C79` 在 Zcb/Zbb/Zba/M 全部启用时仍触发非法指令，并检查 PC 与目的寄存器不变；GCC Release `zcb` 定向 CTest 通过。

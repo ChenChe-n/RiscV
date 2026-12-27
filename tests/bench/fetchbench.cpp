@@ -1,6 +1,6 @@
 // RV64GC compressed-fetch microbenchmark for 32-bit instructions at pc % 4 == 2.
 //
-// Each timed direction runs 100M fetches. The baseline and candidate versions
+// Each timed direction runs 8M fetches. The baseline and candidate versions
 // use this same source so the only code difference is exec::fetch().
 
 #include <algorithm>
@@ -20,7 +20,7 @@ namespace {
 
     constexpr std::uint64_t mem_size = 1u << 20;
     constexpr std::uint64_t code_base = 0x1000;
-    constexpr std::uint64_t ops = 250'000'000;
+    constexpr std::uint64_t ops = 8'000'000;
     constexpr std::uint64_t warmup = ops / 4;
     constexpr int rounds = 7;
     volatile std::uint64_t g_sink = 0;

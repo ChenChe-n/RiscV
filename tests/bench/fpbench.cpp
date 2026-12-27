@@ -33,6 +33,7 @@ namespace {
 
     using vm32_t = cvm::vm<isa::rv32i, isa::f, isa::zicsr>;
     using vm64_t = cvm::vm<isa::rv64i, isa::f, isa::d, isa::zicsr>;
+    using vmv_t  = cvm::vm<isa::rv64i, isa::f, isa::d, isa::v>;
     using clock_ = std::chrono::steady_clock;
 
     constexpr std::uint64_t mem_size  = 1u << 20;
@@ -317,13 +318,31 @@ namespace {
         return t;
     }
 
+    template <class VM, class Func, class Reset>
+    Timing bench_vector_handler(VM& vm, std::uint32_t inst, Reset reset, std::uint64_t calls,
+                                std::uint64_t lanes, unsigned eew, int rounds) {
+        reset(vm, code_base);
+        const ci::handler_fn<typename VM::regs_t, typename VM::vram_t, typename VM::vio_t> fn =
+            &ci::thunk<typename VM::regs_t, typename VM::vram_t, typename VM::vio_t, Func>;
+        const Timing t = measure(calls, rounds, [&](std::uint64_t n) {
+            typename VM::regs_t& r = vm.regs();
+            typename VM::vram_t& m = vm.mem();
+            typename VM::vio_t&  o = vm.io();
+            for (std::uint64_t i = 0; i < n; ++i)
+                fn(r, m, o, inst);
+        });
+        g_sink += cvm::detail::exec::vector::element(vm.regs().v, 4, 0, eew);
+        return {t.seconds, t.ops * lanes};
+    }
+
 } // namespace
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    // 每轮步数按「一轮不少于半秒」定：半秒是够热的下限，再短就是在量冷启动
-    constexpr std::uint64_t steps  = 40'000'000;
-    constexpr int           rounds = 3;
+    // Keep this CTest microbenchmark below one second; long-run throughput is measured separately.
+    constexpr std::uint64_t steps  = 200'000;
+    constexpr std::uint64_t fenv_steps = 40'000;
+    constexpr int           rounds = 1;
 
     std::printf("=== cvm 浮点吞吐基准（1 MiB 内存，%llu 步/轮，取 %d 轮最好）===\n",
                 static_cast<unsigned long long>(steps), rounds);
@@ -362,12 +381,51 @@ int main() {
     report("fdiv.d", bench_handler<vm64_t, ci::d::fdiv_d>(vm64, fdiv_d(5, 6, 7), reset_f64<vm64_t>, steps, rounds));
     report("fld", bench_handler<vm64_t, ci::d::fld>(vm64, fld(5, 7, 0), reset_f64<vm64_t>, steps, rounds));
 
+    std::printf("\n-- Vector FP handler (lane throughput) --\n");
+    vmv_t vmv(mem_size);
+    const auto reset_vf = [](vmv_t& m, std::uint64_t pc) {
+        reset_x(m, pc);
+        m.regs().v.csr.vtype = 2u << 3; // SEW=32, LMUL=1
+        m.regs().v.csr.vl = 4;
+        m.regs().v.csr.vstart = 0;
+        m.regs().f.fcsr = 0;
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            cvm::detail::exec::vector::set_element(m.regs().v, 2, lane, 32, 0x3FC0'0000u);
+            cvm::detail::exec::vector::set_element(m.regs().v, 3, lane, 32, 0x4000'0000u);
+        }
+    };
+    constexpr std::uint32_t vfadd_vv_inst = (1u << 25) | (2u << 20) | (3u << 15) | (1u << 12) |
+                                             (4u << 7) | 0x57u;
+    report("vfadd.vv e32 (4 lanes)",
+           bench_vector_handler<vmv_t,
+                                ci::vector_float::vf_arithmetic<ci::vector_float::arith_op::add,
+                                                                ci::vector_float::arith_form::vv>>(
+               vmv, vfadd_vv_inst, reset_vf, steps / 4, 4, 32, rounds));
+    const auto reset_vd = [](vmv_t& m, std::uint64_t pc) {
+        reset_x(m, pc);
+        m.regs().v.csr.vtype = 3u << 3; // SEW=64, LMUL=1
+        m.regs().v.csr.vl = 4;
+        m.regs().v.csr.vstart = 0;
+        m.regs().f.fcsr = 0;
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            cvm::detail::exec::vector::set_element(m.regs().v, 2, lane, 64,
+                                                   0x3FF8'0000'0000'0000ull);
+            cvm::detail::exec::vector::set_element(m.regs().v, 3, lane, 64,
+                                                   0x4000'0000'0000'0000ull);
+        }
+    };
+    report("vfadd.vv e64 (4 lanes)",
+           bench_vector_handler<vmv_t,
+                                ci::vector_float::vf_arithmetic<ci::vector_float::arith_op::add,
+                                                                ci::vector_float::arith_form::vv>>(
+               vmv, vfadd_vv_inst, reset_vd, steps / 4, 4, 64, rounds));
+
     // Host-only fenv baseline; this is not part of the guest SoftFloat path.
     std::printf("\n-- fenv 固定开销（命中宿主管线，不含解释器）--\n");
     {
         float       a = 1.0f, b = 2.0f, c = 0.0f;
         std::uint64_t acc = 0;
-        const Timing  bare = measure(steps, rounds, [&](std::uint64_t n) {
+        const Timing  bare = measure(fenv_steps, rounds, [&](std::uint64_t n) {
             acc = 0;
             for (std::uint64_t i = 0; i < n; ++i) {
                 c = a * b;
@@ -376,7 +434,7 @@ int main() {
             }
         });
         report("  单精度乘（裸，仅下限）", bare);
-        const Timing fenced = measure(steps, rounds, [&](std::uint64_t n) {
+        const Timing fenced = measure(fenv_steps, rounds, [&](std::uint64_t n) {
             acc = 0;
             for (std::uint64_t i = 0; i < n; ++i) {
                 std::feclearexcept(FE_ALL_EXCEPT);
@@ -386,7 +444,7 @@ int main() {
             }
         });
         report("  + feclearexcept/fetestexcept", fenced);
-        const Timing rounded = measure(steps, rounds, [&](std::uint64_t n) {
+        const Timing rounded = measure(fenv_steps, rounds, [&](std::uint64_t n) {
             acc = 0;
             for (std::uint64_t i = 0; i < n; ++i) {
                 const int saved = std::fegetround();
@@ -401,7 +459,7 @@ int main() {
         report("  + 两次 fesetround", rounded);
         g_sink += acc;
 
-        const double ns   = 1e9 / static_cast<double>(steps);
+        const double ns   = 1e9 / static_cast<double>(fenv_steps);
         const double base = bare.seconds * ns;
         std::printf("\nfenv 清/读各一次 = %.2f ns，两次 fesetround 再加 %.2f ns\n",
                     (fenced.seconds - bare.seconds) * ns, (rounded.seconds - fenced.seconds) * ns);

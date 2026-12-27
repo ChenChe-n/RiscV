@@ -24,7 +24,7 @@ namespace {
     constexpr std::uint64_t pt_leaf = 0xD0000;
     constexpr std::uint64_t mret_site = 0xC0000;
     constexpr std::uint64_t trap_site = 0xC1000;
-    constexpr std::uint64_t ops = 20'000'000;
+    constexpr std::uint64_t ops = 1'500'000;
     constexpr int rounds = 7;
 
     volatile std::uint64_t g_sink = 0;

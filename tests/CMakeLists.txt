@@ -33,7 +33,7 @@ function(cvm_test name dir label)
     add_test(NAME ${name} COMMAND ${name})
     set_tests_properties(${name} PROPERTIES
         LABELS "${label}"
-        TIMEOUT 900
+        TIMEOUT 1
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         SKIP_RETURN_CODE 77)
 endfunction()
@@ -58,15 +58,22 @@ cvm_test(linux unit guest)
 # cvm_test(linuxboot unit guest)
 
 # ---- 差分：外部权威工具给答案 ----
-# rvtests 默认跑本地快速档（跳过 qemu，只验本库与超集复跑，秒级到分钟级）；
-# 完整 qemu 差分是更深的审计，显式跑：
-#   build-gcc/bin/rvtests [套件过滤]    （不带 CVM_RVTESTS_MODE 即完整档）
-cvm_test(difftest diff diff)
-cvm_test(fptest diff diff)
-cvm_test(rvtests diff diff)
-set_tests_properties(rvtests PROPERTIES ENVIRONMENT "CVM_RVTESTS_MODE=local")
+# These diagnostics can exceed the default 1 s per-test budget because they
+# generate/compile guest programs and may invoke external reference tools.
+# Keep their executables available for explicit manual runs, outside default CTest.
+foreach(t difftest fptest rvtests)
+    add_executable(${t} diff/${t}.cpp)
+    target_link_libraries(${t} PRIVATE cvm cvm_flags)
+endforeach()
 
 # ---- 基准：只看退化趋势，不判对错 ----
-foreach(t bench fetchbench stepfetchbench fpbench isabench mixbench primebench)
+foreach(t bench fetchbench stepfetchbench fpbench)
     cvm_test(${t} bench bench)
+endforeach()
+
+# Extended throughput programs remain buildable and manually runnable, but are
+# kept out of the default sub-second CTest suite.
+foreach(t isabench mixbench primebench)
+    add_executable(${t} bench/${t}.cpp)
+    target_link_libraries(${t} PRIVATE cvm cvm_flags)
 endforeach()

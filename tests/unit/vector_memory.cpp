@@ -469,6 +469,28 @@ CVMT_CASE(vector_fault_only_first_fault_suppression_vstart_and_gating) {
           "fault-only-first encoding is illegal when V is disabled");
 }
 
+CVMT_CASE(vector_fault_only_first_masked_vstart_fault_trims_vl_precisely) {
+    vm64 m{0x4000};
+    configure(m, 1u << 7, 4); // e8,m1; vma=1, vta=0.
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b1101u, 0}; // lane 1 masked; lanes 2 and 3 active.
+    m.regs().x.st(3, 0x3FFE); // lane 2 faults at 0x4000.
+    for (unsigned lane = 0; lane < 4; ++lane)
+        set_byte(m.regs().v.reg, 8, lane, static_cast<std::uint8_t>(0xA0u + lane));
+
+    check(!execute(m, vleff(8, 8, 3, false)),
+          "fault after nonzero vstart is suppressed even when vstart lane is masked");
+    check(m.regs().v.csr.vl == 2 && m.regs().v.csr.vstart == 0 &&
+              m.regs().pc == code + 4,
+          "suppressed fault trims vl to the active fault index and retires");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0xA0 &&
+              get_byte(m.regs().v.reg, 8, 1) == 0xFF,
+          "prestart lane is preserved and masked vstart lane follows vma");
+    check(get_byte(m.regs().v.reg, 8, 2) == 0xA2 &&
+              get_byte(m.regs().v.reg, 8, 3) == 0xA3,
+          "faulting body lane and tail remain undisturbed with vta clear");
+}
+
 CVMT_CASE(vlm_vsm_packed_mask_bytes_and_tail_agnostic) {
     vm64 m{0x4000};
     configure(m, 0, 17); // e8,m1; packed-mask length is ceil(17/8)=3 bytes.

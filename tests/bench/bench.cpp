@@ -397,7 +397,8 @@ int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     /// 每轮步数按「一轮不少于半秒」定。这是够热的下限；再往上加不会更稳——
     /// 轮间跳动多半来自宿主调度，不是窗口长度，加长只换来更慢的整套
-    constexpr std::uint64_t steps  = 100'000'000;
+    // Keep routine CTest runs short while retaining three timed samples per case.
+    constexpr std::uint64_t steps  = 500'000;
     constexpr int           rounds = 3;
 
     std::printf("=== cvm 指令吞吐基准（RV32I，1 MiB 内存，%llu 步/轮，取 %d 轮最好）===\n",
@@ -411,10 +412,10 @@ int main() {
     bench_program("分支（8 条/圈）", prog_branch(), steps, rounds);
     bench_program("混合（8 条/圈）", prog_mixed(), steps, rounds);
 
-    // 与 test/qemu_ref.sh 的程序逐条对应，两侧同为 1 亿条指令
+    // 与 test/qemu_ref.sh 的程序逐条对应，两侧使用相同步数
     std::printf("\n-- 与 QEMU 同构的参照循环（n×addi + 计数 + bnez）--\n");
-    bench_program("  5 条/圈", prog_qemu_loop(3), 100000000ULL, 3);
-    bench_program("  10 条/圈", prog_qemu_loop(8), 100000000ULL, 3);
+    bench_program("  5 条/圈", prog_qemu_loop(3), steps, rounds);
+    bench_program("  10 条/圈", prog_qemu_loop(8), steps, rounds);
 
     std::printf("\n-- 代码规模对取指的影响（同样是一条 addi 直线块）--\n");
     bench_program("  256 B 循环体（L1 内）", prog_body(64), steps, rounds);
