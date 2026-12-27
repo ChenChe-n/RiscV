@@ -849,6 +849,32 @@ CVMT_CASE(rva23u64_u_mode_wfi_obeys_tw) {
     }
 }
 
+CVMT_CASE(rva23u64_m_mode_wfi_ignores_tw) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr std::uint32_t wfi = 0x10500073u;
+    constexpr std::uint64_t tw = 1ull << 21;
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, tw);
+    m.mem().template store<std::uint32_t>(machine_code, wfi);
+    m.mem().template store<std::uint32_t>(machine_code + 4, addi_x12_1);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       m.waiting() && c.pc == machine_code,
+                   "M-mode WFI waits with TW set without trapping");
+    m.wake();
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       !m.waiting() && c.pc == machine_code + 4,
+                   "M-mode WFI retires after wake while TW remains set");
+    cvmtest::check(!m.step() && c.x.ld(12) == 1,
+                   "M-mode resumes at the instruction following WFI");
+}
+
 CVMT_CASE(rva23u64_profile_fetches_unaligned_32bit_instruction) {
     profile_vm m{0x4000};
     auto& c = m.regs();
