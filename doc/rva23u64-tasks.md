@@ -35,7 +35,7 @@
 - **DIEL**：Zkt 和 Zvkt 仍只有有限源码/反汇编抽查；操作形式与目标代码审查未完整，缺少适用平台恒定时延证据。两项 DIEL 门槛保持未完成。
 - **本轮 RVV 增量**：补上缺失的 `vrsub.vi` handler，按 5-bit signed immediate 执行 `simm5 - vs2`，覆盖四种 SEW、mask/tail policy、vstart、重叠、V gating；新增 RVA23U64 profile 的 U-mode 指令取址集成测试。`vector_integer` 与 `rva23_profile` 定向测试通过，GCC Release `unit` 标签 48/48 通过。RVV 整数全指令矩阵仍未验收，因此对应待办保留。
 - **本轮 FCLASS 编码修正**：FCLASS.S/D 现在拒绝保留的非零 `rs2` 编码；新增精确非法指令测试，确认 PC 与目标寄存器不变。GCC Release 全量构建 118/118 成功，`software_float`、`vector_integer`、`rva23_profile` 定向测试 3/3 通过，unit 标签 48/48 通过。
-- **最新统一验收（2026-12-27）**：GCC Release `cmake --build build-rva23-gcc -j 8` 全量构建 118/118 成功；`software_float`、`vector_integer`、`rva23_profile` 定向 CTest 3/3 通过，unit 标签 48/48 通过。最近提交 `7fa2210`、`683c10d`、`c87738b` 分别加入 `vrsub.vi`、修复 FCLASS 保留编码并整理测试 helper。此前记录的 54 项非 benchmark CTest 是另一套筛选结果，不代表当前 unit 标签数量。
+- **最近统一验收（2026-12-27）**：GCC Release `cmake --build build-rva23-gcc -j 8` 全量构建 116/116 成功；完整 unit 标签 CTest 48/48 通过。之前 118/118 是旧构建图的计数，本次实际构建为 116/116。
 - **零开销复核**：本轮对 GCC Release `rv64i_alu.exe` 做 `nm --defined-only -C` 抽查，未发现 SoftFloat/F16/F32/F64 实现符号；同构建 `software_float.exe` 找到 111 个 SoftFloat 相关定义符号。结论限于这两个当前 Windows x64 Release 样本。
 - **WFI 权限补测**：精确 RVA23U64 profile 新增 M-mode `mstatus.TW=1` 的 WFI 检查：M 模式不因 TW 陷入，唤醒后退休并继续执行；`rva23_profile` 定向 CTest 通过。
 - **Zcb 保留编码补测**：新增 `0x9C79` 在 Zcb/Zbb/Zba/M 全部启用时仍触发非法指令，并检查 PC 与目的寄存器不变；GCC Release `zcb` 定向 CTest 通过。
@@ -47,3 +47,6 @@
 - **新增 mandatory RVV/profile 回归**：补 `vcompress.vm=0` 保留编码的 precise trap（PC、vstart、vregs 不变）；在精确 RVA23 U-mode 路径中新增向量 FADD `1 + 2^-24`，确认用户设置的 RDN 产生 1.0、NX 置位，并经 U-mode `fflags` CSR 读回。另补 e16 `vmsltu.vv` 的 mask/vstart/tail 矩阵。定向 `vector_integer|vector_compare|rva23_profile` 3/3 通过，GCC Release unit 标签 48/48 通过。
 - **Fault-only-first 首元素故障**：新增 VLEFF element 0 越界检查，确认 `memory_fault` 时原 `vl`、`vstart=0`、PC 和目的元素保持；`vector_memory` 定向测试通过。
 - **DTB ISA 字符串**：legacy `riscv,isa` 不重复写入由 `i` 隐含的扩展；现代 `riscv,isa-extensions` 仍逐项列出启用 tags。新增隐含扩展回归，GCC Release `dtb_isa` 定向测试通过。
+
+- **本轮并发切片与回归**：Zfa 审查修复 `FMINM/FMAXM` 在 `+0/-0` 反向操作数次序下选错符号的问题；S、D 覆盖两种顺序，并检查结果位、PC 和 `fflags`。`zfa` 定向测试通过；统一 GCC Release 全构建 116/116、unit 标签 48/48 通过。RVV 配置与 U-mode CSR/counter 并行审查未发现可证实缺陷，未制造额外改动。
+- **SoftFloat 标量性能样本（2026-12-27）**：GCC 14.2.0 Release，Windows x64；完整解释器单步整数 ADD 263.70 Mop/s（3.79 ns/op），FADD.S 17.34 Mop/s（57.68 ns/op），FMUL.S 10.70 Mop/s（93.49 ns/op），FDIV.S 10.76 Mop/s（92.90 ns/op），FSQRT.S 10.48 Mop/s（95.45 ns/op），FADD.D 17.39 Mop/s（57.49 ns/op），FDIV.D 17.26 Mop/s（57.92 ns/op）。此样本尚不含向量 F/D 基准，也未记录具体 CPU 型号，因此 SoftFloat 性能验收保持待办。宿主-only `fenv` 微基准测得清/读 flags 约 1.16 μs/次、两次 `fesetround` 额外约 1.19 μs；仅作对照，不代表 guest SoftFloat 路径。
