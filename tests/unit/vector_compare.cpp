@@ -218,6 +218,31 @@ CVMT_CASE(vector_compare_zvkt_mask_vstart_and_tail_semantics) {
           "comparison clears vstart after mask writeback");
 }
 
+CVMT_CASE(vector_compare_vmsltu_vv_mask_vstart_vl_and_tail_e16) {
+    constexpr unsigned sew = 16;
+    vm64_v m{0x4000};
+    configure(m, (1u << 3) | (1u << 6) | (1u << 7)); // e16,m1, vta=1, vma=1
+    m.regs().v.csr.vl = 5;
+    m.regs().v.csr.vstart = 2;
+    m.regs().v.reg[0][0] = 0b10101; // lanes 0, 2, and 4 active
+    for (std::uint64_t lane = 0; lane < 5; ++lane) {
+        put(m.regs().v.reg, vs1, lane, sew, lane == 2 ? 5 : 8);
+        put(m.regs().v.reg, vs2, lane, sew, lane == 2 ? 4 : 8);
+    }
+    m.regs().v.reg[vd] = {0xA5A5'5A5A'1122'3345ull, 0x1357'9BDF'2468'ACE0ull};
+    const auto original = m.regs().v.reg[vd];
+
+    check(!execute(m, compare_inst(0x1A, 0, vd, vs1, vs2, false)),
+          "masked e16 vmsltu.vv resumes from vstart");
+    check((m.regs().v.reg[vd][0] & 0xFFu) == 0xEDu,
+          "vmsltu.vv preserves prestart bits, writes active results, and applies vma/vta agnostic bits");
+    check((m.regs().v.reg[vd][0] >> 8) == (original[0] >> 8) &&
+              m.regs().v.reg[vd][1] == original[1],
+          "vmsltu.vv leaves mask bits above VLMAX unchanged");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "vmsltu.vv clears vstart and retires after masked tail handling");
+}
+
 CVMT_CASE(vector_compare_v0_destination_restarts_with_old_predicate) {
     constexpr unsigned sew = 8;
     constexpr unsigned vd = 0;
