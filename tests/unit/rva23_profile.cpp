@@ -2161,6 +2161,72 @@ CVMT_CASE(rva23u64_u_mode_cbo_inval_cbie_warl) {
     }
 }
 
+CVMT_CASE(rva23u64_u_mode_cbo_inval_pmp_denial_fault_and_retry) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    constexpr std::uint64_t block = 0x3000;
+    constexpr std::uint64_t operand = block + 0x21;
+    constexpr std::uint32_t cbo_inval_x5 = 0x0000200Fu | (5u << 15);
+    constexpr std::uint32_t addi_x3_5 = 0x00500193u;
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        m.mem().template store<std::uint8_t>(block + offset, 0xA5u);
+
+    // Keep MRET, U-mode code, and the trap vector executable; deny R/W only
+    // for the cache block containing the CBO.INVAL operand.
+    m.mem().pmp().set_addr(0, 0x2800 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    m.mem().pmp().set_addr(1, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(1, cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    cvmtest::check(c.csr.write(cvm::detail::reg::csr_addr::menvcfg, 1ull << 4),
+                   "profile enables CBO.INVAL through CBIE=01 for PMP fault coverage");
+    c.x.st(5, operand);
+    c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, cbo_inval_x5);
+    m.mem().template store<std::uint32_t>(user_code + 4, addi_x3_5);
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "MRET enters U mode at the enabled CBO.INVAL instruction");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                       c.pc == machine_code + 0x100,
+                   "PMP-denied U-mode CBO.INVAL traps to the M-mode handler");
+    std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+    c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+    c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+    c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+    cvmtest::check(mcause == 7 && mepc == user_code && mtval == operand,
+                   "PMP-denied CBO.INVAL reports store access fault and exact operand address");
+    bool unchanged_after_fault = true;
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        unchanged_after_fault &= m.mem().template load<std::uint8_t>(block + offset).value == 0xA5u;
+    cvmtest::check(unchanged_after_fault,
+                   "faulting CBO.INVAL leaves the complete cache block unchanged");
+
+    m.mem().pmp().set_cfg(1, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+    c.pc = machine_code;
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "MRET retries CBO.INVAL after PMP grants read access to its block");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 4,
+                   "permitted U-mode CBO.INVAL retires and advances PC exactly once");
+    bool unchanged_after_retry = true;
+    for (std::uint64_t offset = 0; offset < 64; ++offset)
+        unchanged_after_retry &= m.mem().template load<std::uint8_t>(block + offset).value == 0xA5u;
+    cvmtest::check(unchanged_after_retry,
+                   "successful CBO.INVAL hint also preserves cache-block data");
+    cvmtest::check(!m.step() && c.x.ld(3) == 5 && c.pc == user_code + 8,
+                   "U-mode execution continues after the retired CBO.INVAL hint");
+}
 CVMT_CASE(rva23u64_u_mode_zicclsm_misaligned_ld_sd) {
     profile_vm m{0x4000};
     auto& c = m.regs();
