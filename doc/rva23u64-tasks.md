@@ -37,3 +37,4 @@
 - **WFI 权限补测**：精确 RVA23U64 profile 新增 M-mode `mstatus.TW=1` 的 WFI 检查：M 模式不因 TW 陷入，唤醒后退休并继续执行；`rva23_profile` 定向 CTest 通过。
 - **Zcb 保留编码补测**：新增 `0x9C79` 在 Zcb/Zbb/Zba/M 全部启用时仍触发非法指令，并检查 PC 与目的寄存器不变；GCC Release `zcb` 定向 CTest 通过。
 - **本轮编码与状态补测**：Zfa `FLI.S/D` selector 0–31 全表逐项核对，另覆盖 rs2/funct3/funct7 保留编码与 trap 精确状态；RVV 浮点动态舍入指令覆盖 `frm=5/6/7`、`vl=0`、`vstart=vl` 时的精确 trap 状态。`zcb`、`software_float`、`vector_float`、`rva23_profile` 定向测试 4/4 通过；GCC Release unit 标签 48/48 通过。
+- **本轮统一回归**：本轮新增 M-mode WFI/TW、Zcb reserved encoding、FLI.S/D 全 selector 与非法字段、RVV 动态舍入 reserved-frm 边界后，GCC Release 定向 CTest `software_float|vector_float|zcb|rva23_profile` 4/4 通过；完整 unit 标签 48/48 通过。当前 RVV 配置与 fault/restart 审查还在进行，相关清单项保持未完成。
