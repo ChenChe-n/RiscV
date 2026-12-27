@@ -216,13 +216,15 @@ CVMT_CASE(vset_instruction_avl_upper_boundaries_and_immediate_vill) {
     check(m.regs().v.csr.vl == 7 && m.regs().x.ld(5) == 0x1234,
           "vsetivli rd=x0 updates vl without writing an integer register");
 
-    m.regs().v.csr.vstart = 9;
-    check(!execute(m, vsetivli(5, 7, 1u << 8)),
-          "vsetivli reserved vtypei bit completes with vill");
-    check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63) &&
-              m.regs().v.csr.vl == 0 && m.regs().x.ld(5) == 0 &&
-              m.regs().v.csr.vstart == 0,
-          "vsetivli reserved vtypei bit sets vill, clears vl, and resets vstart");
+    for (unsigned reserved = 8; reserved <= 9; ++reserved) {
+        m.regs().v.csr.vstart = 9;
+        check(!execute(m, vsetivli(5, 7, 1u << reserved)),
+              "vsetivli reserved vtypei bit completes with vill");
+        check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63) &&
+                  m.regs().v.csr.vl == 0 && m.regs().x.ld(5) == 0 &&
+                  m.regs().v.csr.vstart == 0,
+              "vsetivli reserved vtypei bit sets vill, clears vl, and resets vstart");
+    }
 }
 
 CVMT_CASE(vl_zero_preserves_each_policy_pair_and_resets_vstart) {

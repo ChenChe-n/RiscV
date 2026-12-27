@@ -60,14 +60,14 @@ The matrix uses the instruction forms listed in the cited Scalar Cryptography Ex
 
 | Normative form | RV32 registration and actual handler | RV64 registration and actual handler | Source review | Generated-code / timing evidence |
 | --- | --- | --- | --- | --- |
-| `ANDN`, `ORN`, `XNOR` | `zbb_set`: `zbb::andn`, `zbb::orn`, `zbb::xnor`; `exec_r` | Same shared registrations and handlers | Fixed bitwise expressions; register indices are instruction-derived | RV32 `ANDN` spot-checked; `ORN`/`XNOR` and RV64 forms not exhaustively disassembled; no latency proof |
+| `ANDN`, `ORN`, `XNOR` | `zbb_set`: `zbb::andn`, `zbb::orn`, `zbb::xnor`; `exec_r` | Same shared registrations and handlers | Fixed bitwise expressions; register indices are instruction-derived | RV32 `ANDN` spot-checked. RV64 `ORN`/`XNOR` handler-context thunks inspected with MinGW GCC 14.2.0 and Clang 19.1.1 Release objects: see generated-code review below. No latency proof |
 | `ROL`, `ROR` | `zbb_set`: `zbb::rotate_reg<true,false>` / `<false,false>` | Same base forms | `std::rotl`/`std::rotr`; rotate count is an operand and generated implementation has not been checked for all forms | One representative rotate was spot-checked; no latency proof |
 | `RORI` | `zbb_set`: `zbb::rotate_imm<false>` | Same base form | Immediate comes from instruction; handler includes an RV32-only reserved-shamt check selected at compile time | Not exhaustively disassembled; no latency proof |
-| RV64 `ROLW`, `RORW`, `RORIW` | Not registered | `zbb_rv64_set`: `rotate_reg<true,true>`, `<false,true>`, `rotate_imm<true>` | Fixed 32-bit rotate then sign extension in source | Not audited in generated code; no latency proof |
+| RV64 `ROLW`, `RORW`, `RORIW` | Not registered | `zbb_rv64_set`: `rotate_reg<true,true>`, `<false,true>`, `rotate_imm<true>` | Fixed 32-bit rotate then sign extension in source | All three RV64 handler-context thunks inspected with MinGW GCC 14.2.0 and Clang 19.1.1 Release objects: see generated-code review below. No latency proof |
 | `REV8` | `zbb_rv32_set`: `zbb::rev8`, exact RV32 encoding | `zbb_rv64_set`: `zbb::rev8`, exact RV64 encoding | Handler checks `raw` against the XLEN-specific immediate then performs `std::byteswap`; check uses public instruction bits | RV32/RV64 fixed byte-swap spot check reported previously, but no exhaustive encoding/handler audit or timing proof |
 | Other Zbkb/Zbkc/Zbkx forms (`PACK*`, `BREV8`, `ZIP/UNZIP`, `CLMUL*`, `XPERM*`, etc.) | No corresponding registrations found in current Zbb/Zbkb/Zbkc/Zbkx module set | No corresponding registrations found | Not implemented as these extension instructions; therefore no CVM handler to audit | Not applicable |
 
-The C/Zcb/M/Zbb rows above identify current registrations and source handlers, not conformance. The old disassembly sample covered only selected RV32/RV64 `SLT`, multiply, Zbb and Zcb paths. It did not establish DIEL for any full instruction form or encoding. In particular, no timing measurements, taint-based analysis, compiler-output matrix, or exhaustive per-form disassembly is present. `C.MUL`, all compressed dispatcher paths, all RV64 word rotates, and the uninspected M/Zbb forms remain concrete evidence gaps.
+The C/Zcb/M/Zbb rows above identify current registrations and source handlers, not conformance. The disassembly samples cover selected RV32/RV64 `SLT`, multiply, Zbb and Zcb paths, including the five RV64 Zbb forms reviewed below. They do not establish DIEL for any full instruction form or encoding. In particular, no timing measurements, taint-based analysis, compiler-output matrix, or exhaustive per-form disassembly is present. `C.MUL`, all compressed dispatcher paths, and the uninspected M/Zbb forms remain concrete evidence gaps.
 
 ## Source dependency review and boundaries
 
@@ -75,7 +75,7 @@ The source observations are limited to handlers named in the matrix:
 
 - Base integer forms share `exec_i`, `exec_r`, and `exec_rw` helpers in `skeleton.hpp`. Their decode fields and architectural register slots come from `raw`; individual helper instantiations and emitted code have not all been reviewed. A value-producing compare such as `SLT` must not be conflated with a guest conditional branch.
 - M multiplication handlers call `exec_r`/`exec_rw`. The `mul_hi_uu`, `mul_hi_ss`, and `mul_hi_su` helper source was inspected for operand-dependent branches and table lookups; no such source construct was identified. This says nothing about compiler lowering or host multiply latency.
-- Zbb `ANDN`/`ORN`/`XNOR` use fixed bitwise expressions; rotate handlers call `std::rotl`/`std::rotr`; `REV8` uses `std::byteswap` after checking the encoded immediate. These are source observations, not complete per-form compiler-output reviews. `ORC.B` is implemented but is not on the normative Zkt list.
+- Zbb `ANDN`/`ORN`/`XNOR` use fixed bitwise expressions; rotate handlers call `std::rotl`/`std::rotr`; `REV8` uses `std::byteswap` after checking the encoded immediate. The specific RV64 `ORN`, `XNOR`, `ROLW`, `RORW`, and `RORIW` thunk contexts have the limited compiler-output observations below; these are not complete per-form compiler-output reviews. `ORC.B` is implemented but is not on the normative Zkt list.
 - Compressed C forms share handlers such as `shift_logic` and `stack`, which branch/switch on compressed instruction fields to select an operation. The Zcb dispatcher likewise selects operations from `raw`; it also contains memory/fault paths. The source-level operation descriptions in the matrix do not establish compiled DIEL.
 - Conditional branches, loads/stores, division/remainder, Zicond `CZERO.*`, and `ORC.B` are not part of the cited Zkt DIEL subset. This exclusion is about normative scope, not a CVM timing claim.
 
@@ -142,6 +142,22 @@ The object was compiled with GCC 14.2.0 and `-std=c++23 -O3 -DNDEBUG -DTHREAD_LO
 
 The check is sufficient to establish that handler-context disassembly is feasible and to record the above concrete emitted instructions for this specific compiler/target/configuration. It is not an exhaustive instruction-by-instruction disassembly of every listed encoding, nor a timing measurement.
 
+### RV64 Zbb `ORN`/`XNOR` and word-rotate handler-context review
+
+I additionally inspected the existing Release object `tests/CMakeFiles/zbb.dir/unit/zbb.cpp.obj` in both `build-mingw` and `build-clang-win`. CMake reports `Release` and `-O3 -DNDEBUG` for both. The configured compiler paths are `D:/Scoop/Scoop/apps/mingw-winlibs-llvm-ucrt/current/bin/g++.exe` (GCC 14.2.0, x86-64 MinGW-w64 UCRT) and `D:/Scoop/Scoop/apps/mingw-winlibs-llvm-ucrt/current/bin/clang++.exe` (Clang 19.1.1, target `x86_64-w64-windows-gnu`). GNU `objdump` from that toolchain (Binutils 2.43.1) was used with `-drwC`. `nm -C` confirms that the object contains the specialized thunk symbols below; these are emitted instruction handlers instantiated in the unit-test translation unit, not an inference from the source expression alone.
+
+The checked handler paths are:
+
+- `thunk<bank<rv64i,zbb>, vram<rv64i,zbb>, vio, zbb::orn>`
+- `thunk<bank<rv64i,zbb>, vram<rv64i,zbb>, vio, zbb::xnor>`
+- `thunk<bank<rv64i,zbb>, vram<rv64i,zbb>, vio, zbb::rotate_reg<true,true>>` (`ROLW`)
+- `thunk<bank<rv64i,zbb>, vram<rv64i,zbb>, vio, zbb::rotate_reg<false,true>>` (`RORW`)
+- `thunk<bank<rv64i,zbb>, vram<rv64i,zbb>, vio, zbb::rotate_imm<true>>` (`RORIW`)
+
+In both compiler objects, `ORN` lowers to a NOT plus OR sequence, and `XNOR` to XOR plus NOT. `ROLW` and `RORW` lower to 32-bit `rol`/`ror` with the register-derived count in `cl`, followed by sign extension (`movslq` or equivalent); `RORIW` lowers to 32-bit `ror` with the instruction-derived immediate count, then sign extension. The visible conditional jump in each inspected thunk is controlled by the decoded destination register being zero (`rd == x0`), and skips the destination write. For `RORIW`, GCC emits an explicit destination-zero test before the rotate; Clang checks the destination field and takes the same destination-zero path. The register-rotate and bitwise thunks likewise branch around the write when the decoded `rd` is zero. No conditional branch controlled by the source register values or rotate result was observed in these five emitted paths.
+
+This describes only the named handler-context paths in these two Windows x86-64 Release objects. It does not show that all guest encodings, full VM dispatch, other compiler builds, host CPUs, or execution timing are data-independent. Observing no operand-value-conditioned branch in these snippets is not a general constant-time or DIEL proof; no timing or taint experiment was performed.
+
 ## Limits
 
-This audit establishes source dependencies and selected machine-code facts for MinGW GCC 14.2.0, x86-64, `-O3 -DNDEBUG`, with the listed VM ISA bundles. It does not prove constant latency of host `imul`, `rol`/`ror`, compiler-generated code, cache behavior, or the complete VM; it does not cover LTO, different compiler releases/options, other host architectures, or every encoding. Source-level absence of a secret-derived branch is not a compiler constant-time contract. Therefore CVM makes no universal or platform-level constant-time claim for Zkt.
+This audit establishes source dependencies and selected machine-code facts for MinGW GCC 14.2.0 and Clang 19.1.1, x86-64, `-O3 -DNDEBUG`, with the listed VM ISA bundles. It does not prove constant latency of host `imul`, `rol`/`ror`, compiler-generated code, cache behavior, or the complete VM; it does not cover LTO, different compiler releases/options, other host architectures, or every encoding. Source-level absence of a secret-derived branch is not a compiler constant-time contract. Therefore CVM makes no universal or platform-level constant-time claim for Zkt.

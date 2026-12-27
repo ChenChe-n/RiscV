@@ -292,6 +292,60 @@ CVMT_CASE(vector_compare_vstart_at_or_past_vl_preserves_destination) {
     }
 }
 
+CVMT_CASE(vector_compare_reserved_encodings_are_illegal) {
+    vm64_v m{0x4000};
+    configure(m, 0);
+    m.regs().v.csr.vl = 4;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[vd] = {0xA55A'0123'FEDC'BA98ull, 0x1357'9BDF'2468'ACE0ull};
+    const auto destination_before = m.regs().v.reg[vd];
+    constexpr std::array<std::uint32_t, 3> reserved{
+        compare_inst(0x1A, 3, vd, 1, vs2), // vmsltu.vi is not defined.
+        compare_inst(0x1B, 3, vd, 1, vs2), // vmslt.vi is not defined.
+        compare_inst(0x1E, 0, vd, vs1, vs2)}; // vmsgtu.vv is not defined.
+
+    for (const auto inst : reserved) {
+        const auto trap = execute(m, inst);
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+              "reserved vector compare encoding traps as illegal");
+        check(m.regs().pc == code && m.regs().v.csr.vstart == 1 &&
+                  m.regs().v.reg[vd] == destination_before,
+              "reserved compare encoding preserves PC, vstart, and destination");
+    }
+}
+
+CVMT_CASE(vector_compare_lmul_group_overlap_boundary) {
+    constexpr unsigned sew = 8;
+    constexpr unsigned lmul_m2 = 1u; // LMUL=2, SEW=8.
+    constexpr unsigned rhs = 12; // Aligned two-register source group: v12-v13.
+
+    vm64_v invalid{0x4000};
+    configure(invalid, lmul_m2);
+    invalid.regs().v.csr.vl = 2;
+    invalid.regs().v.csr.vstart = 1;
+    constexpr unsigned interior_destination = rhs + 1;
+    invalid.regs().v.reg[interior_destination] = {0xA55A'0123'FEDC'BA98ull,
+                                                    0x1357'9BDF'2468'ACE0ull};
+    const auto destination_before = invalid.regs().v.reg[interior_destination];
+    const auto overlap = execute(invalid,
+                                 compare_inst(0x18, 6, interior_destination, 3, rhs));
+    check(overlap && std::holds_alternative<cvm::illegal_instruction>(*overlap),
+          "mask destination cannot overlap the interior register of an LMUL=2 source group");
+    check(invalid.regs().pc == code && invalid.regs().v.csr.vstart == 1 &&
+              invalid.regs().v.reg[interior_destination] == destination_before,
+          "illegal LMUL overlap preserves PC, vstart, and destination");
+
+    vm64_v lowest{0x4000};
+    configure(lowest, lmul_m2);
+    lowest.regs().v.csr.vl = 2;
+    lowest.regs().x.st(3, 2);
+    put(lowest.regs().v.reg, rhs, 0, sew, 2);
+    put(lowest.regs().v.reg, rhs, 1, sew, 1);
+    check(!execute(lowest, compare_inst(0x18, 6, rhs, 3, rhs)),
+          "mask destination may overlap the lowest register of an LMUL=2 source group");
+    check((lowest.regs().v.reg[rhs][0] & 0x3u) == 0x1u,
+          "lowest-register overlap compares source lanes before writing mask results");
+}
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }
