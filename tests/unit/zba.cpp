@@ -87,6 +87,34 @@ CVMT_CASE(zba_rv64) {
           "SLLI.UW 保留的高位编码必须非法");
 }
 
+CVMT_CASE(zba_slli_uw_max_shamt_and_reserved_precise_trap) {
+    const auto max_shamt = enc::I::encode(0x1B, 5, 0x1, 6, ((2u << 6) | 63u));
+    check(run<isa::rv64i, isa::zba>(max_shamt, 0xFFFF'FFFF'8000'0001ull) ==
+              0x8000'0000'0000'0000ull,
+          "SLLI.UW accepts shamt=63 after zero-extending the low word");
+
+    const auto reserved = enc::I::encode(0x1B, 5, 0x1, 6, ((2u << 6) | 8u)) | (1u << 26);
+    cvm::vm<isa::rv64i, isa::zba> machine{0x4000};
+    machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
+    constexpr std::uint64_t destination_before = 0x1234'5678'9ABC'DEF0ull;
+    machine.regs().x.st(5, destination_before);
+    machine.regs().x.st(6, 0xFFFF'FFFF'8000'0001ull);
+    machine.mem().template store<std::uint32_t>(base, reserved);
+    const auto trap = machine.step();
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "SLLI.UW rejects reserved immediate high bits");
+    check(machine.regs().pc == base && machine.regs().x.ld(5) == destination_before,
+          "reserved SLLI.UW preserves PC and destination register");
+}
+
+CVMT_CASE(zba_rv32_sh1_sh2_forms_and_xlen_wraparound) {
+    check(run<isa::rv32i, isa::zba>(r(0x33, 0x2, 0x10), 0xC000'0001u, 0x7000'0000u) ==
+              0xF000'0002u,
+          "RV32 SH1ADD executes and wraps at XLEN");
+    check(run<isa::rv32i, isa::zba>(r(0x33, 0x4, 0x10), 0xC000'0001u, 0x8000'0000u) ==
+              0x8000'0004u,
+          "RV32 SH2ADD executes and wraps at XLEN");
+}
 CVMT_CASE(zba_rv32_subset) {
     using rv32_zba = cvm::vcpu<isa::rv32i, isa::zba>;
     const auto sh3add = r(0x33, 0x6, 0x10);
