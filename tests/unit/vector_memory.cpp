@@ -993,6 +993,31 @@ CVMT_CASE(zicclsm_vector_unaligned_halfword_access) {
           "unaligned vector doubleword store preserves its value");
 }
 
+CVMT_CASE(zicclsm_vector_unaligned_strided_halfword_access) {
+    vm64_zicclsm m{0x4000};
+    configure(m, 1u << 3, 2); // e16,m1; two strided halfword lanes.
+    m.regs().x.st(3, 0x2601); // Both element addresses remain unaligned.
+    m.regs().x.st(4, 4);
+    m.mem().template store<std::uint8_t>(0x2601, 0x34);
+    m.mem().template store<std::uint8_t>(0x2602, 0x12);
+    m.mem().template store<std::uint8_t>(0x2605, 0xCD);
+    m.mem().template store<std::uint8_t>(0x2606, 0xAB);
+    check(!execute(m, strided(16, false, 8, 3, 4)),
+          "Zicclsm strided load accepts unaligned halfword element addresses");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 16) == 0x1234 &&
+              get_vector_element(m.regs().v.reg, 8, 1, 16) == 0xABCD,
+          "strided halfword load returns little-endian values from both unaligned addresses");
+
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0x5678);
+    set_vector_element(m.regs().v.reg, 8, 1, 16, 0x9ABC);
+    check(!execute(m, strided(16, true, 8, 3, 4)),
+          "Zicclsm strided store accepts unaligned halfword element addresses");
+    check(m.mem().template load<std::uint8_t>(0x2601).value == 0x78 &&
+              m.mem().template load<std::uint8_t>(0x2602).value == 0x56 &&
+              m.mem().template load<std::uint8_t>(0x2605).value == 0xBC &&
+              m.mem().template load<std::uint8_t>(0x2606).value == 0x9A,
+          "strided halfword store writes little-endian bytes at both unaligned addresses");
+}
 CVMT_CASE(supm_vector_unit_stride_masks_tagged_pointer) {
     vm64_supm m{0x4000};
     m.regs().upm.set_pmlen(7);

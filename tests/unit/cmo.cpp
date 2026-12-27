@@ -170,6 +170,27 @@ CVMT_CASE(cbo_permission_is_controlled_by_envcfg) {
     check(!trap, "permitted M-mode/S-mode CBO.CLEAN reaches physical management validation");
 }
 
+
+CVMT_CASE(cbo_environment_denial_precedes_address_faults) {
+    constexpr std::uint64_t pc = 0x1000;
+    constexpr std::uint64_t invalid_target = 0x8000;
+    using privileged_vm = cvm::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+                                  isa::zicbom, isa::zicboz>;
+    privileged_vm machine{0x4000};
+    machine.regs().pc = pc;
+    machine.regs().x.st(5, invalid_target);
+    machine.regs().csr.set_level(cvm::mode_s);
+
+    for (const auto inst : {op(0x0010200Fu, 5), op(0x0040200Fu, 5)}) {
+        const auto trap = cmo::dispatcher::exec<true, true>(
+            machine.regs(), machine.mem(), machine.io(), inst);
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+                  std::get<cvm::illegal_instruction>(*trap).inst == inst &&
+                  machine.regs().pc == pc,
+              "denied CBO.CLEAN/ZERO trap as illegal before validating an inaccessible address");
+    }
+}
+
 CVMT_CASE(cbo_clean_flush_u_mode_requires_both_environment_permissions) {
     constexpr std::uint64_t pc = 0x1000;
     constexpr std::uint64_t target = 0x1807;
