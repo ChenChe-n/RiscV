@@ -841,6 +841,25 @@ CVMT_CASE(timer) {
 
 CVMT_CASE(privileged_instructions) {
         std::printf("-- 特权指令 --\n");
+        // MRET 只能在机器模式执行；U-mode 尝试返回必须作为非法指令精确陷入。
+        {
+            vm_t m = machine();
+            set_csr(m, csr_mtvec, m_trap);
+            set_csr(m, csr_mepc, u_code);
+            set_csr(m, csr_mstatus, 0);
+            put(m, m_code, {mret_inst});
+            put(m, u_code, {mret_inst});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
+            m.step();
+            check(m.regs().csr.level() == mode_u && m.pc() == u_code,
+                  "MRET 应先将执行流交给 U-mode 测试指令");
+            m.step();
+            check(m.regs().csr.level() == mode_m && m.pc() == m_trap,
+                  "U-mode 执行 MRET 应陷入机器模式");
+            check(get_csr(m, csr_mcause) == 2 && get_csr(m, csr_mepc) == u_code &&
+                      get_csr(m, csr_mtval) == mret_inst,
+                  "U-mode MRET 陷入应报告非法指令并保留精确故障 PC/指令");
+        }
         // SRET 在用户模式非法
         {
             vm_t m = machine();

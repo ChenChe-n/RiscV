@@ -94,28 +94,62 @@ CVMT_CASE(vsetvli_avl_and_rd_rules) {
           "rs1=rd=x0 reuses old vl when VLMAX is unchanged");
 }
 
-CVMT_CASE(vsetvli_rd_rs1_x0_clamps_old_vl_when_vlmax_shrinks) {
+CVMT_CASE(vsetvli_rd_rs1_x0_rejects_vlmax_changes) {
     vm64 m{0x4000};
     m.regs().x.st(1, 16);
-    check(!execute(m, vsetvli(5, 1, 0)), "vsetvli establishes old vl at 16");
+    check(!execute(m, vsetvli(5, 1, 0)), "vsetvli establishes old vl at VLMAX");
     check(m.regs().v.csr.vl == 16, "initial vsetvli sets vl to 16");
 
-    // e8,mf2 has VLMAX=8. With rd=rs1=x0, old vl is AVL=16,
-    // so AVL >= 2*VLMAX requires the new vl to equal 8.
-    check(!execute(m, vsetvli(0, 0, 7)),
-          "vsetvli rd=x0,rs1=x0 accepts a smaller VLMAX");
-    check(m.regs().v.csr.vtype == 7 && m.regs().v.csr.vl == 8,
-          "vsetvli uses old vl as AVL and clamps at the smaller VLMAX");
+    // rd=rs1=x0 is reserved when changing the SEW/LMUL ratio changes VLMAX.
+    const auto old_type = m.regs().v.csr.vtype;
+    const auto old_vl = m.regs().v.csr.vl;
+    m.regs().v.csr.vstart = 6;
+    const auto shrink = execute(m, vsetvli(0, 0, 7)); // e8,mf2 => VLMAX=8
+    check(shrink && std::holds_alternative<cvm::illegal_instruction>(*shrink),
+          "vsetvli rd=x0,rs1=x0 traps when VLMAX would shrink");
+    check(m.regs().v.csr.vtype == old_type && m.regs().v.csr.vl == old_vl &&
+              m.regs().v.csr.vstart == 6,
+          "reserved vsetvli leaves vector CSRs unchanged");
 
-    m.regs().x.st(1, 16);
-    m.regs().x.st(2, 0);
-    check(!execute(m, vsetvl(5, 1, 2)), "vsetvl establishes old vl at 16");
-    m.regs().x.st(2, 7); // e8,mf2 => VLMAX=8
-    check(!execute(m, vsetvl(0, 0, 2)),
-          "vsetvl rd=x0,rs1=x0 accepts a smaller VLMAX");
-    check(m.regs().v.csr.vtype == 7 && m.regs().v.csr.vl == 8,
-          "vsetvl uses old vl as AVL and clamps at the smaller VLMAX");
+    const auto grow = execute(m, vsetvli(0, 0, 1u)); // e8,m2 => VLMAX=32
+    check(grow && std::holds_alternative<cvm::illegal_instruction>(*grow),
+          "vsetvli rd=x0,rs1=x0 traps when VLMAX would grow");
+    check(m.regs().v.csr.vtype == old_type && m.regs().v.csr.vl == old_vl &&
+              m.regs().v.csr.vstart == 6,
+          "reserved VLMAX growth leaves vector CSRs unchanged");
+
+    // vsetvl has the same reserved rd/rs1 combination.
+    m.regs().x.st(2, 7); // e8,mf2 => changed VLMAX
+    const auto vsetvl_shrink = execute(m, vsetvl(0, 0, 2));
+    check(vsetvl_shrink && std::holds_alternative<cvm::illegal_instruction>(*vsetvl_shrink),
+          "vsetvl rd=x0,rs1=x0 traps when VLMAX would shrink");
+    check(m.regs().v.csr.vtype == old_type && m.regs().v.csr.vl == old_vl &&
+              m.regs().v.csr.vstart == 6,
+          "reserved vsetvl leaves vector CSRs unchanged");
 }
+
+CVMT_CASE(vset_x0_x0_is_reserved_when_old_vtype_is_vill) {
+    vm64 m{0x4000};
+    m.regs().x.st(1, 8);
+    check(!execute(m, vsetvli(5, 1, 1u << 8)), "vsetvli establishes vill for reserved-form check");
+    check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63), "invalid type sets vill");
+    m.regs().v.csr.vstart = 4;
+    m.regs().x.st(2, 0); // Valid e8,m1 requested type.
+    const auto by_vsetvli = execute(m, vsetvli(0, 0, 0));
+    check(by_vsetvli && std::holds_alternative<cvm::illegal_instruction>(*by_vsetvli),
+          "vsetvli rd=x0,rs1=x0 traps when old vtype has vill");
+    check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63) &&
+              m.regs().v.csr.vl == 0 && m.regs().v.csr.vstart == 4,
+          "reserved vsetvli preserves vill state and vstart");
+
+    const auto by_vsetvl = execute(m, vsetvl(0, 0, 2));
+    check(by_vsetvl && std::holds_alternative<cvm::illegal_instruction>(*by_vsetvl),
+          "vsetvl rd=x0,rs1=x0 traps when old vtype has vill");
+    check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63) &&
+              m.regs().v.csr.vl == 0 && m.regs().v.csr.vstart == 4,
+          "reserved vsetvl preserves vill state and vstart");
+}
+
 CVMT_CASE(vsetivli_and_vlmax) {
     vm64 m{0x4000};
     m.regs().v.csr.vstart = 3;

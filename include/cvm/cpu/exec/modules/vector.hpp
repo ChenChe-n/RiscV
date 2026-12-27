@@ -78,6 +78,8 @@ namespace cvm::detail::exec {
                         avl = c.v.csr.vl;
                     else
                         avl = ~std::uint64_t{0};
+                    if (rd == 0 && rs1 == 0 && reserved_preserve_vl_form<Regs>(c, requested_vtype))
+                        return make_trap(illegal_instruction{raw});
                     return apply(c, rd, avl, requested_vtype);
                 }
 
@@ -99,6 +101,8 @@ namespace cvm::detail::exec {
                         avl = c.v.csr.vl;
                     else
                         avl = ~std::uint64_t{0};
+                    if (rd == 0 && rs1 == 0 && reserved_preserve_vl_form<Regs>(c, requested_vtype))
+                        return make_trap(illegal_instruction{raw});
                     return apply(c, rd, avl, requested_vtype);
                 }
 
@@ -106,6 +110,19 @@ namespace cvm::detail::exec {
             }
 
         private:
+            template <class Regs>
+            static bool reserved_preserve_vl_form(const Regs& c, std::uint64_t requested_vtype) noexcept {
+                constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;
+                constexpr std::uint64_t vill = std::uint64_t{1} << (xlen - 1);
+                if ((c.v.csr.vtype & vill) != 0)
+                    return true;
+
+                std::uint64_t old_vlmax = 0;
+                std::uint64_t new_vlmax = 0;
+                return !vlmax_of<Regs>(c.v.csr.vtype, old_vlmax) ||
+                       (vlmax_of<Regs>(requested_vtype, new_vlmax) && old_vlmax != new_vlmax);
+            }
+
             template <class Regs>
             static constexpr bool vlmax_of(std::uint64_t vtype, std::uint64_t& vlmax) noexcept {
                 constexpr unsigned xlen = sizeof(xreg_t<Regs>) * 8;

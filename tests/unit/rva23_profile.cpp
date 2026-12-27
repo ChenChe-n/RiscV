@@ -794,6 +794,39 @@ CVMT_CASE(rva23u64_u_mode_executes_mandatory_atomic_memory_operations) {
                    "U-mode AMOADD.D returns the old value and commits the sum");
 }
 
+CVMT_CASE(rva23u64_zicclsm_does_not_relax_user_atomic_alignment) {
+    constexpr std::uint64_t misaligned = 0x3001;
+    for (const auto& [funct5, cause] : {std::pair{2u, 4ull}, std::pair{3u, 6ull},
+                                       std::pair{0u, 6ull}}) {
+        profile_vm m{0x4000};
+        auto& c = m.regs();
+        m.mem().pmp().set_addr(0, 0x4000 >> 2);
+        m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                    cvm::detail::vram::pmp_file::w |
+                                    cvm::detail::vram::pmp_file::x |
+                                    cvm::detail::vram::pmp_file::a_tor);
+        c.x.st(4, misaligned);
+        c.x.st(7, 1);
+        c.csr.write(cvm::detail::reg::csr_addr::mtvec, machine_code + 0x100);
+        c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+        c.csr.write(cvm::detail::reg::csr_addr::mstatus, 0);
+        m.mem().template store<std::uint32_t>(machine_code, mret);
+        m.mem().template store<std::uint32_t>(user_code, amo(funct5, 5, 4, funct5 == 2u ? 0u : 7u));
+        c.pc = machine_code;
+
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u,
+                       "profile enters U mode before an unaligned atomic access");
+        cvmtest::check(!m.step() && c.csr.level() == cvm::mode_m &&
+                           c.pc == machine_code + 0x100,
+                       "Zicclsm leaves misaligned LR/SC/AMO illegal at execution and traps to M mode");
+        std::uint64_t mcause = 0, mepc = 0, mtval = 0;
+        c.csr.read(cvm::detail::reg::csr_addr::mcause, mcause);
+        c.csr.read(cvm::detail::reg::csr_addr::mepc, mepc);
+        c.csr.read(cvm::detail::reg::csr_addr::mtval, mtval);
+        cvmtest::check(mcause == cause && mepc == user_code && mtval == misaligned,
+                       "unaligned atomic trap reports the precise cause, PC, and address");
+    }
+}
 CVMT_CASE(rva23u64_u_mode_wfi_obeys_tw) {
     constexpr std::uint32_t wfi = 0x10500073u;
     constexpr std::uint64_t tw = 1ull << 21;

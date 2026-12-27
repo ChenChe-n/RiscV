@@ -80,7 +80,7 @@ CVMT_CASE(zfa_fli_s_d_tables) {
     cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> d{0x4000};
     for (std::uint8_t i = 0; i < 32; ++i) {
         check(!run(s, r(3, 0, i, 1, 0x78)), "FLI.S executes for each immediate");
-        check(static_cast<std::uint32_t>(s.regs().f.ld(3)) == fli_s_expected[i], "FLI.S exact constant bits");
+        check(s.regs().f.ld(3) == (0xFFFF'FFFF'0000'0000ull | fli_s_expected[i]), "FLI.S exact constant bits and NaN boxing");
         s.regs().pc = 0;
         check(!run(d, r(3, 0, i, 1, 0x79)), "FLI.D executes for each immediate");
         check(d.regs().f.ld(3) == fli_d_expected[i], "FLI.D exact constant bits");
@@ -244,6 +244,20 @@ CVMT_CASE(zfa_rounding_mode_matrix_and_dynamic_frm) {
         check((m.regs().f.fcsr & 0x1Fu) == 0, "FROUND.D suppresses NX in every mode");
     }
 
+    // FROUND (exact=0) copies signed zero and infinity unchanged without flags.
+    m.regs().f.fcsr = (1u << 5) | 0x08u;
+    m.regs().f.st(10, 0xFFFF'FFFF'8000'0000ull); // -0.0f
+    m.regs().f.st(11, 0xFFF0000000000000ull);    // -infinity
+    m.regs().pc = 0;
+    check(!run(m, r(12, 0, 10, 4, 0x20)) &&
+              m.regs().f.ld(12) == 0xFFFF'FFFF'8000'0000ull && m.regs().pc == 4 &&
+              m.regs().f.fcsr == ((1u << 5) | 0x08u),
+          "FROUND.S copies negative zero and preserves accrued status");
+    m.regs().pc = 0;
+    check(!run(m, r(12, 4, 11, 4, 0x21)) &&
+              m.regs().f.ld(12) == 0xFFF0000000000000ull && m.regs().pc == 4 &&
+              m.regs().f.fcsr == ((1u << 5) | 0x08u),
+          "FROUND.D copies negative infinity and preserves accrued status");
     // rm=111 takes frm from fcsr[7:5]; RUP rounds +2.25 upward to +3.
     m.regs().f.st(10, 0xFFFF'FFFF'4010'0000ull);
     m.regs().f.fcsr = 3u << 5;
@@ -272,6 +286,72 @@ CVMT_CASE(zfa_rounding_mode_matrix_and_dynamic_frm) {
           "reserved dynamic frm traps without changing result, fflags, or frm");
 }
 
+CVMT_CASE(zfa_froundnx_static_modes_flags_and_reserved_rm) {
+    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    constexpr std::uint32_t positive_s[5] = {
+        0x40000000u, 0x40000000u, 0x40000000u, 0x40400000u, 0x40400000u};
+    constexpr std::uint64_t negative_d[5] = {
+        0xC000000000000000ull, 0xC000000000000000ull, 0xC008000000000000ull,
+        0xC000000000000000ull, 0xC008000000000000ull};
+
+    // Exercise each statically encoded rm for NX forms in both precisions.
+    // Existing DZ and frm must survive while NX is accrued by the inexact tie.
+    for (std::uint8_t rm = 0; rm < 5; ++rm) {
+        m.regs().f.st(10, 0xFFFF'FFFF'4020'0000ull); // +2.5f
+        m.regs().f.st(11, 0xC004000000000000ull);    // -2.5
+        m.regs().f.fcsr = (3u << 5) | 0x08u;
+        m.regs().pc = 0;
+        check(!run(m, r(12, rm, 10, 5, 0x20)), "FROUNDNX.S accepts each static rounding mode");
+        check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == positive_s[rm] &&
+                  m.regs().pc == 4 && m.regs().f.fcsr == ((3u << 5) | 0x09u),
+              "FROUNDNX.S result and accrued flags follow static rm while preserving frm and DZ");
+
+        m.regs().f.fcsr = (3u << 5) | 0x08u;
+        m.regs().pc = 0;
+        check(!run(m, r(12, rm, 11, 5, 0x21)), "FROUNDNX.D accepts each static rounding mode");
+        check(m.regs().f.ld(12) == negative_d[rm] && m.regs().pc == 4 &&
+                  m.regs().f.fcsr == ((3u << 5) | 0x09u),
+              "FROUNDNX.D result and accrued flags follow static rm while preserving frm and DZ");
+    }
+
+    // Exact integer inputs do not accrue NX even for FROUNDNX.
+    m.regs().f.st(10, 0xFFFF'FFFF'4000'0000ull); // +2.0f
+    m.regs().f.st(11, 0x4000000000000000ull);    // +2.0
+    m.regs().f.fcsr = (2u << 5) | 0x08u;
+    m.regs().pc = 0;
+    check(!run(m, r(12, 0, 10, 5, 0x20)) &&
+              static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x40000000u &&
+              m.regs().pc == 4 && m.regs().f.fcsr == ((2u << 5) | 0x08u),
+          "exact FROUNDNX.S preserves accrued flags and frm without raising NX");
+    m.regs().pc = 0;
+    check(!run(m, r(12, 4, 11, 5, 0x21)) &&
+              m.regs().f.ld(12) == 0x4000000000000000ull &&
+              m.regs().pc == 4 && m.regs().f.fcsr == ((2u << 5) | 0x08u),
+          "exact FROUNDNX.D preserves accrued flags and frm without raising NX");
+
+    // rm=101 and 110 are reserved for both precisions and both round forms.
+    for (const std::uint8_t rm : {std::uint8_t{5}, std::uint8_t{6}}) {
+        for (const std::uint8_t rs2 : {std::uint8_t{4}, std::uint8_t{5}}) {
+            m.regs().f.st(12, 0x0123456789ABCDEFull);
+            m.regs().f.fcsr = (3u << 5) | 0x08u;
+            m.regs().pc = 0;
+            const auto bad_s = run(m, r(12, rm, 10, rs2, 0x20));
+            check(bad_s && std::holds_alternative<cvm::illegal_instruction>(*bad_s) &&
+                      m.regs().pc == 0 && m.regs().f.ld(12) == 0x0123456789ABCDEFull &&
+                      m.regs().f.fcsr == ((3u << 5) | 0x08u),
+                  "FROUND.S/NX.S reserved static rm traps without changing architectural state");
+
+            m.regs().f.st(12, 0x0123456789ABCDEFull);
+            m.regs().f.fcsr = (3u << 5) | 0x08u;
+            m.regs().pc = 0;
+            const auto bad_d = run(m, r(12, rm, 11, rs2, 0x21));
+            check(bad_d && std::holds_alternative<cvm::illegal_instruction>(*bad_d) &&
+                      m.regs().pc == 0 && m.regs().f.ld(12) == 0x0123456789ABCDEFull &&
+                      m.regs().f.fcsr == ((3u << 5) | 0x08u),
+                  "FROUND.D/NX.D reserved static rm traps without changing architectural state");
+        }
+    }
+}
 CVMT_CASE(zfa_fround_nan_canonicalization) {
     cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
     constexpr std::uint32_t qnan_s = 0xFFC12345u;
