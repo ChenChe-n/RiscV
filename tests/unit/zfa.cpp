@@ -75,6 +75,29 @@ CVMT_CASE(zfa_s_d_gating) {
     }
 }
 
+CVMT_CASE(zfa_fli_reserved_fields_trap_without_state_changes) {
+    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    constexpr std::uint64_t destination_before = 0x0123456789ABCDEFull;
+    constexpr std::uint32_t flags_before = (3u << 5) | 0x09u;
+    const std::array<std::uint32_t, 4> reserved{
+        r(3, 0, 17, 2, 0x78), // FLI.S requires rs2=1.
+        r(3, 1, 17, 1, 0x78), // FLI.S requires funct3=0.
+        r(3, 0, 17, 2, 0x79), // FLI.D requires rs2=1.
+        r(3, 1, 17, 1, 0x79)  // FLI.D requires funct3=0.
+    };
+
+    for (const auto inst : reserved) {
+        m.regs().f.st(3, destination_before);
+        m.regs().f.fcsr = flags_before;
+        m.regs().pc = 0;
+        const auto trap = run(m, inst);
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+              "FLI.S/D reject reserved rs2 and funct3 encodings");
+        check(m.regs().pc == 0 && m.regs().f.ld(3) == destination_before &&
+                  m.regs().f.fcsr == flags_before,
+              "reserved FLI encoding preserves PC, destination, and floating-point flags");
+    }
+}
 CVMT_CASE(zfa_fli_s_d_tables) {
     cvm::vm<isa::rv64i, isa::f, isa::zfa> s{0x4000};
     cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa> d{0x4000};
