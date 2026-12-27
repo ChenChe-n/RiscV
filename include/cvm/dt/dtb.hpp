@@ -233,8 +233,9 @@ namespace cvm::dt {
         std::string isa_string() {
             std::string s = isa_base<Ext...>();
             for (const auto &ext : isa_extensions<Ext...>()) {
-                if (ext == "i")
-                    continue; // already present in rv32i/rv64i
+                if (ext == "i" || ext == "zicntr" || ext == "zicsr" ||
+                    ext == "zifencei" || ext == "zihpm")
+                    continue; // i in the deprecated legacy field implies these extensions
                 if (ext.size() == 1)
                     s += ext;
                 else {
