@@ -76,6 +76,18 @@ CVMT_CASE(zcb_gate_and_no_table_growth) {
           "启用 Zcb 后不依赖 Zbb 的 C.NOT 应执行");
 }
 
+CVMT_CASE(zcb_reserved_alu_encoding_traps_without_retirement) {
+    constexpr std::uint16_t reserved = 0x9C79 | reg_field;
+    auto m = make_machine<isa::rv64i, isa::c, isa::zcb, isa::zbb, isa::zba, isa::m>(
+        reserved, 0x1234'5678'9ABC'DEF0ull);
+    const auto trap = m.step();
+    check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+          "Zcb 依赖全部开启时保留 C.ALU 编码仍应非法");
+    check(m.pc() == base, "保留 C.ALU 编码陷阱时 PC 不应退休前进");
+    check(m.regs().x.ld(10) == 0x1234'5678'9ABC'DEF0ull,
+          "保留 C.ALU 编码陷阱时目的寄存器不应写回");
+}
+
 CVMT_CASE(zcb_rv64_byte_half_load_store) {
     {
         auto m = make_machine<isa::rv64i, isa::c, isa::zcb>(
