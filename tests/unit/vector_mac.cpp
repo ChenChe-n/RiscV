@@ -256,6 +256,21 @@ CVMT_CASE(vector_widening_mac_unsigned_accumulator_wraps_at_wide_sew) {
     check(get(m.regs().v.reg, 8, 0, 64) == 0,
           "vwmaccu accumulator addition wraps modulo the 64-bit destination width");
 }
+CVMT_CASE(vector_widening_mac_same_narrow_sources_alias) {
+    vm64 m{0x4000};
+    configure(m, 0); // e8,m1; destination is e16,m2.
+    m.regs().v.csr.vl = 2;
+    put(m.regs().v.reg, 8, 0, 16, 10);
+    put(m.regs().v.reg, 8, 1, 16, 100);
+    put(m.regs().v.reg, 12, 0, 8, 3);
+    put(m.regs().v.reg, 12, 1, 8, 5);
+
+    check(!execute(m, mac_inst(0x3C, false, 8, 12, 12)),
+          "vwmaccu.vv permits its same-EEW multiplicand sources to alias");
+    check(get(m.regs().v.reg, 8, 0, 16) == 19 &&
+              get(m.regs().v.reg, 8, 1, 16) == 125,
+          "aliased narrow multiplicands are both read before wide accumulator writes");
+}
 CVMT_CASE(vector_integer_zvkt_mac_all_widths_and_forms) {
     vm64_zvkt m{0x4000};
     constexpr unsigned vd = 8, rhs_reg = 10, vs2 = 12;

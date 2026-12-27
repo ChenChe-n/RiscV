@@ -161,6 +161,32 @@ CVMT_CASE(vector_status_vill_traps_preserve_vstart_then_completion_clears_it) {
     check(m.regs().v.csr.vstart == 0,
           "completed zero-length vector instruction clears vstart");
 }
+
+CVMT_CASE(mask_compare_writeback_preserves_prestart_and_agnostic_tail) {
+    vm_vector m{0x4000};
+    // vmseq.vv v3, v1, v2, v0.t (vtype=e8,m1,ta=0,ma=1).
+    constexpr std::uint32_t vmseq_vv = (0x18u << 26) | (2u << 12) |
+        (2u << 20) | (1u << 15) | (3u << 7) | 0x57u;
+
+    m.regs().v.csr.vtype = 1u << 7;
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0][0] = std::uint64_t{1} << 2; // i=1 masked, i=2 active
+    m.regs().v.reg[1][0] = std::uint64_t{5} << 16;
+    m.regs().v.reg[2][0] = std::uint64_t{5} << 16; // i=2 compares equal
+    constexpr std::uint64_t old_destination = 0xA5A5'5A5A'D3C7'0000ull;
+    m.regs().v.reg[3][0] = old_destination;
+
+    m.mem().template store<std::uint32_t>(code, vmseq_vv);
+    m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
+    check(!m.step(), "masked vmseq.vv completes from nonzero vstart");
+
+    check(m.regs().v.reg[3][0] == ((old_destination & ~std::uint64_t{0xFFFF}) | 0xFFFEu),
+          "mask writeback preserves prestart and out-of-VLMAX bits, applies vma, and makes mask tails agnostic even with vta=0");
+    check(m.regs().v.csr.vstart == 0,
+          "completed mask comparison clears vstart");
+}
+
 CVMT_CASE(read_only_csrs_and_absence) {
     vm_vector m{0x4000};
     std::uint64_t value = 0;

@@ -1540,6 +1540,53 @@ int main(int argc, char** argv) {
 }
 
 
+CVMT_CASE(vector_indexed_segment_ei64_max_emul_masked_vstart_fault_restart) {
+    vm64 m{0x4000};
+    configure(m, (1u << 6) | (1u << 7), 4); // e8,m1; vta/vma; vl=4.
+    m.regs().x.st(3, 0x3FF0);
+    // EI64 has index EMUL=8 here. Lane 1 completes, lane 2 is masked and
+    // points out of range, and lane 3 faults on its second field at 0x4000.
+    set_vector_element(m.regs().v.reg, 16, 0, 64, 0x1000);
+    set_vector_element(m.regs().v.reg, 16, 1, 64, 0);
+    set_vector_element(m.regs().v.reg, 16, 2, 64, 0x2000);
+    set_vector_element(m.regs().v.reg, 16, 3, 64, 0xF);
+    m.regs().v.reg[0] = {0b1010, 0}; // lane 1 and lane 3 active.
+    for (unsigned field = 0; field < 2; ++field)
+        for (unsigned lane = 0; lane < 4; ++lane)
+            set_vector_element(m.regs().v.reg, 8 + field, lane, 8,
+                               0xA0u + field * 0x10u + lane);
+    m.mem().template store<std::uint8_t>(0x3FF0, 0x51);
+    m.mem().template store<std::uint8_t>(0x3FF1, 0x61);
+    m.mem().template store<std::uint8_t>(0x3FFE, 0x71);
+    m.mem().template store<std::uint8_t>(0x3FFF, 0x72);
+    m.regs().v.csr.vstart = 1;
+
+    const auto inst = indexed_segment(64, 2, false, false, 8, 3, 16, false);
+    auto trap = execute(m, inst);
+    check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+              m.regs().v.csr.vstart == 3 && m.regs().pc == code,
+          "EI64 EMUL=8 indexed segment records the active faulting lane after nonzero vstart");
+    check(get_vector_element(m.regs().v.reg, 8, 0, 8) == 0xA0 &&
+              get_vector_element(m.regs().v.reg, 9, 0, 8) == 0xB0 &&
+              get_vector_element(m.regs().v.reg, 8, 1, 8) == 0x51 &&
+              get_vector_element(m.regs().v.reg, 9, 1, 8) == 0x61 &&
+              get_vector_element(m.regs().v.reg, 8, 2, 8) == 0xFF &&
+              get_vector_element(m.regs().v.reg, 9, 2, 8) == 0xFF &&
+              get_vector_element(m.regs().v.reg, 8, 3, 8) == 0x72 &&
+              get_vector_element(m.regs().v.reg, 9, 3, 8) == 0xB3,
+          "indexed segment fault preserves prestart, applies vma, and retains completed fields");
+
+    m.regs().x.st(3, 0x2500);
+    m.mem().template store<std::uint8_t>(0x250F, 0x72);
+    m.mem().template store<std::uint8_t>(0x2510, 0x73);
+    check(!execute(m, inst),
+          "EI64 EMUL=8 indexed segment restarts from the saved lane after repair");
+    check(get_vector_element(m.regs().v.reg, 8, 3, 8) == 0x72 &&
+              get_vector_element(m.regs().v.reg, 9, 3, 8) == 0x73 &&
+              m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "indexed segment restart replays both faulting fields and retires");
+}
+
 CVMT_CASE(vector_indexed_segment_overlap_obeys_restart_and_eew_rules) {
     vm64 m{0x4000};
     configure(m, 0, 1); // e8,m1; two e8 fields.
