@@ -740,6 +740,38 @@ CVMT_CASE(vector_memory_partial_fault_restart_and_store_mask) {
           "active store writes its source byte");
 }
 
+CVMT_CASE(vector_unit_stride_store_nonzero_vstart_fault_restart) {
+    vm64 m{0x4000};
+    configure(m, 0, 4);
+    m.regs().x.st(3, 0x3FFE);
+    m.regs().v.csr.vstart = 1;
+    for (unsigned lane = 0; lane < 4; ++lane)
+        set_byte(m.regs().v.reg, 8, lane, static_cast<std::uint8_t>(0xA0 + lane));
+    m.mem().template store<std::uint8_t>(0x3FFE, 0x51);
+    m.mem().template store<std::uint8_t>(0x3FFF, 0x52);
+
+    auto trap = execute(m, vse8(8, 3));
+    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+          "unit-stride store faults when active lane 2 reaches the end of RAM");
+    check(m.regs().v.csr.vstart == 2 && m.regs().pc == code,
+          "unit-stride store fault records lane 2 and leaves the instruction unretired");
+    check(m.mem().template load<std::uint8_t>(0x3FFE).value == 0x51 &&
+              m.mem().template load<std::uint8_t>(0x3FFF).value == 0xA1,
+          "unit-stride store skips prestart lane 0 and commits lane 1 before the fault");
+
+    m.regs().x.st(3, 0x2400);
+    m.mem().template store<std::uint8_t>(0x2400, 0x61);
+    m.mem().template store<std::uint8_t>(0x2401, 0x62);
+    check(!execute(m, vse8(8, 3)), "unit-stride store restarts at the saved faulting lane");
+    check(m.mem().template load<std::uint8_t>(0x2400).value == 0x61 &&
+              m.mem().template load<std::uint8_t>(0x2401).value == 0x62 &&
+              m.mem().template load<std::uint8_t>(0x2402).value == 0xA2 &&
+              m.mem().template load<std::uint8_t>(0x2403).value == 0xA3,
+          "unit-stride store restart preserves prestart memory and writes lanes 2 and 3");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "successful unit-stride store restart clears vstart and retires");
+}
+
 CVMT_CASE(vector_byte_load_rejects_nonordinary_encodings_and_bad_emul) {
     vm64 m{0x4000};
     configure(m, 0, 1);
