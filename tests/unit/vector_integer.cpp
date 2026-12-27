@@ -93,7 +93,9 @@ namespace {
         return (0x03u << 26) | ((vs2 & 31u) << 20) | ((simm5 & 31u) << 15) |
                (3u << 12) | (static_cast<std::uint32_t>(vm) << 25) |
                ((vd & 31u) << 7) | 0x57u;
-    }`n`n    constexpr std::uint32_t vadd_vi(unsigned vd, unsigned simm5, unsigned vs2, bool vm = true) {
+    }
+
+    constexpr std::uint32_t vadd_vi(unsigned vd, unsigned simm5, unsigned vs2, bool vm = true) {
         return ((vs2 & 31u) << 20) | ((simm5 & 31u) << 15) | (3u << 12) |
                (static_cast<std::uint32_t>(vm) << 25) |
                ((vd & 31u) << 7) | 0x57u;
