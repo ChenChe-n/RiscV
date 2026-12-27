@@ -1298,6 +1298,39 @@ CVMT_CASE(vector_unordered_indexed_mask_fault_restart_and_overlap) {
 }
 
 
+CVMT_CASE(vector_indexed_high_end_overlap_fault_restart_preserves_future_indices) {
+    vm64 m{0x4000};
+    configure(m, (3u << 3) | 3u, 16); // e64,m8, EI16 index EMUL=m2.
+
+    for (const bool ordered : {false, true}) {
+        configure(m, (3u << 3) | 3u, 16);
+        m.regs().x.st(3, 0x3F90); // Lane 14 targets the first byte past memory.
+        for (unsigned lane = 0; lane < 16; ++lane)
+            set_vector_element(m.regs().v.reg, 14, lane, 16, lane * 8u);
+        for (unsigned lane = 0; lane < 14; ++lane)
+            m.mem().template store<std::uint64_t>(0x3F90 + lane * 8u,
+                                                   0xA000'0000'0000'0000ull + lane);
+        const auto inst = ordered ? ordered_indexed(16, false, 8, 3, 14)
+                                  : indexed(16, false, 8, 3, 14);
+
+        auto trap = execute(m, inst);
+        check(trap && std::holds_alternative<cvm::memory_fault>(*trap) &&
+                  m.regs().v.csr.vstart == 14 && m.regs().pc == code,
+              "legal high-end overlap records the faulting lane and preserves restart PC");
+        check(get_vector_element(m.regs().v.reg, 14, 0, 16) != 0,
+              "completed destination lanes overwrite already-consumed index slots");
+
+        m.regs().x.st(3, 0x2000);
+        m.mem().template store<std::uint64_t>(0x2070, 0xB000'0000'0000'000Eull);
+        m.mem().template store<std::uint64_t>(0x2078, 0xB000'0000'0000'000Full);
+        check(!execute(m, inst), "indexed load restarts with a legal high-end overlap");
+        check(get_vector_element(m.regs().v.reg, 8, 14, 64) == 0xB000'0000'0000'000Eull &&
+                  get_vector_element(m.regs().v.reg, 8, 15, 64) == 0xB000'0000'0000'000Full &&
+                  m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+              "restart uses preserved future EI16 indices and retires both remaining lanes");
+    }
+}
+
 CVMT_CASE(vector_ordered_indexed_width_mask_vstart_overlap_and_gating) {
     vm64 m{0x4000};
     m.regs().x.st(3, 0x2200);
