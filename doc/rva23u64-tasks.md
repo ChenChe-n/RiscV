@@ -45,3 +45,4 @@
 - **标量 U-mode profile 交叉路径**：精确 profile VM 通过 MRET 进入 U-mode 后，在同一条取指路径连续运行 Zbb CPOPW、Zbs BSETI、Zicond CZERO.EQZ、压缩 Zcb C.NOT 和 Zfa FLI.S，并逐条核对结果、权限级和 PC。`rva23_profile` 及随后完整 unit 标签 48/48 通过。
 - **RVV 比较状态矩阵**：补充 e16 `vmsltu.vv` 在 masked、非零 `vstart`、`vl<VLMAX`、vma/vta 均 agnostic 条件下的比较结果、prestart 保留、tail 写回与 VLMAX 外位保留；`vector_compare` 定向测试通过。
 - **新增 mandatory RVV/profile 回归**：补 `vcompress.vm=0` 保留编码的 precise trap（PC、vstart、vregs 不变）；在精确 RVA23 U-mode 路径中新增向量 FADD `1 + 2^-24`，确认用户设置的 RDN 产生 1.0、NX 置位，并经 U-mode `fflags` CSR 读回。另补 e16 `vmsltu.vv` 的 mask/vstart/tail 矩阵。定向 `vector_integer|vector_compare|rva23_profile` 3/3 通过，GCC Release unit 标签 48/48 通过。
+- **Fault-only-first 首元素故障**：新增 VLEFF element 0 越界检查，确认 `memory_fault` 时原 `vl`、`vstart=0`、PC 和目的元素保持；`vector_memory` 定向测试通过。
