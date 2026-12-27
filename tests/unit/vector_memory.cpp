@@ -354,6 +354,21 @@ CVMT_CASE(vector_fault_only_first_widths_success_mask_and_tail) {
           "vta marks the original tail agnostic after successful load");
 }
 
+CVMT_CASE(vector_fault_only_first_element_zero_fault_preserves_vl) {
+    vm64 m{0x4000};
+    configure(m, 1u << 6, 3); // e8,m1, vta=1, original vl=3.
+    m.regs().x.st(3, 0x4000); // Element zero is outside RAM.
+    set_byte(m.regs().v.reg, 8, 0, 0xA5);
+
+    const auto trap = execute(m, vleff(8, 8, 3));
+    check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+          "fault-only-first load traps when architectural element zero faults");
+    check(m.regs().v.csr.vl == 3 && m.regs().v.csr.vstart == 0 && m.regs().pc == code,
+          "element-zero fault preserves vl and vstart and leaves the instruction unretired");
+    check(get_byte(m.regs().v.reg, 8, 0) == 0xA5,
+          "element-zero fault leaves the destination element unchanged");
+}
+
 CVMT_CASE(vector_fault_only_first_vstart_at_or_past_vl_skips_access) {
     vm64 m{0x4000};
     configure(m, 1u << 6, 2u); // e8,m1, vta=1; no body elements at vstart=vl.
