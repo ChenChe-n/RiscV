@@ -128,6 +128,12 @@ CVMT_CASE(zbb_rv64_word) {
           "CTZW(0)");
     check(run<isa::rv64i, isa::zbb>(i(0x1B, 0x1, 0x602), 0xF0F0) == 8,
           "CPOPW");
+    check(run<isa::rv64i, isa::zbb>(i(0x1B, 0x1, 0x600), 0xFFFF'FFFF'0000'0001ull) == 31,
+          "CLZW 只统计低 32 位");
+    check(run<isa::rv64i, isa::zbb>(i(0x1B, 0x1, 0x601), 0xFFFF'FFFF'0000'0001ull) == 0,
+          "CTZW 只统计低 32 位");
+    check(run<isa::rv64i, isa::zbb>(i(0x1B, 0x1, 0x602), 0xFFFF'FFFF'0000'0001ull) == 1,
+          "CPOPW 只统计低 32 位");
     check(run<isa::rv64i, isa::zbb>(i(0x13, 0x5, 0x6B8), 0x1122'3344'5566'7788ull) ==
               0x8877'6655'4433'2211ull,
           "REV8 RV64");

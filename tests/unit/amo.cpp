@@ -423,6 +423,28 @@ CVMT_CASE(rv64_sc_without_reservation_still_checks_store_address) {
           "faulting SC.D does not retire or write rd");
 }
 
+CVMT_CASE(rv64_amo_access_fault_preserves_architectural_state) {
+    mem64 mem{mem_size};
+    cvm::vio io;
+    cpu64::regs_t regs{};
+    mem.template store<std::uint64_t>(base, 0x0123'4567'89AB'CDEFULL);
+
+    for (const auto width : {w, d}) {
+        regs.x.st(5, mem_size); // naturally aligned, but outside installed RAM
+        regs.x.st(6, 0xFEDC'BA98'7654'3210ULL);
+        regs.x.st(7, 0xA5A5'5A5A'DEAD'BEEFULL);
+        regs.pc = 0x180;
+
+        const auto trap = exec1<cpu64>(regs, mem, io, amo_encode(f5_amoadd, width, 7, 5, 6));
+        check(trap && std::holds_alternative<cvm::memory_fault>(*trap),
+              "out-of-range AMO.W/AMO.D raises a memory access fault");
+        check(regs.pc == 0x180 && regs.x.ld(7) == 0xA5A5'5A5A'DEAD'BEEFULL,
+              "faulting AMO.W/AMO.D does not retire or write rd");
+        check(mem.template load<std::uint64_t>(base).value == 0x0123'4567'89AB'CDEFULL,
+              "faulting AMO.W/AMO.D leaves accessible RAM unchanged");
+    }
+}
+
 CVMT_CASE(rv32_amo) {
     const int before = fails;
     mem32          mem{mem_size};

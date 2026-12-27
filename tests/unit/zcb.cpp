@@ -60,10 +60,20 @@ CVMT_CASE(zcb_gate_and_no_table_growth) {
     check(sizeof(c_only::inst_map) == sizeof(c_zcb::inst_map),
           "Zcb 专用分派不应增加表空间");
     constexpr std::uint16_t lbu = 0x8000 | reg_field | dst_field;
+    constexpr std::uint16_t zextb = 0x9C61 | reg_field;
+    constexpr std::uint16_t notv = 0x9C75 | reg_field;
     check(cvm::detail::exec::lookup(c_only::inst_map, lbu) == nullptr,
           "未启用 Zcb 时 C.LBU 不应注册");
+    check(illegal<isa::rv64i, isa::c>(zextb),
+          "未启用 Zcb 时 C.ZEXT.B 编码应非法");
+    check(illegal<isa::rv64i, isa::c>(notv),
+          "未启用 Zcb 时 C.NOT 编码应非法");
     check(cvm::detail::exec::lookup(c_zcb::inst_map, lbu) != nullptr,
           "启用 Zcb 后 C.LBU 应可分派");
+    check(!illegal<isa::rv64i, isa::c, isa::zcb>(zextb),
+          "启用 Zcb 后不依赖 Zbb 的 C.ZEXT.B 应执行");
+    check(!illegal<isa::rv64i, isa::c, isa::zcb>(notv),
+          "启用 Zcb 后不依赖 Zbb 的 C.NOT 应执行");
 }
 
 CVMT_CASE(zcb_rv64_byte_half_load_store) {
@@ -138,6 +148,12 @@ CVMT_CASE(zcb_bit_ops_and_dependencies) {
     }
     auto rv32 = run<isa::rv32i, isa::c, isa::zcb>(0x9C61 | reg_field, 0x1234'56FFu);
     check(rv32.regs().x.ld(10) == 0xFF, "RV32 C.ZEXT.B");
+    auto rv32_not = run<isa::rv32i, isa::c, isa::zcb>(0x9C75 | reg_field, 0);
+    check(rv32_not.regs().x.ld(10) == 0xFFFF'FFFFu, "RV32 C.NOT 按 XLEN 取反");
+    auto rv32_mul = run<isa::rv32i, isa::c, isa::zcb, isa::m>(
+        0x9C41 | reg_field | dst_field, 0xFFFF'FFFFu, 2);
+    check(rv32_mul.regs().x.ld(10) == 0xFFFF'FFFEu && rv32_mul.regs().x.ld(11) == 2,
+          "RV32 C.MUL 结果按 XLEN 截断并写回 rd'");
 }
 
 int main(int argc, char** argv) {

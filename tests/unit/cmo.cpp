@@ -55,6 +55,8 @@ CVMT_CASE(cbo_zero_clears_physical_aligned_block) {
     machine.mem().resv().arm(target);
     for (std::uint64_t i = 0x1080; i < 0x10C0; ++i)
         machine.mem().template store<std::uint8_t>(i, 0xA5);
+    machine.mem().template store<std::uint8_t>(0x107F, 0x5A);
+    machine.mem().template store<std::uint8_t>(0x10C0, 0x5A);
     machine.mem().template store<std::uint32_t>(pc, op(0x0040200Fu, 5));
 
     const auto trap = machine.step();
@@ -64,6 +66,10 @@ CVMT_CASE(cbo_zero_clears_physical_aligned_block) {
     for (std::uint64_t i = 0x1080; i < 0x10C0; ++i)
         check(machine.mem().template load<std::uint8_t>(i).value == 0,
               "CBO.ZERO clears the entire PA-aligned 64-byte block");
+    check(machine.mem().template load<std::uint8_t>(0x107F).value == 0x5A,
+          "CBO.ZERO preserves the byte immediately before the aligned 64-byte block");
+    check(machine.mem().template load<std::uint8_t>(0x10C0).value == 0x5A,
+          "CBO.ZERO preserves the byte immediately after the aligned 64-byte block");
 }
 
 
