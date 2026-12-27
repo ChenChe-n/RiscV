@@ -10,16 +10,17 @@
 
 #include "cvm2/core/port.hpp"
 #include "cvm2/core/trap.hpp"
+#include "cvm2/memory/debug.hpp"
 #include "cvm2/memory/pmp.hpp"
 #include "cvm2/memory/storage.hpp"
 
 namespace cvm2::detail::memory {
 
     template <class Protect = no_protect, class Window = no_window,
-              class Debug = ::cvm2::detail::debug::no_debug_state>
-    class base : public storage<Protect, Window> {
-        using debug_ptr = std::conditional_t<Debug::has_memory, Debug*,
-                                             ::cvm2::detail::debug::no_debug_pointer>;
+              class Debug = no_debug_state>
+        class base : public storage<Protect, Window> {
+            using debug_ptr = std::conditional_t<Debug::has_memory, Debug*,
+                                                 no_debug_pointer>;
 
     public:
         /// 没有翻译上下文；对外类型用它决定要不要暴露设置上下文的能力

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <utility>
 
+#include "cvm2/cpu/exec/dispatch.hpp"
 #include "cvm2/cpu/exec/modules/c.hpp"
 #include "cvm2/cpu/exec/modules/skeleton.hpp"
 

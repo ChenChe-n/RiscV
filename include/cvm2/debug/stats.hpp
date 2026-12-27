@@ -16,17 +16,6 @@ namespace cvm2::detail::debug {
         std::uint64_t waits     = 0;
     };
 
-    struct no_debug_state {
-        static constexpr bool has_translate = false;
-        static constexpr bool has_memory = false;
-        static constexpr bool has_protection = false;
-        static constexpr bool has_interrupt = false;
-        static constexpr bool has_trap = false;
-        static constexpr bool has_decode = false;
-    };
-
-    struct no_debug_pointer {};
-
     struct translate_stats {
         std::uint64_t tlb_hits   = 0;
         std::uint64_t tlb_misses = 0;

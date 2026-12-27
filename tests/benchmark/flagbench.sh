@@ -96,7 +96,7 @@ done
     echo
     echo "=== 编译参数性能矩阵（gcc 14.2 / clang 19.1，WSL）==="
     echo "整数 = RV32I 完整单步；浮点 = fadd.s 完整单步；取指/查表为微基准，单位 ns/op"
-    echo "加速 = 基线 ns / 当前 ns（>1 更快）；绝对值只在本表内横比，不与 make bench 比"
+    echo "加速 = 基线 ns / 当前 ns（>1 更快）；绝对值只在本表内横比，不与其他 benchmark 直接比较"
     echo
     awk -F'\t' '
         NR==FNR { if ($1=="gcc-O2") { b1=$2; b2=$3 }; next }

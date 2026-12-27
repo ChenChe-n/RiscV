@@ -115,12 +115,6 @@ namespace cvm2::detail::bits {
         return static_cast<OutputT>(static_cast<std::make_unsigned_t<OutputT>>(result));
     }
 
-#include <concepts>
-#include <cstdint>
-#include <utility>
-
-
-
     /// 用 value 的低位替换 dst 中 span 对应的位，其余位不动
     template <std::integral InputT,
               std::integral OutputT,
@@ -187,10 +181,6 @@ namespace cvm2::detail::bits {
         dst = static_cast<OutputT>(obj);
     }
 
-#include <cstdint>
-
-
-
     /// 把 value 低 InputLen 位按有符号数扩展到 OutputLen 位
     template <std::integral InputT,
               std::integral OutputT,
@@ -225,13 +215,6 @@ namespace cvm2::detail::bits {
             return static_cast<OutputT>(v);
         }
     }
-
-#include <concepts>
-#include <cstdint>
-#include <utility>
-
-#include "cvm2/core/bits.hpp"
-
 
     /// 把 value 中 SrcSpans 的位段按下标搬到 dst 的 DstSpans 位段，逐段宽度须相等
     template <std::integral           InputT,

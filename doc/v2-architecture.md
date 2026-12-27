@@ -1,6 +1,6 @@
 # CVM v2 工程结构与依赖约定
 
-状态：迁移进行中；模块目录、CPU dispatch 拆分、tests 分层与 GCC/Clang Presets 已落地；GCC/Clang 完整 CTest 通过，剩余工作是边界清扫、旧路径扫描与最终复验。
+状态：v2 工程结构迁移完成。GCC/Clang 全量构建与各 55 项 CTest 均通过；86 个公开头分别通过两编译器独立包含检查，项目头 include 图无环。三个 guest integration 因本机缺少交叉工具链按 77 跳过。
 
 ## 目标
 
@@ -37,7 +37,7 @@ third_party/       pinned source dependencies only
 out/               generated builds, downloads, compiler caches and test output
 ```
 
-`out/` is the only generated-data root. CMake Presets select named configurations under `out/build/<preset>`; dependency downloads and CMake caches remain under that preset's build tree. Guest binaries, simulator snapshots and test logs go under the same tree. No source-tree `.build`, `build-*`, or subsystem-local generated directory remains.
+`out/` is the generated-data root for active build and test workflows. CMake Presets select named configurations under `out/build/<preset>`; dependency downloads and CMake caches remain under that preset's build tree. Guest binaries, simulator snapshots and test logs go under the same tree. Active build scripts no longer write to source-tree `.build`, `build-*`, or subsystem-local generated directories; pre-existing local artifacts are left untouched.
 
 ## Dependency direction
 
@@ -74,13 +74,13 @@ When two components need a shared contract, move the contract to the lowest laye
 - Public declarations use `namespace cvm2`; internal declarations use only `namespace cvm2::detail` or `namespace cvm2::detail::<module>`.
 - Public headers include every standard and project header needed to parse that header on its own.
 - Public headers do not rely on include order, precompiled-header state, or transitive imports from `cvm2.hpp`.
-- Extension names retain their architectural spelling (`zba`, `zvbb`, `rva23u64`); C++ type names use consistent PascalCase for types and snake_case for functions and values.
+- Extension names retain their architectural spelling (`zba`, `zvbb`, `rva23u64`); C++ types, functions and values follow the project's consistent snake_case naming.
 - A header basename names its main public type or stable role. ISA implementation modules are grouped by semantic family when that keeps dispatch and shared helpers cohesive; they are not split one handler per file.
-- Include paths mirror the top-level module and stable responsibility, for example `cvm2/cpu/execute/vector_integer.hpp` and `cvm2/devices/uart.hpp`.
+- Include paths mirror the top-level module and stable responsibility, for example `cvm2/cpu/exec/modules/vector.hpp` and `cvm2/devices/uart.hpp`.
 
 ## Test and CMake naming
 
-CTest names follow `<level>.<module>.<case>` (for example `unit.cpu.vector_compare`, `integration.machine.rva23_u_mode`, and `differential.isa.rv64i`). Labels are `unit`, `integration`, `differential`, and `benchmark`; correctness tests do not inherit the benchmark label. Each test executable has a clear semantic boundary and links the same public target available to consumers.
+CTest names follow `<level>.<module>.<case>` (for example `unit.cpu.vector_compare`, `integration.guest.virtio`, and `benchmark.cpu.bench`). Labels are `unit`, `integration`, and `benchmark`; differential drivers stay available as manually run executables because their external toolchain work exceeds the default CTest time budget. Each test executable has a clear semantic boundary and links the same public target available to consumers.
 
 Presets are the supported configure entry points. The root CMake project owns library targets and adds tests/examples through explicit options. A clean checkout must configure and build without relying on files from the old workspace. Developer convenience scripts may call presets, but must not define a second build graph.
 

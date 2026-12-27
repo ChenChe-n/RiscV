@@ -11,18 +11,19 @@
 
 #include "cvm2/core/port.hpp"
 #include "cvm2/core/trap.hpp"
+#include "cvm2/memory/debug.hpp"
 #include "cvm2/memory/context.hpp"
 #include "cvm2/memory/storage.hpp"
 
 namespace cvm2::detail::memory {
 
     template <class Protect = no_protect, class Window = no_window,
-              class Debug = ::cvm2::detail::debug::no_debug_state>
+              class Debug = no_debug_state>
     class sv32 : public storage<Protect, Window>, private translation_cache {
         using base_t  = storage<Protect, Window>;
         using cache_t = translation_cache;
         using debug_ptr =
-            std::conditional_t<Debug::has_translate, Debug*, ::cvm2::detail::debug::no_debug_pointer>;
+            std::conditional_t<Debug::has_translate, Debug*, no_debug_pointer>;
 
     public:
         static constexpr bool          has_ctx     = true;
