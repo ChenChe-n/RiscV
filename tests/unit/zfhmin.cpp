@@ -144,6 +144,23 @@ CVMT_CASE(zfhmin_s_to_h_underflow_rounding_and_flags) {
           "exact minimum H subnormal raises neither UF nor NX and preserves accrued DZ");
 }
 
+CVMT_CASE(zfhmin_h_s_malformed_source_box_uses_canonical_nan) {
+    cvm::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
+
+    m.regs().f.st(10, 0x0000'0000'7F80'0001ull); // sNaN bits without valid S NaN-boxing.
+    m.regs().f.fcsr = 0x08; // Accrued DZ must survive a quiet canonical-NaN conversion.
+    check(!run(m, r(15, 0, 10, 0, 0x22)), "FCVT.H.S accepts a malformed S NaN-box");
+    check(m.regs().f.ld(15) == 0xFFFF'FFFF'FFFF'7E00ull && m.regs().f.fcsr == 0x08,
+          "malformed S source is canonical qNaN, boxed as H, without NV");
+
+    m.regs().f.st(10, 0xFFFF'FFFF'7F80'0001ull); // Validly boxed signaling S NaN.
+    m.regs().f.fcsr = 0x08;
+    m.regs().pc = 0;
+    check(!run(m, r(15, 0, 10, 0, 0x22)), "FCVT.H.S accepts a validly boxed signaling NaN");
+    check(m.regs().f.ld(15) == 0xFFFF'FFFF'FFFF'7E00ull && m.regs().f.fcsr == 0x18,
+          "valid S signaling NaN canonicalizes to boxed H and accrues NV");
+}
+
 CVMT_CASE(zfhmin_dynamic_rounding_mode_and_reserved_frm) {
     cvm::vm<isa::rv64i, isa::f, isa::zfhmin> m{0x4000};
     m.regs().f.st(10, 0xFFFF'FFFF'3F80'1000ull); // midpoint: 1 + 1/2048
