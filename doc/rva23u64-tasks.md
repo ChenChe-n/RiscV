@@ -4,6 +4,10 @@
 
 逐步实现并验收 RVA23U64 强制扩展。扩展关闭时保持编译期零运行时开销；标量及向量 F/D 使用 Berkeley SoftFloat。U64 不要求 S-mode，H 不在目标内；Zifencei、Zvbc 是额外支持，不作为 profile 完成门槛。任务只有在实现和对应测试都通过后才从待办删除，历史由 Git 保留。
 
+## 测试运行约定
+
+单个 CTest 项目在单独运行时，以约 100 ms–1 s 为耗时目标；这是性能目标，不是硬超时。CTest 不设置 `TIMEOUT`，不得因 elapsed time 终止测试。完整套件使用 `ctest -j` 按可用 CPU 并发运行，优先提高总吞吐；并发套件不要求每个项目都在 1 秒内结束。测试按功能拆成独立 CTest 项目，避免把新增长期测试全部塞进单个目标；单项单独运行过慢时，优化其工作量或拆分独立用例/目标，同时保留有效断言。
+
 ## 待办
 
 - [ ] **SoftFloat/CMake 与零开销验收**：核对 SoftFloat 版本、GCC/Clang 构建与线程状态隔离；在代表性无 F/D 目标中验证状态、dispatch 与 SoftFloat 实现符号均被裁掉。
@@ -45,11 +49,12 @@
 - **Zicbop fault suppression**：新增最大基址与大偏移的 PREFETCH.R 用例，确认不可访问目标仍不陷阱并退休；GCC Release `zicbop` 通过。
 - **RV64C reserved encoding**：新增保留 C.ALU 编码精确陷阱状态检查，确认 PC 与 x10 不变；GCC Release `rv64c` 通过。
 - **SoftFloat 并发状态隔离**：新增双线程同时执行 RNE/RUP midpoint 运算，检查各自结果、NX 与 rounding/tininess/flags 状态恢复。CMake 显式链接 `Threads::Threads`；GCC 14.2 与 Clang 19.1.1 Release 的 `software_float` 定向测试均通过。
+- **CSRRS/CSRRC 写意图修复**：CSRRS/CSRRC 是否执行写操作按指令 `rs1` 字段是否为 x0 判定，不能按该寄存器当前值是否为零判定；对只读 `cycle` CSR 使用非零 `rs1` 编码且零值寄存器源，新增 CSRRS/CSRRC 精确非法指令状态回归。GCC 14.2 与 Clang 19.1.1 Release `priv` 定向测试均通过；两边全量构建 116/116、CTest `-j` 55/55 通过。
 - **CBO permission/fault ordering**：补权限拒绝优先于目标地址越界故障的回归；GCC Release `cmo` 通过，未发现 handler 缺陷。
 - **本轮 RVV 增量**：补上缺失的 `vrsub.vi` handler，按 5-bit signed immediate 执行 `simm5 - vs2`，覆盖四种 SEW、mask/tail policy、vstart、重叠、V gating；新增 RVA23U64 profile 的 U-mode 指令取址集成测试。`vector_integer` 与 `rva23_profile` 定向测试通过，GCC Release `unit` 标签 48/48 通过。RVV 整数全指令矩阵仍未验收，因此对应待办保留。
 - **本轮 FCLASS 编码修正**：FCLASS.S/D 现在拒绝保留的非零 `rs2` 编码；新增精确非法指令测试，确认 PC 与目标寄存器不变。GCC Release 全量构建 118/118 成功，`software_float`、`vector_integer`、`rva23_profile` 定向测试 3/3 通过，unit 标签 48/48 通过。
 - **最近统一验收（2026-12-27）**：GCC Release `cmake --build build-rva23-gcc -j 8` 全量构建 116/116 成功；完整 unit 标签 CTest 48/48 通过。之前 118/118 是旧构建图的计数，本次实际构建为 116/116。
-- **快速 CTest 时限（2026-12-27）**：默认 55 项统一配置 1 秒防挂起超时；GCC Release `-j 8` 并行 55/55 无失败，guest 3 项因缺少交叉工具链跳过。单项实测最长 0.65 秒（fpbench）；bench/fetchbench/stepfetchbench/fpbench 分别约 0.14/0.25/0.19/0.65 秒。`difftest` 和 `fptest` 实测约 5.50/7.97 秒，移出默认套件但保留可构建、可手动运行；`rvtests` 与 guest 项仍按现有外部依赖条件跳过。长时 isabench/mixbench/primebench 也保留构建目标，不在默认 CTest 执行。
+- **CTest 单项耗时与全量并发（2026-12-27）**：单项目标约 100 ms–1 s，仅按独立运行的耗时衡量；CTest 不设 `TIMEOUT`，不按时间杀测试。GCC/Clang Release 全量构建分别 116/116；`ctest -j`（CTest 自动并发）两边均 55/55 无失败，guest 3 项因缺少交叉工具链跳过。单独运行 bench/fetchbench/stepfetchbench/fpbench：GCC 0.11/0.17/0.11/0.53 秒，Clang 0.12/0.94/0.11/0.69 秒。全套并行总耗时 GCC 0.72 秒、Clang 1.01 秒。先前临时 1 秒硬超时在并行压力下误杀测试，已移除；默认全套用 `ctest -j` 最大化利用可用 CPU。
 - **零开销复核**：本轮对 GCC Release `rv64i_alu.exe` 做 `nm --defined-only -C` 抽查，未发现 SoftFloat/F16/F32/F64 实现符号；同构建 `software_float.exe` 找到 111 个 SoftFloat 相关定义符号。结论限于这两个当前 Windows x64 Release 样本。
 - **SoftFloat 性能验收（2026-12-27）**：GCC 14.2.0 Release、Windows x64，AMD Ryzen 7 5800H（8C/16T）；`build-rva23-gcc/bin/fpbench.exe` 可在约 0.5 秒内复现标量/向量样本。完整 step 吞吐：整数 ADD 228.57 Mop/s、FADD.S 17.26、FMUL.S 17.37、FDIV.S 17.83、FSQRT.S 10.57、FMA.S 10.39、FADD.D 17.37、FDIV.D 16.97；直接 handler 的向量 VFADD.VV e32/e64 均 4 lane，分别 26.06/25.75 M lane/s。短测只作当前实现性能记录，不代表跨机器排名。no-F/D 的 `rv64i_alu.exe` 精确筛查 `softfloat|softfp|f16::|f32::|f64::` 为 0 条，`software_float.exe` 为 195 条；结论限于这两个构建样本。
 - **WFI 权限补测**：精确 RVA23U64 profile 新增 M-mode `mstatus.TW=1` 的 WFI 检查：M 模式不因 TW 陷入，唤醒后退休并继续执行；`rva23_profile` 定向 CTest 通过。

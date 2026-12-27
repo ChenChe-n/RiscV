@@ -276,7 +276,7 @@ namespace cvm::detail::exec {
             /// CSRRW[I] 的 rd=x0 省掉 CSR 读取；CSR 写入仍负责校验可写权限。
             template <write_mode Mode, class Regs, class Mem, class Io>
             trap_ptr csr_update(Regs& c, Mem& mem, Io& io, std::uint32_t raw,
-                                std::uint64_t src) {
+                                std::uint64_t src, bool write_requested) {
                 const auto addr = static_cast<std::uint16_t>(field_of<csr_addr_bits>(raw));
                 const auto rd   = static_cast<std::uint8_t>(field_of<enc::bits::rd>(raw));
 
@@ -290,8 +290,8 @@ namespace cvm::detail::exec {
                                            : Mode == write_mode::set ? (old | src)
                                                                      : (old & ~src);
 
-                // csrrs / csrrc 的源为 0 时规范要求整条指令不写
-                if (is_swap || src != 0) {
+                // CSRRS / CSRRC 仅在 rs1 字段为 x0 时才不写 CSR
+                if (write_requested) {
                     if (!csr_write(c, mem, addr, next))
                         return make_trap(illegal_instruction{raw});
                     // 改了特权级、翻译根页表或保护条目，都要让内存侧跟着走
@@ -319,7 +319,9 @@ namespace cvm::detail::exec {
                 else
                     src = c.x.ld(rs1);
 
-                return detail::csr_update<Mode, Regs>(c, mem, io, raw, src);
+                constexpr bool is_swap = Mode == detail::write_mode::swap;
+                return detail::csr_update<Mode, Regs>(c, mem, io, raw, src,
+                                                       is_swap || rs1 != 0);
             }
         };
 

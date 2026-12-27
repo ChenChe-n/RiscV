@@ -36,7 +36,6 @@ function(cvm_test name dir label)
     add_test(NAME ${name} COMMAND ${name})
     set_tests_properties(${name} PROPERTIES
         LABELS "${label}"
-        TIMEOUT 1
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         SKIP_RETURN_CODE 77)
 endfunction()

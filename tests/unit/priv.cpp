@@ -499,6 +499,25 @@ CVMT_CASE(user_cycle_requires_mcounteren_and_scounteren) {
               "both counter-enable gates permit the U-mode cycle read");
 }
 
+CVMT_CASE(csr_read_only_zero_value_nonzero_rs1_traps_precisely) {
+    constexpr std::uint64_t destination_before = 0xA5A5'5A5A'D3C7'19E1ull;
+    for (const std::uint8_t funct3 : {std::uint8_t{2}, std::uint8_t{3}}) {
+        vm_t m = machine();
+        set_csr(m, csr_mtvec, m_trap);
+        const auto inst = i_type(0x73, 5, funct3, 6, csr_cycle);
+        m.regs().x.st(5, destination_before);
+        m.regs().x.st(6, 0); // rs1 != x0, even though its value is zero.
+        put(m, m_code, {inst});
+        m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
+        const cvm::trap_ptr trap = m.step();
+        check(!trap && m.regs().csr.level() == mode_m && m.pc() == m_trap,
+              "zero-valued nonzero rs1 must trap on CSRRS/CSRRC to read-only cycle");
+        check(get_csr(m, csr_mcause) == 2 && get_csr(m, csr_mepc) == m_code &&
+                  get_csr(m, csr_mtval) == inst && m.regs().x.ld(5) == destination_before,
+              "read-only CSR write trap preserves precise fault and destination state");
+    }
+}
+
 CVMT_CASE(delegation) {
         std::printf("-- 委派 --\n");
         vm_t m = machine();
