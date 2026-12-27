@@ -46,3 +46,4 @@
 - **RVV 比较状态矩阵**：补充 e16 `vmsltu.vv` 在 masked、非零 `vstart`、`vl<VLMAX`、vma/vta 均 agnostic 条件下的比较结果、prestart 保留、tail 写回与 VLMAX 外位保留；`vector_compare` 定向测试通过。
 - **新增 mandatory RVV/profile 回归**：补 `vcompress.vm=0` 保留编码的 precise trap（PC、vstart、vregs 不变）；在精确 RVA23 U-mode 路径中新增向量 FADD `1 + 2^-24`，确认用户设置的 RDN 产生 1.0、NX 置位，并经 U-mode `fflags` CSR 读回。另补 e16 `vmsltu.vv` 的 mask/vstart/tail 矩阵。定向 `vector_integer|vector_compare|rva23_profile` 3/3 通过，GCC Release unit 标签 48/48 通过。
 - **Fault-only-first 首元素故障**：新增 VLEFF element 0 越界检查，确认 `memory_fault` 时原 `vl`、`vstart=0`、PC 和目的元素保持；`vector_memory` 定向测试通过。
+- **DTB ISA 字符串**：legacy `riscv,isa` 不重复写入由 `i` 隐含的扩展；现代 `riscv,isa-extensions` 仍逐项列出启用 tags。新增隐含扩展回归，GCC Release `dtb_isa` 定向测试通过。
