@@ -40,9 +40,12 @@ namespace {
     bool illegal(std::uint32_t inst) {
         cvm::vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
+        constexpr std::uint64_t destination_before = 0xA5A5'5A5A'D3C7'19E1ull;
+        machine.regs().x.st(5, destination_before);
         machine.mem().template store<std::uint32_t>(base, inst);
         const auto trap = machine.step();
-        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+               machine.regs().pc == base && machine.regs().x.ld(5) == destination_before;
     }
 }
 

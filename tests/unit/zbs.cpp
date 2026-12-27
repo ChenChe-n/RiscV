@@ -43,6 +43,19 @@ namespace {
         const auto trap = machine.step();
         return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
     }
+
+    template <class... Ext>
+    void illegal_preserves_state(std::uint32_t inst) {
+        cvm::vm<Ext...> machine{0x4000};
+        machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
+        machine.regs().x.st(5, 0x1234);
+        machine.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = machine.step();
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap),
+              "保留的 Zbs 编码必须陷入非法指令");
+        check(machine.pc() == base, "非法 Zbs 指令不得推进 PC");
+        check(machine.regs().x.ld(5) == 0x1234, "非法 Zbs 指令不得写回 rd");
+    }
 }
 
 CVMT_CASE(zbs_gating) {
@@ -104,6 +117,7 @@ CVMT_CASE(zbs_reserved_encodings) {
           "RV32 BSETI shamt[5] 超出 XLEN 必须非法");
     check(illegal<isa::rv64i>(i(1, 0x0A, 63)),
           "未启用 Zbs 时 BSETI 必须非法");
+    illegal_preserves_state<isa::rv32i, isa::zbs>(i(1, 0x0A, 0x20));
 }
 
 int main(int argc, char** argv) {
