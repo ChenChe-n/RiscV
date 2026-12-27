@@ -453,7 +453,7 @@ CVMT_CASE(csr_privilege) {
         check(m.regs().csr.level() == mode_s, "应已进入监督模式");
 
         m.step();
-        check(m.regs().x.ld(6) != 0 || true, "监督模式读 sstatus 应合法");
+        check(((m.regs().x.ld(6) >> 32) & 3) == 2, "监督模式读 sstatus 应合法且 UXL 应为 2");
         const cvm::trap_ptr none = m.step();
         check(!none, "陷入由机器自行交付，不该交给宿主");
         check(m.regs().csr.level() == mode_m, "陷入后应回到机器模式");

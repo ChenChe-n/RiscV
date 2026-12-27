@@ -100,6 +100,14 @@ CVMT_CASE(softfloat_fadd_s_d_rounding_and_flags_through_step) {
     check(d.regs().f.ld(12) == 0x3FF0'0000'0000'0001ull &&
               (d.regs().f.fcsr & 0x1Fu) == 0x01u,
           "FADD.D RUP rounds the halfway value upward and raises NX");
+
+    s.regs().pc = 0;
+    s.regs().f.fcsr = (3u << 5) | 0x02u; // Dynamic RUP, preserve accrued UF.
+    s.mem().store<std::uint32_t>(0, r_inst(12, 7, 10, 11, 0x00)); // FADD.S, rm=7 (dynamic).
+    check(!s.step(), "FADD.S with dynamic rounding executes through machine.step()");
+    check(static_cast<std::uint32_t>(s.regs().f.ld(12)) == 0x3F80'0001u &&
+              s.regs().f.fcsr == ((3u << 5) | 0x03u),
+          "FADD.S dynamic RUP uses frm and preserves accrued flags while adding NX");
 }
 
 CVMT_CASE(softfloat_fadd_s_d_nan_and_signed_zero_through_step) {

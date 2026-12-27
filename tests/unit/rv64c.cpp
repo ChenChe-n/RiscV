@@ -313,6 +313,8 @@ CVMT_CASE(rv64c_reserved_encodings_and_extension_gating) {
     check(illegal(m, stack_load(2, 0, 4, false)), "C.LWSP with rd=x0 is reserved");
     check(illegal(m, stack_load(3, 0, 8, true)), "C.LDSP with rd=x0 is reserved");
     check(illegal(m, cr(4, false, 0, 0)), "C.JR with rs1=x0 is reserved");
+    check(illegal(m, ca(2, true, 10, 11)), "C.ALU with bit12=1 and funct2=10 is reserved");
+    check(illegal(m, ca(3, true, 10, 11)), "C.ALU with bit12=1 and funct2=11 is reserved");
     using c_only = cvm::vcpu<isa::rv64i, isa::c>;
     constexpr auto c_fld = cldcsd(1, 10, 8, 0);
     constexpr auto c_fsdsp = stack_store(5, 10, 0, true);
