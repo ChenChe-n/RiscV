@@ -149,6 +149,46 @@ CVMT_CASE(zfhmin_d_conversions_and_boxing) {
           "invalid half boxing reads as canonical NaN");
 }
 
+CVMT_CASE(zfhmin_d_to_h_rounding_flags_and_nan_boxing) {
+    cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfhmin> m{0x4000};
+    constexpr std::uint8_t modes[] = {0, 1, 2, 3, 4}; // RNE, RTZ, RDN, RUP, RMM
+    constexpr std::uint16_t positive_tie[] = {0x3C00, 0x3C00, 0x3C00, 0x3C01, 0x3C01};
+    constexpr std::uint16_t negative_tie[] = {0xBC00, 0xBC00, 0xBC01, 0xBC00, 0xBC01};
+
+    for (std::size_t i = 0; i < 5; ++i) {
+        m.regs().f.st(10, 0x3FF0'0200'0000'0000ull); // 1 + 2^-11, halfway at H precision
+        m.regs().f.fcsr = 0x08; // accrued DZ
+        m.regs().pc = 0;
+        check(!run(m, r(15, modes[i], 10, 1, 0x22)), "FCVT.H.D accepts each legal rounding mode");
+        check(m.regs().f.ld(15) == (0xFFFF'FFFF'FFFF'0000ull | positive_tie[i]) &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x09,
+              "positive FCVT.H.D midpoint follows rounding mode, boxes result, and accrues NX");
+
+        m.regs().f.st(10, 0xBFF0'0200'0000'0000ull); // -(1 + 2^-11)
+        m.regs().f.fcsr = 0x08;
+        m.regs().pc = 0;
+        check(!run(m, r(15, modes[i], 10, 1, 0x22)),
+              "FCVT.H.D accepts each legal rounding mode for negative input");
+        check(m.regs().f.ld(15) == (0xFFFF'FFFF'FFFF'0000ull | negative_tie[i]) &&
+                  (m.regs().f.fcsr & 0x1Fu) == 0x09,
+              "negative FCVT.H.D midpoint follows rounding mode, boxes result, and accrues NX");
+    }
+
+    m.regs().f.st(10, 0x7FF8'0000'0000'1234ull); // quiet NaN
+    m.regs().f.fcsr = 0x08;
+    m.regs().pc = 0;
+    check(!run(m, r(15, 0, 10, 1, 0x22)), "FCVT.H.D converts a quiet NaN");
+    check(m.regs().f.ld(15) == 0xFFFF'FFFF'FFFF'7E00ull && m.regs().f.fcsr == 0x08,
+          "FCVT.H.D canonicalizes quiet NaN, boxes it, and preserves accrued flags");
+
+    m.regs().f.st(10, 0x7FF0'0000'0000'0001ull); // signaling NaN
+    m.regs().f.fcsr = 0x08;
+    m.regs().pc = 0;
+    check(!run(m, r(15, 0, 10, 1, 0x22)), "FCVT.H.D converts a signaling NaN");
+    check(m.regs().f.ld(15) == 0xFFFF'FFFF'FFFF'7E00ull && m.regs().f.fcsr == 0x18,
+          "FCVT.H.D canonicalizes and boxes signaling NaN, accruing NV");
+}
+
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }

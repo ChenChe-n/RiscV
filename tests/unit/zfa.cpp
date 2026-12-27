@@ -226,10 +226,25 @@ CVMT_CASE(zfa_rounding_mode_matrix_and_dynamic_frm) {
     check(!run(m, r(12, 7, 10, 4, 0x20)), "FROUND.S accepts dynamic rounding mode");
     check(static_cast<std::uint32_t>(m.regs().f.ld(12)) == 0x40400000u,
           "FROUND.S uses frm from fcsr");
-    m.regs().f.fcsr = 5u << 5; // reserved frm
+
+    // Dynamic FROUNDNX.D must accumulate NX without disturbing accrued flags or frm.
+    m.regs().f.st(11, 0x4002000000000000ull); // +2.25
+    m.regs().f.fcsr = (3u << 5) | 0x08u; // RUP with DZ already accrued
+    m.regs().pc = 0;
+    check(!run(m, r(12, 7, 11, 5, 0x21)), "FROUNDNX.D accepts dynamic rounding mode");
+    check(m.regs().f.ld(12) == 0x4008000000000000ull,
+          "FROUNDNX.D uses dynamic RUP from frm");
+    check(m.regs().f.fcsr == ((3u << 5) | 0x09u),
+          "FROUNDNX.D accumulates NX and preserves accrued flags and frm");
+
+    m.regs().f.st(12, 0x123456789ABCDEF0ull);
+    m.regs().f.fcsr = (5u << 5) | 0x08u; // reserved frm with DZ already accrued
     m.regs().pc = 0;
     check(static_cast<bool>(run(m, r(12, 7, 10, 4, 0x20))),
           "FROUND.S rejects reserved dynamic frm");
+    check(m.regs().pc == 0 && m.regs().f.ld(12) == 0x123456789ABCDEF0ull &&
+              m.regs().f.fcsr == ((5u << 5) | 0x08u),
+          "reserved dynamic frm traps without changing result, fflags, or frm");
 }
 
 CVMT_CASE(zfa_fround_nan_canonicalization) {

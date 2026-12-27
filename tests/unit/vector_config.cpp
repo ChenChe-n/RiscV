@@ -94,6 +94,28 @@ CVMT_CASE(vsetvli_avl_and_rd_rules) {
           "rs1=rd=x0 reuses old vl when VLMAX is unchanged");
 }
 
+CVMT_CASE(vsetvli_rd_rs1_x0_clamps_old_vl_when_vlmax_shrinks) {
+    vm64 m{0x4000};
+    m.regs().x.st(1, 16);
+    check(!execute(m, vsetvli(5, 1, 0)), "vsetvli establishes old vl at 16");
+    check(m.regs().v.csr.vl == 16, "initial vsetvli sets vl to 16");
+
+    // e8,mf2 has VLMAX=8. With rd=rs1=x0, old vl is AVL=16,
+    // so AVL >= 2*VLMAX requires the new vl to equal 8.
+    check(!execute(m, vsetvli(0, 0, 7)),
+          "vsetvli rd=x0,rs1=x0 accepts a smaller VLMAX");
+    check(m.regs().v.csr.vtype == 7 && m.regs().v.csr.vl == 8,
+          "vsetvli uses old vl as AVL and clamps at the smaller VLMAX");
+
+    m.regs().x.st(1, 16);
+    m.regs().x.st(2, 0);
+    check(!execute(m, vsetvl(5, 1, 2)), "vsetvl establishes old vl at 16");
+    m.regs().x.st(2, 7); // e8,mf2 => VLMAX=8
+    check(!execute(m, vsetvl(0, 0, 2)),
+          "vsetvl rd=x0,rs1=x0 accepts a smaller VLMAX");
+    check(m.regs().v.csr.vtype == 7 && m.regs().v.csr.vl == 8,
+          "vsetvl uses old vl as AVL and clamps at the smaller VLMAX");
+}
 CVMT_CASE(vsetivli_and_vlmax) {
     vm64 m{0x4000};
     m.regs().v.csr.vstart = 3;
