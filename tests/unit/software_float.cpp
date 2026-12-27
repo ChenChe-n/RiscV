@@ -19,6 +19,7 @@ namespace {
     using machine_zfa_s = cvm::vm<isa::rv64i, isa::f, isa::zfa>;
     using machine_zfa_d = cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfa>;
     using machine_zfhmin = cvm::vm<isa::rv64i, isa::f, isa::zfhmin>;
+    using machine_zfhmin_d = cvm::vm<isa::rv64i, isa::f, isa::d, isa::zfhmin>;
     using privileged_machine =
         cvm::vm<isa::rv64i, isa::mode_u, isa::mode_s, isa::f, isa::d, isa::zicsr>;
 
@@ -724,6 +725,112 @@ CVMT_CASE(softfloat_f16_raw_conversions_and_rounding) {
               (half_nan & 0x007F'FFFFu) != 0 && half_nan_flags == 0,
           "quiet f16 NaN converts to f32 without flags");
 
+}
+
+CVMT_CASE(softfloat_zfhmin_nan_boxing_nan_flags_and_reserved_rs2) {
+    machine_zfhmin h{0x4000};
+    const auto run_h = [&](std::uint32_t inst) {
+        h.regs().pc = 0;
+        h.mem().store<std::uint32_t>(0, inst);
+        return h.step();
+    };
+
+    h.regs().f.st(10, 0xFFFF'FFFF'FFFF'7E55ull); // boxed H qNaN with payload
+    h.regs().f.fcsr = 0x08;
+    check(!run_h(r_inst(12, 0, 10, 2, 0x20)) &&
+              h.regs().f.ld(12) == 0xFFFF'FFFF'7FC0'0000ull && h.regs().f.fcsr == 0x08,
+          "FCVT.S.H canonicalizes boxed qNaN without NV and preserves accrued DZ");
+    h.regs().f.st(10, 0xFFFF'FFFF'FFFF'7C01ull); // boxed H sNaN
+    h.regs().f.fcsr = 0x08;
+    check(!run_h(r_inst(12, 0, 10, 2, 0x20)) &&
+              h.regs().f.ld(12) == 0xFFFF'FFFF'7FC0'0000ull && h.regs().f.fcsr == 0x18,
+          "FCVT.S.H canonicalizes boxed sNaN and accrues NV");
+    h.regs().f.st(10, 0x0000'0000'0000'7E55ull); // malformed H NaN-box reads as canonical qNaN
+    h.regs().f.fcsr = 0x08;
+    check(!run_h(r_inst(12, 0, 10, 2, 0x20)) &&
+              h.regs().f.ld(12) == 0xFFFF'FFFF'7FC0'0000ull && h.regs().f.fcsr == 0x08,
+          "FCVT.S.H consumes malformed H boxing as qNaN without NV");
+
+    h.regs().f.st(10, 0xFFFF'FFFF'7FC1'2345ull); // boxed S qNaN with payload
+    h.regs().f.fcsr = 0x08;
+    check(!run_h(r_inst(12, 0, 10, 0, 0x22)) &&
+              h.regs().f.ld(12) == 0xFFFF'FFFF'FFFF'7E00ull && h.regs().f.fcsr == 0x08,
+          "FCVT.H.S canonicalizes qNaN, NaN-boxes the result, and preserves accrued DZ");
+    h.regs().f.st(10, 0xFFFF'FFFF'7F81'2345ull); // boxed S sNaN with payload
+    h.regs().f.fcsr = 0x08;
+    check(!run_h(r_inst(12, 0, 10, 0, 0x22)) &&
+              h.regs().f.ld(12) == 0xFFFF'FFFF'FFFF'7E00ull && h.regs().f.fcsr == 0x18,
+          "FCVT.H.S canonicalizes sNaN, NaN-boxes the result, and accrues NV");
+
+    const auto check_h_illegal = [&](std::uint32_t inst, const char* label) {
+        h.regs().f.st(12, 0xFFFF'FFFF'3F80'0000ull);
+        h.regs().f.fcsr = 0x0B;
+        const auto trap = run_h(inst);
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+                  h.regs().pc == 0 && h.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull &&
+                  h.regs().f.fcsr == 0x0B,
+              label);
+    };
+    check_h_illegal(r_inst(12, 0, 10, 0, 0x20),
+                    "FCVT.S.H rejects reserved rs2 without changing destination, flags, or PC");
+    check_h_illegal(r_inst(12, 0, 10, 1, 0x22),
+                    "FCVT.H.S rejects reserved rs2 without changing destination, flags, or PC");
+
+    machine_zfhmin_d d{0x4000};
+    d.regs().f.st(10, 0xFFFF'FFFF'FFFF'7E55ull); // boxed H qNaN with payload
+    d.regs().f.fcsr = 0x08;
+    d.regs().pc = 0;
+    d.mem().store<std::uint32_t>(0, r_inst(12, 0, 10, 2, 0x21)); // FCVT.D.H
+    check(!d.step() && d.regs().f.ld(12) == 0x7FF8'0000'0000'0000ull &&
+              d.regs().f.fcsr == 0x08,
+          "FCVT.D.H canonicalizes qNaN without NV and preserves accrued DZ");
+    d.regs().f.st(10, 0xFFFF'FFFF'FFFF'7C01ull); // boxed H sNaN
+    d.regs().f.fcsr = 0x08;
+    d.regs().pc = 0;
+    d.mem().store<std::uint32_t>(0, r_inst(12, 0, 10, 2, 0x21));
+    check(!d.step() && d.regs().f.ld(12) == 0x7FF8'0000'0000'0000ull &&
+              d.regs().f.fcsr == 0x18,
+          "FCVT.D.H canonicalizes sNaN and accrues NV");
+    d.regs().f.st(10, 0x0000'0000'0000'7C01ull); // malformed H NaN-box
+    d.regs().f.fcsr = 0x08;
+    d.regs().pc = 0;
+    d.mem().store<std::uint32_t>(0, r_inst(12, 0, 10, 2, 0x21));
+    check(!d.step() && d.regs().f.ld(12) == 0x7FF8'0000'0000'0000ull &&
+              d.regs().f.fcsr == 0x08,
+          "FCVT.D.H consumes malformed H boxing as qNaN without NV");
+
+    const auto check_d_illegal = [&](std::uint32_t inst, const char* label) {
+        d.regs().pc = 0;
+        d.regs().f.st(12, 0x0123'4567'89AB'CDEFull);
+        d.regs().f.fcsr = 0x0B;
+        d.mem().store<std::uint32_t>(0, inst);
+        const auto trap = d.step();
+        check(trap && std::holds_alternative<cvm::illegal_instruction>(*trap) &&
+                  d.regs().pc == 0 && d.regs().f.ld(12) == 0x0123'4567'89AB'CDEFull &&
+                  d.regs().f.fcsr == 0x0B,
+              label);
+    };
+    check_d_illegal(r_inst(12, 0, 10, 1, 0x21),
+                    "FCVT.D.H rejects reserved rs2 without changing destination, flags, or PC");
+    check_d_illegal(r_inst(12, 0, 10, 2, 0x22),
+                    "FCVT.H.D rejects reserved rs2 without changing destination, flags, or PC");
+
+    machine_zfhmin no_d{0x4000};
+    no_d.regs().f.st(12, 0xFFFF'FFFF'3F80'0000ull);
+    no_d.regs().f.fcsr = 0x0B;
+    no_d.mem().store<std::uint32_t>(0, r_inst(12, 0, 10, 2, 0x21)); // FCVT.D.H
+    const auto no_d_trap = no_d.step();
+    check(no_d_trap && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap) &&
+              no_d.regs().pc == 0 && no_d.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull &&
+              no_d.regs().f.fcsr == 0x0B,
+          "FCVT.D.H without D traps and preserves destination, flags, and PC");
+    no_d.regs().pc = 0;
+    no_d.mem().store<std::uint32_t>(0, r_inst(12, 0, 10, 1, 0x22)); // FCVT.H.D
+    const auto no_d_trap_reverse = no_d.step();
+    check(no_d_trap_reverse && std::holds_alternative<cvm::illegal_instruction>(*no_d_trap_reverse) &&
+              no_d.regs().pc == 0 && no_d.regs().f.ld(12) == 0xFFFF'FFFF'3F80'0000ull &&
+              no_d.regs().f.fcsr == 0x0B,
+          "FCVT.H.D without D traps and preserves destination, flags, and PC");
 }
 
 CVMT_CASE(softfloat_underflow_and_invalid_conversion) {
