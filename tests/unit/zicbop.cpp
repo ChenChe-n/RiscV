@@ -63,8 +63,9 @@ CVMT_CASE(zicbop_official_encodings) {
 }
 
 CVMT_CASE(zicbop_hints_advance_without_effects) {
-    constexpr std::array<std::uint32_t, 3> encodings{
+    constexpr std::array<std::uint32_t, 6> encodings{
         0x00006013u, 0x00106013u, 0x00306013u,
+        encode(0, 5, 0x7F), encode(1, 5, 0x7F), encode(3, 5, 0x7F),
     };
     for (const auto raw : encodings) {
         test_regs regs{};
@@ -114,6 +115,7 @@ CVMT_CASE(zicbop_isa_gating) {
           "Zicbop does not add dispatch table storage");
     check(!plain::inst_map.has_zicbop && with_ext::inst_map.has_zicbop,
           "Zicbop routing is compile-time gated");
+
 }
 
 CVMT_CASE(zicbop_vm_dispatch) {

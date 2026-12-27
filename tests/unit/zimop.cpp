@@ -38,6 +38,15 @@ namespace {
                (static_cast<std::uint32_t>(rs1) << 15) |
                (static_cast<std::uint32_t>(rd) << 7);
     }
+
+    template <class... Ext>
+    bool illegal(std::uint32_t inst) {
+        cvm::vm<Ext...> m{0x4000};
+        m.regs().pc = static_cast<decltype(m.regs().pc)>(base);
+        m.mem().template store<std::uint32_t>(base, inst);
+        const auto trap = m.step();
+        return trap && std::holds_alternative<cvm::illegal_instruction>(*trap);
+    }
 } // namespace
 
 CVMT_CASE(zimop_gate_and_no_table_growth) {
@@ -53,6 +62,10 @@ CVMT_CASE(zimop_gate_and_no_table_growth) {
           "未启用 Zimop 时 MOP.R 编码不应注册");
     check(cvm::detail::exec::lookup(plain::inst_map, rr_code(0)) == nullptr,
           "未启用 Zimop 时 MOP.RR 编码不应注册");
+    check(illegal<isa::rv64i>(r_code(0)),
+          "未启用 Zimop 时执行 MOP.R 应报非法指令");
+    check(illegal<isa::rv64i>(rr_code(0)),
+          "未启用 Zimop 时执行 MOP.RR 应报非法指令");
 }
 
 CVMT_CASE(zimop_all_selector_values) {

@@ -56,6 +56,13 @@ CVMT_CASE(zicond_rv64) {
           "CZERO.NEZ 在 rs2=0 时复制 rs1");
     check(run<isa::rv64i, isa::zicond>(r(7), 0x1234'5678'9ABC'DEF0ull, 1) == 0,
           "CZERO.NEZ 在 rs2 非零时清零");
+    check(run<isa::rv64i, isa::zicond>(r(5), 0x1234'5678'9ABC'DEF0ull,
+                                      0x8000'0000'0000'0000ull) ==
+              0x1234'5678'9ABC'DEF0ull,
+          "CZERO.EQZ 应将仅最高位为 1 的 rs2 判为非零");
+    check(run<isa::rv64i, isa::zicond>(r(7), 0x1234'5678'9ABC'DEF0ull,
+                                      0x8000'0000'0000'0000ull) == 0,
+          "CZERO.NEZ 应将仅最高位为 1 的 rs2 判为非零");
 }
 
 CVMT_CASE(zicond_rv32) {
