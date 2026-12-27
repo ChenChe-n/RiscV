@@ -1072,6 +1072,23 @@ CVMT_CASE(softfloat_fclass_s_malformed_nan_box_is_canonical_qnan) {
           "FCLASS.S classifies any malformed single payload as qNaN without flags");
 }
 
+CVMT_CASE(softfloat_fclass_s_d_reject_nonzero_rs2_precisely) {
+    machine s{0x4000};
+    s.regs().x.st(5, 0x1234'5678'9ABC'DEF0ull);
+    s.mem().store<std::uint32_t>(0, r_inst(5, 1, 10, 1, 0x70)); // FCLASS.S, reserved rs2=1.
+    const auto trap_s = s.step();
+    check(trap_s && std::holds_alternative<cvm::illegal_instruction>(*trap_s) &&
+              s.regs().pc == 0 && s.regs().x.ld(5) == 0x1234'5678'9ABC'DEF0ull,
+          "FCLASS.S rejects nonzero rs2 without advancing PC or changing rd");
+
+    machine_d d{0x4000};
+    d.regs().x.st(5, 0xFEDC'BA98'7654'3210ull);
+    d.mem().store<std::uint32_t>(0, r_inst(5, 1, 10, 1, 0x71)); // FCLASS.D, reserved rs2=1.
+    const auto trap_d = d.step();
+    check(trap_d && std::holds_alternative<cvm::illegal_instruction>(*trap_d) &&
+              d.regs().pc == 0 && d.regs().x.ld(5) == 0xFEDC'BA98'7654'3210ull,
+          "FCLASS.D rejects nonzero rs2 without advancing PC or changing rd");
+}
 CVMT_CASE(softfloat_f_d_conversion_rounding_boundaries_and_nan) {
     machine_d m{0x4000};
     const auto run = [&](std::uint32_t inst) {

@@ -380,6 +380,8 @@ namespace cvm::detail::exec {
                 static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
                     using V                 = value<Bits>;
                     const enc::R::decoded d = enc::R::decode(raw);
+                    if (d.rs2 != 0)
+                        return make_trap(illegal_instruction{raw});
                     regs_type&            r = regs_of(c);
 
                     // Computational S-format instructions consume an invalid NaN box

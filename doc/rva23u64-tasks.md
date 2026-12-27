@@ -31,3 +31,4 @@
 - **最近构建与测试**：GCC Release 完整构建 118/118；本轮增量重编 `vector_integer` 和 `vector_float` 两个目标成功。非 benchmark CTest 54/54 无失败，其中 4 个 guest 项因环境条件跳过；本轮 `vector_integer`/`vector_float` 定向测试 2/2 通过；随后 `software_float`、`rv64c`、`priv` 改动目标重编成功，定向测试 3/3 通过。补充 RV64C 保留编码检查，并将 S-mode `sstatus` 读取断言从恒真改为核对 UXL=2。Clang 19.1.1 Release 下 `software_float` 和 `vector_float` 定向测试 2/2 通过。
 - **DIEL**：Zkt 和 Zvkt 仍只有有限源码/反汇编抽查；操作形式与目标代码审查未完整，缺少适用平台恒定时延证据。两项 DIEL 门槛保持未完成。
 - **本轮 RVV 增量**：补上缺失的 `vrsub.vi` handler，按 5-bit signed immediate 执行 `simm5 - vs2`，覆盖四种 SEW、mask/tail policy、vstart、重叠、V gating；新增 RVA23U64 profile 的 U-mode 指令取址集成测试。`vector_integer` 与 `rva23_profile` 定向测试通过，GCC Release `unit` 标签 48/48 通过。RVV 整数全指令矩阵仍未验收，因此对应待办保留。
+- **本轮 FCLASS 编码修正**：FCLASS.S/D 现在拒绝保留的非零 `rs2` 编码；新增精确非法指令测试，确认 PC 与目标寄存器不变。GCC Release 全量构建 118/118 成功，`software_float`、`vector_integer`、`rva23_profile` 定向测试 3/3 通过，unit 标签 48/48 通过。
