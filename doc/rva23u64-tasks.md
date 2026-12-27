@@ -10,8 +10,6 @@
 
 ## 待办
 
-- [ ] **SoftFloat/CMake 与零开销验收**：核对 SoftFloat 版本、GCC/Clang 构建与线程状态隔离；在代表性无 F/D 目标中验证状态、dispatch 与 SoftFloat 实现符号均被裁掉。
-
 - [ ] **RVV 整数**：按 V 1.0 清点算术、比较、carry/borrow、移位、扩展、乘法、MAC、reduction、编码和 gating。
 - [ ] **RVV 浮点与 Zvfhmin**：核对 F/D、Zvfhmin 指令、舍入、flags、NaN boxing、SEW 和扩展依赖。
 - [ ] **RVV 配置与写回**：覆盖 vtype/SEW/LMUL、vl=0、mask/tail agnostic、undisturbed 和 vstart 行为。

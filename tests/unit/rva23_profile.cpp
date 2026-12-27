@@ -2278,20 +2278,26 @@ CVMT_CASE(rva23u64_u_mode_executes_scalar_extensions_in_one_path) {
 
     cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
                    "profile MRET enters U mode with FS enabled for scalar extension coverage");
+    const std::uint64_t retired_before_extensions = c.ctr.instret;
     cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 4 &&
-                       c.x.ld(12) == 3,
+                       c.x.ld(12) == 3 &&
+                       c.ctr.instret == retired_before_extensions + 1,
                    "U-mode Zbb CPOPW computes and retires on the shared instruction path");
     cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 8 &&
-                       c.x.ld(13) == 0x35,
+                       c.x.ld(13) == 0x35 &&
+                       c.ctr.instret == retired_before_extensions + 2,
                    "U-mode Zbs BSETI computes and retires on the shared instruction path");
     cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 12 &&
-                       c.x.ld(14) == 0,
+                       c.x.ld(14) == 0 &&
+                       c.ctr.instret == retired_before_extensions + 3,
                    "U-mode Zicond CZERO.EQZ computes and retires on the shared instruction path");
     cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 14 &&
-                       c.x.ld(13) == ~std::uint64_t{0x35},
+                       c.x.ld(13) == ~std::uint64_t{0x35} &&
+                       c.ctr.instret == retired_before_extensions + 4,
                    "U-mode 16-bit Zcb C.NOT computes and retires with compressed fetch enabled");
     cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 18 &&
-                       c.f.ld(16) == 0xFFFFFFFF3FA00000ull,
+                       c.f.ld(16) == 0xFFFFFFFF3FA00000ull &&
+                       c.ctr.instret == retired_before_extensions + 5,
                    "U-mode Zfa FLI.S loads selector 17 (1.25) and retires after the compressed instruction");
 }
 int main(int argc, char** argv) {
