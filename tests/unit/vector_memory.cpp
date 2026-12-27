@@ -2846,6 +2846,53 @@ CVMT_CASE(zicclsm_sv39_unit_segment_store_field_cross_page_fault_and_restart) {
           "restart rewrites the faulting field and retires with both pages updated");
 }
 
+CVMT_CASE(zicclsm_sv39_unit_segment_store_nonzero_vstart_cross_page_fault_restart) {
+    vm64_zicclsm_sv39 m{0x40000};
+    init_sv39_vector_machine(m, false); // VPN 8 is mapped; VPN 9 is missing.
+    m.regs().v.csr.vtype = 1u << 3; // e16,m1; vma=vta=0.
+    m.regs().v.csr.vl = 3;
+    m.regs().v.csr.vstart = 1;
+    m.regs().v.reg[0] = {0b010, 0}; // lane 1 active; lanes 0 and 2 are skipped.
+    m.regs().x.st(3, sv39_va1 - 7); // lane 1 field 0 at 8FFD; field 1 starts at 8FFF.
+    set_vector_element(m.regs().v.reg, 8, 0, 16, 0xA0A0);
+    set_vector_element(m.regs().v.reg, 9, 0, 16, 0xB0B0);
+    set_vector_element(m.regs().v.reg, 8, 1, 16, 0xA1A1);
+    set_vector_element(m.regs().v.reg, 9, 1, 16, 0xB1B1);
+    set_vector_element(m.regs().v.reg, 8, 2, 16, 0xA2A2);
+    set_vector_element(m.regs().v.reg, 9, 2, 16, 0xB2B2);
+    store_sv39_pa(m, sv39_data0 + 0xFFD, std::uint16_t{0xEEEE});
+    store_sv39_pa(m, sv39_data0 + 0xFFF, std::uint8_t{0xEE});
+
+    const auto inst = segment(16, 2, true, 8, 3, false);
+    const auto trap = execute_vector_handler(m, inst);
+    check(trap && std::holds_alternative<cvm::page_fault>(*trap) &&
+              std::get<cvm::page_fault>(*trap).vaddr == sv39_va1,
+          "nonzero-vstart segment store faults when the active lane's second field crosses VPN 9");
+    check(m.regs().v.csr.vstart == 1 && m.regs().pc == code,
+          "segment store fault records lane 1 and leaves the instruction unretired");
+    cvmtest::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFFD).value,
+                      std::uint16_t{0xA1A1},
+                      "segment store commits lane 1 field 0 before the later field faults");
+    cvmtest::check_eq(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value,
+                      std::uint8_t{0xB1},
+                      "cross-page segment store commits the mapped byte of lane 1 field 1");
+
+    set_sv39_page(m, 9, sv39_data1);
+    store_sv39_pa(m, sv39_data1, std::uint8_t{0xEE});
+    store_sv39_pa(m, sv39_data1 + 1, std::uint8_t{0xE1}); // lane 2 field 0 sentinel.
+    store_sv39_pa(m, sv39_data1 + 3, std::uint8_t{0xE3}); // lane 2 field 1 sentinel.
+    check(!execute_vector_handler(m, inst),
+          "segment store replays lane 1 after mapping its crossing field page");
+    check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
+          "segment store restart clears vstart and retires the instruction");
+    check(load_sv39_pa<vm64_zicclsm_sv39, std::uint16_t>(m, sv39_data0 + 0xFFD).value == 0xA1A1 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data0 + 0xFFF).value == 0xB1 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1).value == 0xB1,
+          "restart replays lane 1 field 0 and completes both bytes of field 1");
+    check(load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1 + 1).value == 0xE1 &&
+              load_sv39_pa<vm64_zicclsm_sv39, std::uint8_t>(m, sv39_data1 + 3).value == 0xE3,
+          "masked lane 2 remains untouched after the page is mapped and the instruction replays");
+}
 CVMT_CASE(zicclsm_sv39_indexed_access_cross_page_fault_and_restart) {
     vm64_zicclsm_sv39 m{0x40000};
     init_sv39_vector_machine(m, false);
