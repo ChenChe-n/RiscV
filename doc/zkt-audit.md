@@ -6,7 +6,7 @@ The audit starts from [RISC-V Scalar Cryptography Extensions v1.0.1, §31.6](htt
 
 **Result:** CVM registers a partial overlap with the Zkt list. The form matrix below distinguishes registration, handler/source inspection, and generated-code evidence. Only selected handlers have source-level observations, and only a few representative paths have been disassembled. This is not enough to establish DIEL for any complete instruction family. Guest instruction bits select decode paths and architectural register slots; VM fetch/dispatch, memory, the host compiler, and the host CPU are outside any guarantee made here.
 
-`isa::zkt` in `include/cvm/cpu/isa.hpp` is compile-time metadata only. CVM does not advertise a Zkt platform contract through device-tree/profile discovery. Implementing one of these instructions does not mean the VM claims Zkt conformance.
+`isa::zkt` in `include/cvm/cpu/isa.hpp` is compile-time metadata. The DTB reports the enabled `zkt` extension name, but CVM does not claim the DIEL platform guarantee or Zkt conformance. Implementing one of these instructions does not itself establish that guarantee.
 
 The RVA23U64 profile bundle in `tests/unit/rva23_profile.cpp` includes `rv64i`, `m`, `c`, `zbb`, `zcb`, and `zkt`, matching the implemented overlap in the table below; it does not include scalar cryptographic K extensions.
 
@@ -39,7 +39,7 @@ The matrix uses the instruction forms listed in the cited Scalar Cryptography Ex
 | Normative form | RV32 registration and actual handler | RV64 registration and actual handler | Source review | Generated-code / timing evidence |
 | --- | --- | --- | --- | --- |
 | `C.NOP`, `C.ADDI` | `rv32i_c::addi` | `rv64i_c::addi` (alias of shared implementation) | Same handler; `raw` provides immediate/register fields. `rd=x0` HINT encodings are normatively excluded | Not audited |
-| `C.ADDIW` | Not registered | `rv64i_c::addiw` | Instruction-derived fields; source path not exhaustively checked for all encodings | Not audited |
+| `C.ADDIW` | Not registered | `rv64i_c::addiw` | Instruction-derived fields; source path not exhaustively checked for all encodings | One MinGW GCC 14.2.0 `rv64i,c,zkt` handler-context object inspected: reserved `rd=x0` branches to illegal-instruction construction; the valid arithmetic path uses `addl`, sign extension, and register write with no operand-value branch in that path. No latency proof; all other encodings/builds unreviewed |
 | `C.LUI` | `rv32i_c::addi16sp_lui` | `rv64i_c::addi16sp_lui` | Shared handler branches on encoded `rd` to distinguish `C.ADDI16SP` from `C.LUI`; branch condition is instruction bits | Not audited |
 | `C.SRLI`, `C.SRAI`, `C.ANDI`, `C.SUB`, `C.XOR`, `C.OR`, `C.AND` | `rv32i_c::shift_logic` | `rv64i_c::shift_logic` | Shared handler switches on instruction fields, then applies fixed shifts/logic/arithmetic; source-level form selection reviewed, emitted code not | Not audited |
 | RV64 `C.SUBW`, `C.ADDW` | Not registered | `rv64i_c::shift_logic` | Same instruction-field dispatch; RV32 rejects the corresponding reserved encodings | Not audited |
@@ -119,6 +119,19 @@ $src | & "$bin\g++.exe" -std=c++23 -O3 -DNDEBUG -DTHREAD_LOCAL=thread_local -Wal
 ```
 
 No tests or VM program were run. I also inspected existing G++ Release unit object `build-mingw/tests/CMakeFiles/zbb.dir/unit/zbb.cpp.obj`; its demangled symbols include RV32 and RV64 `thunk<..., zbb::andn/orn/xnor/rotate_reg/rotate_imm/rev8>` specializations. The temporary object above independently provides actual VM-map handler contexts for the representative instructions below.
+
+A second wrapper object was compiled from standard input, with the actual `rv64i,c,zkt` compile-time bundle, to inspect the Zkt-listed RV64 `C.ADDIW` handler rather than infer enabled behavior from an ordinary `rv64c` binary:
+
+```cpp
+#include "cvm/cvm.hpp"
+using c64 = cvm::vcpu<cvm::isa::rv64i, cvm::isa::c, cvm::isa::zkt>;
+extern "C" __declspec(noinline) void audit_zkt_c_addiw(
+    c64::regs_t& r, c64::vram_t& m, c64::vio_t& io, std::uint32_t i) {
+    (void)cvm::detail::exec::execute(c64::inst_map, r, m, io, i);
+}
+```
+
+The object was compiled with GCC 14.2.0 and `-std=c++23 -O3 -DNDEBUG -DTHREAD_LOCAL=thread_local -Wall -Wextra -Werror`, using the project and SoftFloat include directories. `nm -C` identifies the emitted symbol as `thunk<bank<rv64i,c,zkt>, vram<rv64i,c,zkt>, vio, rv64i_c::addiw>` at object offset `0`. In its disassembly, the `rd == x0` check at offsets `0x15–0x18` branches to construction of an illegal-instruction result; that condition derives from the compressed instruction encoding. The valid path assembles/sign-extends the 6-bit immediate, executes a 32-bit `add`, sign-extends the result with `cltq`, and stores it to the instruction-selected integer register. No branch on either integer operand's value appears in the inspected arithmetic path. This is one GCC/Windows x86-64 handler instantiation, not a full VM-dispatch audit or constant-latency proof.
 
 ### Observed machine code
 
