@@ -2177,6 +2177,50 @@ CVMT_CASE(rva23u64_u_mode_zba_sh1add_executes_and_retires) {
                    "U-mode Zba SH1ADD computes (3 << 1) + 4 and retires normally");
 }
 
+CVMT_CASE(rva23u64_u_mode_executes_scalar_extensions_in_one_path) {
+    profile_vm m{0x4000};
+    auto& c = m.regs();
+    m.mem().pmp().set_addr(0, 0x4000 >> 2);
+    m.mem().pmp().set_cfg(0, cvm::detail::vram::pmp_file::r |
+                                cvm::detail::vram::pmp_file::w |
+                                cvm::detail::vram::pmp_file::x |
+                                cvm::detail::vram::pmp_file::a_tor);
+
+    constexpr std::uint32_t cpopw_x12_x10 =
+        (0x30u << 25) | (0x602u << 20) | (10u << 15) | (1u << 12) | (12u << 7) | 0x1Bu;
+    constexpr std::uint32_t bseti_x13_x10_5 =
+        (0x285u << 20) | (10u << 15) | (1u << 12) | (13u << 7) | 0x13u;
+    constexpr std::uint16_t c_not_x13 = 0x9C75u | (13u << 7);
+    c.x.st(10, 0x15);
+    c.x.st(11, 0);
+    c.csr.write(cvm::detail::reg::csr_addr::mepc, user_code);
+    c.csr.write(cvm::detail::reg::csr_addr::mstatus, 3ull << 13); // Enable FS.
+    m.mem().template store<std::uint32_t>(machine_code, mret);
+    m.mem().template store<std::uint32_t>(user_code, cpopw_x12_x10);
+    m.mem().template store<std::uint32_t>(user_code + 4, bseti_x13_x10_5);
+    m.mem().template store<std::uint32_t>(user_code + 8, czero(5, 14, 10, 11));
+    m.mem().template store<std::uint16_t>(user_code + 12, c_not_x13);
+    m.mem().template store<std::uint32_t>(user_code + 14, fp_r(16, 0, 17, 1, 0x78)); // FLI.S f16, selector 17 (1.25)
+    c.pc = machine_code;
+
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code,
+                   "profile MRET enters U mode with FS enabled for scalar extension coverage");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 4 &&
+                       c.x.ld(12) == 3,
+                   "U-mode Zbb CPOPW computes and retires on the shared instruction path");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 8 &&
+                       c.x.ld(13) == 0x35,
+                   "U-mode Zbs BSETI computes and retires on the shared instruction path");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 12 &&
+                       c.x.ld(14) == 0,
+                   "U-mode Zicond CZERO.EQZ computes and retires on the shared instruction path");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 14 &&
+                       c.x.ld(13) == ~std::uint64_t{0x35},
+                   "U-mode 16-bit Zcb C.NOT computes and retires with compressed fetch enabled");
+    cvmtest::check(!m.step() && c.csr.level() == cvm::mode_u && c.pc == user_code + 18 &&
+                       c.f.ld(16) == 0xFFFFFFFF3FA00000ull,
+                   "U-mode Zfa FLI.S loads selector 17 (1.25) and retires after the compressed instruction");
+}
 int main(int argc, char** argv) {
     return cvmtest::main_all(argc, argv);
 }
