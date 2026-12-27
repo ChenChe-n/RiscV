@@ -10,7 +10,7 @@
 #include <string>
 #include <thread>
 
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 #include "cvm2/debug/debug.hpp"
 
 #include "../framework/framework.hpp"

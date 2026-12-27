@@ -6,7 +6,7 @@
 #include <variant>
 
 #include "../framework/framework.hpp"
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 #include "cvm2/cpu/exec/modules/zicbop.hpp"
 
 namespace {

@@ -90,7 +90,7 @@ The available MinGW Release configuration is `D:\mcmod\cvm\build-mingw`: CMake r
 For a current handler-context object, I compiled the following wrapper source from standard input (no project source or test file was created). It instantiates the real `vcpu` instruction maps and `execute` path for RV32 and RV64 with M, Zbb, C, and Zcb enabled; the emitted object contains the actual specialized handler thunks and compressed dispatcher.
 
 ```cpp
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 using c32 = cvm2::vcpu<cvm2::isa::rv32i, cvm2::isa::m, cvm2::isa::zbb, cvm2::isa::c, cvm2::isa::zcb>;
 using c64 = cvm2::vcpu<cvm2::isa::rv64i, cvm2::isa::m, cvm2::isa::zbb, cvm2::isa::c, cvm2::isa::zcb>;
 extern "C" __declspec(noinline) void audit_rv32(c32::regs_t& r, c32::vram_t& m, c32::vio_t& io, std::uint32_t i) {
@@ -108,7 +108,7 @@ $repo='D:\mcmod\cvm'
 $bin='D:\Scoop\Scoop\apps\mingw-winlibs-llvm-ucrt\current\bin'
 $sf="$repo\third_party\berkeley-softfloat-3\source\include"
 $src=@'
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 using c32 = cvm2::vcpu<cvm2::isa::rv32i, cvm2::isa::m, cvm2::isa::zbb, cvm2::isa::c, cvm2::isa::zcb>;
 using c64 = cvm2::vcpu<cvm2::isa::rv64i, cvm2::isa::m, cvm2::isa::zbb, cvm2::isa::c, cvm2::isa::zcb>;
 extern "C" __declspec(noinline) void audit_rv32(c32::regs_t& r, c32::vram_t& m, c32::vio_t& io, std::uint32_t i) { (void)cvm2::detail::exec::execute(c32::inst_map, r, m, io, i); }
@@ -123,7 +123,7 @@ No tests or VM program were run. I also inspected existing G++ Release unit obje
 A second wrapper object was compiled from standard input, with the actual `rv64i,c,zkt` compile-time bundle, to inspect the Zkt-listed RV64 `C.ADDIW` handler rather than infer enabled behavior from an ordinary `rv64c` binary:
 
 ```cpp
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 using c64 = cvm2::vcpu<cvm2::isa::rv64i, cvm2::isa::c, cvm2::isa::zkt>;
 extern "C" __declspec(noinline) void audit_zkt_c_addiw(
     c64::regs_t& r, c64::vram_t& m, c64::vio_t& io, std::uint32_t i) {

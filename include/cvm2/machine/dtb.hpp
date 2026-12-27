@@ -16,7 +16,7 @@
 
 #include "cvm2/core/time.hpp"
 #include "cvm2/devices/bus.hpp"
-#include "cvm2/vm/vm.hpp"
+#include "cvm2/machine/machine.hpp"
 
 namespace cvm2::dt {
 

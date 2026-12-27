@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-#include "cvm2/net/nat.hpp"
+#include "cvm2/host/nat.hpp"
 
 #include "../framework/framework.hpp"
 

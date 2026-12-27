@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <vector>
 
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 
 namespace isa = cvm2::isa;
 namespace enc = cvm2::detail::decode;

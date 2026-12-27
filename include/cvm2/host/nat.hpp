@@ -36,7 +36,7 @@
 #include <cstring>
 #include <vector>
 
-#include "cvm2/net/host.hpp"
+#include "cvm2/host/network.hpp"
 #include "cvm2/devices/virtio_network/backend.hpp"
 
 namespace cvm2 {

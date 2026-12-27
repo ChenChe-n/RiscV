@@ -10,7 +10,7 @@
 
 ## 现状
 
-- 模块 `cvm2::dt`（`include/cvm2/dt/dtb.hpp`），返回
+- 模块 `cvm2::dt`（`include/cvm2/machine/dtb.hpp`），返回
   `std::vector<std::byte>`，4 字节对齐，魔数大端 d0 0d fe ed。
 - 节点随清单走：uart@10010000（ns16550a）、virtio@10000000
   （virtio,mmio）、plic@c000000、aclint-mswi / aclint-mtimer（CLINT

@@ -8,7 +8,7 @@
 #include <variant>
 #include <utility>
 
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 #include "cvm2/cpu/reg/vector.hpp"
 
 #include "../framework/framework.hpp"

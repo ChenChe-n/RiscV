@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <cstddef>
 
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 #include "../framework/framework.hpp"
 
 namespace {

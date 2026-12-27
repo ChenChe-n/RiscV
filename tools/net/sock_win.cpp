@@ -14,7 +14,7 @@
 #include <cstring>
 #include <vector>
 
-#include "cvm2/net/host.hpp"
+#include "cvm2/host/network.hpp"
 
 // 只给 MSVC：MinGW 不认这条 pragma，警告即错误下会直接编译失败；
 // 换编译器时导入库由命令行显式给出，链接结果不变

@@ -13,7 +13,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 #include "../support/guest.hpp"
 
 #include "../framework/framework.hpp"

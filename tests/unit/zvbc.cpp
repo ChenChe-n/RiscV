@@ -1,7 +1,7 @@
 // Zvbc carry-less multiplication semantics and compile-time gating.
 #include <cstdint>
 #include <format>
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 #include "../framework/framework.hpp"
 
 namespace {

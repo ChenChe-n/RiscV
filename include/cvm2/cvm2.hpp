@@ -15,6 +15,6 @@
 #include "cvm2/cpu/cpu.hpp"
 #include "cvm2/cpu/deliver.hpp"
 
-#include "cvm2/vm/vm.hpp"
-#include "cvm2/dt/dtb.hpp"
-#include "cvm2/load/load.hpp" // vm 的自动化装载接口，宿主只需给路径
+#include "cvm2/machine/machine.hpp"
+#include "cvm2/machine/dtb.hpp"
+#include "cvm2/machine/load.hpp" // vm 的自动化装载接口，宿主只需给路径

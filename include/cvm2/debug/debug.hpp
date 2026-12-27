@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <utility>
 
-#include "cvm2/vm/vm.hpp"
+#include "cvm2/machine/machine.hpp"
 
 namespace cvm2::debug {
 

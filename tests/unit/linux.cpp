@@ -9,9 +9,9 @@
 #include <cstring>
 #include <string>
 
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 #include "cvm2/debug/debug.hpp"
-#include "cvm2/dt/dtb.hpp"
+#include "cvm2/machine/dtb.hpp"
 
 #include "../framework/framework.hpp"
 #include "../support/guest.hpp"

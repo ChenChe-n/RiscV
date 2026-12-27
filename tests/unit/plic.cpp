@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <initializer_list>
 
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 
 #include "../framework/framework.hpp"
 

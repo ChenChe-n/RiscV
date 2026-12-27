@@ -17,7 +17,7 @@
 #include <cstring>
 #include <vector>
 
-#include "cvm2/net/host.hpp"
+#include "cvm2/host/network.hpp"
 
 namespace cvm2 {
 namespace {

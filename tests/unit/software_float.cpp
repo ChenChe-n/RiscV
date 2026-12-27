@@ -11,7 +11,7 @@
 #include <utility>
 
 #include "../framework/framework.hpp"
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 
 namespace {
     namespace isa = cvm2::isa;

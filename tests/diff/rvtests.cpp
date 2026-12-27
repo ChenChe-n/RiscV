@@ -28,7 +28,7 @@
 #include <thread>
 #include <vector>
 
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 #include "cvm2/debug/debug.hpp"
 #include "../framework/framework.hpp"
 

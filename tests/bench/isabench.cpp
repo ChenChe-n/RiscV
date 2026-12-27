@@ -11,7 +11,7 @@
 #include <functional>
 #include <vector>
 
-#include "cvm2/cvm.hpp"
+#include "cvm2/cvm2.hpp"
 
 // 版本串要能进 printf，所以数字宏得先转成字符串：MSVC 只给 _MSC_FULL_VER
 #define CVM_STR_(x) #x

@@ -8,8 +8,8 @@
 #include <filesystem>
 #include <string>
 
-#include "cvm2/cvm.hpp"
-#include "cvm2/dt/dtb.hpp"
+#include "cvm2/cvm2.hpp"
+#include "cvm2/machine/dtb.hpp"
 
 namespace isa = cvm2::isa;
 

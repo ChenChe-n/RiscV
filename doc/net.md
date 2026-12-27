@@ -12,7 +12,7 @@
 
 - **virtio-net 设备**（`cvm2/devices/virtio_network/`）：双队列 virtio-mmio，
   只认帧进出，见 virtio 那篇。
-- **NAT 本体**（`cvm2/net/nat.hpp`）：纯逻辑、零系统头。ARP 全部代答成
+- **NAT 本体**（`cvm2/host/nat.hpp`）：纯逻辑、零系统头。ARP 全部代答成
   网关 MAC；DHCP 四步完整（guest 拿 10.0.2.15，网关 10.0.2.2，DNS
   10.0.2.3，掩码 /24）；DNS 在 10.0.2.3 本地终结，转发给宿主解析器取
   A 记录，AAAA 回空答案让客户机立刻回落，解析失败回 NXDOMAIN；其余
