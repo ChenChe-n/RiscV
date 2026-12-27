@@ -3308,7 +3308,14 @@ CVMT_CASE(vector_integer_widening_reductions_sign_mask_overlap_and_gating) {
     const auto bad_vstart = execute(m, widening_addsub_inst(0x30, 0, vd, seed_reg, source_reg));
     check(bad_vstart && std::holds_alternative<cvm::illegal_instruction>(*bad_vstart) &&
               m.regs().v.csr.vstart == 0,
-          "widening reduction rejects nonzero vstart and reports it cleared");
+          "vwredsumu.vs rejects nonzero vstart and reports it cleared");
+    m.regs().v.csr.vstart = 1;
+    const auto bad_signed_vstart =
+        execute(m, widening_addsub_inst(0x31, 0, vd, seed_reg, source_reg));
+    check(bad_signed_vstart &&
+              std::holds_alternative<cvm::illegal_instruction>(*bad_signed_vstart) &&
+              m.regs().v.csr.vstart == 0,
+          "vwredsum.vs rejects nonzero vstart and reports it cleared");
     const auto bad_funct3 = execute(m, widening_addsub_inst(0x30, 4, vd, seed_reg, source_reg));
     check(bad_funct3 && std::holds_alternative<cvm::illegal_instruction>(*bad_funct3),
           "widening reduction rejects the single-width reduction encoding");

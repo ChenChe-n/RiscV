@@ -3766,6 +3766,33 @@ CVMT_CASE(vector_float_int_fp_widening_overlap_snapshots_source) {
           "widening conversion reads the original source through legal overlap");
 }
 
+CVMT_CASE(vector_float_integer_fp_e16_signedness_and_rtz_forms) {
+    vm_vf m{code};
+
+    configure_add(m, 1u); // e16 integer source widens to binary32.
+    m.regs().v.csr.vl = 1;
+    put(m, vs2, 0, 16, 0xFFF9u); // signed -7
+    check(!execute(m, convert_inst(11)), "signed e16 integer-to-FP32 conversion executes");
+    check(get(m, vd, 0, 32) == 0xC0E00000u && (m.regs().f.fcsr & 0x1Fu) == 0,
+          "signed widening preserves the negative int16 value exactly");
+
+    configure_add(m, 1u); // e16 integer destination narrows from binary32.
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = 0x08u; // Preserve accrued DZ.
+    put(m, vs2, 0, 32, 0x40700000u); // 3.75 -> 4 under RNE.
+    check(!execute(m, convert_inst(16)), "unsigned FP32-to-e16 conversion executes");
+    check(get(m, vd, 0, 16) == 4u && (m.regs().f.fcsr & 0x1Fu) == 0x09u,
+          "unsigned narrowing rounds with frm, accrues NX, and preserves DZ");
+
+    configure_add(m, 1u);
+    m.regs().v.csr.vl = 1;
+    m.regs().f.fcsr = (5u << 5) | 0x08u; // Reserved frm is ignored by RTZ.
+    put(m, vs2, 0, 32, 0xC0700000u); // -3.75 -> -3.
+    check(!execute(m, convert_inst(23)), "signed e16 RTZ FP-to-integer conversion executes");
+    check(get(m, vd, 0, 16) == 0xFFFDu && (m.regs().f.fcsr & 0x1Fu) == 0x09u &&
+              ((m.regs().f.fcsr >> 5) & 7u) == 5u,
+          "signed RTZ narrowing truncates toward zero, accrues NX, and preserves frm and DZ");
+}
 CVMT_CASE(vector_float_integer_fp_half_conversions_require_full_zvfh) {
     vm m{code}; // V+F+D+Zvfhmin, without full Zvfh.
     configure(m);
