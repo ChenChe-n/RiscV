@@ -12,7 +12,7 @@
 #include <bit>
 #include <cstdint>
 
-#include "cvm2/vram/ctx.hpp"
+#include "cvm2/memory/context.hpp"
 
 namespace cvm2::detail::vram {
 

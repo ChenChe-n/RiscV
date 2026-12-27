@@ -14,15 +14,15 @@
 
 #include "cvm2/core/port.hpp"
 #include "cvm2/isa/isa.hpp"
-#include "cvm2/vio/irq_lines.hpp"
-#include "cvm2/vio/mtime.hpp"
-#include "cvm2/vio/msip.hpp"
-#include "cvm2/vio/plic.hpp"
-#include "cvm2/vio/uart.hpp"
-#include "cvm2/vio/vio.hpp"
-#include "cvm2/vio/virtio_blk.hpp"
-#include "cvm2/vio/virtio_network/net.hpp"
-#include "cvm2/vio/virtio_rng.hpp"
+#include "cvm2/devices/irq_lines.hpp"
+#include "cvm2/devices/mtime.hpp"
+#include "cvm2/devices/msip.hpp"
+#include "cvm2/devices/plic.hpp"
+#include "cvm2/devices/uart.hpp"
+#include "cvm2/devices/devices.hpp"
+#include "cvm2/devices/virtio_blk.hpp"
+#include "cvm2/devices/virtio_network/net.hpp"
+#include "cvm2/devices/virtio_rng.hpp"
 
 namespace cvm2::detail {
 

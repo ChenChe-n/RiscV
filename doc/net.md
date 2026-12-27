@@ -10,7 +10,7 @@
 
 三层，边界干净：
 
-- **virtio-net 设备**（`cvm2/vio/virtio_network/`）：双队列 virtio-mmio，
+- **virtio-net 设备**（`cvm2/devices/virtio_network/`）：双队列 virtio-mmio，
   只认帧进出，见 virtio 那篇。
 - **NAT 本体**（`cvm2/net/nat.hpp`）：纯逻辑、零系统头。ARP 全部代答成
   网关 MAC；DHCP 四步完整（guest 拿 10.0.2.15，网关 10.0.2.2，DNS

@@ -7,7 +7,7 @@
 #include "../framework/framework.hpp"
 #include "cvm2/cvm.hpp"
 #include "cvm2/cpu/exec/modules/zawrs.hpp"
-#include "cvm2/vram/reservation.hpp"
+#include "cvm2/memory/reservation.hpp"
 
 namespace {
     namespace zawrs = cvm2::detail::exec::zawrs;

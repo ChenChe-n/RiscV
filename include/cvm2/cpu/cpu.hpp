@@ -7,8 +7,8 @@
 #include "cvm2/cpu/exec/exec.hpp"
 #include "cvm2/isa/isa.hpp"
 #include "cvm2/cpu/reg/groups.hpp"
-#include "cvm2/vio/vio.hpp"
-#include "cvm2/vram/vram.hpp"
+#include "cvm2/devices/devices.hpp"
+#include "cvm2/memory/memory.hpp"
 
 namespace cvm2 {
 

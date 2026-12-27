@@ -9,8 +9,8 @@
 #include "cvm2/core/trap.hpp"
 #include "cvm2/core/time.hpp"
 
-#include "cvm2/vio/bus.hpp"
-#include "cvm2/vram/vram.hpp"
+#include "cvm2/devices/bus.hpp"
+#include "cvm2/memory/memory.hpp"
 
 #include "cvm2/cpu/cpu.hpp"
 #include "cvm2/cpu/deliver.hpp"

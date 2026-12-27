@@ -22,7 +22,7 @@
 #include "cvm2/cpu/reg/counters.hpp"
 #include "cvm2/core/time.hpp"
 #include "cvm2/core/trap.hpp"
-#include "cvm2/vram/ctx.hpp"
+#include "cvm2/memory/context.hpp"
 
 namespace cvm2::detail::deliver {
 

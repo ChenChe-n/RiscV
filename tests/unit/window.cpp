@@ -9,8 +9,8 @@
 #include "cvm2/cvm.hpp"
 
 #include "../framework/framework.hpp"
-#include "cvm2/vram/bare.hpp"
-#include "cvm2/vram/window.hpp"
+#include "cvm2/memory/bare.hpp"
+#include "cvm2/memory/window.hpp"
 
 namespace {
 

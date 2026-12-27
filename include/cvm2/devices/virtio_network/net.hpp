@@ -29,7 +29,7 @@
 #include <cstring>
 
 #include "cvm2/core/trap.hpp"
-#include "cvm2/vio/virtio_network/backend.hpp"
+#include "cvm2/devices/virtio_network/backend.hpp"
 
 namespace cvm2 {
 

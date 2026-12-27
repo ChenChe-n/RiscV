@@ -15,14 +15,14 @@
 #include "cvm2/core/port.hpp"
 #include "cvm2/isa/isa.hpp"
 #include "cvm2/debug/stats.hpp"
-#include "cvm2/vio/vio.hpp"
-#include "cvm2/vram/bare.hpp"
-#include "cvm2/vram/ctx.hpp"
-#include "cvm2/vram/reservation.hpp"
-#include "cvm2/vram/storage.hpp"
-#include "cvm2/vram/sv32.hpp"
-#include "cvm2/vram/sv39.hpp"
-#include "cvm2/vram/window.hpp"
+#include "cvm2/devices/devices.hpp"
+#include "cvm2/memory/bare.hpp"
+#include "cvm2/memory/context.hpp"
+#include "cvm2/memory/reservation.hpp"
+#include "cvm2/memory/storage.hpp"
+#include "cvm2/memory/sv32.hpp"
+#include "cvm2/memory/sv39.hpp"
+#include "cvm2/memory/window.hpp"
 
 namespace cvm2 {
 

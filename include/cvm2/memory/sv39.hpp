@@ -13,8 +13,8 @@
 
 #include "cvm2/core/port.hpp"
 #include "cvm2/core/trap.hpp"
-#include "cvm2/vram/ctx.hpp"
-#include "cvm2/vram/storage.hpp"
+#include "cvm2/memory/context.hpp"
+#include "cvm2/memory/storage.hpp"
 
 namespace cvm2::detail::vram {
 

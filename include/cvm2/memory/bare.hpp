@@ -10,8 +10,8 @@
 
 #include "cvm2/core/port.hpp"
 #include "cvm2/core/trap.hpp"
-#include "cvm2/vram/pmp.hpp"
-#include "cvm2/vram/storage.hpp"
+#include "cvm2/memory/pmp.hpp"
+#include "cvm2/memory/storage.hpp"
 
 namespace cvm2::detail::vram {
 

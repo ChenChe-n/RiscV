@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "cvm2/core/time.hpp"
-#include "cvm2/vio/bus.hpp"
+#include "cvm2/devices/bus.hpp"
 #include "cvm2/vm/vm.hpp"
 
 namespace cvm2::dt {

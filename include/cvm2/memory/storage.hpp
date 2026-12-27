@@ -22,8 +22,8 @@
 
 #include "cvm2/core/port.hpp"
 #include "cvm2/core/trap.hpp"
-#include "cvm2/vram/pmp.hpp"
-#include "cvm2/vram/window.hpp"
+#include "cvm2/memory/pmp.hpp"
+#include "cvm2/memory/window.hpp"
 
 namespace cvm2::detail::vram {
 
