@@ -4110,6 +4110,15 @@ CVMT_CASE(vector_integer_compress_iota_vid_and_v_gating) {
     check(get(m.regs().v.reg, 8, 0, 8) == 0x30 && get(m.regs().v.reg, 8, 1, 8) == 0x32 &&
           get(m.regs().v.reg, 8, 2, 8) == 0x34 && get(m.regs().v.reg, 8, 3, 8) == 0xFF,
           "vcompress packs selected lanes and applies tail agnostic policy");
+
+    const auto before_reserved_vm = m.regs().v.reg;
+    const auto reserved_vm = execute(m, permute_inst(0x17, 2, 8, 4, 6, false));
+    check(reserved_vm && std::holds_alternative<cvm::illegal_instruction>(*reserved_vm),
+          "vcompress.vm rejects the reserved vm=0 encoding");
+    check(m.regs().pc == code && m.regs().v.csr.vstart == 0 &&
+              m.regs().v.reg == before_reserved_vm,
+          "reserved vcompress encoding traps without changing vector state");
+
     m.regs().v.csr.vstart = 1;
     const auto bad_compress_start = execute(m, permute_inst(0x17, 2, 8, 4, 6));
     check(bad_compress_start && std::holds_alternative<cvm::illegal_instruction>(*bad_compress_start),
