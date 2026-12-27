@@ -7,7 +7,6 @@
 ## 待办
 
 - [ ] **SoftFloat/CMake 与零开销验收**：核对 SoftFloat 版本、GCC/Clang 构建与线程状态隔离；在代表性无 F/D 目标中验证状态、dispatch 与 SoftFloat 实现符号均被裁掉。
-- [ ] **SoftFloat 性能验收**：保留整数实现路径，建立可复现的标量/向量 F/D 运算基准并记录 Release 编译器与宿主信息。
 
 - [ ] **RVV 整数**：按 V 1.0 清点算术、比较、carry/borrow、移位、扩展、乘法、MAC、reduction、编码和 gating。
 - [ ] **RVV 浮点与 Zvfhmin**：核对 F/D、Zvfhmin 指令、舍入、flags、NaN boxing、SEW 和扩展依赖。
@@ -40,7 +39,8 @@
 - **本轮 FCLASS 编码修正**：FCLASS.S/D 现在拒绝保留的非零 `rs2` 编码；新增精确非法指令测试，确认 PC 与目标寄存器不变。GCC Release 全量构建 118/118 成功，`software_float`、`vector_integer`、`rva23_profile` 定向测试 3/3 通过，unit 标签 48/48 通过。
 - **最近统一验收（2026-12-27）**：GCC Release `cmake --build build-rva23-gcc -j 8` 全量构建 116/116 成功；完整 unit 标签 CTest 48/48 通过。之前 118/118 是旧构建图的计数，本次实际构建为 116/116。
 - **快速 CTest 时限（2026-12-27）**：默认 55 项配置 5 秒防挂起超时，GCC Release 串行与 `-j 8` 并行均 55/55 无失败；guest 3 项因缺少交叉工具链跳过。并行实测单项最长 0.61 秒（fpbench），bench/fetchbench/stepfetchbench 分别约 0.12/0.27/0.21 秒。`difftest` 和 `fptest` 实测约 5.50/7.97 秒，移出默认套件但保留可构建、可手动运行；`rvtests` 与 guest 项仍按现有外部依赖条件跳过。长时 isabench/mixbench/primebench 也保留构建目标，不在默认 CTest 执行。
-- **零开销复核**：本轮对 GCC Release `rv64i_alu.exe` 做 `nm --defined-only -C` 抽查，未发现 SoftFloat/F16/F32/F64 实现符号；同构建 `software_float.exe` 找到 111 个 SoftFloat 相关定义符号。结论限于这两个当前 Windows x64 Release 样本。
+- **零开销复核**：本轮对 GCC Release `rv64i_alu.exe` 做 `nm --defined-only -C` 抽查，未发现 SoftFloat/F16/F32/F64 实现符号；同构建 `software_float.exe` 找到 111 个 SoftFloat 相关定义符号。结论限于这两个当前 Windows x64 Release 样本.
+- **SoftFloat 性能验收（2026-12-27）**：GCC 14.2.0 Release、Windows x64，AMD Ryzen 7 5800H（8C/16T）；`build-rva23-gcc/bin/fpbench.exe` 可在约 0.5 秒内复现标量/向量样本。完整 step 吞吐：整数 ADD 228.57 Mop/s、FADD.S 17.26、FMUL.S 17.37、FDIV.S 17.83、FSQRT.S 10.57、FMA.S 10.39、FADD.D 17.37、FDIV.D 16.97；直接 handler 的向量 VFADD.VV e32/e64 均 4 lane，分别 26.06/25.75 M lane/s。短测只作当前实现性能记录，不代表跨机器排名。no-F/D 的 `rv64i_alu.exe` 精确筛查 `softfloat|softfp|f16::|f32::|f64::` 为 0 条，`software_float.exe` 为 195 条；结论限于这两个构建样本。
 - **WFI 权限补测**：精确 RVA23U64 profile 新增 M-mode `mstatus.TW=1` 的 WFI 检查：M 模式不因 TW 陷入，唤醒后退休并继续执行；`rva23_profile` 定向 CTest 通过。
 - **Zcb 保留编码补测**：新增 `0x9C79` 在 Zcb/Zbb/Zba/M 全部启用时仍触发非法指令，并检查 PC 与目的寄存器不变；GCC Release `zcb` 定向 CTest 通过。
 - **本轮编码与状态补测**：Zfa `FLI.S/D` selector 0–31 全表逐项核对，另覆盖 rs2/funct3/funct7 保留编码与 trap 精确状态；RVV 浮点动态舍入指令覆盖 `frm=5/6/7`、`vl=0`、`vstart=vl` 时的精确 trap 状态。`zcb`、`software_float`、`vector_float`、`rva23_profile` 定向测试 4/4 通过；GCC Release unit 标签 48/48 通过。
