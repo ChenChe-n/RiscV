@@ -126,6 +126,33 @@ CVMT_CASE(vector_integer_mac_mask_vstart_tail_and_aliasing) {
           "masked MAC rejects destination overlap with v0");
 }
 
+CVMT_CASE(vector_integer_mac_mask_rejects_v0_data_sources) {
+    vm64 m{0x4000};
+    configure(m, 0); // e8,m1.
+    m.regs().v.csr.vl = 2;
+    m.regs().v.reg[0][0] = 0b11;
+    m.regs().x.st(3, 7);
+    for (unsigned lane = 0; lane < 16; ++lane) {
+        put(m.regs().v.reg, 8, lane, 8, 0x30u + lane);
+        put(m.regs().v.reg, 10, lane, 8, 3);
+        put(m.regs().v.reg, 12, lane, 8, 5);
+    }
+
+    constexpr std::array<unsigned, 4> funct6{{0x2D, 0x2F, 0x29, 0x2B}};
+    for (const unsigned op : funct6) {
+        const auto before = m.regs().v.reg;
+        check(illegal(execute(m, mac_inst(op, false, 8, 0, 12, false))) &&
+                  m.regs().v.reg == before,
+              "masked vv MAC rejects v0 as its first data source without writing vd");
+        check(illegal(execute(m, mac_inst(op, false, 8, 10, 0, false))) &&
+                  m.regs().v.reg == before,
+              "masked vv MAC rejects v0 as its second data source without writing vd");
+        check(illegal(execute(m, mac_inst(op, true, 8, 3, 0, false))) &&
+                  m.regs().v.reg == before,
+              "masked vx MAC rejects v0 as its vector data source without writing vd");
+    }
+}
+
 CVMT_CASE(vector_integer_mac_vd_source_alias_rv32_and_static_gating) {
     vm64 m{0x4000};
     configure(m, 1u << 3); // e16,m1

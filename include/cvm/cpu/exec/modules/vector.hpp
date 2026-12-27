@@ -3954,7 +3954,9 @@ namespace cvm::detail::exec {
                 const unsigned vs2 = (raw >> 20) & 0x1Fu;
                 const bool vm = ((raw >> 25) & 1u) != 0;
                 if (!valid_group(vd, type) || !valid_group(vs2, type) ||
-                    (Form == integer_mac_form::vv && !valid_group(operand, type)) || (!vm && vd == 0))
+                    (Form == integer_mac_form::vv && !valid_group(operand, type)) ||
+                    (!vm && (vd == 0 || vs2 == 0 ||
+                             (Form == integer_mac_form::vv && operand == 0))))
                     return make_trap(illegal_instruction{raw});
                 const std::uint64_t scalar = [&]() {
                     if constexpr (Form == integer_mac_form::vx) {
