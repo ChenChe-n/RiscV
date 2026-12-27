@@ -142,6 +142,21 @@ CVMT_CASE(zbb_rv64_word) {
           "REV8 RV64");
 }
 
+CVMT_CASE(zbb_rv64_word_rotates_isolate_low_32_bits) {
+    constexpr std::uint64_t high_bits_set = 0xDEAD'BEEF'8000'0000ull;
+    constexpr std::uint64_t shift_one_with_high_bits = 0xFFFF'FFFF'0000'0001ull;
+
+    check(run<isa::rv64i, isa::zbb>(r(0x3B, 0x1, 0x30), high_bits_set | 1u,
+                                     shift_one_with_high_bits) == 3,
+          "ROLW ignores upper rs1/rs2 bits and sign-extends its 32-bit result");
+    check(run<isa::rv64i, isa::zbb>(r(0x3B, 0x5, 0x30), high_bits_set | 3u,
+                                     shift_one_with_high_bits) == 0xFFFF'FFFF'C000'0001ull,
+          "RORW ignores upper rs1/rs2 bits and sign-extends its 32-bit result");
+    check(run<isa::rv64i, isa::zbb>(i(0x1B, 0x5, (0x18 << 6) | 1),
+                                     high_bits_set | 3u) == 0xFFFF'FFFF'C000'0001ull,
+          "RORIW ignores upper rs1 bits and sign-extends its 32-bit result");
+}
+
 CVMT_CASE(zbb_rv32) {
     check(run<isa::rv32i, isa::zbb>(r(0x33, 0x4, 0x05), 0xFFFF'FFFFu, 1) == 0xFFFF'FFFFu,
           "RV32 MIN signed");
