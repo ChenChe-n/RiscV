@@ -15,6 +15,7 @@
 #include "cvm2/core/port.hpp"
 #include "cvm2/isa/isa.hpp"
 #include "cvm2/debug/stats.hpp"
+#include "cvm2/devices/bus.hpp"
 #include "cvm2/devices/devices.hpp"
 #include "cvm2/memory/bare.hpp"
 #include "cvm2/memory/context.hpp"

@@ -4,7 +4,7 @@
 /// 实现模板也在那边，这里只换宽度并补上双精度自己的编码。
 /// 两种格式之间的转换属于本扩展，只启用单精度时它们不在表里。
 
-#include "cvm2/cpu/exec/exec.hpp"
+#include "cvm2/cpu/exec/dispatch.hpp"
 #include "cvm2/cpu/exec/modules/c.hpp"
 #include "cvm2/cpu/exec/modules/f.hpp"
 #include "cvm2/isa/isa.hpp"

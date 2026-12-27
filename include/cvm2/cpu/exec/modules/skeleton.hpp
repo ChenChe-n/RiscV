@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "cvm2/core/port.hpp"
+#include "cvm2/core/mode.hpp"
 #include "cvm2/cpu/exec/keys.hpp"
 #include "cvm2/cpu/reg/supm.hpp"
 #include "cvm2/cpu/decode/decode.hpp"

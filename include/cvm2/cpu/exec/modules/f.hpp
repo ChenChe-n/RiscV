@@ -11,7 +11,7 @@
 
 #include "cvm2/core/port.hpp"
 
-#include "cvm2/cpu/exec/exec.hpp"
+#include "cvm2/cpu/exec/dispatch.hpp"
 #include "cvm2/cpu/exec/modules/c.hpp"
 #include "cvm2/cpu/exec/modules/skeleton.hpp"
 #include "cvm2/cpu/exec/modules/softfloat.hpp"

@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "cvm2/core/mode.hpp"
 #include "cvm2/isa/isa.hpp"
 #include "cvm2/cpu/reg/bank.hpp"
 #include "cvm2/cpu/reg/vector.hpp"

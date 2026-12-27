@@ -13,7 +13,7 @@
 #include <type_traits>
 #include <utility>
 
-#include "cvm2/cpu/exec/exec.hpp"
+#include "cvm2/cpu/exec/dispatch.hpp"
 #include "cvm2/cpu/exec/modules/skeleton.hpp"
 #include "cvm2/cpu/deliver.hpp"
 #include "cvm2/core/trap.hpp"

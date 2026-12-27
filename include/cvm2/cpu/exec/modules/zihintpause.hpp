@@ -3,7 +3,7 @@
 /// Zihintpause：PAUSE 是 FENCE W,0 的提示编码，可作为无操作执行。
 /// 识别仅出现在该扩展开启时；未启用时走原有 FENCE 处理器。
 
-#include "cvm2/cpu/exec/exec.hpp"
+#include "cvm2/cpu/exec/dispatch.hpp"
 
 namespace cvm2::detail::exec::zihintpause {
 

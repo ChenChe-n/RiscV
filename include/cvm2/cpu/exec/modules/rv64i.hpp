@@ -5,7 +5,7 @@
 /// 这里只写 64 位特有的指令与压缩编码位置。
 /// 注册表各自独立——共享的是实现，不是指令表的归属。
 
-#include "cvm2/cpu/exec/exec.hpp"
+#include "cvm2/cpu/exec/dispatch.hpp"
 #include "cvm2/cpu/exec/modules/c.hpp"
 #include "cvm2/cpu/exec/modules/rv32i.hpp"
 #include "cvm2/cpu/exec/modules/skeleton.hpp"

@@ -5,7 +5,7 @@
 
 #include <cstdint>
 
-#include "cvm2/cpu/exec/exec.hpp"
+#include "cvm2/cpu/exec/dispatch.hpp"
 
 namespace cvm2::detail::exec::zicbop {
 

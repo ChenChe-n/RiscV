@@ -4,7 +4,7 @@
 /// 基础表与压缩表分开导出，是否合并由使用方决定；
 /// 压缩指令的位段知识属于压缩扩展，这里只使用。
 
-#include "cvm2/cpu/exec/exec.hpp"
+#include "cvm2/cpu/exec/dispatch.hpp"
 #include "cvm2/cpu/exec/modules/c.hpp"
 #include "cvm2/cpu/exec/modules/skeleton.hpp"
 #include "cvm2/isa/isa.hpp"

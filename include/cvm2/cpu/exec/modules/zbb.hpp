@@ -6,7 +6,7 @@
 #include <bit>
 #include <cstdint>
 
-#include "cvm2/cpu/exec/exec.hpp"
+#include "cvm2/cpu/exec/dispatch.hpp"
 #include "cvm2/cpu/exec/modules/skeleton.hpp"
 #include "cvm2/isa/isa.hpp"
 
