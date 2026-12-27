@@ -3660,6 +3660,22 @@ CVMT_CASE(vector_float_vfncvt_round_to_odd_ignores_frm) {
               ((m.regs().f.fcsr >> 5) & 7u) == 5u,
           "round-to-odd ignores reserved frm and leaves the frm field unchanged");
 }
+CVMT_CASE(vector_float_vfncvt_round_to_odd_overflow_saturates_and_accrues_flags) {
+    vm_vf m{code};
+    configure_add(m, 2u); // e32 destination, e64 source.
+    m.regs().v.csr.vl = 2;
+    m.regs().f.fcsr = (6u << 5) | 0x08u; // Reserved frm is ignored; preserve sticky DZ.
+    put(m, vs2, 0, 64, 0x7E37E43C8800759Cull); // Positive finite value above f32 range.
+    put(m, vs2, 1, 64, 0xFE37E43C8800759Cull); // Negative finite value above f32 range.
+
+    check(!execute(m, convert_inst(21)),
+          "round-to-odd narrows finite values outside the destination range");
+    check(get(m, vd, 0, 32) == 0x7F7FFFFFu && get(m, vd, 1, 32) == 0xFF7FFFFFu,
+          "round-to-odd overflow returns the largest finite result with the input sign");
+    check((m.regs().f.fcsr & 0x1Fu) == 0x0Du &&
+              ((m.regs().f.fcsr >> 5) & 7u) == 6u,
+          "round-to-odd overflow accrues OF|NX, preserves sticky DZ, and leaves reserved frm unchanged");
+}
 CVMT_CASE(vector_float_zvfhmin_narrowing_conversion_subset) {
     vm m{code};
     configure(m); // SEW=16 selects Zvfhmin binary16 narrowing.

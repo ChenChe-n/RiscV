@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <variant>
 
 #include "cvm/cvm.hpp"
@@ -117,6 +118,55 @@ CVMT_CASE(vsetivli_and_vlmax) {
     check(m.regs().v.csr.vl == 2, "e64,m1 VLMAX is 2");
     check(!execute(m, vsetivli(4, 31, 5)), "vsetivli e8,mf8 executes");
     check(m.regs().v.csr.vl == 2, "e8,mf8 VLMAX is 2");
+}
+
+CVMT_CASE(vset_instruction_avl_upper_boundaries_and_immediate_vill) {
+    vm64 m{0x4000};
+    constexpr std::uint64_t vlmax = 16; // VLEN=128, e8,m1
+
+    // For VLMAX < AVL < 2*VLMAX, implementations may choose any vl in
+    // [ceil(AVL/2), VLMAX]. At and above 2*VLMAX, vl must equal VLMAX.
+    // Check all register-AVL encodings at the transition and both immediate
+    // endpoints that fit the 5-bit vsetivli AVL field.
+    for (const auto avl : {17u, 31u, 32u}) {
+        m.regs().x.st(1, avl);
+        check(!execute(m, vsetvli(5, 1, 0)), "vsetvli executes at AVL upper boundary");
+        const auto vsetvli_vl = m.regs().v.csr.vl;
+        const auto minimum = avl < 2 * vlmax ? (avl + 1) / 2 : vlmax;
+        check(vsetvli_vl >= minimum && vsetvli_vl <= vlmax,
+              "vsetvli vl obeys the AVL/VLMAX constraints");
+        if (avl >= 2 * vlmax)
+            check(vsetvli_vl == vlmax, "vsetvli sets VLMAX when AVL is at least twice VLMAX");
+
+        m.regs().x.st(2, avl);
+        m.regs().x.st(3, 0); // e8,m1
+        check(!execute(m, vsetvl(5, 2, 3)), "vsetvl executes at AVL upper boundary");
+        const auto vsetvl_vl = m.regs().v.csr.vl;
+        check(vsetvl_vl >= minimum && vsetvl_vl <= vlmax,
+              "vsetvl vl obeys the AVL/VLMAX constraints");
+        if (avl >= 2 * vlmax)
+            check(vsetvl_vl == vlmax, "vsetvl sets VLMAX when AVL is at least twice VLMAX");
+    }
+
+    for (const auto avl : {17u, 31u}) {
+        check(!execute(m, vsetivli(5, avl, 0)), "vsetivli executes at immediate AVL boundary");
+        const auto minimum = (avl + 1) / 2;
+        check(m.regs().v.csr.vl >= minimum && m.regs().v.csr.vl <= vlmax,
+              "vsetivli vl obeys the AVL/VLMAX constraints");
+    }
+
+    m.regs().x.st(5, 0x1234);
+    check(!execute(m, vsetivli(0, 7, 0)), "vsetivli accepts rd=x0");
+    check(m.regs().v.csr.vl == 7 && m.regs().x.ld(5) == 0x1234,
+          "vsetivli rd=x0 updates vl without writing an integer register");
+
+    m.regs().v.csr.vstart = 9;
+    check(!execute(m, vsetivli(5, 7, 1u << 8)),
+          "vsetivli reserved vtypei bit completes with vill");
+    check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63) &&
+              m.regs().v.csr.vl == 0 && m.regs().x.ld(5) == 0 &&
+              m.regs().v.csr.vstart == 0,
+          "vsetivli reserved vtypei bit sets vill, clears vl, and resets vstart");
 }
 
 CVMT_CASE(vl_zero_preserves_each_policy_pair_and_resets_vstart) {

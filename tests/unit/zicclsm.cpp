@@ -102,12 +102,18 @@ CVMT_CASE(zicclsm_unaligned_loads) {
     constexpr std::array<std::uint8_t, 8> b16{0x81, 0xFE, 0, 0, 0, 0, 0, 0};
     constexpr std::array<std::uint8_t, 8> b32{0x12, 0x34, 0xFE, 0x80, 0, 0, 0, 0};
     constexpr std::array<std::uint8_t, 8> b64{0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xFE};
+    load_case<cvm::detail::exec::rv64i::lb>(base_addr + 1, 0, b16, 0xFFFFFFFFFFFFFF81ull, "LB");
     load_case<cvm::detail::exec::rv64i::lh>(base_addr + 1, 1, b16, 0xFFFFFFFFFFFFFE81ull, "LH");
     load_case<cvm::detail::exec::rv64i::lw>(base_addr + 1, 2, b32, 0xFFFFFFFF80FE3412ull, "LW");
     load_case<cvm::detail::exec::rv64i::ld>(base_addr + 1, 3, b64, 0xFECDAB8967452301ull, "LD");
+    load_case<cvm::detail::exec::rv64i::lbu>(base_addr + 1, 4, b16, 0x81, "LBU");
+    load_case<cvm::detail::exec::rv64i::lhu>(base_addr + 1, 5, b16, 0xFE81, "LHU");
+    load_case<cvm::detail::exec::rv64i::lwu>(base_addr + 1, 6, b32, 0x80FE3412ull, "LWU");
 }
 
 CVMT_CASE(zicclsm_unaligned_stores) {
+    store_case<cvm::detail::exec::rv64i::sb>(base_addr + 1, 0, 0xA1B2,
+                                              std::array<std::uint8_t, 1>{0xB2}, "SB");
     store_case<cvm::detail::exec::rv64i::sh>(base_addr + 1, 1, 0xA1B2,
                                               std::array<std::uint8_t, 2>{0xB2, 0xA1}, "SH");
     store_case<cvm::detail::exec::rv64i::sw>(base_addr + 1, 2, 0xA1B2C3D4,
@@ -176,6 +182,70 @@ CVMT_CASE(zicclsm_page_crossing) {
     store_case<cvm::detail::exec::rv64i::sd>(0x0FF9, 3, 0x0123456789ABCDEFull,
                                               std::array<std::uint8_t, 8>{0xEF, 0xCD, 0xAB, 0x89,
                                                                           0x67, 0x45, 0x23, 0x01}, "SD across page");
+}
+
+CVMT_CASE(zicclsm_out_of_range_faults_are_precise) {
+    // A misaligned access that starts in RAM and crosses its final byte must fault
+    // as one architectural access: report the effective address, full width, and
+    // direction, and leave the instruction's architectural state unchanged.
+    constexpr std::uint64_t ram_size = 0x2000;
+    constexpr std::uint64_t crossing_address = ram_size - 1;
+
+    const auto check_load_fault = []<class Handler>(std::uint8_t funct3, std::size_t width,
+                                                     const char* label) {
+        regs_type regs{};
+        mem_type mem{ram_size};
+        io_type io{};
+        const std::uint64_t address = width == 1 ? ram_size : crossing_address;
+        regs.pc = 0x800;
+        regs.x.st(base_reg, address);
+        regs.x.st(result_reg, 0xA5A5A5A5A5A5A5A5ull);
+        const auto inst = enc::I::encode(0x03, result_reg, funct3, base_reg, 0);
+        auto trap = Handler::exec(regs, mem, io, inst);
+        const auto* fault = trap ? std::get_if<cvm::memory_fault>(trap.get()) : nullptr;
+        check(fault && fault->addr == address && fault->len == width &&
+                  fault->kind == cvm::memory_fault::access::load,
+              std::format("{} reports exact effective address, width, and load direction", label));
+        check(regs.pc == 0x800 && regs.x.ld(result_reg) == 0xA5A5A5A5A5A5A5A5ull,
+              std::format("{} fault preserves PC and destination register", label));
+    };
+
+    const auto check_store_fault = []<class Handler>(std::uint8_t funct3, std::size_t width,
+                                                      const char* label) {
+        regs_type regs{};
+        mem_type mem{ram_size};
+        io_type io{};
+        constexpr std::uint8_t last_byte = 0x5A;
+        check(!mem.template store<std::uint8_t>(ram_size - 1, last_byte),
+              "seed last RAM byte before crossing store");
+        const std::uint64_t address = width == 1 ? ram_size : crossing_address;
+        regs.pc = 0x800;
+        regs.x.st(base_reg, address);
+        regs.x.st(data_reg, 0x1122334455667788ull);
+        const auto inst = enc::S::encode(0x23, funct3, base_reg, data_reg, 0);
+        auto trap = Handler::exec(regs, mem, io, inst);
+        const auto* fault = trap ? std::get_if<cvm::memory_fault>(trap.get()) : nullptr;
+        check(fault && fault->addr == address && fault->len == width &&
+                  fault->kind == cvm::memory_fault::access::store,
+              std::format("{} reports exact effective address, width, and store direction", label));
+        check(regs.pc == 0x800, std::format("{} fault preserves PC", label));
+        const auto last = mem.template load<std::uint8_t>(ram_size - 1);
+        check(!last.err && last.value == last_byte,
+              std::format("{} fault does not partially modify the in-range byte", label));
+    };
+
+    check_load_fault.template operator()<cvm::detail::exec::rv64i::lb>(0, 1, "LB");
+    check_load_fault.template operator()<cvm::detail::exec::rv64i::lh>(1, 2, "LH");
+    check_load_fault.template operator()<cvm::detail::exec::rv64i::lw>(2, 4, "LW");
+    check_load_fault.template operator()<cvm::detail::exec::rv64i::ld>(3, 8, "LD");
+    check_load_fault.template operator()<cvm::detail::exec::rv64i::lbu>(4, 1, "LBU");
+    check_load_fault.template operator()<cvm::detail::exec::rv64i::lhu>(5, 2, "LHU");
+    check_load_fault.template operator()<cvm::detail::exec::rv64i::lwu>(6, 4, "LWU");
+
+    check_store_fault.template operator()<cvm::detail::exec::rv64i::sb>(0, 1, "SB");
+    check_store_fault.template operator()<cvm::detail::exec::rv64i::sh>(1, 2, "SH");
+    check_store_fault.template operator()<cvm::detail::exec::rv64i::sw>(2, 4, "SW");
+    check_store_fault.template operator()<cvm::detail::exec::rv64i::sd>(3, 8, "SD");
 }
 
 int main(int argc, char** argv) {
