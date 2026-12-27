@@ -273,19 +273,17 @@ CVMT_CASE(vsetvl_and_invalid_vtype) {
           "vsetvl reads vtype from rs2 and caps AVL");
     check(m.regs().v.csr.vstart == 0, "vsetvl resets vstart");
 
-    m.regs().x.st(2, std::uint64_t{1} << 63); // vill / XLEN sign bit
-    m.regs().v.csr.vstart = 8;
-    check(!execute(m, vsetvl(3, 1, 2)), "vsetvl rejects vtype with XLEN sign bit");
-    check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63) &&
-              m.regs().v.csr.vl == 0 && m.regs().x.ld(3) == 0,
-          "vsetvl XLEN sign bit sets vill and clears vl");
-    m.regs().x.st(2, 0x100); // reserved vtype bit
-    m.regs().v.csr.vstart = 8;
-    check(!execute(m, vsetvl(3, 1, 2)), "unsupported vtype completes with vill");
-    check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63), "RV64 vill is bit 63 only");
-    check(m.regs().v.csr.vl == 0 && m.regs().x.ld(3) == 0,
-          "vill clears vl and writes zero to rd");
-    check(m.regs().v.csr.vstart == 0, "vill path resets vstart");
+    // Every bit in vtype[63:8], including non-sign reserved bits and vill,
+    // must be checked by vsetvl even when the low vtype fields are supported.
+    for (unsigned bit = 8; bit < 64; ++bit) {
+        m.regs().x.st(2, 0x58u | (std::uint64_t{1} << bit)); // e64,m1,ta + reserved bit
+        m.regs().v.csr.vstart = 8;
+        check(!execute(m, vsetvl(3, 1, 2)), "vsetvl checks every RV64 vtype bit above bit 7");
+        check(m.regs().v.csr.vtype == (std::uint64_t{1} << 63) &&
+                  m.regs().v.csr.vl == 0 && m.regs().x.ld(3) == 0 &&
+                  m.regs().v.csr.vstart == 0,
+              "unsupported full-width vsetvl vtype sets vill and clears state");
+    }
 
     m.regs().x.st(2, 0x1F); // e64,mf2 is below the supported SEW/LMUL ratio
     check(!execute(m, vsetvl(3, 1, 2)), "unsupported SEW/LMUL sets vill");
