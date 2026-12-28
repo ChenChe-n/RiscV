@@ -144,6 +144,11 @@ namespace cvm2::jit::x86_64 {
         void patch_rel32(std::size_t disp_pos, std::size_t target_off) {
             encoder::patch_rel32(disp_pos, target_off);
         }
+        std::size_t jmp8_placeholder() { return jmp_rel8_placeholder(); }
+        std::size_t jcc8_placeholder(std::uint8_t cc) { return jcc_rel8_placeholder(cc); }
+        void patch_rel8(std::size_t disp_pos, std::size_t target_off) {
+            encoder::patch_rel8(disp_pos, target_off);
+        }
 
         // ---- General-purpose primitives for multi-instruction sequences ----
         // Scratch registers: callers may use 0=RAX, 1=RCX, 2=RDX, and 8..11;
@@ -151,12 +156,21 @@ namespace cvm2::jit::x86_64 {
         // are callee-saved on Win64 and must not be written. Registers 12..15
         // are JIT fixed state and must never be written.
         void mov_rr(unsigned dst, unsigned src) { mov_reg_reg(dst, src); }
+        void mov32_rr(unsigned dst, unsigned src) { mov32_reg_reg(dst, src); }
+        void dec64(unsigned reg) { dec_reg64(reg); }
+        void and32_imm(unsigned reg, std::int32_t imm) { and_imm32(reg, imm); }
+        void lea_base_index(unsigned dst, unsigned base, unsigned index) {
+            encoder::lea_base_index(dst, base, index);
+        }
         void test_rr(unsigned a, unsigned b) { test_rr64(a, b); }
         /// TEST reg, imm32 (sign-extended 64-bit operand).
         void test_imm(unsigned reg, std::int32_t imm) { test_imm64(reg, imm); }
         void test_al_imm8(std::uint8_t imm) { encoder::test_al_imm8(imm); }
         /// CMP a, b (sets flags as a - b, 64-bit).
         void cmp_rr(unsigned a, unsigned b) { cmp_rr64(a, b); }
+        void cmp_mem64_reg(unsigned base, std::size_t off, unsigned src) {
+            encoder::cmp_mem64_reg(base, off, src);
+        }
         void add_imm(unsigned reg, std::int32_t imm) { alu_imm64(0, reg, imm); }
         void or_imm(unsigned reg, std::int32_t imm) { alu_imm64(1, reg, imm); }
         void and_imm(unsigned reg, std::int32_t imm) { alu_imm64(4, reg, imm); }
@@ -189,6 +203,40 @@ namespace cvm2::jit::x86_64 {
         /// Store the low width (1/2/4/8) bytes of src to [base+off].
         void store_mem(unsigned base, std::size_t off, unsigned src, unsigned width) {
             store_width(base, off, src, width);
+        }
+
+        /// Write one zero-extended exit reason without touching a scratch register.
+        void set_exit_reason(std::size_t exit_reason_offset, std::uint64_t reason) {
+            store_imm32(abi_traits::context, exit_reason_offset,
+                        static_cast<std::int32_t>(reason));
+        }
+        /// Store retired count and guest PC for an exit at next_guest_offset.
+        void exit_position(std::size_t va_page_base_offset, std::size_t guest_pc_offset,
+                           std::size_t retired_offset, std::uint64_t next_guest_offset) {
+            mov_store(abi_traits::context, retired_offset, abi_traits::retired);
+            mov_load(0, abi_traits::context, va_page_base_offset);
+            if (next_guest_offset <= static_cast<std::uint64_t>(INT32_MAX))
+                add_imm(0, static_cast<std::int32_t>(next_guest_offset));
+            else {
+                mov_imm(1, next_guest_offset);
+                binary_rr(0x01, 0, 1);
+            }
+            mov_store(abi_traits::context, guest_pc_offset, 0);
+        }
+        /// Emit all context fields for an inline exit without restoring registers.
+        /// The caller can branch to exit_epilogue() after writing its path data.
+        void exit_fields(std::size_t va_page_base_offset, std::size_t guest_pc_offset,
+                         std::size_t retired_offset, std::size_t exit_reason_offset,
+                         std::uint64_t next_guest_offset, std::uint64_t reason) {
+            set_exit_reason(exit_reason_offset, reason);
+            exit_position(va_page_base_offset, guest_pc_offset, retired_offset,
+                          next_guest_offset);
+        }
+        /// Restore prologue-saved registers and return from a shared exit tail.
+        void exit_epilogue() {
+            for (unsigned r : {15u, 14u, 13u, 12u})
+                pop_gpr(r);
+            ret();
         }
 
         void exit_stub(std::size_t va_page_base_offset, std::size_t guest_pc_offset,

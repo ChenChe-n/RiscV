@@ -11,11 +11,9 @@
 ///   9=R9 pointer to the va_table::entry
 ///   10=R10 page-offset scratch for store exits
 ///
-/// Before touching host memory the sequence checks, in order:
-///   a) natural alignment of EA (size > 1),
-///   b) (EA & 0xfff) + size > 4096 (crosses a 4K page),
-///   c) TLB entry found by (EA >> 12) & (ctx->tlb_count - 1), then valid,
-///      vpn, version, permissions, host_page != nullptr.
+/// Before touching host memory the sequence checks natural alignment (size > 1)
+/// and a matching TLB entry. A naturally aligned access no wider than eight
+/// bytes cannot cross a 4K page because 4096 is divisible by every width.
 /// Any failure jumps to a local inline exit that leaves the instruction
 /// unretired with ctx->guest_pc pointing at the instruction itself. A
 /// successful load continues in the block. A successful store retires once
@@ -94,6 +92,8 @@ namespace cvm2::jit::x86_64::translate {
         constexpr std::size_t off_host_page = offsetof(va_table::entry, host_page);
         constexpr std::size_t off_permissions = offsetof(va_table::entry, permissions);
         constexpr std::size_t off_valid = offsetof(va_table::entry, valid);
+        static_assert(off_valid == off_permissions + 1,
+                      "TLB valid byte must immediately follow permissions");
         constexpr std::int32_t entry_stride =
             static_cast<std::int32_t>(sizeof(va_table::entry));
 
@@ -101,7 +101,7 @@ namespace cvm2::jit::x86_64::translate {
         // are the inline exit tails emitted after the fast path below.
         std::size_t boundary_patch[2]{};
         unsigned boundary_patches = 0;
-        std::size_t tlb_patch[6]{};
+        std::size_t tlb_patch[5]{};
         unsigned tlb_patches = 0;
         std::size_t jump_done = 0;
         std::size_t store_patch[3]{};
@@ -121,56 +121,48 @@ namespace cvm2::jit::x86_64::translate {
             boundary_patch[boundary_patches++] = e.jcc_placeholder(0x85); // jne
         }
 
-        // (b) Page cross: (EA & 0xfff) > 4096 - width.
-        e.mov_rr(r_idx, r_ea);
-        e.and_imm(r_idx, 0xfff);
-        e.cmp_imm(r_idx, static_cast<std::int32_t>(4096 - width));
-        boundary_patch[boundary_patches++] = e.jcc_placeholder(0x87); // ja
+        // Keep the page offset and VPN live separately for the lookup and host EA.
+        e.mov32_rr(r_idx, r_ea);
+        e.and32_imm(r_idx, 0xfff); // page offset, retained through loads/stores
+        e.shr_imm(r_ea, 12);       // VPN, retained for the exact-entry check
 
-        // (c) TLB lookup: entry = ctx->tlb_entries[(EA >> 12) & (count - 1)].
-        e.mov_rr(r_idx, r_ea);
-        e.shr_imm(r_idx, 12); // vpn
+        // TLB lookup: entry = ctx->tlb_entries[(vpn) & (count - 1)].
         e.load_mem64(r_tmp, ctx, off_count);
         e.test_rr(r_tmp, r_tmp);
-        tlb_patch[tlb_patches++] = e.jcc_placeholder(0x84); // jz: empty table
-        e.add_imm(r_tmp, -1); // mask = tlb_count - 1
-        e.and_rr(r_idx, r_tmp);
-        e.imul_imm(r_idx, r_idx, entry_stride); // byte offset of the entry
+        tlb_patch[tlb_patches] = e.jcc_placeholder(0x84); // jz: empty table
+        ++tlb_patches;
+        e.dec64(r_tmp); // mask = tlb_count - 1
+        e.and_rr(r_tmp, r_ea);
+        e.imul_imm(r_tmp, r_tmp, entry_stride); // byte offset of the entry
         e.load_mem64(r_entry, ctx, off_entries);
-        e.add_rr(r_entry, r_idx);
+        e.lea_base_index(r_entry, r_entry, r_tmp);
 
-        // e.valid != 0
-        e.load_mem8_zx(r_tmp, r_entry, off_valid);
-        e.test_rr(r_tmp, r_tmp);
-        tlb_patch[tlb_patches++] = e.jcc_placeholder(0x84); // jz
+        // permissions | (valid << 8): one 16-bit load and one exact check.
+        const std::int32_t perm_valid_mask = 0x100 | static_cast<std::int32_t>(required_perm);
+        e.load_mem16_zx(r_tmp, r_entry, off_permissions);
+        e.and_imm(r_tmp, perm_valid_mask);
+        e.cmp_imm(r_tmp, perm_valid_mask);
+        tlb_patch[tlb_patches] = e.jcc_placeholder(0x85); // jne
+        ++tlb_patches;
 
-        // e.vpn == EA >> 12
-        e.mov_rr(r_idx, r_ea);
-        e.shr_imm(r_idx, 12);
-        e.load_mem64(r_tmp, r_entry, off_vpn);
-        e.cmp_rr(r_tmp, r_idx);
-        tlb_patch[tlb_patches++] = e.jcc_placeholder(0x85); // jne
+        // e.vpn == the already computed VPN.
+        e.cmp_mem64_reg(r_entry, off_vpn, r_ea);
+        tlb_patch[tlb_patches] = e.jcc_placeholder(0x85); // jne
+        ++tlb_patches;
 
         // e.version == ctx->tlb_version
-        e.load_mem64(r_tmp, r_entry, off_e_version);
-        e.load_mem64(r_idx, ctx, off_version);
-        e.cmp_rr(r_tmp, r_idx);
-        tlb_patch[tlb_patches++] = e.jcc_placeholder(0x85); // jne
-
-        // (e.permissions & required) == required
-        e.load_mem8_zx(r_tmp, r_entry, off_permissions);
-        e.and_imm(r_tmp, static_cast<std::int32_t>(required_perm));
-        e.cmp_imm(r_tmp, static_cast<std::int32_t>(required_perm));
-        tlb_patch[tlb_patches++] = e.jcc_placeholder(0x85); // jne
+        e.load_mem64(r_scratch, ctx, off_version);
+        e.cmp_mem64_reg(r_entry, off_e_version, r_scratch);
+        tlb_patch[tlb_patches] = e.jcc_placeholder(0x85); // jne
+        ++tlb_patches;
 
         // e.host_page != nullptr
         e.load_mem64(r_tmp, r_entry, off_host_page);
         e.test_rr(r_tmp, r_tmp);
-        tlb_patch[tlb_patches++] = e.jcc_placeholder(0x84); // jz
+        tlb_patch[tlb_patches] = e.jcc_placeholder(0x84); // jz
+        ++tlb_patches;
 
-        // Host address = e.host_page + (EA & 0xfff); left in RCX.
-        e.mov_rr(r_idx, r_ea);
-        e.and_imm(r_idx, 0xfff);
+        // Host address = e.host_page + the retained page offset; left in RCX.
         e.add_rr(r_tmp, r_idx);
 
         if (!is_store) {
@@ -194,23 +186,21 @@ namespace cvm2::jit::x86_64::translate {
             // exit path; everything below only selects the continuation.
             e.retire();
 
-            // ppn of the store's physical page (entry.ppn is a page number).
-            e.load_mem64(r_idx, r_entry, off_ppn);
-            // Page offset kept in RDI for store_pa on the exit path.
+            // Keep ppn for store_pa and reuse the retained page offset in RDX.
+            e.load_mem64(r_ea, r_entry, off_ppn);
             e.mov_rr(r_scratch, r_ea);
-            e.and_imm(r_scratch, 0xfff);
 
             // Continue only when flags != nullptr, ppn < flag_count and
             // flags[ppn] == 0; otherwise fall through to the exit path.
             e.load_mem64(r_val, ctx, off_page_flags);
             e.test_rr(r_val, r_val);
-            store_patch[store_patches++] = e.jcc_placeholder(0x84); // jz: no flags
+            store_patch[store_patches++] = e.jcc8_placeholder(0x84); // jz: no flags
             e.load_mem64(r_tmp, ctx, off_page_flag_count);
-            e.cmp_rr(r_idx, r_tmp);
-            store_patch[store_patches++] = e.jcc_placeholder(0x83); // jae: out of range
-            e.load8_zx_indexed(r_ea, r_val, r_idx); // flags[ppn], bounds checked above
+            e.cmp_rr(r_scratch, r_tmp);
+            store_patch[store_patches++] = e.jcc8_placeholder(0x83); // jae: out of range
+            e.load8_zx_indexed(r_ea, r_val, r_scratch); // flags[ppn], bounds checked above
             e.test_rr(r_ea, r_ea);
-            store_patch[store_patches++] = e.jcc_placeholder(0x85); // jnz: page has code
+            store_patch[store_patches++] = e.jcc8_placeholder(0x85); // jnz: page has code
             // Data-only page: leave store_len = 0 and skip all inline exit tails.
             e.xor_rr(r_tmp, r_tmp);
             e.store_mem(ctx, off_store_len, r_tmp, 8);
@@ -219,37 +209,63 @@ namespace cvm2::jit::x86_64::translate {
             // Conservative exit path: the stored page may carry translated code.
             const std::size_t store_exit = e.size();
             for (unsigned i = 0; i < store_patches; ++i)
-                e.patch_rel32(store_patch[i], store_exit);
+                e.patch_rel8(store_patch[i], store_exit);
             // ctx->store_pa = (e.ppn << 12) | (EA & 0xfff)
-            e.shl_imm(r_idx, 12);
-            e.or_rr(r_idx, r_scratch);
-            e.store_mem(ctx, off_store_pa, r_idx, 8);
+            e.shl_imm(r_scratch, 12);
+            e.or_rr(r_scratch, r_idx);
+            e.store_mem(ctx, off_store_pa, r_scratch, 8);
             e.load_imm(r_tmp, static_cast<std::uint64_t>(width));
             e.store_mem(ctx, off_store_len, r_tmp, 8);
         }
 
         const std::uint64_t current = e.current_guest_offset();
         const std::uint64_t next = current + (in.length != 0 ? in.length : 4);
+        std::size_t store_exit_jump = 0;
+        std::size_t boundary_to_common = 0;
 
-        // Conservative store exit path falls through into its own exit tail.
-        if (is_store) {
-            e.exit_now(off_va_base, off_guest_pc, off_retired, off_exit_reason,
-                       current, next - current, cvm2::jit::exit_store_retired);
-        }
-        {
+        // Byte loads have one possible exit reason. Keep that single direct tail
+        // instead of paying for a reason stub and a shared non-retiring tail.
+        if (!is_store && boundary_patches == 0) {
             const std::size_t at = e.size();
-            e.exit_now(off_va_base, off_guest_pc, off_retired, off_exit_reason,
-                       current, 0, cvm2::jit::exit_access_boundary);
-            for (unsigned i = 0; i < boundary_patches; ++i)
-                e.patch_rel32(boundary_patch[i], at);
-        }
-        {
-            const std::size_t at = e.size();
-            e.exit_now(off_va_base, off_guest_pc, off_retired, off_exit_reason,
-                       current, 0, cvm2::jit::exit_tlb_miss);
             for (unsigned i = 0; i < tlb_patches; ++i)
                 e.patch_rel32(tlb_patch[i], at);
+            e.exit_now(off_va_base, off_guest_pc, off_retired, off_exit_reason,
+                       current, 0, cvm2::jit::exit_tlb_miss);
+            e.patch_rel32(jump_done, e.size());
+            return true;
         }
+
+        // The conservative store has a distinct next-PC/reason, then shares the
+        // final register restore with the non-retiring exits below.
+        if (is_store) {
+            e.exit_fields(off_va_base, off_guest_pc, off_retired, off_exit_reason,
+                          next, cvm2::jit::exit_store_retired);
+            store_exit_jump = e.jmp8_placeholder();
+        }
+
+        // Boundary and TLB misses differ only in exit_reason. Write that small
+        // field at each stub and share the retired/PC stores and epilogue.
+        if (boundary_patches != 0) {
+            const std::size_t at = e.size();
+            for (unsigned i = 0; i < boundary_patches; ++i)
+                e.patch_rel32(boundary_patch[i], at);
+            e.set_exit_reason(off_exit_reason, cvm2::jit::exit_access_boundary);
+            boundary_to_common = e.jmp8_placeholder();
+        }
+        const std::size_t tlb_at = e.size();
+        for (unsigned i = 0; i < tlb_patches; ++i)
+            e.patch_rel32(tlb_patch[i], tlb_at);
+        e.set_exit_reason(off_exit_reason, cvm2::jit::exit_tlb_miss);
+        const std::size_t nonretiring_at = e.size();
+        e.exit_position(off_va_base, off_guest_pc, off_retired, current);
+        // Fall straight through into the shared register-restore epilogue.
+        const std::size_t epilogue_at = e.size();
+        e.exit_epilogue();
+
+        if (is_store)
+            e.patch_rel8(store_exit_jump, epilogue_at);
+        if (boundary_patches != 0)
+            e.patch_rel8(boundary_to_common, nonretiring_at);
         if (!is_store)
             e.patch_rel32(jump_done, e.size());
         else

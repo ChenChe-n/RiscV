@@ -3,6 +3,7 @@
 /// x86-64 机器码编码器：只负责字节编码和缓冲区，不含客户机指令语义。
 /// 约定宿主临时寄存器 0=RAX、1=RCX、2=RDX；R12–R15 为 JIT 固定寄存器。
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -61,6 +62,35 @@ namespace cvm2::jit::x86_64 {
             rex(true, src, dst);
             b(0x89);
             b(std::uint8_t(0xc0 | ((src & 7) << 3) | (dst & 7)));
+        }
+        void mov32_reg_reg(unsigned dst, unsigned src) {
+            if (dst >= 8 || src >= 8)
+                rex(false, src, dst);
+            b(0x89);
+            b(std::uint8_t(0xc0 | ((src & 7) << 3) | (dst & 7)));
+        }
+        void dec_reg64(unsigned reg) {
+            rex(true, 1, reg);
+            b(0xff);
+            b(std::uint8_t(0xc8 | (reg & 7)));
+        }
+        void and_imm32(unsigned reg, std::int32_t imm) {
+            if (reg >= 8)
+                rex(false, 0, reg);
+            b(0x81);
+            b(std::uint8_t(0xe0 | (reg & 7)));
+            d32(static_cast<std::uint32_t>(imm));
+        }
+        void lea_base_index(unsigned dst, unsigned base, unsigned index) {
+            b(std::uint8_t(0x48 | (((dst >> 3) & 1) << 2) |
+                           (((index >> 3) & 1) << 1) | ((base >> 3) & 1)));
+            b(0x8d);
+            const unsigned base_low = base & 7;
+            const unsigned mod = base_low == 5 ? 1u : 0u;
+            b(std::uint8_t((mod << 6) | ((dst & 7) << 3) | 4));
+            b(std::uint8_t(((index & 7) << 3) | base_low));
+            if (mod == 1)
+                b(0);
         }
         void mov_imm(unsigned r, std::uint64_t v) {
             if (v <= UINT32_MAX) {
@@ -176,6 +206,12 @@ namespace cvm2::jit::x86_64 {
             rex(true, rhs, lhs);
             b(0x85);
             b(std::uint8_t(0xc0 | ((rhs & 7) << 3) | (lhs & 7)));
+        }
+        /// CMP qword [base+off], src (sets flags as memory - src).
+        void cmp_mem64_reg(unsigned base, std::size_t off, unsigned src) {
+            rex(true, src, base);
+            b(0x39);
+            mem_modrm(src, base, off);
         }
         /// CMP a, b (64-bit).
         void cmp_rr64(unsigned lhs, unsigned rhs) {
@@ -304,6 +340,29 @@ namespace cvm2::jit::x86_64 {
             mem_modrm(src, base, off);
         }
 
+        /// Emit a rel8 jump with a zero displacement. The returned value is the
+        /// displacement position relative to the block start.
+        std::size_t jmp_rel8_placeholder() {
+            b(0xeb);
+            const std::size_t disp = code_.size();
+            b(0);
+            return disp;
+        }
+        /// Emit a short Jcc (cc is the second byte of the corresponding 0F cc form).
+        std::size_t jcc_rel8_placeholder(std::uint8_t cc) {
+            b(std::uint8_t(0x70 | (cc & 0x0f)));
+            const std::size_t disp = code_.size();
+            b(0);
+            return disp;
+        }
+        /// Patch a rel8 displacement and assert that the target is in range.
+        void patch_rel8(std::size_t disp_pos, std::size_t target_off) {
+            assert(disp_pos + 1 <= code_.size());
+            const auto rel = static_cast<std::int64_t>(target_off) -
+                             static_cast<std::int64_t>(disp_pos + 1);
+            assert(rel >= -128 && rel <= 127);
+            code_[disp_pos] = static_cast<std::uint8_t>(static_cast<std::int8_t>(rel));
+        }
         /// Emit a rel32 jump with a zero displacement. The returned value is the
         /// position of the 4-byte displacement relative to the block start, for
         /// patch_rel32. Both ends move with the block, so no relocation is needed.
