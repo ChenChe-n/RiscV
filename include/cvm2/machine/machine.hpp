@@ -201,8 +201,15 @@ namespace cvm2 {
                 ++debug_.steps.value.retired;
             detail::reg::tick_instret(r);
             if constexpr (privileged) {
-                sample_irqs(r);
-                detail::deliver::take_interrupt(r, mem_);
+                // JIT block-boundary deferred IRQ policy (plan 21A): avoid
+                // touching PLIC/CSR lines on every branch when nothing is pending;
+                // still poll timer periodically and immediately when pending.
+                if (r.csr.pending() != 0) {
+                    sample_irqs(r);
+                    detail::deliver::take_interrupt(r, mem_);
+                } else if (--timer_countdown_ <= 0) {
+                    sample_irqs(r);
+                }
             }
             return nullptr;
         }

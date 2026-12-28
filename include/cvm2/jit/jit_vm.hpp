@@ -623,7 +623,7 @@ namespace cvm2::jit {
         /// `pa_page` and the tail metadata are passed by value: the block that
         /// was entered has already returned, and anything below may invalidate
         /// it, so it must not be dereferenced via the cache any more.
-        trap_ptr finish_block(std::uint64_t pa_page,
+        CVM_FORCE_INLINE trap_ptr finish_block(std::uint64_t pa_page,
                               std::uint16_t tail_guest_offset,
                               std::uint8_t tail_length,
                               std::uint16_t block_guest_end,
