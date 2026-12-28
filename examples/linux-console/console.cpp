@@ -145,7 +145,8 @@ constexpr std::size_t tx_window_keep = 8192;
 std::FILE* file_out = nullptr;
 
 /// 发送回调：客户机每写一个字节就落一个到 stdout；启用文件输出时
-/// 同步追加进日志，同样逐行冲刷
+/// 同步追加进日志，逐行冲刷。不带换行的提示符不会触发逐行冲刷，
+/// 主循环每轮结束还会再落一次盘，外部异步写入方才能看到它。
 void uart_to_stdout(void*, char c) {
     std::fputc(c, stdout);
     if (c == '\n')
@@ -334,7 +335,8 @@ int main(int argc, char** argv) {
                          isa::f, isa::d, isa::zihpm, isa::smstateen, isa::zifencei,
                          CVM_CONSOLE_PROFILE_EXT isa::sv39, isa::mode_s, isa::mode_u, isa::vio_uart,
                          isa::vio_plic, isa::vio_msip, isa::vio_mtime,
-                         isa::vio_mtimecmp, CVM_CONSOLE_DEBUG_EXT isa::vio_virtio_blk, isa::vio_virtio_rng,
+                         isa::vio_mtimecmp, isa::vio_goldfish_rtc,
+                         CVM_CONSOLE_DEBUG_EXT isa::vio_virtio_blk, isa::vio_virtio_rng,
                          isa::vio_virtio_net>;
     static_assert(vm_t::windowed);
 
@@ -662,6 +664,10 @@ int main(int argc, char** argv) {
         }
         if (raw.on_)
             std::fflush(stdout);
+        // 提示符等无换行片段只在回调里写进 stdio 缓冲；每轮落盘，
+        // 让经 FILEIN/FILEOUT 协作的外部进程能及时看见并回应
+        if (file_out != nullptr)
+            std::fflush(file_out);
     }
     if (raw.on_)
         std::printf("\r\n== 会话结束（%lld 步）==\r\n", total);

@@ -246,6 +246,8 @@ namespace cvm2 {
                     timer_countdown_ = timer_period;
                     r.csr.clear_timer_dirty();
                     detail::deliver::refresh_timer(r, io_);
+                    if constexpr (requires { io_.poll_devices(); })
+                        io_.poll_devices();
                 }
                 sample_lines(r);
             }

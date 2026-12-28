@@ -17,6 +17,7 @@
 #include "cvm2/devices/irq_lines.hpp"
 #include "cvm2/devices/mtime.hpp"
 #include "cvm2/devices/msip.hpp"
+#include "cvm2/devices/goldfish_rtc.hpp"
 #include "cvm2/devices/plic.hpp"
 #include "cvm2/devices/uart.hpp"
 #include "cvm2/devices/devices.hpp"
@@ -67,6 +68,10 @@ namespace cvm2::detail {
     template <>
     struct device_of<isa::vio_msip> {
         using type = ::cvm2::msip;
+    };
+    template <>
+    struct device_of<isa::vio_goldfish_rtc> {
+        using type = ::cvm2::goldfish_rtc;
     };
 
     /// 清单顺序与书写顺序一致，void 项自动剔除
@@ -217,6 +222,14 @@ namespace cvm2::detail {
         template <class F>
         void for_each([[maybe_unused]] F&& f) const {
             (f(static_cast<const device_slot<D>&>(*this).value), ...);
+        }
+
+        /// 带宿主定时器的设备（如 RTC 闹钟）在定时器采样点获得一次轮询机会
+        void poll_devices() noexcept {
+            for_each([](auto& d) {
+                if constexpr (requires { d.poll(); })
+                    d.poll();
+            });
         }
 
     private:

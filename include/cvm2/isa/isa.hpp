@@ -296,6 +296,10 @@ namespace cvm2::isa {
         /// 写零清掉。SBI 的核间通知与内核的重调度信号都从这里走
         struct vio_msip : vio_device_tag {};
 
+        /// Goldfish 墙上时钟：与 QEMU virt 同址的 RTC，给内核提供可信的
+        /// 初始实时钟，时间以纳秒计；闹钟经源 5 走中断线
+        struct vio_goldfish_rtc : vio_device_tag {};
+
         /// 平台约束：推测执行下的内存权限模型（按需选择模型，不引入指令）
         struct supm {};
 
