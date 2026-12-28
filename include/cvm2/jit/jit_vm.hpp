@@ -97,139 +97,7 @@ namespace cvm2::jit {
             init_ctx();
         }
 
-        trap_ptr step() { return jit_step(); }
-
-        /// Batch scheduler: keep executing cached JIT blocks from a tight C++
-        /// loop without returning to the host's per-block loop each time.
-        /// Branches and non-JIT instructions still execute via interpreter
-        /// (jit_step fallback), and every block lookup goes through this
-        /// generic scheduler loop (5A semantics preserved). step()/jit_step()
-        /// remain unchanged for single-block/per-step callers.
-        trap_ptr jit_run(std::uint64_t max_steps,
-                         std::uint64_t stop_pc = std::numeric_limits<std::uint64_t>::max()) {
-            std::uint64_t run_jit = 0, run_total = 0;
-            last_steps_ = 0;
-            last_total_steps_ = 0;
-            if constexpr (!is_rv64) {
-                auto t = jit_step();
-                run_total = last_total_steps_;
-                return t;
-            } else {
-                std::uint64_t pc = static_cast<std::uint64_t>(vm_.pc());
-                while (run_total < max_steps) {
-                    if (pc == stop_pc || vm_.waiting())
-                        break;
-                    const std::uint64_t mem_version = vm_.mem().jit_version();
-                    if (mem_version != tlb_mem_version_) {
-                        tlb_mem_version_ = mem_version;
-                        va_table_.clear();
-                        ctx_.tlb_version = mem_version;
-                        last_jit_valid_ = false;
-                        bump_code_epoch();
-                    }
-                    bool can_hot = true;
-                    if constexpr (has_a) {
-                        if (!vm_.mem().resv().idle()) can_hot = false;
-                    }
-                    const std::size_t slot_i = pc_slot_index(pc);
-                    const auto& cached = pc_slots_[slot_i];
-                    if (can_hot && cached.valid && !cached.negative && cached.pc == pc &&
-                        cached.version == mem_version && cached.b != nullptr &&
-                        cached.b->block_id == cached.b_id) {
-                        const std::size_t host_off = cached.host_off;
-                        const std::uint64_t pa_page_local = cached.pa_page;
-                        // Copy tail metadata before running machine code; do not
-                        // dereference `b` after generated code or C++ invalidation.
-                        auto* b_ptr = cached.b;
-                        const auto tail_off = b_ptr->tail_guest_offset;
-                        const auto tail_len = b_ptr->tail_length;
-                        const auto base_rx = reinterpret_cast<std::uint64_t>(b_ptr->code.rx);
-                        auto fn = reinterpret_cast<void(*)(jit_run_context*)>(base_rx);
-                        ctx_.va_page_base = pc & ~std::uint64_t{0xfff};
-                        ctx_.exit_reason = exit_block_end;
-                        ctx_.store_len = 0;
-                        ctx_.entry_host = base_rx + host_off;
-                        fn(&ctx_);
-                        const std::uint64_t r = ctx_.retired;
-                        const bool full_block = ctx_.exit_reason == exit_block_end;
-                        pc = ctx_.guest_pc;
-                        vm_.regs().pc = static_cast<decltype(vm_.regs().pc)>(pc);
-                        run_jit += r;
-                        run_total += r;
-                        if (r != 0) {
-                            if (full_block) {
-                                last_retired_pc_ = ctx_.va_page_base + tail_off;
-                                last_retired_pa_page_ = pa_page_local;
-                                last_retired_pa_offset_ = tail_off;
-                                last_retired_len_ = tail_len;
-                                last_block_guest_end_ = tail_off;
-                                last_jit_valid_ = true;
-                            } else {
-                                last_jit_valid_ = false;
-                            }
-                            if constexpr (::cvm2::detail::reg::has_counters<regs_t>::value) {
-                                auto& ctr = vm_.regs().ctr;
-                                if (!ctr.inhibit_pending) {
-                                    if (!ctr.inhibited(0)) ctr.cycle += r;
-                                    if (!ctr.inhibited(2)) ctr.instret += r;
-                                } else {
-                                    for (std::uint64_t i = 0; i < r; ++i) {
-                                        ::cvm2::detail::reg::tick_cycle(vm_.regs());
-                                        ::cvm2::detail::reg::tick_instret(vm_.regs());
-                                    }
-                                }
-                            }
-                            if constexpr (debug_t::has_steps) {
-                                ++vm_.debug().steps.value.attempted;
-                                vm_.debug().steps.value.retired += r;
-                            }
-                        }
-                        ++jit_entries_;
-                        if (!full_block || ctx_.store_len != 0) {
-                            auto t = finish_block(pa_page_local, tail_off, tail_len, tail_off);
-                            // finish_block overwrote last_total_steps_ with r + any fallback
-                            run_total = run_total - r + last_total_steps_;
-                            if (t) {
-                                last_steps_ = run_jit;
-                                last_total_steps_ = run_total;
-                                return t;
-                            }
-                            pc = static_cast<std::uint64_t>(vm_.pc());
-                            last_jit_valid_ = false;
-                            if (r == 0 && last_total_steps_ == 0) {
-                                // no progress guard
-                                auto t2 = jit_step();
-                                run_jit += last_steps_;
-                                run_total += last_total_steps_;
-                                if (t2) { last_steps_ = run_jit; last_total_steps_ = run_total; return t2; }
-                            }
-                            continue;
-                        }
-                        vm_.jit_block_sample_irqs();
-                        const std::uint64_t after_irq = static_cast<std::uint64_t>(vm_.pc());
-                        if (after_irq != pc) {
-                            pc = after_irq;
-                            last_jit_valid_ = false;
-                        }
-                        continue;
-                    }
-                    last_steps_ = 0;
-                    last_total_steps_ = 0;
-                    auto t = jit_step();
-                    run_jit += last_steps_;
-                    run_total += last_total_steps_;
-                    pc = static_cast<std::uint64_t>(vm_.pc());
-                    if (t) {
-                        last_steps_ = run_jit;
-                        last_total_steps_ = run_total;
-                        return t;
-                    }
-                }
-                last_steps_ = run_jit;
-                last_total_steps_ = run_total;
-                return nullptr;
-            }
-        }
+        CVM_FORCE_INLINE trap_ptr step() { return jit_step(); }
 
         /// Hot block dispatch. Only the minimal per-entry work stays here: read
         /// the guest pc, validate its alignment, check the memory version, probe
@@ -269,45 +137,36 @@ namespace cvm2::jit {
                     ctx_.tlb_version = mem_version;
                 }
 
-                // PC-keyed dispatch cache: a repeated entry pc resolves in one
-                // slot check, skipping the VA-table probe and the block table
-                // (and, for a branch/jump/CSR marker, the whole cache miss and
-                // decode). Entries are valid only for the memory version and
-                // code-removal epoch they were recorded under.
+                // Flat direct-mapped PC dispatch cache: slot stores code base rx,
+                // body offset and epoch/version; positive hits touch NO block*.
                 pc_slot& cached = pc_slots_[pc_slot_index(pc0)];
                 if (cached.valid && cached.pc == pc0 && cached.version == mem_version &&
-                    (cached.negative ? (cached.epoch == code_epoch_)
-                                     : (cached.b != nullptr && cached.b->block_id == cached.b_id))) {
-                    if (!cached.negative)
-                        return run_block(cached.b, cached.pa_page, cached.host_off, pc0);
-                    std::uint64_t cached_pa = 0;
-                    std::byte* cached_page = nullptr;
-                    if (lookup_va(pc0, mem_version,
-                                  static_cast<std::uint8_t>(va_table::execute),
-                                  cached_pa, cached_page))
-                        return fallback_fetched(pc0, read_instruction(cached_page, pc0));
+                    cached.epoch == code_epoch_) {
+                    if (!cached.negative) {
+                        return run_block_rx(cached.rx, cached.host_off, pc0,
+                                            cached.pa_page, cached.tail_off, cached.tail_len);
+                    }
+                    auto* neg_page = reinterpret_cast<std::byte*>(cached.pa_page);
+                    if (neg_page != nullptr)
+                        return fallback_fetched(pc0, read_instruction(neg_page, pc0));
                     return fallback(pc0);
                 }
 
                 const auto guest_off = static_cast<std::uint16_t>(pc0 & 0xfff);
                 std::uint64_t pa_page = 0;
                 std::byte* host_page = nullptr;
-
-                // Fast path: the VA->PA page and its execute permission were
-                // already proved for this memory version and a translated block
-                // covers this exact guest offset. No jit_query_page, no
-                // instruction fetch, no decode and no data-TLB refill.
+                block_t* b = nullptr;
+                std::size_t host_off = 0;
                 if (lookup_va(pc0, mem_version,
                               static_cast<std::uint8_t>(va_table::execute),
-                              pa_page, host_page)) {
-                    std::size_t host_off = 0;
-                    if (block_t* b = cache_.find_fast(pa_page, guest_off, host_off)) {
-                        remember_block_entry(pc0, mem_version, b, pa_page, host_off);
-                        return run_block(b, pa_page, host_off, pc0);
-                    }
+                              pa_page, host_page) &&
+                    (b = cache_.find_fast(pa_page, guest_off, host_off)) != nullptr) {
+                    const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
+                    const auto t_off = b->tail_guest_offset;
+                    const auto t_len = b->tail_length;
+                    remember_block_entry(pc0, mem_version, rx, host_off, pa_page, t_off, t_len, false);
+                    return run_block_rx(rx, host_off, pc0, pa_page, t_off, t_len);
                 }
-                // Pass along any successful execute-permission lookup so the
-                // slow path does not re-probe the VA table for the same pc.
                 return jit_step_slow(pc0, mem_version, pa_page, host_page);
             }
         }
@@ -352,7 +211,7 @@ namespace cvm2::jit {
                 case 0x23: case 0x33: case 0x37: case 0x3b:
                     break;
                 default:
-                    remember_non_jit(pc0, mem_version);
+                    remember_non_jit(pc0, mem_version, host_page);
                     return fallback_fetched(pc0, raw);
                 }
             }
@@ -363,7 +222,7 @@ namespace cvm2::jit {
             const auto d = frontend::riscv::decode_for<Ext...>(raw);
             const bool is_mem = is_memory_instruction(d);
             if ((d.length != 2 && d.length != 4) || (!d.jit_able && !is_mem)) {
-                remember_non_jit(pc0, mem_version);
+                remember_non_jit(pc0, mem_version, host_page);
                 return fallback_fetched(pc0, raw);
             }
             // If we are about to enter directly at a load/store, resolve its
@@ -389,6 +248,7 @@ namespace cvm2::jit {
                             offsetof(jit_run_context,va_page_base), offsetof(jit_run_context,guest_pc),
                             offsetof(jit_run_context,retired)))
                             return fallback(pc0);
+                        bump_code_epoch();
                     } else {
                         found = nullptr;
                     }
@@ -407,8 +267,11 @@ namespace cvm2::jit {
                 if (b == nullptr)
                     return fallback(pc0);
             }
-            remember_block_entry(pc0, mem_version, b, pa_page, host_off);
-            return run_block(b, pa_page, host_off, pc0);
+            const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
+            const auto t_off = b->tail_guest_offset;
+            const auto t_len = b->tail_length;
+            remember_block_entry(pc0, mem_version, rx, host_off, pa_page, t_off, t_len, false);
+            return run_block_rx(rx, host_off, pc0, pa_page, t_off, t_len);
         }
 
         regs_t& regs() noexcept { return vm_.regs(); }
@@ -484,14 +347,15 @@ namespace cvm2::jit {
             std::uint64_t pc = 0;
             std::uint64_t version = 0;
             std::uint64_t epoch = 0;
+            std::uint64_t rx = 0;          // block code.rx base (used only when valid & epoch match)
             std::uint64_t pa_page = 0;
-            block_t* b = nullptr;
-            std::uint64_t b_id = 0;
-            std::uint32_t host_off = 0;
+            std::uint16_t tail_off = 0;
+            std::uint8_t tail_len = 0;
             bool valid = false;
             bool negative = false;
+            std::uint32_t host_off = 0;
         };
-        static constexpr unsigned pc_slot_bits = 12;
+        static constexpr unsigned pc_slot_bits = 15;
         static constexpr std::size_t pc_slot_count = std::size_t{1} << pc_slot_bits;
 
         vm_t vm_;
@@ -533,27 +397,32 @@ namespace cvm2::jit {
         }
 
         void remember_block_entry(std::uint64_t pc0, std::uint64_t mem_version,
-                                  block_t* b, std::uint64_t pa_page,
-                                  std::size_t host_off) noexcept {
+                                  std::uint64_t rx, std::size_t host_off,
+                                  std::uint64_t pa_page, std::uint16_t t_off,
+                                  std::uint8_t t_len, bool negative) noexcept {
             pc_slot& slot = pc_slots_[pc_slot_index(pc0)];
             slot.pc = pc0;
             slot.version = mem_version;
             slot.epoch = code_epoch_;
+            slot.rx = rx;
             slot.pa_page = pa_page;
-            slot.b = b;
-            slot.b_id = b->block_id;
+            slot.tail_off = t_off;
+            slot.tail_len = t_len;
             slot.host_off = static_cast<std::uint32_t>(host_off);
             slot.valid = true;
-            slot.negative = false;
+            slot.negative = negative;
         }
 
-        void remember_non_jit(std::uint64_t pc0, std::uint64_t mem_version) noexcept {
+        void remember_non_jit(std::uint64_t pc0, std::uint64_t mem_version,
+                              const std::byte* host_page = nullptr) noexcept {
             pc_slot& slot = pc_slots_[pc_slot_index(pc0)];
             slot.pc = pc0;
             slot.version = mem_version;
             slot.epoch = code_epoch_;
-            slot.pa_page = 0;
-            slot.b = nullptr;
+            slot.rx = 0;
+            slot.pa_page = reinterpret_cast<std::uint64_t>(host_page);
+            slot.tail_off = 0;
+            slot.tail_len = 0;
             slot.host_off = 0;
             slot.valid = true;
             slot.negative = true;
@@ -597,41 +466,18 @@ namespace cvm2::jit {
 
         /// Enter `b` at `host_off` and account for its exit. Always inlined into
         /// the two dispatch sites so the block-entry setup lives in one place.
-        CVM_FORCE_INLINE trap_ptr run_block(block_t* b, std::uint64_t pa_page,
-                                            std::size_t host_off, std::uint64_t pc0) {
-            // Copy everything the exit bookkeeping needs out of the block
-            // BEFORE entering generated code. Nothing below may dereference
-            // `b`: interpreter fallback, interrupt sampling and the store
-            // invalidation path can all remove it from the cache.
-            const std::uint16_t tail_guest_offset = b->tail_guest_offset;
-            const std::uint8_t tail_length = b->tail_length;
-            const std::uint16_t block_guest_end = tail_guest_offset;
+        CVM_FORCE_INLINE trap_ptr run_block_rx(std::uint64_t base_rx,
+                                               std::size_t host_off, std::uint64_t pc0,
+                                               std::uint64_t pa_page,
+                                               std::uint16_t tail_guest_offset,
+                                               std::uint8_t tail_length) {
             using fn_t = void(*)(jit_run_context*);
-            auto fn = reinterpret_cast<fn_t>(b->code.rx);
-            const auto entry_host =
-                reinterpret_cast<std::uint64_t>(b->code.rx) + host_off;
-
-            // Persistent run context: invariant pointers/array sizes were
-            // published once by init_ctx(); only the fields generated code reads
-            // and finish_block consumes are refreshed here. The generated
-            // prologue sets ctx.retired to 0 and every exit path (exit stub or
-            // inline exit) writes ctx.retired and ctx.guest_pc before returning,
-            // so those two are not pre-cleared on entry.
+            auto fn = reinterpret_cast<fn_t>(base_rx);
+            const auto entry_host = base_rx + host_off;
             ctx_.va_page_base = pc0 & ~std::uint64_t{0xfff};
             ctx_.exit_reason = exit_block_end;
             ctx_.store_len = 0;
             ctx_.entry_host = entry_host;
-            // An inline store may continue in the block without reporting
-            // store_pa/store_len. That is only safe when it cannot bypass an
-            // LR/SC reservation invalidation: with A enabled and a reservation
-            // armed, keep the flags unpublished so stores take the
-            // conservative exit_store_retired path (which calls note_store).
-            // The page-presence array is reserved for all guest RAM during
-            // setup and blocks can only exist on resident RAM pages, so its
-            // pointer/count normally never change after init_ctx(). Refresh
-            // them only if the published count is stale (cheap check, keeps the
-            // safety of per-entry publication) or when an armed LR/SC
-            // reservation forces the conservative store path.
             const auto flag_count = cache_.page_code_flag_count();
             if constexpr (has_a) {
                 if (vm_.mem().resv().idle()) {
@@ -647,12 +493,8 @@ namespace cvm2::jit {
                 ctx_.page_code_flags = cache_.page_code_flags();
                 ctx_.page_code_flag_count = flag_count;
             }
-
-            // Linear block layout: [prologue_dispatch][I0]...[Ik][exit_stub].
-            // Always enter at offset 0; the shared prologue loads
-            // ctx.entry_host and jumps to the selected instruction body.
             fn(&ctx_);
-            return finish_block(pa_page, tail_guest_offset, tail_length, block_guest_end);
+            return finish_block(pa_page, tail_guest_offset, tail_length, tail_guest_offset);
         }
 
         static constexpr bool is_memory_instruction(
@@ -845,7 +687,7 @@ namespace cvm2::jit {
             // is reported back through the run context. Invalidate after the block
             // has left JIT code; a self-modifying store therefore removes this very
             // block before any host pointer is reused.
-            if (ctx_.store_len != 0) {
+            if (ctx_.store_len != 0) [[unlikely]] {
                 // Inline JIT stores bypass the memory facade and therefore its
                 // LR/SC reservation watch. Run note_store unconditionally (also
                 // when the write misses every block's code range) so an armed
@@ -867,7 +709,7 @@ namespace cvm2::jit {
 
             ++jit_entries_;
 
-            if (ctx_.exit_reason == exit_tlb_miss || ctx_.exit_reason == exit_access_boundary) {
+            if (ctx_.exit_reason == exit_tlb_miss || ctx_.exit_reason == exit_access_boundary) [[unlikely]] {
                 // The memory instruction did not execute in JIT code. Run it once
                 // in the interpreter so this call makes progress and the same
                 // deterministic miss cannot spin. First resolve its data page for
@@ -900,7 +742,11 @@ namespace cvm2::jit {
             last_jit_valid_ = false;
             last_steps_ = 0;
             const std::uint64_t before = interpreter_retired();
-            auto t = vm_.jit_step_fetched(raw);
+            bool handled = false;
+            auto t = vm_.jit_exec_control_fast(raw, handled);
+            if (!handled) {
+                t = vm_.jit_step_fetched(raw);
+            }
             last_total_steps_ = interpreter_step_count(before, t);
             return t;
         }

@@ -127,6 +127,86 @@ namespace cvm2 {
             return execute_after_fetch(inst_word);
         }
 
+        /// Interpreter fast path for control transfers (branches/JAL/JALR and
+        /// compressed jumps/branches): invokes the exact interpreter handler's
+        /// exec() directly without dispatch-table lookup/thunk. Handler source
+        /// code is unchanged; post-execution tail matches execute_after_fetch.
+        /// Sets handled=false (and touches nothing) for non-supported opcodes.
+        CVM_FORCE_INLINE trap_ptr jit_exec_control_fast(std::uint32_t raw, bool& handled) {
+            handled = false;
+            if constexpr (!::cvm2::isa::has<::cvm2::isa::rv64i, Ext...>)
+                return nullptr;
+            bool supported = false;
+            const auto q2 = raw & 3u;
+            if (q2 == 3u) {
+                const auto maj = raw & 0x7fu;
+                const auto f3 = (raw >> 12) & 7u;
+                if (maj == 0x6fu || (maj == 0x67u && f3 == 0u))
+                    supported = true;
+                else if (maj == 0x63u && (f3 == 0u || f3 == 1u || (f3 >= 4u && f3 <= 7u)))
+                    supported = true;
+            } else if (q2 == 1u || q2 == 2u) {
+                const auto f3 = (raw >> 13) & 7u;
+                if ((q2 == 1u && (f3 == 5u || f3 == 6u || f3 == 7u)) || (q2 == 2u && f3 == 4u))
+                    supported = true;
+            }
+            if (!supported)
+                return nullptr;
+
+            handled = true;
+            if constexpr (debug_t::has_steps)
+                ++debug_.steps.value.attempted;
+            regs_t& r = regs_;
+            detail::reg::tick_cycle(r);
+
+            trap_ptr err;
+            if (q2 == 3u) {
+                namespace r32 = ::cvm2::detail::exec::rv32i;
+                switch (raw & 0x7fu) {
+                case 0x63:
+                    switch ((raw >> 12) & 7u) {
+                    case 0: err = r32::beq::exec(r, mem_, io_, raw); break;
+                    case 1: err = r32::bne::exec(r, mem_, io_, raw); break;
+                    case 4: err = r32::blt::exec(r, mem_, io_, raw); break;
+                    case 5: err = r32::bge::exec(r, mem_, io_, raw); break;
+                    case 6: err = r32::bltu::exec(r, mem_, io_, raw); break;
+                    case 7: err = r32::bgeu::exec(r, mem_, io_, raw); break;
+                    }
+                    break;
+                case 0x6f: err = r32::jal::exec(r, mem_, io_, raw); break;
+                default:   err = r32::jalr::exec(r, mem_, io_, raw); break;
+                }
+            } else {
+                namespace rc = ::cvm2::detail::exec::rv32i_c;
+                const auto f3 = (raw >> 13) & 7u;
+                if (q2 == 2u) err = rc::stack::exec(r, mem_, io_, raw);
+                else if (f3 == 5u) err = rc::j::exec(r, mem_, io_, raw);
+                else if (f3 == 6u) err = rc::beqz::exec(r, mem_, io_, raw);
+                else err = rc::bnez::exec(r, mem_, io_, raw);
+            }
+
+            if (err) [[unlikely]] {
+                if constexpr (debug_t::has_steps)
+                    ++debug_.steps.value.traps;
+                if constexpr (debug_t::has_trap) {
+                    ++debug_.trap.value.execute_faults;
+                    if constexpr (privileged)
+                        ++debug_.trap.value.delivered;
+                }
+                if constexpr (privileged)
+                    return detail::deliver::deliver(r, mem_, std::move(err));
+                return err;
+            }
+            if constexpr (debug_t::has_steps)
+                ++debug_.steps.value.retired;
+            detail::reg::tick_instret(r);
+            if constexpr (privileged) {
+                sample_irqs(r);
+                detail::deliver::take_interrupt(r, mem_);
+            }
+            return nullptr;
+        }
+
     private:
         CVM_FORCE_INLINE trap_ptr execute_after_fetch(std::uint32_t inst_word) {
             regs_t& r = regs_;
