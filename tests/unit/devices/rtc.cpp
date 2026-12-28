@@ -104,7 +104,7 @@ CVMT_CASE(rtc_alarm_status_pending_and_irq_line) {
     r.attach_irq_lines(&lines, rtc_t::irq_source);
 
     const std::uint64_t now   = r.now_ns();
-    const std::uint64_t alarm = now + 20'000'000ull; // 20ms 后到期，保证测试不被调度抖动干扰
+    const std::uint64_t alarm = now + 5 * kSecond; // 远期闹钟用于验证未到期/校时语义
     wr32(r, 0x0C, static_cast<std::uint32_t>(alarm >> 32));
     wr32(r, 0x08, static_cast<std::uint32_t>(alarm));
     check(rd32(r, 0x18) == 1u, "未来闹钟置 running");
@@ -117,9 +117,21 @@ CVMT_CASE(rtc_alarm_status_pending_and_irq_line) {
     r.poll();
     check(rd32(r, 0x18) == 1u && !r.irq_line(),
           "客户机校时不移动已锁定的宿主闹钟截止点");
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    r.poll();
-    check(rd32(r, 0x18) == 0u, "到点后闹钟不再 running");
+    // 重新武装一个短闹钟，以有界轮询等待宿主时钟到点（避免并行负载下固定睡眠竞态）
+    const std::uint64_t soon = r.now_ns() + 5'000'000ull;
+    wr32(r, 0x0C, static_cast<std::uint32_t>(soon >> 32));
+    wr32(r, 0x08, static_cast<std::uint32_t>(soon));
+    bool fired = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline) {
+        r.poll();
+        if (r.irq_line()) {
+            fired = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(fired && rd32(r, 0x18) == 0u, "宿主时钟到点并轮询后闹钟挂起且不再 running");
     check(r.irq_line() && (lines & (1ull << rtc_t::irq_source)) != 0,
           "轮询到点后中断线拉高");
     check(rd32(r, 0x18) == 0u, "状态读不清挂起位");
@@ -177,16 +189,29 @@ CVMT_CASE(rtc_mmio_window_and_bus_poll) {
 
     std::uint64_t lines = 0;
     r.attach_irq_lines(&lines, rtc_t::irq_source);
-    const std::uint64_t alarm = r.now_ns() + 20'000'000ull;
+    const std::uint64_t alarm = r.now_ns() + 5 * kSecond;
     m.mem().template store<std::uint32_t>(rtc_t::base_addr + 0x0C,
                                           static_cast<std::uint32_t>(alarm >> 32));
     m.mem().template store<std::uint32_t>(rtc_t::base_addr + 0x08,
                                           static_cast<std::uint32_t>(alarm));
     m.mem().template store<std::uint32_t>(rtc_t::base_addr + 0x10, 1u); // IRQ enable
     check(!r.irq_line(), "总线轮询前未到点");
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-    m.io().poll_devices();
-    check(r.irq_line() && (lines & (1ull << rtc_t::irq_source)) != 0,
+    const std::uint64_t soon = r.now_ns() + 5'000'000ull;
+    m.mem().template store<std::uint32_t>(rtc_t::base_addr + 0x0C,
+                                          static_cast<std::uint32_t>(soon >> 32));
+    m.mem().template store<std::uint32_t>(rtc_t::base_addr + 0x08,
+                                          static_cast<std::uint32_t>(soon));
+    bool fired = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline) {
+        m.io().poll_devices();
+        if (r.irq_line()) {
+            fired = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(fired && (lines & (1ull << rtc_t::irq_source)) != 0,
           "总线轮询把到期闹钟置为挂起并拉线");
     const auto status = m.mem().template load<std::uint32_t>(rtc_t::base_addr + 0x18);
     check(!status.err && status.value == 0u, "窗口读闹钟状态为 0");
