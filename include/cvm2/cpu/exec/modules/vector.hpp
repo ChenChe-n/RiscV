@@ -1664,8 +1664,13 @@ namespace cvm2::detail::exec {
         struct mask_prefix {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem&, Io&, std::uint32_t raw) {
+                // RVV 1.0 mask-prefix encodings (vs1 field): 1=vmsbf.m
+                // (before first), 2=vmsof.m (only first), 3=vmsif.m
+                // (through the first set bit, inclusive). glibc's RVV
+                // strcpy/strcat use vmsif.m (0x5211a057) to build the
+                // masked-store predicate that must include the NUL byte.
                 constexpr unsigned selector = Kind == mask_prefix_kind::before_first ? 1u :
-                    Kind == mask_prefix_kind::including_first ? 2u : 3u;
+                    Kind == mask_prefix_kind::only_first ? 2u : 3u;
                 if (((raw >> 26) & 0x3Fu) != 0x14u || ((raw >> 12) & 7u) != 2u ||
                     ((raw >> 15) & 0x1Fu) != selector)
                     return make_trap(illegal_instruction{raw});
@@ -4638,8 +4643,8 @@ namespace cvm2::detail::exec {
                     return viota_vid::exec(c, mem, io, raw);
                 switch (selector) {
                 case 1: return mask_prefix<mask_prefix_kind::before_first>::exec(c, mem, io, raw);
-                case 2: return mask_prefix<mask_prefix_kind::including_first>::exec(c, mem, io, raw);
-                case 3: return mask_prefix<mask_prefix_kind::only_first>::exec(c, mem, io, raw);
+                case 2: return mask_prefix<mask_prefix_kind::only_first>::exec(c, mem, io, raw);
+                case 3: return mask_prefix<mask_prefix_kind::including_first>::exec(c, mem, io, raw);
                 default: return make_trap(illegal_instruction{raw});
                 }
             }

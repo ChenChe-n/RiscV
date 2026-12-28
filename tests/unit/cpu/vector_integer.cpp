@@ -4537,11 +4537,11 @@ CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
 
     m.regs().v.csr.vstart = 0;
     m.regs().v.reg[8][0] = 0;
-    check(!execute(m, mask_unary_inst(2, 8, 4, 0x14)), "vmsif.m executes");
+    check(!execute(m, mask_unary_inst(3, 8, 4, 0x14)), "vmsif.m executes");
     check((m.regs().v.reg[8][0] & 0xFFFFu) == 0xFF07u,
           "vmsif.m includes the first set bit");
     m.regs().v.reg[8][0] = 0;
-    check(!execute(m, mask_unary_inst(3, 8, 4, 0x14)), "vmsof.m executes");
+    check(!execute(m, mask_unary_inst(2, 8, 4, 0x14)), "vmsof.m executes");
     check((m.regs().v.reg[8][0] & 0xFFFFu) == 0xFF04u,
           "vmsof.m sets only the first set bit");
     m.regs().v.reg[4][0] = 0;
@@ -4550,7 +4550,7 @@ CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
           "vmsbf.m fills active and tail prefix bits when no bit is set");
     // With no source bit, vmsif marks all active lanes; vmsof marks none.
     m.regs().v.reg[4][0] = 0;
-    for (const auto& [selector, expected] : {std::pair{2u, 0xFFFFu}, std::pair{3u, 0xFF00u}}) {
+    for (const auto& [selector, expected] : {std::pair{3u, 0xFFFFu}, std::pair{2u, 0xFF00u}}) {
         m.regs().v.reg[8][0] = 0;
         check(!execute(m, mask_unary_inst(selector, 8, 4, 0x14)),
               "mask prefix executes with no source bit");
@@ -4564,8 +4564,8 @@ CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
              std::tuple{std::uint64_t{1} << 7, 0xFF7Fu, 0xFFFFu, 0xFF80u}}) {
         m.regs().v.reg[4][0] = source;
         const std::array cases{std::pair{1u, expected_before},
-                               std::pair{2u, expected_including},
-                               std::pair{3u, expected_only}};
+                               std::pair{3u, expected_including},
+                               std::pair{2u, expected_only}};
         for (const auto& [selector, expected] : cases) {
             m.regs().v.reg[8][0] = 0;
             check(!execute(m, mask_unary_inst(selector, 8, 4, 0x14)),
@@ -4575,8 +4575,8 @@ CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
         }
     }
     // Masked prefix operations find the first set bit among active lanes only.
-    constexpr std::array masked_vma0{std::pair{1u, 0x07u}, std::pair{2u, 0x0Fu},
-                                     std::pair{3u, 0x0Du}};
+    constexpr std::array masked_vma0{std::pair{1u, 0x07u}, std::pair{2u, 0x0Du},
+                                     std::pair{3u, 0x0Fu}};
     for (const auto& [selector, active_result] : masked_vma0) {
         configure_full(m, 0); // vma=0: masked-off destination lanes are undisturbed.
         m.regs().v.csr.vl = 8;
@@ -4589,8 +4589,8 @@ CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
               "masked prefix ignores masked source bits and preserves masked-off lanes");
     }
 
-    constexpr std::array masked_vma1{std::pair{1u, 0x57u}, std::pair{2u, 0x5Fu},
-                                     std::pair{3u, 0x5Du}};
+    constexpr std::array masked_vma1{std::pair{1u, 0x57u}, std::pair{2u, 0x5Du},
+                                     std::pair{3u, 0x5Fu}};
     for (const auto& [selector, active_result] : masked_vma1) {
         configure_full(m, 1u << 7); // vma=1 makes masked-off body elements agnostic.
         m.regs().v.csr.vl = 8;
@@ -4652,4 +4652,54 @@ CVMT_CASE(vector_mask_unary_population_first_and_prefix_forms) {
               std::holds_alternative<cvm2::illegal_instruction>(*bad_mask_destination) &&
               m.regs().v.reg == before_v0_destination,
           "masked prefix instructions reject v0 as destination");
+}
+
+// The mask-prefix selector field has the ratified RVV encoding:
+// vs1=1 vmsbf.m (before first), vs1=2 vmsof.m (only first), vs1=3 vmsif.m
+// (through first inclusive). glibc 2.44's RVV strcpy/strcat inner loop uses
+// `vmsif.m v0,v1` (0x5211a057) plus masked `vse8.v v8,(a2),v0.t` (0x00060427);
+// with the previous swapped mapping the predicate covered only the NUL byte.
+CVMT_CASE(vector_integer_mask_prefix_glibc_encodings) {
+    vm64 m{0x4000};
+    constexpr std::uint32_t vmsbf = 0x5210a057u; // vmsbf.m v0, v1
+    constexpr std::uint32_t vmsof = 0x52112057u; // vmsof.m v0, v1
+    constexpr std::uint32_t vmsif = 0x5211a057u; // vmsif.m v0, v1
+    configure_full(m, (1u << 7) | (1u << 6));    // e8, m1, vma=1, vta=1
+    check(m.regs().v.csr.vl == 16, "e8,m1 has vl 16");
+
+    for (auto& r : m.regs().v.reg)
+        r = {};
+    m.regs().v.reg[1][0] = std::uint64_t{1} << 2; // first set source bit at lane 2
+    check(!execute(m, vmsbf), "vmsbf.m executes");
+    check((m.regs().v.reg[0][0] & 0xFFFFu) == 0x0003u,
+          "vmsbf.m sets lanes strictly before the first set bit");
+    m.regs().v.reg[0][0] = 0;
+    check(!execute(m, vmsof), "vmsof.m executes");
+    check((m.regs().v.reg[0][0] & 0xFFFFu) == 0x0004u,
+          "vmsof.m sets only the first set bit");
+    m.regs().v.reg[0][0] = 0;
+    check(!execute(m, vmsif), "vmsif.m executes");
+    check((m.regs().v.reg[0][0] & 0xFFFFu) == 0x0007u,
+          "vmsif.m sets lanes up to and including the first set bit");
+
+    // Replicate glibc's strcpy inner sequence with the literal encodings.
+    m.regs().v.reg[8][0] = 0xCCCCCCCCCC006261ull; // bytes: 61 62 00 cc cc ...
+    m.regs().v.reg[8][1] = ~std::uint64_t{0};
+    m.regs().v.reg[1][0] = std::uint64_t{1} << 2; // vmseq found NUL at lane 2
+    m.regs().v.reg[0][0] = 0;
+    constexpr std::uint64_t dst_pa = 0x2000;
+    for (unsigned i = 0; i < 8; ++i)
+        m.mem().template store<std::uint8_t>(dst_pa + i, 0xEEu);
+    m.regs().x.st(12, dst_pa); // a2
+    check(!execute(m, vmsif), "glibc vmsif.m encoding executes");
+    check((m.regs().v.reg[0][0] & 0xFFFFu) == 0x0007u,
+          "glibc vmsif.m predicate covers all bytes through the NUL");
+    check(!execute(m, 0x00060427u), "glibc masked vse8.v v8,(a2),v0.t executes");
+    check(m.mem().template load<std::uint8_t>(dst_pa + 0).value == 0x61u &&
+              m.mem().template load<std::uint8_t>(dst_pa + 1).value == 0x62u &&
+              m.mem().template load<std::uint8_t>(dst_pa + 2).value == 0x00u,
+          "glibc vmsif.m + masked vse8.v copies every byte through the NUL");
+    check(m.mem().template load<std::uint8_t>(dst_pa + 3).value == 0xEEu &&
+              m.mem().template load<std::uint8_t>(dst_pa + 4).value == 0xEEu,
+          "glibc masked vse8.v leaves lanes outside the predicate untouched");
 }
