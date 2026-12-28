@@ -45,7 +45,7 @@ namespace cvm2 {
         }
 
         /// 宿主在定时器采样点调用：闹钟到期即置起中断。没有闹钟在计时时只是
-        /// 两次比较，不访问宿主时钟以外的状态。
+        /// 一次宿主时钟比较；到期点由武装时锁定，之后客户机校时不会重定闹钟。
         void poll() noexcept {
             refresh_alarm();
         }
@@ -120,7 +120,7 @@ namespace cvm2 {
 
     private:
         void refresh_alarm() const noexcept {
-            if (alarm_running_ == 0 || now_ns() < alarm_next_)
+            if (alarm_running_ == 0 || host_now_ns() < alarm_host_deadline_)
                 return;
             alarm_running_ = 0;
             irq_pending_   = 1;
@@ -128,12 +128,17 @@ namespace cvm2 {
         }
         void set_alarm() noexcept {
             alarm_running_ = 0;
-            if (alarm_next_ <= now_ns()) {
+            const std::uint64_t host  = host_now_ns();
+            const std::uint64_t guest = host + offset_ns_;
+            if (alarm_next_ <= guest) {
                 irq_pending_ = 1;
                 refresh_irq();
                 return;
             }
             alarm_running_ = 1;
+            // 对应 QEMU 的 timer_mod(event - tick_offset)：截止点落在宿主时钟上，
+            // 客户机随后写 TIME_LOW/HIGH 改变 offset 不会移动这个截止点
+            alarm_host_deadline_ = host + (alarm_next_ - guest);
         }
         void refresh_irq() const noexcept {
             if (irq_word_ == nullptr)
@@ -147,6 +152,7 @@ namespace cvm2 {
         std::uint64_t offset_ns_   = 0;
         mutable std::uint32_t time_high_ = 0;
         std::uint64_t alarm_next_  = 0;
+        std::uint64_t alarm_host_deadline_ = 0;
         mutable std::uint32_t alarm_running_ = 0;
         mutable std::uint32_t irq_pending_   = 0;
         std::uint32_t irq_enabled_   = 0;

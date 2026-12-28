@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "cvm2/cvm2.hpp"
@@ -103,7 +104,7 @@ CVMT_CASE(rtc_alarm_status_pending_and_irq_line) {
     r.attach_irq_lines(&lines, rtc_t::irq_source);
 
     const std::uint64_t now   = r.now_ns();
-    const std::uint64_t alarm = now + 5 * kSecond;
+    const std::uint64_t alarm = now + 20'000'000ull; // 20ms 后到期，保证测试不被调度抖动干扰
     wr32(r, 0x0C, static_cast<std::uint32_t>(alarm >> 32));
     wr32(r, 0x08, static_cast<std::uint32_t>(alarm));
     check(rd32(r, 0x18) == 1u, "未来闹钟置 running");
@@ -111,7 +112,12 @@ CVMT_CASE(rtc_alarm_status_pending_and_irq_line) {
 
     wr32(r, 0x10, 1u); // 使能闹钟中断
     check(!r.irq_line(), "未到点且使能也不置挂起");
-    r.set_time_ns(alarm + 1u); // 越过闹钟期限
+    // 客户机向前校时：QEMU 的 timer_mod 把截止点锁在宿主时钟上，不随之提前
+    r.set_time_ns(alarm + kSecond);
+    r.poll();
+    check(rd32(r, 0x18) == 1u && !r.irq_line(),
+          "客户机校时不移动已锁定的宿主闹钟截止点");
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
     r.poll();
     check(rd32(r, 0x18) == 0u, "到点后闹钟不再 running");
     check(r.irq_line() && (lines & (1ull << rtc_t::irq_source)) != 0,
@@ -126,6 +132,17 @@ CVMT_CASE(rtc_alarm_status_pending_and_irq_line) {
     wr32(r, 0x0C, 0u);
     wr32(r, 0x08, 0u);
     check(r.irq_line(), "写入已过期闹钟即置挂起并拉线");
+    wr32(r, 0x14, 1u); // CLEAR_ALARM 不清挂起位
+    check(rd32(r, 0x18) == 0u && r.irq_line(), "CLEAR_ALARM 只撤销运行态，不清挂起");
+    wr32(r, 0x1C, 1u);
+    // 未使能时到期只置挂起；之后使能应立即拉线
+    wr32(r, 0x10, 0u);
+    wr32(r, 0x0C, 0u);
+    wr32(r, 0x08, 0u);
+    check(rd32(r, 0x18) == 0u && !r.irq_line(), "未使能到期的闹钟不拉线");
+    wr32(r, 0x10, 1u);
+    check(r.irq_line() && (lines & (1ull << rtc_t::irq_source)) != 0,
+          "使能中断后已挂起闹钟立即拉线");
     wr32(r, 0x1C, 1u);
     wr32(r, 0x0C, static_cast<std::uint32_t>((r.now_ns() + 10 * kSecond) >> 32));
     wr32(r, 0x08, static_cast<std::uint32_t>(r.now_ns() + 10 * kSecond));
@@ -160,14 +177,14 @@ CVMT_CASE(rtc_mmio_window_and_bus_poll) {
 
     std::uint64_t lines = 0;
     r.attach_irq_lines(&lines, rtc_t::irq_source);
-    const std::uint64_t alarm = r.now_ns() + 5 * kSecond;
+    const std::uint64_t alarm = r.now_ns() + 20'000'000ull;
     m.mem().template store<std::uint32_t>(rtc_t::base_addr + 0x0C,
                                           static_cast<std::uint32_t>(alarm >> 32));
     m.mem().template store<std::uint32_t>(rtc_t::base_addr + 0x08,
                                           static_cast<std::uint32_t>(alarm));
     m.mem().template store<std::uint32_t>(rtc_t::base_addr + 0x10, 1u); // IRQ enable
     check(!r.irq_line(), "总线轮询前未到点");
-    r.set_time_ns(alarm + 1u);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
     m.io().poll_devices();
     check(r.irq_line() && (lines & (1ull << rtc_t::irq_source)) != 0,
           "总线轮询把到期闹钟置为挂起并拉线");
