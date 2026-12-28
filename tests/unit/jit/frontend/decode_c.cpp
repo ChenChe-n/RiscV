@@ -149,6 +149,12 @@ namespace {
             return (rs2 << 20) | (rs1 << 15) | (rd << 7) | 0x33u;
         case guest_op::sub:
             return (0x20u << 25) | (rs2 << 20) | (rs1 << 15) | (rd << 7) | 0x33u;
+        case guest_op::addw:
+            return (rs2 << 20) | (rs1 << 15) | (rd << 7) | 0x3bu;
+        case guest_op::subw:
+            return (0x20u << 25) | (rs2 << 20) | (rs1 << 15) | (rd << 7) | 0x3bu;
+        case guest_op::addiw:
+            return ((imm & 0xfffu) << 20) | (rs1 << 15) | (rd << 7) | 0x1bu;
         case guest_op::bit_and:
             return (rs2 << 20) | (rs1 << 15) | (7u << 12) | (rd << 7) | 0x33u;
         case guest_op::bit_or:
@@ -187,6 +193,9 @@ namespace {
         case guest_op::bit_or:
         case guest_op::bit_xor:
         case guest_op::lui:
+        case guest_op::addw:
+        case guest_op::subw:
+        case guest_op::addiw:
             return true;
         default:
             return false;
@@ -294,17 +303,19 @@ CVMT_CASE(rv64c_decode_exhaustive_supported_set) {
     //   C.SUB/XOR/OR/AND 4 * 8 * 8      = 256
     //   C.SLLI      31 * 64             = 1984
     //   C.MV/C.ADD  2 * 31 * 31         = 1922
-    //   ALU total                       = 13659
+    //   C.ADDIW     31 * 64             = 1984
+    //   C.SUBW/ADDW 2 * 8 * 8           = 128
+    //   ALU total                       = 15771
     //   Integer memory (newly JIT-enabled, verified in decode_cload.cpp):
     //   C.LW/LD/SW/SD 4 * 8 * 8 * 32    = 8192
     //   C.LWSP/LDSP (rd != 0) 2 * 31 * 64 = 3968
     //   C.SWSP/SDSP 2 * 32 * 64         = 4096
     //   Memory total                    = 16256
-    //   Grand total                     = 29915
-    check(jit_count == 29915,
-          std::format("expected 29915 jit_able RV64C encodings, got {}", jit_count));
-    check(alu_count == 13659,
-          std::format("expected 13659 jit_able RV64C ALU encodings, got {}", alu_count));
+    //   Grand total                     = 32027
+    check(jit_count == 32027,
+          std::format("expected 32027 jit_able RV64C encodings, got {}", jit_count));
+    check(alu_count == 15771,
+          std::format("expected 15771 jit_able RV64C ALU encodings, got {}", alu_count));
     check(memory_count == 16256,
           std::format("expected 16256 jit_able RV64C memory encodings, got {}", memory_count));
 }
@@ -445,12 +456,29 @@ CVMT_CASE(rv64c_decode_non_jit_classification) {
     expect_non_jit(stack_load(3, 0, 0, true), guest_op::invalid);  // C.LDSP rd=x0
     expect_non_jit(cr(4, false, 0, 0), guest_op::invalid); // C.JR rs1=x0
 
-    // RV64 字运算：C.ADDIW / C.SUBW / C.ADDW 及其保留码点，交解释器。
-    expect_non_jit(ci(1, 5, 1), guest_op::invalid);
-    expect_non_jit(ci(1, 5, 0x3F), guest_op::invalid);
+    // RV64 字运算的合法 C encodings 映射到既有 word ops。
+    {
+        const auto d = decode(ci(1, 5, 0));
+        check(d.length == 2 && d.jit_able && d.op == guest_op::addiw && d.rd == 5 &&
+                  d.rs1 == 5 && d.rs2 == 0 && d.imm == 0,
+              "C.ADDIW accepts imm=0 and maps operands");
+    }
+    {
+        const auto d = decode(ci(1, 5, 0x3F));
+        check(d.jit_able && d.op == guest_op::addiw && d.imm == -1,
+              "C.ADDIW sign-extends imm");
+    }
     expect_non_jit(ci(1, 0, 1), guest_op::invalid);
-    expect_non_jit(ca(0, true, 10, 11), guest_op::invalid);
-    expect_non_jit(ca(1, true, 10, 11), guest_op::invalid);
+    {
+        const auto d = decode(ca(0, true, 10, 11));
+        check(d.length == 2 && d.jit_able && d.op == guest_op::subw && d.rd == 10 &&
+                  d.rs1 == 10 && d.rs2 == 11, "C.SUBW compact operands");
+    }
+    {
+        const auto d = decode(ca(1, true, 10, 11));
+        check(d.length == 2 && d.jit_able && d.op == guest_op::addw && d.rd == 10 &&
+                  d.rs1 == 10 && d.rs2 == 11, "C.ADDW compact operands");
+    }
     expect_non_jit(ca(2, true, 10, 11), guest_op::invalid);
     expect_non_jit(ca(3, true, 10, 11), guest_op::invalid);
 

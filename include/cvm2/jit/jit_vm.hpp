@@ -357,7 +357,7 @@ namespace cvm2::jit {
         static constexpr std::size_t pc_slot_count = std::size_t{1} << pc_slot_bits;
 
         vm_t vm_;
-        va_table va_table_;
+        va_table va_table_{512};
         jit_code_allocator allocator_;
         code_cache<Backend> cache_;
         jit_run_context ctx_{};

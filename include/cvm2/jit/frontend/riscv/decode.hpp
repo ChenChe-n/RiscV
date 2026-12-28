@@ -197,7 +197,15 @@ namespace cvm2::jit::frontend::riscv {
                     d.imm = c_ci_simm(inst);
                     d.jit_able = true;
                     return;
-                case 1: // C.ADDIW：RV64 字运算，交解释器
+                case 1: // C.ADDIW
+                    if (rd == 0)
+                        return; // reserved
+                    d.op = guest_op::addiw;
+                    d.rd = rd;
+                    d.rs1 = rd;
+                    d.rs2 = 0;
+                    d.imm = c_ci_simm(inst);
+                    d.jit_able = true;
                     return;
                 case 2: // C.LI
                     if (rd == 0)
@@ -260,12 +268,19 @@ namespace cvm2::jit::frontend::riscv {
                         d.jit_able = true;
                         return;
                     default: { // funct2 == 3
-                        if (((inst >> 12) & 1u) != 0)
-                            return; // C.SUBW / C.ADDW（RV64 字运算）及保留编码
                         const std::uint8_t funct2b = static_cast<std::uint8_t>((inst >> 5) & 3u);
                         d.rd = rs1_compact;
                         d.rs1 = rs1_compact;
                         d.rs2 = rd_compact;
+                        if (((inst >> 12) & 1u) != 0) {
+                            if (funct2b > 1)
+                                return; // reserved in RV64C
+                            d.op = funct2b == 0 ? guest_op::subw : guest_op::addw;
+                            d.funct3 = 0;
+                            d.funct7 = funct2b == 0 ? 0x20 : 0;
+                            d.jit_able = true;
+                            return;
+                        }
                         switch (funct2b) {
                         case 0:
                             d.op = guest_op::sub;

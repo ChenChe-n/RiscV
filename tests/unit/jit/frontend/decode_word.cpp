@@ -97,16 +97,19 @@ CVMT_CASE(riscv_decode_rv64w_rejects_illegal_encodings) {
     expect_rejected(r(0x10, 2, 1, 0, 3, 0x3B));
     expect_rejected(r(0x40, 2, 1, 0, 3, 0x3B));
 
-    // Compressed word operations stay interpreter-only.
+    // Compressed word operations normalize to the existing RV64I word ops.
     const auto addiw_c = decode(0x2285); // c.addiw x5, 1
-    check(addiw_c.length == 2 && addiw_c.op == guest_op::invalid && !addiw_c.jit_able,
-          "C.ADDIW remains non-JIT invalid");
+    check(addiw_c.length == 2 && addiw_c.op == guest_op::addiw && addiw_c.jit_able &&
+              addiw_c.rd == 5 && addiw_c.rs1 == 5 && addiw_c.imm == 1,
+          "C.ADDIW maps to ADDIW");
     const auto subw_c = decode(0x9D0D); // c.subw x10, x11
-    check(subw_c.length == 2 && subw_c.op == guest_op::invalid && !subw_c.jit_able,
-          "C.SUBW remains non-JIT invalid");
+    check(subw_c.length == 2 && subw_c.op == guest_op::subw && subw_c.jit_able &&
+              subw_c.rd == 10 && subw_c.rs1 == 10 && subw_c.rs2 == 11,
+          "C.SUBW maps to SUBW");
     const auto addw_c = decode(0x9D2D); // c.addw x10, x11
-    check(addw_c.length == 2 && addw_c.op == guest_op::invalid && !addw_c.jit_able,
-          "C.ADDW remains non-JIT invalid");
+    check(addw_c.length == 2 && addw_c.op == guest_op::addw && addw_c.jit_able &&
+              addw_c.rd == 10 && addw_c.rs1 == 10 && addw_c.rs2 == 11,
+          "C.ADDW maps to ADDW");
 }
 
 CVMT_CASE(riscv_decode_rv64w_classification_and_existing_ops_unchanged) {
