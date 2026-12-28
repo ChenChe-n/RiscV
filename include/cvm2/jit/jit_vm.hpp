@@ -731,7 +731,7 @@ namespace cvm2::jit {
             return t;
         }
 
-        trap_ptr fallback_fetched(std::uint64_t, std::uint32_t raw) {
+        CVM_FORCE_INLINE trap_ptr fallback_fetched(std::uint64_t, std::uint32_t raw) {
             ++jit_fallbacks_;
             last_jit_valid_ = false;
             last_steps_ = 0;
