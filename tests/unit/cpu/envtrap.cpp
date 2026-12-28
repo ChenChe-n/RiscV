@@ -46,7 +46,7 @@ namespace {
 
 CVMT_CASE(ecall_contract) {
         std::printf("-- ECALL --\n");
-        cvm2::vm<isa::rv32i> m{mem_size};
+        cvm2::test_vm<isa::rv32i> m{mem_size};
         m.mem().store<std::uint32_t>(base, ecall);
         m.mem().store<std::uint32_t>(base + 4, addi);
         m.regs().pc = base;
@@ -79,19 +79,19 @@ CVMT_CASE(ecall_contract) {
 CVMT_CASE(variants) {
         std::printf("-- 变体 --\n");
         {
-            cvm2::vm<isa::rv32i> m{mem_size};
+            cvm2::test_vm<isa::rv32i> m{mem_size};
             m.mem().store<std::uint32_t>(base, ebreak);
             m.regs().pc = base;
             take_call(m, call::type::ebreak, ebreak, 4);
         }
         {
-            cvm2::vm<isa::rv64i> m{mem_size};
+            cvm2::test_vm<isa::rv64i> m{mem_size};
             m.mem().store<std::uint32_t>(base, ecall);
             m.regs().pc = base;
             take_call(m, call::type::ecall, ecall, 4);
         }
         {
-            cvm2::vm<isa::rv32i, isa::c> m{mem_size};
+            cvm2::test_vm<isa::rv32i, isa::c> m{mem_size};
             m.mem().store<std::uint16_t>(base, c_ebreak);
             m.regs().pc = base;
             take_call(m, call::type::ebreak, c_ebreak, 2);
@@ -108,7 +108,7 @@ CVMT_CASE(reserved) {
         constexpr std::uint32_t mret = 0x3020'0073u;
 
         for (const std::uint32_t inst : {rs2_2, rd_1, rs1_1, wfi, mret}) {
-            cvm2::vm<isa::rv32i> m{mem_size};
+            cvm2::test_vm<isa::rv32i> m{mem_size};
             m.mem().store<std::uint32_t>(base, inst);
             m.regs().pc = base;
             const cvm2::trap_ptr         t = m.step();
@@ -121,7 +121,7 @@ CVMT_CASE(reserved) {
 
 CVMT_CASE(counters) {
         std::printf("-- 计数 --\n");
-        cvm2::vm<isa::rv32i, isa::zicntr> m{mem_size};
+        cvm2::test_vm<isa::rv32i, isa::zicntr> m{mem_size};
         m.mem().store<std::uint32_t>(base, ecall);
         m.mem().store<std::uint32_t>(base + 4, addi);
         m.regs().pc = base;
@@ -150,7 +150,7 @@ CVMT_CASE(counters) {
         constexpr std::uint16_t mhpmevent3 = 0x323;
 
         // Zihpm 关闭时地址不存在，读写均触发非法指令。
-        cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr> closed{mem_size};
+        cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr> closed{mem_size};
         closed.regs().x.st(1, 0x55);
         closed.mem().store<std::uint32_t>(base, csr_inst(2, 2, 0, mhpmcounter3));
         closed.regs().pc = base;
@@ -177,7 +177,7 @@ CVMT_CASE(counters) {
               "独立 PMU 兼容存根应读零且忽略写入");
 
         // Zihpm 开启时计数器与 event selector 都是硬连零；M 写入成功但无效果。
-        cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::zihpm> open{mem_size};
+        cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::zihpm> open{mem_size};
         open.regs().x.st(1, 0x55);
         open.mem().store<std::uint32_t>(base, csr_inst(1, 0, 1, mhpmcounter3));
         open.mem().store<std::uint32_t>(base + 4, csr_inst(2, 2, 0, mhpmcounter3));
@@ -193,7 +193,7 @@ CVMT_CASE(counters) {
         check(static_cast<bool>(open.step()), "RV64 不应实现 RV32 HPM 高半部 CSR");
 
         // RV32 的机器 counter/event 高半部也必须存在为零，写入被忽略。
-        cvm2::vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::zihpm> rv32{mem_size};
+        cvm2::test_vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::zihpm> rv32{mem_size};
         constexpr std::uint16_t mhpmcounter3h = 0xB83;
         constexpr std::uint16_t mhpmevent3h = 0x723;
         rv32.regs().x.st(1, 0x1234);
@@ -209,7 +209,7 @@ CVMT_CASE(counters) {
 
         constexpr std::uint64_t hpm3_enable = std::uint64_t{1} << 3;
         constexpr std::uint16_t u_hpmcounter3 = 0xC03;
-        cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::zihpm, isa::mode_s, isa::mode_u>
+        cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::zihpm, isa::mode_s, isa::mode_u>
             priv64{mem_size};
         priv64.mem().pmp().set_addr(0, 0x4000 >> 2);
         priv64.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |
@@ -257,7 +257,7 @@ CVMT_CASE(counters) {
 
         // RV32 的高半部用户视图也按计数器编号 3 检查 mcounteren/scounteren。
         constexpr std::uint16_t u_hpmcounter3h = 0xC83;
-        cvm2::vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::zihpm, isa::mode_s, isa::mode_u>
+        cvm2::test_vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::zihpm, isa::mode_s, isa::mode_u>
             priv32{mem_size};
         priv32.mem().pmp().set_addr(0, 0x4000 >> 2);
         priv32.mem().pmp().set_cfg(0, cvm2::detail::memory::pmp_file::r |

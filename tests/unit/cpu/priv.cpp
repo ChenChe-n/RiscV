@@ -26,7 +26,7 @@ namespace {
     using cvm2::mode_s;
     using cvm2::mode_u;
 
-    using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr, isa::zifencei,
+    using vm_t = cvm2::test_vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr, isa::zifencei,
                          isa::mode_s, isa::mode_u, isa::sv39>;
 
 
@@ -354,14 +354,14 @@ CVMT_CASE(basics) {
         check((status >> 63) == 0, "没有 F / V 时 SD 不该置起");
 
         // MPRV 只在实现 U-mode 时可写；没有 U-mode 的配置应继续硬连零。
-        cvm2::vm<isa::rv64i, isa::zicsr> no_u{mem_size};
+        cvm2::test_vm<isa::rv64i, isa::zicsr> no_u{mem_size};
         check(no_u.regs().csr.write(csr_mstatus, cvm2::detail::reg::status_bits::mprv),
               "no-U configuration accepts an mstatus write");
         check((get_csr(no_u, csr_mstatus) & cvm2::detail::reg::status_bits::mprv) == 0,
               "MPRV remains WARL zero when U-mode is not implemented");
 
         // 有 V 时初始 VS 报脏，SD 随之置起；sstatus 也必须暴露状态位。
-        cvm2::vm<isa::rv64i, isa::v, isa::zicsr, isa::mode_s, isa::mode_u> mv{mem_size};
+        cvm2::test_vm<isa::rv64i, isa::v, isa::zicsr, isa::mode_s, isa::mode_u> mv{mem_size};
         const std::uint64_t vst = get_csr(mv, csr_mstatus);
         check(((vst >> 9) & 3) == 3, "有 V 时 mstatus.VS 初始为 Dirty");
         check((vst >> 63) != 0, "VS 脏则 mstatus.SD 应置起");
@@ -376,7 +376,7 @@ CVMT_CASE(basics) {
               "sstatus 反映 VS=Off");
 
         // 无 V 的监督配置中，VS / SD 在两个 CSR 视图里都应为零。
-        cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u> mnv{mem_size};
+        cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u> mnv{mem_size};
         const std::uint64_t nvst = get_csr(mnv, csr_mstatus);
         check(((nvst >> 9) & 3) == 0, "没有 V 时 mstatus.VS 应为 0");
         check((nvst >> 63) == 0, "没有 V / F 时 mstatus.SD 应为 0");
@@ -388,7 +388,7 @@ CVMT_CASE(basics) {
         check(((status >> 11) & 3) == 0, "复位时 MPP 是最低权限级");
 
         // 有 F 时初始浮点状态报脏，SD 随之置起；RV32 的 SD 落在 bit 31
-        cvm2::vm<isa::rv64i, isa::f, isa::zicsr> mf{mem_size};
+        cvm2::test_vm<isa::rv64i, isa::f, isa::zicsr> mf{mem_size};
         const std::uint64_t fst = get_csr(mf, csr_mstatus);
         check(((fst >> 13) & 3) == 3, "有 F 时 FS 初始为 Dirty");
         check((fst >> 63) != 0, "FS 脏则 SD 应置起");
@@ -400,7 +400,7 @@ CVMT_CASE(basics) {
         // sstatus 是 mstatus 的切片，FS / VS 与 SD 这几个只读汇总位也要透出来。
         // 内核拿 FS 决定要不要保存与恢复浮点寄存器：漏掉它，上下文切换就会
         // 当成「浮点没在用」而跳过，换回来的任务浮点寄存器里是别人的值
-        cvm2::vm<isa::rv64i, isa::f, isa::zicsr, isa::mode_s, isa::mode_u> msf{mem_size};
+        cvm2::test_vm<isa::rv64i, isa::f, isa::zicsr, isa::mode_s, isa::mode_u> msf{mem_size};
         const std::uint64_t sst = get_csr(msf, csr_sstatus);
         check(((sst >> 13) & 3) == 3, "sstatus 也要看得见 FS 脏");
         check((sst >> 63) != 0, "sstatus 的 SD 应随 FS 置起");
@@ -409,13 +409,13 @@ CVMT_CASE(basics) {
         check(((get_csr(msf, csr_mstatus) >> 13) & 3) == 0,
               "sstatus 写 FS=Off 同步更新 mstatus");
 
-        cvm2::vm<isa::rv32i, isa::f, isa::zicsr> m32f{mem_size};
+        cvm2::test_vm<isa::rv32i, isa::f, isa::zicsr> m32f{mem_size};
         const std::uint64_t st32 = get_csr(m32f, csr_mstatus);
         check(((st32 >> 31) & 1) == 1, "RV32 的 SD 是 bit 31");
         check(((st32 >> 32) & 3) == 0, "RV32 不该有 UXL");
 
         // 32 位机器没有 UXL 字段
-        cvm2::vm<isa::rv32i, isa::zicsr, isa::mode_s, isa::mode_u> m32{mem_size};
+        cvm2::test_vm<isa::rv32i, isa::zicsr, isa::mode_s, isa::mode_u> m32{mem_size};
         check(((get_csr(m32, csr_mstatus) >> 32) & 3) == 0, "RV32 不该有 UXL");
     }
 
@@ -998,7 +998,7 @@ CVMT_CASE(privileged_instructions) {
         }
         // U-only profiles do not register SFENCE.VMA and U execution traps if reached.
         {
-            using u_only = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_u>;
+            using u_only = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_u>;
             check(cvm2::detail::exec::lookup(vm_t::cpu_t::inst_map, sfence_vma) != nullptr,
                   "configuration with S-mode registers SFENCE.VMA");
             check(cvm2::detail::exec::lookup(u_only::cpu_t::inst_map, sfence_vma) == nullptr,
@@ -1127,7 +1127,7 @@ CVMT_CASE(misc_csr) {
     // -------------------------------------------------- Sstc 的开关与位宽
     // RV32 上 STCE 在 menvcfgh 的 bit 31、stimecmp 拆成高低两个 32 位视图
 
-    using vm32_t = cvm2::vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::mode_s, isa::mode_u,
+    using vm32_t = cvm2::test_vm<isa::rv32i, isa::zicsr, isa::zicntr, isa::mode_s, isa::mode_u,
                            isa::sv32>;
 
 CVMT_CASE(stce) {

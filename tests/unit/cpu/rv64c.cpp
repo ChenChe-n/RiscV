@@ -11,7 +11,7 @@
 namespace {
     namespace isa = cvm2::isa;
     using cvm2test::check;
-    using machine = cvm2::vm<isa::rv64i, isa::c, isa::f, isa::d>;
+    using machine = cvm2::test_vm<isa::rv64i, isa::c, isa::f, isa::d>;
     constexpr std::uint64_t code = 0x1000;
     constexpr std::uint64_t data = 0x2000;
 

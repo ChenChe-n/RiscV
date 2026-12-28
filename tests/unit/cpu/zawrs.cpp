@@ -25,8 +25,8 @@ namespace {
     struct test_io {};
 
     template <class... Ext>
-    cvm2::trap_ptr run_vm(cvm2::vm<Ext...>& m, std::uint32_t raw) {
-        using cpu_t = typename cvm2::vm<Ext...>::cpu_t;
+    cvm2::trap_ptr run_vm(cvm2::test_vm<Ext...>& m, std::uint32_t raw) {
+        using cpu_t = typename cvm2::test_vm<Ext...>::cpu_t;
         return cvm2::detail::exec::execute(cpu_t::inst_map, m.regs(), m.mem(), m.io(), raw);
     }
 
@@ -99,8 +99,8 @@ CVMT_CASE(zawrs_dispatch_gating) {
     check(sizeof(base::inst_map) == sizeof(with_zawrs::inst_map),
           "Zawrs adds no table or register state");
 
-    cvm2::vm<isa::rv64i> without{0x4000};
-    cvm2::vm<isa::rv64i, isa::zawrs> enabled{0x4000};
+    cvm2::test_vm<isa::rv64i> without{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::zawrs> enabled{0x4000};
     check(static_cast<bool>(run_vm(without, zawrs::wrs_nto_encoding)),
           "WRS.NTO is illegal when Zawrs is disabled");
     check(!run_vm(enabled, zawrs::wrs_nto_encoding),

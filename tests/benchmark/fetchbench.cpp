@@ -10,12 +10,13 @@
 #include <cstdio>
 
 #include "cvm2/cvm2.hpp"
+#include "framework/test_vm.hpp"
 
 namespace {
 
     namespace isa = cvm2::isa;
     namespace enc = cvm2::detail::decode;
-    using vm_t = cvm2::vm<isa::rv64i, isa::c>;
+    using vm_t = cvm2::test_vm<isa::rv64i, isa::c>;
     using steady_clock = std::chrono::steady_clock;
 
     constexpr std::uint64_t mem_size = 1u << 20;

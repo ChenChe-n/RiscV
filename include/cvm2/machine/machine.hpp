@@ -182,6 +182,17 @@ namespace cvm2 {
                 return false;
         }
 
+        /// JIT 块在块尾统一退休 N 条普通指令后的中断采样；不改变现有 step() 路径。
+        /// cycle/instret/steps 计数由调用方（jit_vm）按退休条数累加。
+        void jit_block_sample_irqs() noexcept {
+            if constexpr (privileged) {
+                if (regs_.csr.waiting())
+                    return;
+                sample_irqs(regs_);
+                detail::deliver::take_interrupt(regs_, mem_);
+            }
+        }
+
         /// 宿主注入一次唤醒：设备事件、宿主定时器或调试请求都走这里。
         /// 规范允许 WFI 因任何原因结束，下一次单步会让它退休。
         /// 只在等待态接受，免得提前调用留下的标志误唤醒后面某条 WFI

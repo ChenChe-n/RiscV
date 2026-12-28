@@ -1,4 +1,4 @@
-﻿# 测试目标一览：unit 自包含，differential 依赖 QEMU/riscv-tests，benchmark 按需用交叉工具链。
+# 测试目标一览：unit 自包含，differential 依赖 QEMU/riscv-tests，benchmark 按需用交叉工具链。
 # 外部工具缺失时用例自报返回码 77，ctest 计 skipped，不判失败。
 #
 #   ctest --preset gcc       全部注册用例
@@ -19,6 +19,10 @@ target_link_libraries(cvm_flags INTERFACE Threads::Threads)
 target_include_directories(cvm_flags INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(cvm_flags INTERFACE
     CVM_TEST_OUTPUT_DIR="${CMAKE_BINARY_DIR}/test-output")
+if(CVM_TEST_JIT)
+    target_compile_definitions(cvm_flags INTERFACE CVM_TEST_JIT=1)
+    target_link_libraries(cvm_flags INTERFACE cvm_jit_platform)
+endif()
 if(MSVC)
     # /wd4458、/wd4459 是「局部名遮蔽成员 / 遮蔽全局」，对应 gcc 的 -Wshadow——
     # 那一档在 gcc 侧本来就没开，MSVC 侧也不单方面加码。
@@ -82,6 +86,9 @@ foreach(t difftest fptest rvtests)
     add_executable(${t} differential/${t}.cpp)
     target_link_libraries(${t} PRIVATE cvm cvm_flags)
 endforeach()
+# JIT 差分（QEMU/解释器三方比对；需 WSL/riscv64-unknown-elf-gcc/qemu-system-riscv64，手动运行）
+add_executable(jit_diff differential/jit_diff.cpp)
+target_link_libraries(jit_diff PRIVATE cvm cvm_flags cvm_jit_platform)
 
 # ---- 基准：只看退化趋势，不判对错 ----
 foreach(t bench fetchbench stepfetchbench fpbench)
@@ -95,13 +102,50 @@ foreach(t isabench mixbench primebench)
     target_link_libraries(${t} PRIVATE cvm cvm_flags)
 endforeach()
 
-# ---- JIT 公共层：代码分配器/双映射（平台绑定在宿主侧） ----
-if(WIN32)
-    set(CVM_JIT_MEM_SOURCE ${CMAKE_SOURCE_DIR}/examples/linux-console/jit/jit_mem_win.cpp)
-else()
-    set(CVM_JIT_MEM_SOURCE ${CMAKE_SOURCE_DIR}/examples/linux-console/jit/jit_mem_posix.cpp)
-endif()
-add_executable(jit_allocator unit/jit/allocator.cpp ${CVM_JIT_MEM_SOURCE})
-target_link_libraries(jit_allocator PRIVATE cvm cvm_flags)
+# ---- JIT 公共层：代码分配器/双映射（平台绑定在 cvm_jit_platform） ----
+function(cvm_jit_test case_name source)
+    add_executable(jit_${case_name} ${source})
+    target_link_libraries(jit_${case_name} PRIVATE cvm cvm_flags cvm_jit_platform)
+    add_test(NAME unit.jit.${case_name} COMMAND jit_${case_name})
+    set_tests_properties(unit.jit.${case_name} PROPERTIES
+        LABELS "unit"
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        SKIP_RETURN_CODE 77)
+endfunction()
+
+add_executable(jit_allocator unit/jit/cache/allocator.cpp)
+target_link_libraries(jit_allocator PRIVATE cvm cvm_flags cvm_jit_platform)
 add_test(NAME unit.jit.allocator COMMAND jit_allocator)
 set_tests_properties(unit.jit.allocator PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} SKIP_RETURN_CODE 77)
+
+add_executable(jit_vm unit/jit/control/jit_vm.cpp)
+target_link_libraries(jit_vm PRIVATE cvm cvm_flags cvm_jit_platform)
+add_test(NAME unit.jit.vm COMMAND jit_vm)
+set_tests_properties(unit.jit.vm PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} SKIP_RETURN_CODE 77)
+
+cvm_jit_test(alu unit/jit/arch/x86_64/alu.cpp)
+cvm_jit_test(shift unit/jit/arch/x86_64/shift.cpp)
+cvm_jit_test(upper unit/jit/arch/x86_64/upper.cpp)
+cvm_jit_test(x86_64_emitter unit/jit/arch/x86_64/emitter.cpp)
+cvm_jit_test(frontend_decode unit/jit/frontend/decode.cpp)
+cvm_jit_test(memory_va_table unit/jit/memory/va_table.cpp)
+cvm_jit_test(memory_query unit/jit/memory/query.cpp)
+cvm_jit_test(cache_code_cache unit/jit/cache/code_cache.cpp)
+cvm_jit_test(riscv_backend unit/jit/arch/riscv/backend.cpp)
+cvm_jit_test(block_append unit/jit/cache/block_append.cpp)
+cvm_jit_test(x64_load_store unit/jit/arch/x86_64/load_store.cpp)
+cvm_jit_test(control_load_store unit/jit/control/load_store.cpp)
+cvm_jit_test(control_step_debug unit/jit/control/step_debug.cpp)
+cvm_jit_test(frontend_decode_c unit/jit/frontend/decode_c.cpp)
+cvm_jit_test(control_compressed unit/jit/control/compressed.cpp)
+cvm_jit_test(memory_write_hook unit/jit/memory/write_hook.cpp)
+cvm_jit_test(memory_msvc_layout unit/jit/memory/msvc_layout.cpp)
+cvm_jit_test(riscv_runtime unit/jit/arch/riscv/runtime.cpp)
+cvm_jit_test(riscv_load_store_runtime unit/jit/arch/riscv/load_store_runtime.cpp)
+cvm_jit_test(cache_invalidate_perf unit/jit/cache/invalidate_perf.cpp)
+cvm_jit_test(frontend_decode_word unit/jit/frontend/decode_word.cpp)
+cvm_jit_test(x64_word unit/jit/arch/x86_64/word.cpp)
+cvm_jit_test(riscv_word_golden unit/jit/arch/riscv/word_golden.cpp)
+cvm_jit_test(riscv_word_runtime unit/jit/arch/riscv/word_runtime.cpp)
+cvm_jit_test(riscv_vm_runtime unit/jit/arch/riscv/vm_runtime.cpp)
+cvm_jit_test(control_fast_path unit/jit/control/fast_path.cpp)

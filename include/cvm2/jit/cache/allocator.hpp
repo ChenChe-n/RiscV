@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "cvm2/jit/code_memory.hpp"
+#include "cvm2/jit/cache/code_memory.hpp"
 
 namespace cvm2::jit {
 
@@ -71,9 +71,17 @@ namespace cvm2::jit {
                 auto& a = st.arenas[ai];
                 if (a.rw == nullptr)
                     continue;
-                const auto off = static_cast<std::size_t>(s.rw - a.rw);
-                if (s.rw >= a.rw && off + s.capacity <= a.bytes) {
+                const auto addr = reinterpret_cast<std::uintptr_t>(s.rw);
+                const auto base = reinterpret_cast<std::uintptr_t>(a.rw);
+                if (addr >= base && addr - base <= a.bytes &&
+                    s.capacity <= a.bytes - static_cast<std::size_t>(addr - base)) {
+                    const auto off = static_cast<std::size_t>(addr - base);
+                    for (const auto& free : st.free_slots)
+                        if (free.first == ai && free.second == off)
+                            return;
                     st.free_slots.emplace_back(ai, off);
+                    if (st.allocated != 0)
+                        --st.allocated;
                     return;
                 }
             }

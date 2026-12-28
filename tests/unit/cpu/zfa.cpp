@@ -21,8 +21,8 @@ namespace {
     using zfa_d = cvm2::vcpu<isa::rv64i, isa::f, isa::d, isa::zfa>;
 
     template <class... Ext>
-    cvm2::trap_ptr run(cvm2::vm<Ext...>& m, std::uint32_t inst) {
-        using cpu_t = typename cvm2::vm<Ext...>::cpu_t;
+    cvm2::trap_ptr run(cvm2::test_vm<Ext...>& m, std::uint32_t inst) {
+        using cpu_t = typename cvm2::test_vm<Ext...>::cpu_t;
         return cvm2::detail::exec::execute(cpu_t::inst_map, m.regs(), m.mem(), m.io(), inst);
     }
 
@@ -49,15 +49,15 @@ namespace {
 CVMT_CASE(zfa_s_d_gating) {
     static_assert(sizeof(typename f_only::regs_t) == sizeof(typename zfa_f::regs_t));
     static_assert(sizeof(typename d_only::regs_t) == sizeof(typename zfa_d::regs_t));
-    cvm2::vm<isa::rv64i, isa::f> f{0x4000};
-    cvm2::vm<isa::rv64i, isa::f, isa::d> d{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f> f{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::d> d{0x4000};
     const auto fli_s = r(3, 0, 0, 1, 0x78);
     const auto fli_d = r(3, 0, 0, 1, 0x79);
     check(static_cast<bool>(run(f, fli_s)), "FLI.S remains illegal without Zfa");
     check(static_cast<bool>(run(d, fli_d)), "FLI.D remains illegal without Zfa");
     check(sizeof(f_only::inst_map) < sizeof(zfa_f::inst_map), "Zfa S handlers exist only when enabled");
     check(sizeof(d_only::inst_map) < sizeof(zfa_d::inst_map), "Zfa D handlers exist only when enabled");
-    cvm2::vm<isa::rv64i, isa::f, isa::zfa> s_only{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::zfa> s_only{0x4000};
     const std::uint32_t d_only_zfa[] = {
         fli_d,
         r(3, 2, 1, 2, 0x15), // FMINM.D
@@ -76,7 +76,7 @@ CVMT_CASE(zfa_s_d_gating) {
 }
 
 CVMT_CASE(zfa_fli_reserved_fields_trap_without_state_changes) {
-    cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
     constexpr std::uint64_t destination_before = 0x0123456789ABCDEFull;
     constexpr std::uint32_t flags_before = (3u << 5) | 0x09u;
     const std::array<std::uint32_t, 4> reserved{
@@ -99,8 +99,8 @@ CVMT_CASE(zfa_fli_reserved_fields_trap_without_state_changes) {
     }
 }
 CVMT_CASE(zfa_fli_s_d_tables) {
-    cvm2::vm<isa::rv64i, isa::f, isa::zfa> s{0x4000};
-    cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfa> d{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::zfa> s{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zfa> d{0x4000};
     for (std::uint8_t i = 0; i < 32; ++i) {
         check(!run(s, r(3, 0, i, 1, 0x78)), "FLI.S executes for each immediate");
         check(s.regs().f.ld(3) == (0xFFFF'FFFF'0000'0000ull | fli_s_expected[i]), "FLI.S exact constant bits and NaN boxing");
@@ -112,7 +112,7 @@ CVMT_CASE(zfa_fli_s_d_tables) {
 }
 
 CVMT_CASE(zfa_d_minmax_and_quiet_compare) {
-    cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
     constexpr std::uint64_t qnan = 0x7FF8000000000001ull;
     constexpr std::uint64_t snan = 0x7FF0000000000001ull;
     m.regs().f.st(10, qnan);
@@ -169,7 +169,7 @@ CVMT_CASE(zfa_d_minmax_and_quiet_compare) {
 
 
 CVMT_CASE(zfa_s_minmax_and_quiet_compare) {
-    cvm2::vm<isa::rv64i, isa::f, isa::zfa> m{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::zfa> m{0x4000};
     constexpr std::uint32_t qnan = 0x7FC00001u;
     constexpr std::uint32_t snan = 0x7F800001u;
     m.regs().f.st(10, 0xFFFF'FFFF'0000'0000ull | qnan);
@@ -221,7 +221,7 @@ CVMT_CASE(zfa_s_minmax_and_quiet_compare) {
           "FLTQ.S returns false and raises NV for sNaN");
 }
 CVMT_CASE(zfa_fround_s_d) {
-    cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
     m.regs().f.st(10, 0xFFFF'FFFF'3FC0'0000ull); // 1.5f
     m.regs().f.st(11, 0x3FF8000000000000ull);    // 1.5
     check(!run(m, r(12, 0, 10, 4, 0x20)), "FROUND.S executes");
@@ -243,7 +243,7 @@ CVMT_CASE(zfa_fround_s_d) {
 }
 
 CVMT_CASE(zfa_rounding_mode_matrix_and_dynamic_frm) {
-    cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
     // Halfway values distinguish all five architectural rounding modes.
     m.regs().f.st(10, 0xFFFF'FFFF'4020'0000ull); // +2.5f
     m.regs().f.st(11, 0xC004000000000000ull);    // -2.5
@@ -310,7 +310,7 @@ CVMT_CASE(zfa_rounding_mode_matrix_and_dynamic_frm) {
 }
 
 CVMT_CASE(zfa_froundnx_static_modes_flags_and_reserved_rm) {
-    cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
     constexpr std::uint32_t positive_s[5] = {
         0x40000000u, 0x40000000u, 0x40000000u, 0x40400000u, 0x40400000u};
     constexpr std::uint64_t negative_d[5] = {
@@ -376,7 +376,7 @@ CVMT_CASE(zfa_froundnx_static_modes_flags_and_reserved_rm) {
     }
 }
 CVMT_CASE(zfa_fround_nan_canonicalization) {
-    cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
     constexpr std::uint32_t qnan_s = 0xFFC12345u;
     constexpr std::uint32_t snan_s = 0xFF812345u;
     constexpr std::uint64_t qnan_d = 0xFFF8000000001234ull;
@@ -413,7 +413,7 @@ CVMT_CASE(zfa_fround_nan_canonicalization) {
     check_d(snan_d, 5, 0x10);
 }
 CVMT_CASE(zfa_minmax_and_quiet_compare_ordering) {
-    cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
     m.regs().f.st(10, 0xFFFF'FFFF'3F80'0000ull); // +1.0f
     m.regs().f.st(11, 0xFFFF'FFFF'4000'0000ull); // +2.0f
     check(!run(m, r(12, 2, 11, 10, 0x14)), "FMINM.S executes for finite operands");
@@ -474,7 +474,7 @@ CVMT_CASE(zfa_minmax_and_quiet_compare_ordering) {
 }
 
 CVMT_CASE(zfa_fcvtmod_w_d) {
-    cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zfa> m{0x4000};
     auto run_mod = [&](std::uint64_t input) {
         m.regs().f.st(10, input);
         m.regs().f.fcsr = 0;

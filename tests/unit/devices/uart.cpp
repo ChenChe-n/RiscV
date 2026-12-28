@@ -31,9 +31,9 @@ namespace {
     constexpr std::uint16_t csr_mtvec   = 0x305;
     constexpr std::uint16_t csr_mcause  = 0x342;
 
-    using vm_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::vio_uart>;
+    using vm_t = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::vio_uart>;
     /// 中断线直连机器外部中断位的那条旧路径要有可交付的特权级
-    using irq_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u, isa::vio_uart>;
+    using irq_t = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u, isa::vio_uart>;
 
     static_assert(vm_t::windowed);
     static_assert(vm_t::memory_t::window_layout().size() == 1);

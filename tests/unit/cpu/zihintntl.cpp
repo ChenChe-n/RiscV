@@ -57,7 +57,7 @@ CVMT_CASE(zihintntl_gating) {
 }
 
 CVMT_CASE(zihintntl_semantics) {
-    using plain = cvm2::vm<isa::rv64i, isa::zihintntl>;
+    using plain = cvm2::test_vm<isa::rv64i, isa::zihintntl>;
     plain m{0x4000};
     constexpr std::uint64_t base = 0x1000;
     for (const auto inst : ntl) {
@@ -71,7 +71,7 @@ CVMT_CASE(zihintntl_semantics) {
         check(m.regs().x.ld(0) == 0, "NTL 不应改变零寄存器");
     }
 
-    using compressed = cvm2::vm<isa::rv64i, isa::c, isa::zihintntl>;
+    using compressed = cvm2::test_vm<isa::rv64i, isa::c, isa::zihintntl>;
     compressed cm{0x4000};
     for (const auto inst : c_ntl) {
         cm.regs().pc = base;

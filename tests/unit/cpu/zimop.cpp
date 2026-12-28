@@ -14,7 +14,7 @@ namespace {
 
     template <class... Ext>
     void run(std::uint32_t inst, std::uint8_t rd) {
-        cvm2::vm<Ext...> m{0x4000};
+        cvm2::test_vm<Ext...> m{0x4000};
         m.regs().pc = static_cast<decltype(m.regs().pc)>(base);
         m.regs().x.st(rd, 0xDEAD'BEEF);
         m.regs().x.st(6, 0x1234);
@@ -41,7 +41,7 @@ namespace {
 
     template <class... Ext>
     bool illegal(std::uint32_t inst) {
-        cvm2::vm<Ext...> m{0x4000};
+        cvm2::test_vm<Ext...> m{0x4000};
         m.regs().pc = static_cast<decltype(m.regs().pc)>(base);
         m.mem().template store<std::uint32_t>(base, inst);
         const auto trap = m.step();

@@ -24,6 +24,7 @@
 #include "cvm2/memory/sv32.hpp"
 #include "cvm2/memory/sv39.hpp"
 #include "cvm2/memory/window.hpp"
+#include "cvm2/jit/memory/write_hook.hpp"
 
 namespace cvm2 {
 
@@ -91,6 +92,12 @@ namespace cvm2 {
                       "memory: sv39 只用于 RV64");
 
     public:
+        struct jit_page_info {
+            std::uint64_t pa_page = 0;
+            std::byte* host_page = nullptr;
+            std::uint64_t version = 0;
+            std::uint8_t permissions = 0;
+        };
         using base_t::fetch;
         using base_t::load;
         using base_t::load_code;
@@ -124,11 +131,17 @@ namespace cvm2 {
         trap_ptr map_borrowed(std::uint64_t pa, std::byte* host, std::uint64_t len, bool readonly) {
             if constexpr (requires { std::declval<base_t&>().bump_version(); })
                 base_t::bump_version();
-            return base_t::map_borrowed(pa, host, len, readonly);
+            base_t::jit_bump_generation();
+            trap_ptr err = base_t::map_borrowed(pa, host, len, readonly);
+            // 新挂上的宿主缓冲可能已有内容：按被覆盖的物理范围作废 JIT 块
+            if (!err && len != 0 && cvm2::jit::active_write_hooks() != 0) [[unlikely]]
+                cvm2::jit::notify_write_from(this->jit_source_id(), pa, len);
+            return err;
         }
         trap_ptr unmap(std::uint64_t pa, std::uint64_t len) {
             if constexpr (requires { std::declval<base_t&>().bump_version(); })
                 base_t::bump_version();
+            base_t::jit_bump_generation();
             return base_t::unmap(pa, len);
         }
 
@@ -138,6 +151,59 @@ namespace cvm2 {
         /// 物理地址上界
         std::uint64_t size() const noexcept {
             return this->limit();
+        }
+
+        /// Resolve one VA page for JIT use through each authoritative access path.
+        /// This preserves current U/S, SUM, MXR and PMP semantics and rejects
+        /// pages that cannot safely be addressed as resident ordinary RAM.
+        bool jit_query_page(std::uint64_t va, jit_page_info& out) const {
+            const auto px = this->phys_of(va, page_fault::access::instruction);
+            std::uint8_t permissions = 0;
+            const auto pr = this->phys_of(va, page_fault::access::load);
+            const auto pw = this->phys_of(va, page_fault::access::store);
+            const auto page_of = [](const phys_result& p) {
+                return p.pa & ~(base_t::page_size - 1);
+            };
+            const std::uint64_t page = !px.err ? page_of(px) :
+                                      !pr.err ? page_of(pr) :
+                                      !pw.err ? page_of(pw) : 0;
+            if (px.err && pr.err && pw.err)
+                return false;
+            if (!base_t::jit_ram_page(page))
+                return false;
+
+            if (!pr.err && page_of(pr) == page &&
+                base_t::allows(pr.pa, detail::memory::pmp_access::read, false))
+                permissions |= 1;
+            if (!pw.err && page_of(pw) == page &&
+                base_t::allows(pw.pa, detail::memory::pmp_access::write, false) &&
+                base_t::jit_writable_page(page))
+                permissions |= 2;
+            if (!px.err && page_of(px) == page &&
+                base_t::allows(px.pa, detail::memory::pmp_access::execute, true))
+                permissions |= 4;
+            if (permissions == 0)
+                return false;
+            auto* host = base_t::jit_host_ptr(page);
+            if (host == nullptr)
+                return false;
+            out = {page, host, jit_version(), permissions};
+            return true;
+        }
+
+        std::uint64_t jit_version() const noexcept {
+            // 特权级/上下文/映射变化走存储基类的代数，PMP 条目另有一个代数
+            return base_t::jit_generation() ^
+                   (base_t::pmp_generation() * 0x9E37'79B9'7F4A'7C15ull);
+        }
+
+        /// 特权级变化会翻转 PMP 判定，JIT 条目因此作废；分页配置的
+        /// 特权级/SUM/MXR 变化走 set_ctx，不经过这里
+        void set_priv(mode code, mode data) noexcept
+            requires requires(base_t& b) { b.set_priv(code, data); }
+        {
+            base_t::set_priv(code, data);
+            base_t::jit_bump_generation();
         }
 
         /// CMO management 地址翻译。Sv39 使用 store-side A/D 与特权级检查，
@@ -198,7 +264,11 @@ namespace cvm2 {
                 if (!resv_.idle()) [[unlikely]]
                     note_store(va, sizeof(T));
             }
-            return base_t::store(va, value);
+            trap_ptr err = base_t::store(va, value);
+            // 失败的写不通知；成功之后才按实际物理范围通知 JIT
+            if (!err) [[likely]]
+                jit_after_store(va, sizeof(T));
+            return err;
         }
 
         /// 宿主对物理视图的单值写：成功后使相交的 LR/SC 保留失效。
@@ -210,6 +280,8 @@ namespace cvm2 {
             if (!err) {
                 if constexpr (has_a)
                     resv_.note_store(pa, sizeof(T));
+                if (cvm2::jit::active_write_hooks() != 0) [[unlikely]]
+                    cvm2::jit::notify_write_from(this->jit_source_id(), pa, sizeof(T));
             }
             return err;
         }
@@ -224,7 +296,12 @@ namespace cvm2 {
             }
             if constexpr (requires { std::declval<base_t&>().bump_version(); })
                 base_t::bump_version();
-            return base_t::write(pa, buf, len);
+            base_t::jit_bump_generation();
+            trap_ptr err = base_t::write(pa, buf, len);
+            // 成功才通知：只读页中途失败的部分写不触发失效
+            if (!err && len != 0 && cvm2::jit::active_write_hooks() != 0) [[unlikely]]
+                cvm2::jit::notify_write_from(this->jit_source_id(), pa, len);
+            return err;
         }
 
         /// 栅栏指令的失效出口；没有翻译缓存的机器不存在这个成员
@@ -232,6 +309,14 @@ namespace cvm2 {
             requires requires { std::declval<base_t&>().bump_version(); }
         {
             base_t::bump_version();
+            base_t::jit_bump_generation();
+        }
+
+        void set_ctx(const detail::memory::mmu_ctx& ctx) noexcept
+            requires requires(base_t& b) { b.set_ctx(ctx); }
+        {
+            base_t::set_ctx(ctx);
+            base_t::jit_bump_generation();
         }
 
         /// 保留集；未启用 A 时不存在
@@ -315,6 +400,35 @@ namespace cvm2 {
                 }
             }
             resv_.note_store(first.pa, len);
+        }
+
+        /// 成功写之后的 JIT 通知入口。没有监听者时只有一次原子 load 加分支，
+        /// 翻译与通知留给 noinline 慢路径，避免拖累无 JIT 的常态写。
+        CVM_FORCE_INLINE void jit_after_store(std::uint64_t va, std::uint64_t len) noexcept {
+            if (cvm2::jit::active_write_hooks() == 0) [[likely]]
+                return;
+            jit_after_store_slow(va, len);
+        }
+
+        /// 分页下跨页的两段物理地址可能不相邻，分别通知；裸模式下物理连续。
+        /// 只有 base_t::store 已成功返回才会走到这里。
+        CVM_NOINLINE void jit_after_store_slow(std::uint64_t va, std::uint64_t len) noexcept {
+            phys_result first = this->phys_of(va, page_fault::access::store);
+            if (first.err) [[unlikely]]
+                return;
+            const void* const source = this->jit_source_id();
+            if constexpr (base_t::has_ctx) {
+                if (detail::memory::page_cross(va, len)) {
+                    const std::uint64_t room =
+                        base_t::page_size - (va & (base_t::page_size - 1));
+                    cvm2::jit::notify_write_from(source, first.pa, room);
+                    phys_result tail = this->phys_of(va + room, page_fault::access::store);
+                    if (!tail.err)
+                        cvm2::jit::notify_write_from(source, tail.pa, len - room);
+                    return;
+                }
+            }
+            cvm2::jit::notify_write_from(source, first.pa, len);
         }
 
         CVM_NO_UNIQUE_ADDRESS std::conditional_t<has_a, detail::memory::reservation,

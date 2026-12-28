@@ -5,7 +5,7 @@
 #include <cstring>
 
 #include "cvm2/cvm2.hpp"
-#include "cvm2/jit/allocator.hpp"
+#include "cvm2/jit/cache/allocator.hpp"
 
 #include "framework/framework.hpp"
 

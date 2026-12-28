@@ -16,7 +16,7 @@ namespace {
 
     template <class... Ext>
     std::uint64_t run(std::uint32_t inst, std::uint64_t a, std::uint64_t index = 0) {
-        cvm2::vm<Ext...> machine{0x4000};
+        cvm2::test_vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         machine.regs().x.st(6, a);
         machine.regs().x.st(7, index);
@@ -37,7 +37,7 @@ namespace {
 
     template <class... Ext>
     bool illegal(std::uint32_t inst) {
-        cvm2::vm<Ext...> machine{0x4000};
+        cvm2::test_vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         machine.mem().template store<std::uint32_t>(base, inst);
         const auto trap = machine.step();
@@ -46,7 +46,7 @@ namespace {
 
     template <class... Ext>
     void illegal_preserves_state(std::uint32_t inst) {
-        cvm2::vm<Ext...> machine{0x4000};
+        cvm2::test_vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         machine.regs().x.st(5, 0x1234);
         machine.mem().template store<std::uint32_t>(base, inst);

@@ -127,7 +127,7 @@ namespace {
     }
 
     Outcome run_rv32(const std::string& path) {
-        using vm_t = cvm2::vm<isa::rv32i>;
+        using vm_t = cvm2::test_vm<isa::rv32i>;
         vm_t m{kMemLimit};
         const auto img = load(m, path);
         Outcome o = finish("rv32i", guest::run_until_stop(m, img.stop, 0, kMaxSteps));
@@ -138,7 +138,7 @@ namespace {
     /// 三级特权配置。paging 决定进监督模式后翻不翻译——两行数字把
     /// 「特权级自身」与「翻译缓存命中路径」这两件事拆开
     Outcome run_rv64(const std::string& path, bool paging) {
-        using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::f, isa::d, isa::c, isa::zicsr,
+        using vm_t = cvm2::test_vm<isa::rv64i, isa::m, isa::a, isa::f, isa::d, isa::c, isa::zicsr,
                              isa::zifencei, isa::mode_s, isa::mode_u, isa::mode_m, isa::sv39>;
         vm_t m{kMemLimit};
         const auto img = load(m, path);

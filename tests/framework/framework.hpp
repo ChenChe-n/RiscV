@@ -14,6 +14,8 @@
 #include <system_error>
 #include <vector>
 
+#include "framework/test_vm.hpp"
+
 namespace cvm2test {
 
     /// 检查失败的现场；不带格式化文本之外的负担

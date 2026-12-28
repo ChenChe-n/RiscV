@@ -22,9 +22,9 @@ namespace {
     using regs_plain = cvm2::vcpu<isa::rv64i, isa::zicsr>::regs_t;
     using regs_vector = cvm2::vcpu<isa::rv64i, isa::zicsr, isa::v>::regs_t;
     using regs_vector32 = cvm2::vcpu<isa::rv32i, isa::zicsr, isa::v>::regs_t;
-    using vm_plain = cvm2::vm<isa::rv64i, isa::zicsr>;
-    using vm_vector = cvm2::vm<isa::rv64i, isa::zicsr, isa::v>;
-    using vm_vector32 = cvm2::vm<isa::rv32i, isa::zicsr, isa::v>;
+    using vm_plain = cvm2::test_vm<isa::rv64i, isa::zicsr>;
+    using vm_vector = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::v>;
+    using vm_vector32 = cvm2::test_vm<isa::rv32i, isa::zicsr, isa::v>;
 
     static_assert(cvm2::detail::reg::vector_vlen_bits == 128);
     static_assert(cvm2::detail::reg::vector_elen_bits == 64);

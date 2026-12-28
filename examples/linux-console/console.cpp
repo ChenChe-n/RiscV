@@ -52,6 +52,20 @@
 #include "cvm2/debug/debug.hpp"
 #include "cvm2/machine/dtb.hpp"
 #include "cvm2/host/nat.hpp"
+#ifdef CVM_CONSOLE_JIT
+#    include "cvm2/jit/jit_vm.hpp"
+#    include <algorithm>
+#    include <unordered_map>
+#    if defined(__x86_64__) || defined(_M_X64)
+#        include "cvm2/jit/arch/x86-64/backend.hpp"
+#        define CVM_CONSOLE_JIT_BACKEND cvm2::jit::x86_64::backend
+#    elif defined(__riscv) && __riscv_xlen == 64
+#        include "cvm2/jit/arch/riscv/backend.hpp"
+#        define CVM_CONSOLE_JIT_BACKEND cvm2::jit::riscv::backend
+#    else
+#        error "CVM_CONSOLE_JIT: unsupported host architecture"
+#    endif
+#endif
 
 /// 宿主 socket 绑定：Linux 在 examples/linux-console/net/sock_posix.cpp，
 /// Windows 在 examples/linux-console/net/sock_win.cpp，链接哪个由平台定
@@ -77,6 +91,15 @@ namespace isa = cvm2::isa;
 #else
 #    define CVM_CONSOLE_PROFILE_EXT
 #endif
+
+/// 客户机配置的扩展清单：解释器与 JIT 目标必须完全一致，只在外面包不包
+/// `jit_vm` 上分叉（JIT 目标把 step() 换成块执行，语义由 jit_vm 保持）。
+#define CVM_CONSOLE_VM_EXT                                                                    \
+    isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr, isa::f, isa::d,             \
+        isa::zihpm, isa::smstateen, isa::zifencei, CVM_CONSOLE_PROFILE_EXT isa::sv39,        \
+        isa::mode_s, isa::mode_u, isa::vio_uart, isa::vio_plic, isa::vio_msip,               \
+        isa::vio_mtime, isa::vio_mtimecmp, isa::vio_goldfish_rtc,                            \
+        CVM_CONSOLE_DEBUG_EXT isa::vio_virtio_blk, isa::vio_virtio_rng, isa::vio_virtio_net
 
 namespace {
 
@@ -331,13 +354,12 @@ int main(int argc, char** argv) {
     if (opensbi == nullptr || *opensbi == '\0')
         opensbi = default_sbi;
 
-    using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
-                         isa::f, isa::d, isa::zihpm, isa::smstateen, isa::zifencei,
-                         CVM_CONSOLE_PROFILE_EXT isa::sv39, isa::mode_s, isa::mode_u, isa::vio_uart,
-                         isa::vio_plic, isa::vio_msip, isa::vio_mtime,
-                         isa::vio_mtimecmp, isa::vio_goldfish_rtc,
-                         CVM_CONSOLE_DEBUG_EXT isa::vio_virtio_blk, isa::vio_virtio_rng,
-                         isa::vio_virtio_net>;
+#ifdef CVM_CONSOLE_JIT
+    /// JIT 目标：执行走 jit_vm（按宿主选后端），设备/内存/调试访问器与解释器一致
+    using vm_t = cvm2::jit::jit_vm<CVM_CONSOLE_JIT_BACKEND, CVM_CONSOLE_VM_EXT>;
+#else
+    using vm_t = cvm2::vm<CVM_CONSOLE_VM_EXT>;
+#endif
     static_assert(vm_t::windowed);
 
     if (!std::filesystem::exists(uboot)) {
@@ -349,6 +371,13 @@ int main(int argc, char** argv) {
     // 队列深度以后也只会往上调。栈上只留引用，下面全部用法不变
     auto  m_owner = std::make_unique<vm_t>(0xC000'0000ull);
     auto& m       = *m_owner;
+    // 装载与设备树生成只接受 cvm2::vm<...>&：JIT 目标用 jit_vm 包装的那个
+    // 解释器 VM（此刻还没有任何 JIT 块），其余地方一律经 m 的转发访问器。
+#ifdef CVM_CONSOLE_JIT
+    auto& raw_vm = m.inner();
+#else
+    auto& raw_vm = m;
+#endif
     auto& blk = m.io().get<isa::vio_virtio_blk>();
     if (std::filesystem::exists(disk))
         blk.attach_file(disk);
@@ -356,17 +385,17 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "警告：磁盘 %s 不存在，无盘引导\n", disk);
 
     // 固件链：OpenSBI → U-Boot → 盘上引导器
-    if (cvm2::load::load_flat(m, opensbi, 0x8000'0000ull).err.state !=
+    if (cvm2::load::load_flat(raw_vm, opensbi, 0x8000'0000ull).err.state !=
         cvm2::load::load_fault::kind::none) {
         std::fprintf(stderr, "OpenSBI 装载失败\n");
         return 1;
     }
-    if (cvm2::load::load_flat(m, uboot, kNextStage).err.state !=
+    if (cvm2::load::load_flat(raw_vm, uboot, kNextStage).err.state !=
         cvm2::load::load_fault::kind::none) {
         std::fprintf(stderr, "U-Boot 装载失败\n");
         return 1;
     }
-    auto blob  = cvm2::dt::generate(m);
+    auto blob  = cvm2::dt::generate(raw_vm);
     m.mem().write(kDtbAddr, blob.data(), blob.size());
     std::uint64_t dyn[10] = {};
     put64(&dyn[0], 0x4942'534Full); // fw_dynamic magic
@@ -440,6 +469,27 @@ int main(int argc, char** argv) {
     long long  stats_mark = 0;   // 上一段结束时的步数
     long long  idle_total = 0;   // 主循环里撞上 WFI 的次数
 
+#ifdef CVM_CONSOLE_JIT
+    // JIT 观测（CVM_JIT_DIAG=1）：每五秒往 stderr 报一次块/翻译/入口/回退计数与
+    // 客户机当前 PC。宿主超时强杀进程时这是最后的定位依据；不影响执行路径。
+    const bool jit_diag = [] {
+        const char* v = std::getenv("CVM_JIT_DIAG");
+        return v != nullptr && v[0] != '\0' && v[0] != '0';
+    }();
+    const auto jit_t0 = std::chrono::steady_clock::now();
+    auto       jit_tp = jit_t0;
+    std::uint64_t jit_prev_blocks = 0, jit_prev_translated = 0;
+    std::uint64_t jit_prev_entries = 0, jit_prev_fallbacks = 0;
+    long long     jit_prev_total = 0;
+    std::uint64_t jit_samples    = 0;
+    std::unordered_map<std::uint64_t, std::uint64_t> jit_pc_hist;
+    // 观测模式下缩小每轮步数预算，让诊断节拍与 PC 采样更密；语义不变（只
+    // 影响宿主何时回来查一次串口/喂一次输入）。
+    const std::uint64_t run_chunk = jit_diag ? 50'000ull : 1'000'000ull;
+#else
+    constexpr std::uint64_t run_chunk = 1'000'000ull;
+#endif
+
     // 喂入剧本：设 CVM_CONSOLE_FEED 时按串口输出推进。脚本化的取证
     // 只该等事件、不该等时间——引导每一步花多少墙钟取决于宿主此刻
     // 在跑什么，按秒数对齐必然错位
@@ -462,8 +512,20 @@ int main(int argc, char** argv) {
 
     while (!quit) {
         // 跑 100 万步（约几十毫秒），期间输出经回调直上屏幕
-        auto rep = cvm2::debug::run_until(m, 0xdead'beef'0000'0000ull, 1'000'000ull);
+        auto rep = cvm2::debug::run_until(m, 0xdead'beef'0000'0000ull, run_chunk);
         total += rep.steps;
+#ifdef CVM_CONSOLE_JIT
+        if (jit_diag) {
+            ++jit_samples;
+            ++jit_pc_hist[m.pc()];
+            if (rep.how == cvm2::debug::stop::trap) {
+                std::fprintf(stderr, "[jit-trap] pc=0x%llx after_steps=%llu\n",
+                             static_cast<unsigned long long>(m.pc()),
+                             static_cast<unsigned long long>(rep.steps));
+                std::fflush(stderr);
+            }
+        }
+#endif
         // 网络推进：TCP 流维护与帧交换。WFI 等待分支里也要来一轮，
         // 否则客户机睡觉期间到的包要等它醒来才被看见
         if (net_on) {
@@ -602,6 +664,55 @@ int main(int argc, char** argv) {
             }
         }
 
+#ifdef CVM_CONSOLE_JIT
+        if (jit_diag) {
+            const auto   now = std::chrono::steady_clock::now();
+            const double dt  = std::chrono::duration<double>(now - jit_tp).count();
+            if (dt >= 5.0) {
+                jit_tp = now;
+                const double all = std::chrono::duration<double>(now - jit_t0).count();
+                const auto   blocks = m.blocks_created();
+                const auto   translated = m.instructions_translated();
+                const auto   entries = m.jit_entries();
+                const auto   fallbacks = m.jit_fallbacks();
+                std::fprintf(stderr,
+                             "[jit] %.1fs pc=0x%llx steps=%.2fM dblocks=%llu "
+                             "dtranslated=%llu dentries=%llu dfallbacks=%llu "
+                             "| total blocks=%llu translated=%llu entries=%llu fallbacks=%llu\n",
+                             all, static_cast<unsigned long long>(m.pc()),
+                             static_cast<double>(total - jit_prev_total) / 1.0e6,
+                             static_cast<unsigned long long>(blocks - jit_prev_blocks),
+                             static_cast<unsigned long long>(translated - jit_prev_translated),
+                             static_cast<unsigned long long>(entries - jit_prev_entries),
+                             static_cast<unsigned long long>(fallbacks - jit_prev_fallbacks),
+                             static_cast<unsigned long long>(blocks),
+                             static_cast<unsigned long long>(translated),
+                             static_cast<unsigned long long>(entries),
+                             static_cast<unsigned long long>(fallbacks));
+                if (!jit_pc_hist.empty()) {
+                    std::vector<std::pair<std::uint64_t, std::uint64_t>> top(
+                        jit_pc_hist.begin(), jit_pc_hist.end());
+                    std::sort(top.begin(), top.end(),
+                              [](const auto& a, const auto& b) { return a.second > b.second; });
+                    std::fprintf(stderr, "[jit-pc] samples=%llu top:",
+                                 static_cast<unsigned long long>(jit_samples));
+                    for (std::size_t k = 0; k < top.size() && k < 8; ++k)
+                        std::fprintf(stderr, " 0x%llx:%llu",
+                                     static_cast<unsigned long long>(top[k].first),
+                                     static_cast<unsigned long long>(top[k].second));
+                    std::fprintf(stderr, "\n");
+                    jit_pc_hist.clear();
+                }
+                jit_prev_blocks     = blocks;
+                jit_prev_translated = translated;
+                jit_prev_entries    = entries;
+                jit_prev_fallbacks  = fallbacks;
+                jit_prev_total      = total;
+                std::fflush(stderr);
+            }
+        }
+#endif
+
         // 剧本推进：该等的串真出现在串口输出里，才发下一段。
         // 发完就清窗口，免得后一段被前一段的旧输出误命中
         if (feed_at < feed.size() &&
@@ -678,5 +789,18 @@ int main(int argc, char** argv) {
         std::fprintf(file_out, "\n== 会话结束 %s（%lld 步）==\n", stamp, total);
         std::fclose(file_out);
     }
+#ifdef CVM_CONSOLE_JIT
+    if (jit_diag) {
+        std::fprintf(stderr,
+                     "[jit-exit] pc=0x%llx blocks=%llu translated=%llu entries=%llu "
+                     "fallbacks=%llu\n",
+                     static_cast<unsigned long long>(m.pc()),
+                     static_cast<unsigned long long>(m.blocks_created()),
+                     static_cast<unsigned long long>(m.instructions_translated()),
+                     static_cast<unsigned long long>(m.jit_entries()),
+                     static_cast<unsigned long long>(m.jit_fallbacks()));
+        std::fflush(stderr);
+    }
+#endif
     return 0;
 }

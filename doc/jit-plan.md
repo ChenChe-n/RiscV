@@ -1,8 +1,10 @@
 # 多后端 JIT 定稿规格（2026-12-28）
 
 用户已确认全部决策（1A–33A，例外 3C、27B、31C，其中 15A 随 12A 不适用）。
-本文件是可执行规格；实现目录为 `include/cvm2/jit/`，公共工具在 `jit/` 根层，
-宿主后端在 `jit/arch/<arch>/`（至少 `x86-64`、`riscv`）。
+本文件是可执行规格；实现目录为 `include/cvm2/jit/`。公共层按控制/功能拆分：
+`control/`、`cache/`、`memory/`、`backend/`、`frontend/riscv/`；宿主后端在
+`jit/arch/<arch>/`（至少 `x86-64`、`riscv`），后端指令族发射序列再按
+`arch/<arch>/translate/<族>.hpp` 分文件。目录与并行编写约定见 `doc/jit-modules.md`。
 
 ## 一、块/缓存/入口
 
@@ -79,11 +81,13 @@
 
 ## 六、多后端与验收
 
-- 公共层 `include/cvm2/jit/`：缓存/分配器、双映射接口、JIT VA→PA 表、块/入口表、
-  失效、通用发射流程、运行时上下文、`frontend/riscv` 客户机解码。
+- 公共层 `include/cvm2/jit/` 按功能拆分：`control/` 放运行时上下文/执行控制，
+  `cache/` 放分配器/双映射接口/块与入口表/失效，`memory/` 放独立 JIT VA→PA 表与
+  内存查询，`frontend/riscv/` 放宿主无关客户机解码。
 - 后端 `jit/arch/<arch>/`：只提供汇编编码器、ABI traits（参数/callee-saved/栈对齐/
   影子空间）、固定寄存器映射、helper 调用序列、出口/陷阱桩、指令缓存刷新；公共层
-  不含任何架构指令编码。
+  不含任何架构指令编码。指令→宿主序列按族分文件（如 x86-64 的
+  `translate/alu.hpp`、`shift.hpp`、`upper.hpp`），由不同子代理并行编写。
 - `arch/x86-64`：必须同时覆盖 **Windows x64 MinGW GCC、Clang、MSVC 与 Linux SysV x64**
   （27B）。
 - `arch/riscv`：RV64GC Linux 宿主为目标；当前环境用交叉编译 + `qemu-riscv64`

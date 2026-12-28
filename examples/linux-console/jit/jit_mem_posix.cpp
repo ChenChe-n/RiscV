@@ -8,7 +8,7 @@
 
 #include <cstdint>
 
-#include "cvm2/jit/code_memory.hpp"
+#include "cvm2/jit/cache/code_memory.hpp"
 
 namespace cvm2::jit {
 namespace {
@@ -51,8 +51,23 @@ namespace {
     }
 
     void flush_impl(void*, void* rx, std::size_t len) {
-        if (rx != nullptr && len != 0)
-            __builtin___clear_cache(static_cast<char*>(rx), static_cast<char*>(rx) + len);
+        if (rx == nullptr || len == 0)
+            return;
+        static const std::size_t page_size = [] {
+            const long v = sysconf(_SC_PAGESIZE);
+            return v > 0 ? static_cast<std::size_t>(v) : std::size_t{4096};
+        }();
+        __builtin___clear_cache(static_cast<char*>(rx), static_cast<char*>(rx) + len);
+        // QEMU TCG（用户态 syscall 258 ENOSYS）无法感知 memfd 另一个 RW 别名对 RX 页的改写，
+        // 而增量 append 会在旧 exit_stub 地址覆写新指令；对 RX 页做一次
+        // PROT_READ → PROT_READ|PROT_EXEC 往返可强制 TCG 作废该页旧 TB（真机上亦安全，始终保持 W^X）。
+        const auto addr  = reinterpret_cast<std::uintptr_t>(rx);
+        const auto first = addr & ~(static_cast<std::uintptr_t>(page_size) - 1);
+        const auto end   = (addr + len + page_size - 1) & ~(static_cast<std::uintptr_t>(page_size) - 1);
+        const auto span  = static_cast<std::size_t>(end - first);
+        void* const base = reinterpret_cast<void*>(first);
+        if (mprotect(base, span, PROT_READ) == 0)
+            mprotect(base, span, PROT_READ | PROT_EXEC);
     }
 
 } // namespace
@@ -63,8 +78,10 @@ namespace {
         m.reserve   = &reserve_impl;
         m.release   = &release_impl;
         m.flush     = &flush_impl;
-        // 稀疏 memfd：预留 1 TiB 虚拟地址，仅触达的宿主页实际占物理内存
-        m.arena_reserve_bytes = std::size_t{1} << 40;
+        // 稀疏 memfd：每段预留 4 GiB 虚拟地址，仅触达的宿主页实际占物理内存。
+        // 分配器在段满时自动追加新段，大小类仍无上限；单段不宜过大——qemu-riscv64
+        // 用户态实测 32 GiB 单段 mmap 会 ENOMEM（16 GiB 及以下可映射）。
+        m.arena_reserve_bytes = std::size_t{4} << 30;
         return m;
     }
 

@@ -14,7 +14,7 @@ namespace {
 
     template <class... Ext>
     auto make_machine(std::uint16_t inst, std::uint64_t a = 0, std::uint64_t b = 0) {
-        cvm2::vm<Ext...> m{0x5000};
+        cvm2::test_vm<Ext...> m{0x5000};
         m.regs().pc = static_cast<decltype(m.regs().pc)>(base);
         m.regs().x.st(10, a);
         m.regs().x.st(11, b);
@@ -42,7 +42,7 @@ namespace {
 
     template <class... Ext>
     bool illegal(std::uint16_t inst) {
-        cvm2::vm<Ext...> m{0x5000};
+        cvm2::test_vm<Ext...> m{0x5000};
         m.regs().pc = static_cast<decltype(m.regs().pc)>(base);
         m.mem().template store<std::uint16_t>(base, inst);
         const auto trap = m.step();

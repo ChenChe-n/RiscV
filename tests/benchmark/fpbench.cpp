@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "cvm2/cvm2.hpp"
+#include "framework/test_vm.hpp"
 
 // 版本串要能进 printf，所以数字宏得先转成字符串：MSVC 只给 _MSC_FULL_VER
 #define CVM_STR_(x) #x
@@ -31,9 +32,9 @@ namespace {
     namespace enc = cvm2::detail::decode;
     namespace isa = cvm2::isa;
 
-    using vm32_t = cvm2::vm<isa::rv32i, isa::f, isa::zicsr>;
-    using vm64_t = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zicsr>;
-    using vmv_t  = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::v>;
+    using vm32_t = cvm2::test_vm<isa::rv32i, isa::f, isa::zicsr>;
+    using vm64_t = cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zicsr>;
+    using vmv_t  = cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::v>;
     using clock_ = std::chrono::steady_clock;
 
     constexpr std::uint64_t mem_size  = 1u << 20;

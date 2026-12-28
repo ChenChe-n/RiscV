@@ -42,7 +42,7 @@ CVMT_CASE(virtio_flow) {
                           "tests/guest/primebench/prime.ld", "blk.elf"};
     guest::build(t, out);
 
-    using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
+    using vm_t = cvm2::test_vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
                          isa::mode_s, isa::mode_u, isa::mode_m, isa::vio_virtio_blk>;
     vm_t m{kMemLimit};
 

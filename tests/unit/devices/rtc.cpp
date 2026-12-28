@@ -20,8 +20,8 @@ namespace {
     namespace isa = cvm2::isa;
 
     using rtc_t = cvm2::goldfish_rtc;
-    using plain_t = cvm2::vm<isa::rv64i>;
-    using vm_t    = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::vio_goldfish_rtc>;
+    using plain_t = cvm2::test_vm<isa::rv64i>;
+    using vm_t    = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::vio_goldfish_rtc>;
 
     constexpr std::uint64_t kSecond = 1'000'000'000ull;
 
@@ -45,6 +45,15 @@ namespace {
     bool contains(const std::vector<std::byte>& blob, std::string_view needle) {
         const auto* b = reinterpret_cast<const std::byte*>(needle.data());
         return std::search(blob.begin(), blob.end(), b, b + needle.size()) != blob.end();
+    }
+    /// cvm2::dt::generate takes the interpreter vm<Ext...>&; under the JIT test
+    /// alias unwrap the wrapped vm, under the plain alias pass the VM itself.
+    template <class M>
+    std::vector<std::byte> device_tree(M& m) {
+        if constexpr (cvm2::cvm_test_jit_enabled)
+            return cvm2::dt::generate(m.inner());
+        else
+            return cvm2::dt::generate(m);
     }
 
 } // namespace
@@ -220,10 +229,10 @@ CVMT_CASE(rtc_mmio_window_and_bus_poll) {
 CVMT_CASE(rtc_device_tree_node_follows_device_presence) {
     static_assert(plain_t::vio_t::has_devices == false);
     plain_t p{0x4000};
-    const auto no_rtc = cvm2::dt::generate(p);
+    const auto no_rtc = device_tree(p);
     check(!contains(no_rtc, "goldfish-rtc"), "未挂 RTC 时不生成 RTC 节点");
     vm_t m{0x4000};
-    const auto blob = cvm2::dt::generate(m);
+    const auto blob = device_tree(m);
     check(contains(blob, "rtc@101000"), "设备树含 rtc@101000 节点");
     check(contains(blob, "google,goldfish-rtc"), "RTC 节点兼容串正确");
     check(!contains(no_rtc, "rtc@101000"), "未挂 RTC 时不出现 rtc@101000 节点");

@@ -9,12 +9,17 @@ namespace {
     using cvm2test::check;
     namespace isa = cvm2::isa;
 
-    using plain = cvm2::vm<isa::rv32i>;
-    using stat  = cvm2::vm<isa::rv32i, isa::dbg_steps>;
-    using memory_stat = cvm2::vm<isa::rv32i, isa::dbg_memory>;
-    using decode_stat = cvm2::vm<isa::rv32i, isa::c, isa::dbg_decode>;
+    using plain = cvm2::test_vm<isa::rv32i>;
+    using stat  = cvm2::test_vm<isa::rv32i, isa::dbg_steps>;
+    using memory_stat = cvm2::test_vm<isa::rv32i, isa::dbg_memory>;
+    using decode_stat = cvm2::test_vm<isa::rv32i, isa::c, isa::dbg_decode>;
+    // This case checks the interpreter's Sv39 software-TLB hit/miss counters
+    // (dbg_translate). jit_vm intentionally translates through its own VA table
+    // and only calls jit_query_page/page-walk paths, so those interpreter TLB
+    // counters stay cold under the JIT alias. Pin the case to the interpreter
+    // so the memory-translation statistics themselves remain fully asserted.
     using paged = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::sv39,
-                          isa::dbg_translate, isa::dbg_protection>;
+                           isa::dbg_translate, isa::dbg_protection>;
 
     CVMT_CASE(debug_slots_are_compile_time_optional) {
         check(!plain::debug_t::has_steps, "未启用 dbg_steps 时不应有步进统计");

@@ -17,7 +17,7 @@ namespace {
 
     template <class... Ext>
     std::uint64_t run(std::uint32_t inst, std::uint64_t a, std::uint64_t b = 0) {
-        cvm2::vm<Ext...> machine{0x4000};
+        cvm2::test_vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         machine.regs().x.st(6, a);
         machine.regs().x.st(7, b);
@@ -79,7 +79,7 @@ CVMT_CASE(zba_rv64) {
     check(run<isa::rv64i, isa::zba>(slli_uw, 0xFFFF'FFFF'8000'0001ull) == 0x100'0000'0000ull,
           "SLLI.UW 应使用 6 位移位量并对 rs1 零扩展");
     const auto bad_slli_uw = enc::I::encode(0x1B, 5, 0x1, 6, ((2 << 6) | 8)) | (1u << 26);
-    cvm2::vm<isa::rv64i, isa::zba> machine{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::zba> machine{0x4000};
     machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
     machine.mem().template store<std::uint32_t>(base, bad_slli_uw);
     const auto trap = machine.step();
@@ -94,7 +94,7 @@ CVMT_CASE(zba_slli_uw_max_shamt_and_reserved_precise_trap) {
           "SLLI.UW accepts shamt=63 after zero-extending the low word");
 
     const auto reserved = enc::I::encode(0x1B, 5, 0x1, 6, ((2u << 6) | 8u)) | (1u << 26);
-    cvm2::vm<isa::rv64i, isa::zba> machine{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::zba> machine{0x4000};
     machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
     constexpr std::uint64_t destination_before = 0x1234'5678'9ABC'DEF0ull;
     machine.regs().x.st(5, destination_before);

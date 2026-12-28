@@ -49,7 +49,7 @@ CVMT_CASE(cmo_isa_gating_has_no_instance_storage) {
 CVMT_CASE(cbo_zero_clears_physical_aligned_block) {
     constexpr std::uint64_t pc = 0x1000;
     constexpr std::uint64_t target = 0x1087;
-    cvm2::vm<isa::rv64i, isa::a, isa::zicboz> machine{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::a, isa::zicboz> machine{0x4000};
     machine.regs().pc = pc;
     machine.regs().x.st(5, target);
     machine.mem().resv().arm(target);
@@ -75,7 +75,7 @@ CVMT_CASE(cbo_zero_clears_physical_aligned_block) {
 
 CVMT_CASE(cbo_zero_range_failure_is_atomic) {
     constexpr std::uint64_t pc = 0x1000;
-    cvm2::vm<isa::rv64i, isa::zicboz> machine{0x4010};
+    cvm2::test_vm<isa::rv64i, isa::zicboz> machine{0x4010};
     machine.regs().pc = pc;
     machine.regs().x.st(5, 0x4008);
     machine.mem().template store<std::uint32_t>(pc, op(0x0040200Fu, 5));
@@ -128,7 +128,7 @@ CVMT_CASE(cmo_sv39_management_and_zero_permissions) {
 
 CVMT_CASE(cbo_zero_disabled_is_illegal) {
     constexpr std::uint64_t pc = 0x1000;
-    cvm2::vm<isa::rv64i> machine{0x4000};
+    cvm2::test_vm<isa::rv64i> machine{0x4000};
     machine.regs().pc = pc;
     machine.mem().template store<std::uint32_t>(pc, 0x0040200Fu);
     const auto trap = machine.step();
@@ -138,7 +138,7 @@ CVMT_CASE(cbo_zero_disabled_is_illegal) {
 
 CVMT_CASE(cbo_management_requires_zicbom) {
     constexpr std::uint64_t pc = 0x1000;
-    cvm2::vm<isa::rv64i> machine{0x4000};
+    cvm2::test_vm<isa::rv64i> machine{0x4000};
     machine.regs().pc = pc;
     machine.mem().template store<std::uint32_t>(pc, 0x0010200Fu);
     const auto trap = machine.step();
@@ -149,7 +149,7 @@ CVMT_CASE(cbo_management_requires_zicbom) {
 
 CVMT_CASE(cbo_permission_is_controlled_by_envcfg) {
     constexpr std::uint64_t pc = 0x1000;
-    using privileged_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicbom>;
+    using privileged_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicbom>;
     privileged_vm machine{0x4000};
     machine.regs().pc = pc;
     machine.regs().x.st(5, 0x1800);
@@ -174,7 +174,7 @@ CVMT_CASE(cbo_permission_is_controlled_by_envcfg) {
 CVMT_CASE(cbo_environment_denial_precedes_address_faults) {
     constexpr std::uint64_t pc = 0x1000;
     constexpr std::uint64_t invalid_target = 0x8000;
-    using privileged_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using privileged_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                                   isa::zicbom, isa::zicboz>;
     privileged_vm machine{0x4000};
     machine.regs().pc = pc;
@@ -195,7 +195,7 @@ CVMT_CASE(cbo_clean_flush_u_mode_requires_both_environment_permissions) {
     constexpr std::uint64_t pc = 0x1000;
     constexpr std::uint64_t target = 0x1807;
     constexpr std::uint64_t cbcfe = 1ull << 6;
-    using privileged_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicbom>;
+    using privileged_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicbom>;
     privileged_vm machine{0x4000};
     machine.regs().pc = pc;
     machine.regs().x.st(5, target);
@@ -227,7 +227,7 @@ CVMT_CASE(cbo_zero_u_mode_requires_both_environment_permissions) {
     constexpr std::uint64_t pc = 0x1000;
     constexpr std::uint64_t target = 0x1807;
     constexpr std::uint64_t cbze = 1ull << 7;
-    using privileged_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicboz>;
+    using privileged_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicboz>;
     privileged_vm machine{0x4000};
     machine.regs().pc = pc;
     machine.regs().x.st(5, target);

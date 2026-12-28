@@ -13,9 +13,9 @@ namespace {
     using cvm2test::check;
     namespace isa = cvm2::isa;
 
-    using vm64 = cvm2::vm<isa::rv64i, isa::v>;
-    using vm32 = cvm2::vm<isa::rv32i, isa::v>;
-    using vm_no_v = cvm2::vm<isa::rv64i>;
+    using vm64 = cvm2::test_vm<isa::rv64i, isa::v>;
+    using vm32 = cvm2::test_vm<isa::rv32i, isa::v>;
+    using vm_no_v = cvm2::test_vm<isa::rv64i>;
 
     constexpr std::uint64_t code = 0x1000;
 

@@ -12,10 +12,10 @@
 namespace {
     using cvm2test::check;
     namespace isa = cvm2::isa;
-    using vm64 = cvm2::vm<isa::rv64i, isa::v>;
-    using vm64_no_v = cvm2::vm<isa::rv64i>;
-    using vm64_zicclsm = cvm2::vm<isa::rv64i, isa::zicclsm, isa::v>;
-    using vm64_supm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::v, isa::supm>;
+    using vm64 = cvm2::test_vm<isa::rv64i, isa::v>;
+    using vm64_no_v = cvm2::test_vm<isa::rv64i>;
+    using vm64_zicclsm = cvm2::test_vm<isa::rv64i, isa::zicclsm, isa::v>;
+    using vm64_supm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::v, isa::supm>;
     constexpr std::uint64_t code = 0x1000;
 
     constexpr std::uint32_t vsetvli(unsigned rd, unsigned rs1, unsigned vtype) {
@@ -2696,9 +2696,9 @@ CVMT_CASE(vector_segment_fault_only_first_mask_vstart_and_fault_interaction) {
           "segment FOF leaves faulting and vta-undisturbed tail fields unchanged");
 }
 namespace {
-    using vm64_zicclsm_sv39 = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using vm64_zicclsm_sv39 = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                                           isa::sv39, isa::zicclsm, isa::v>;
-    using vm64_supm_sv39 = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using vm64_supm_sv39 = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                                    isa::sv39, isa::supm, isa::v>;
     constexpr std::uint64_t sv39_root = 0x10000;
     constexpr std::uint64_t sv39_l1 = 0x11000;
@@ -3672,7 +3672,7 @@ CVMT_CASE(supm_sv39_strided_e16_cross_page_fault_partial_commit_and_restart) {
           "strided e16 store restart completes the faulting lane and retires");
 }
 CVMT_CASE(supm_sv39_fp_payload_vector_load_fault_and_restart) {
-    using vm64_supm_fp_sv39 = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using vm64_supm_fp_sv39 = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                                       isa::sv39, isa::supm, isa::v, isa::f>;
     vm64_supm_fp_sv39 m{0x40000};
     init_sv39_vector_machine(m, false); // VPN 8 mapped; VPN 9 initially missing.

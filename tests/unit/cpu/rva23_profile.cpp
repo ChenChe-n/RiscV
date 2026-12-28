@@ -8,7 +8,7 @@
 
 namespace {
     namespace isa = cvm2::isa;
-    using profile_vm = cvm2::vm<
+    using profile_vm = cvm2::test_vm<
         isa::rv64i, isa::mode_u, isa::m, isa::a, isa::f, isa::d, isa::c, isa::v,
         isa::zicsr, isa::zicntr, isa::zihpm,
         isa::zba, isa::zbb, isa::zbs, isa::zihintpause, isa::zihintntl,
@@ -1672,7 +1672,7 @@ CVMT_CASE(rva23u64_u_mode_instret_read_precedes_post_retirement_interrupt) {
                    "post-retirement interrupt resumes after the instret CSR instruction");
 }
 CVMT_CASE(zicntr_machine_counters_are_writable_and_share_read_only_views) {
-    using ctr64_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr>;
+    using ctr64_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr>;
     ctr64_vm m{0x4000};
     auto& c = m.regs();
     constexpr auto csrrw = [](std::uint16_t addr, unsigned rd, unsigned rs1) {
@@ -1712,7 +1712,7 @@ CVMT_CASE(zicntr_machine_counters_are_writable_and_share_read_only_views) {
     c.x.st(9, 0);
     cvm2test::check(!execute(csrrw(0x320, 0, 9)), "IR inhibit can be cleared");
 
-    using ctr32_vm = cvm2::vm<isa::rv32i, isa::zicsr, isa::zicntr>;
+    using ctr32_vm = cvm2::test_vm<isa::rv32i, isa::zicsr, isa::zicntr>;
     ctr32_vm r32{0x4000};
     auto& r = r32.regs();
     const auto execute32 = [&](std::uint16_t addr, std::uint32_t value) {
@@ -1780,7 +1780,7 @@ CVMT_CASE(rva23u64_zihpm_minimum_machine_csrs_are_zero) {
                        std::format("mhpmevent{} remains zero after a write", index));
     }
 
-    using no_hpm_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr>;
+    using no_hpm_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr>;
     no_hpm_vm no_hpm{0x4000};
     no_hpm.mem().template store<std::uint32_t>(machine_code, read_csr(0xB03));
     no_hpm.regs().pc = machine_code;

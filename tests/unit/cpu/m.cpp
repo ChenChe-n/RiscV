@@ -51,7 +51,7 @@ namespace {
 
     template <class... Ext>
     std::uint64_t run_m(std::uint32_t instruction, std::uint64_t a, std::uint64_t b) {
-        cvm2::vm<Ext...> machine{0x4000};
+        cvm2::test_vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(m_code);
         machine.regs().x.st(6, a);
         machine.regs().x.st(7, b);

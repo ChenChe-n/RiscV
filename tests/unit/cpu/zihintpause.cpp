@@ -37,7 +37,7 @@ CVMT_CASE(zihintpause_gating) {
 }
 
 CVMT_CASE(zihintpause_semantics) {
-    cvm2::vm<isa::rv64i, isa::zihintpause> m{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::zihintpause> m{0x4000};
     m.regs().pc = static_cast<decltype(m.regs().pc)>(base);
     m.regs().x.st(5, 0x1234'5678);
     m.mem().template store<std::uint32_t>(base, pause_inst);

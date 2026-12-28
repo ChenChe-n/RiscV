@@ -57,7 +57,7 @@ namespace {
     constexpr std::uint64_t st_sie   = std::uint64_t{1} << 1;
     constexpr std::uint32_t mret_inst = 0x3020'0073u;
 
-    using vm_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_s, isa::mode_u,
+    using vm_t = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_s, isa::mode_u,
                          isa::vio_uart, isa::vio_plic, isa::vio_msip>;
 
     static_assert(vm_t::windowed);

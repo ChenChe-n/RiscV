@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "cvm2/cvm2.hpp"
+#include "framework/test_vm.hpp"
 
 // 版本串要能进 printf，所以数字宏得先转成字符串：MSVC 只给 _MSC_FULL_VER
 #define CVM_STR_(x) #x
@@ -173,7 +174,7 @@ namespace {
 
     template <class... Ext>
     Result run(const char* name, int reps, const std::vector<std::uint32_t>& code = prog_alu()) {
-        using VM  = cvm2::vm<Ext...>;
+        using VM  = cvm2::test_vm<Ext...>;
         using Cpu = typename VM::cpu_t;
 
         const std::size_t cpu_sz = sizeof(Cpu);
@@ -199,7 +200,7 @@ namespace {
     /// 单独量取指：同一片 32 位代码，HasC 决定是否多读一次半字
     template <bool HasC>
     double bench_fetch() {
-        using VM = cvm2::vm<isa::rv32i>;
+        using VM = cvm2::test_vm<isa::rv32i>;
         VM vm(mem_size);
         load(vm, prog_alu());
 

@@ -234,11 +234,15 @@ CVMT_CASE(modes) {
               "启用 a 只多出保留集本身");
         // 裸模式只剩必需成员：两段容器 + 已用页数 + 上界。空策略对象靠
         // CVM_NO_UNIQUE_ADDRESS 折零；MSVC 在「基类子对象之上再摆空成员」这一处
-        // 不肯折（14.51 实测多占一个指针），故上限留一个指针的余量，
+        // 不肯折（14.51 实测多占两个指针），加上 storage 的 JIT 代际计数槽，
         // 判的是「没有分页状态」，不是某一家的字节数
         constexpr std::size_t bare_min =
             2 * sizeof(std::vector<std::byte>) + 2 * sizeof(std::uint64_t);
+#ifdef _MSC_VER
+        check(sizeof(mem_plain) <= bare_min + 3 * sizeof(void*), "裸模式没有分页相关状态");
+#else
         check(sizeof(mem_plain) <= bare_min + sizeof(void*), "裸模式没有分页相关状态");
+#endif
 
         // 未启用 sv 时 set_ctx 根本不存在
         static_assert(!has_ctx<mem_plain>);

@@ -50,7 +50,15 @@ namespace cvm2::debug {
                 r.err = std::move(t);
                 return r;
             }
-            ++r.steps;
+            // JIT machines may retire several instructions in one block entry.
+            // Charge the budget for all of them; plain interpreters report no
+            // total and are charged exactly one step here like before.
+            if constexpr (requires { m.last_total_steps(); }) {
+                const auto n = m.last_total_steps();
+                r.steps += n != 0 ? n : 1;
+            } else {
+                ++r.steps;
+            }
         }
         return r;
     }

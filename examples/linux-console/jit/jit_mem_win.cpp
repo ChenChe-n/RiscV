@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-#include "cvm2/jit/code_memory.hpp"
+#include "cvm2/jit/cache/code_memory.hpp"
 
 namespace cvm2::jit {
 namespace {
