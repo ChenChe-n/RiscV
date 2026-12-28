@@ -114,7 +114,7 @@ namespace {
     Result run_machine(const std::string& elf) {
         Result r;
         VM machine{kMemSize};
-        auto loaded = cvm2::load::load_vm(machine, elf, false);
+        auto loaded = cvm2::load::load_vm(cvm2::raw_vm(machine), elf, false);
         if (loaded.err.state != cvm2::load::load_fault::kind::none) {
             r.note = std::format("装载失败（kind={}）", static_cast<int>(loaded.err.state));
             return r;

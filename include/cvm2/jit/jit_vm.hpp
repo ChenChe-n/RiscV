@@ -137,19 +137,17 @@ namespace cvm2::jit {
                     ctx_.tlb_version = mem_version;
                 }
 
-                // Flat direct-mapped PC dispatch cache: slot stores code base rx,
-                // body offset and epoch/version; positive hits touch NO block*.
+                // 32-byte PC dispatch slot (two slots per 64B cache line).
+                // rx_tag: 0=empty, 1=negative non-JIT, else block code.rx base.
+                // ep_off: (epoch32 << 32) | (host_off for positive, raw word for negative).
                 pc_slot& cached = pc_slots_[pc_slot_index(pc0)];
-                if (cached.valid && cached.pc == pc0 && cached.version == mem_version &&
-                    cached.epoch == code_epoch_) {
-                    if (!cached.negative) {
-                        return run_block_rx(cached.rx, cached.host_off, pc0,
-                                            cached.pa_page, cached.tail_off, cached.tail_len);
-                    }
-                    auto* neg_page = reinterpret_cast<std::byte*>(cached.pa_page);
-                    if (neg_page != nullptr)
-                        return fallback_fetched(pc0, read_instruction(neg_page, pc0));
-                    return fallback(pc0);
+                const std::uint32_t ep32 = static_cast<std::uint32_t>(cached.ep_off >> 32);
+                if (cached.rx_tag != 0 && cached.pc == pc0 &&
+                    cached.version == mem_version && ep32 == static_cast<std::uint32_t>(code_epoch_)) {
+                    const std::uint32_t low32 = static_cast<std::uint32_t>(cached.ep_off);
+                    if (cached.rx_tag != 1)
+                        return run_block_common(cached.rx_tag, low32, pc0, 0, 0, 0, false);
+                    return fallback_fetched(pc0, low32);
                 }
 
                 const auto guest_off = static_cast<std::uint16_t>(pc0 & 0xfff);
@@ -164,8 +162,8 @@ namespace cvm2::jit {
                     const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
                     const auto t_off = b->tail_guest_offset;
                     const auto t_len = b->tail_length;
-                    remember_block_entry(pc0, mem_version, rx, host_off, pa_page, t_off, t_len, false);
-                    return run_block_rx(rx, host_off, pc0, pa_page, t_off, t_len);
+                    remember_block_entry(pc0, mem_version, rx, host_off);
+                    return run_block_common(rx, host_off, pc0, pa_page, t_off, t_len, true);
                 }
                 return jit_step_slow(pc0, mem_version, pa_page, host_page);
             }
@@ -211,7 +209,7 @@ namespace cvm2::jit {
                 case 0x23: case 0x33: case 0x37: case 0x3b:
                     break;
                 default:
-                    remember_non_jit(pc0, mem_version, host_page);
+                    remember_non_jit(pc0, mem_version, pa_page, raw);
                     return fallback_fetched(pc0, raw);
                 }
             }
@@ -222,7 +220,7 @@ namespace cvm2::jit {
             const auto d = frontend::riscv::decode_for<Ext...>(raw);
             const bool is_mem = is_memory_instruction(d);
             if ((d.length != 2 && d.length != 4) || (!d.jit_able && !is_mem)) {
-                remember_non_jit(pc0, mem_version, host_page);
+                remember_non_jit(pc0, mem_version, pa_page, raw);
                 return fallback_fetched(pc0, raw);
             }
             // If we are about to enter directly at a load/store, resolve its
@@ -270,8 +268,8 @@ namespace cvm2::jit {
             const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
             const auto t_off = b->tail_guest_offset;
             const auto t_len = b->tail_length;
-            remember_block_entry(pc0, mem_version, rx, host_off, pa_page, t_off, t_len, false);
-            return run_block_rx(rx, host_off, pc0, pa_page, t_off, t_len);
+            remember_block_entry(pc0, mem_version, rx, host_off);
+            return run_block_common(rx, host_off, pc0, pa_page, t_off, t_len, true);
         }
 
         regs_t& regs() noexcept { return vm_.regs(); }
@@ -328,7 +326,12 @@ namespace cvm2::jit {
         void invalidate_write(std::uint64_t pa, std::uint64_t len) {
             // The PC dispatch cache holds raw block pointers, so it must be
             // invalidated whenever a block can actually have been removed.
-            if (cache_.invalidate_write(pa, len))
+            const bool removed = cache_.invalidate_write(pa, len);
+            const auto flags = cache_.page_code_flags();
+            const std::size_t ppn = static_cast<std::size_t>(pa >> 12);
+            const bool code_page = len != 0 && flags != nullptr &&
+                ppn < cache_.page_code_flag_count() && flags[ppn] != 0;
+            if (removed || code_page)
                 bump_code_epoch();
             last_jit_valid_ = false;
         }
@@ -346,16 +349,11 @@ namespace cvm2::jit {
         struct pc_slot {
             std::uint64_t pc = 0;
             std::uint64_t version = 0;
-            std::uint64_t epoch = 0;
-            std::uint64_t rx = 0;          // block code.rx base (used only when valid & epoch match)
-            std::uint64_t pa_page = 0;
-            std::uint16_t tail_off = 0;
-            std::uint8_t tail_len = 0;
-            bool valid = false;
-            bool negative = false;
-            std::uint32_t host_off = 0;
+            std::uint64_t rx_tag = 0;
+            std::uint64_t ep_off = 0;
         };
-        static constexpr unsigned pc_slot_bits = 15;
+        static_assert(sizeof(pc_slot) == 32);
+        static constexpr unsigned pc_slot_bits = 14;
         static constexpr std::size_t pc_slot_count = std::size_t{1} << pc_slot_bits;
 
         vm_t vm_;
@@ -371,6 +369,7 @@ namespace cvm2::jit {
         std::uint8_t last_retired_len_ = 0;
         std::uint64_t tlb_mem_version_ = 0;
         std::uint64_t code_epoch_ = 1;
+        std::size_t va_mask_ = 255;
         bool last_jit_valid_ = false;
 
         static std::size_t pc_slot_index(std::uint64_t pc) noexcept {
@@ -397,35 +396,26 @@ namespace cvm2::jit {
         }
 
         void remember_block_entry(std::uint64_t pc0, std::uint64_t mem_version,
-                                  std::uint64_t rx, std::size_t host_off,
-                                  std::uint64_t pa_page, std::uint16_t t_off,
-                                  std::uint8_t t_len, bool negative) noexcept {
+                                  std::uint64_t rx, std::size_t host_off) noexcept {
             pc_slot& slot = pc_slots_[pc_slot_index(pc0)];
             slot.pc = pc0;
             slot.version = mem_version;
-            slot.epoch = code_epoch_;
-            slot.rx = rx;
-            slot.pa_page = pa_page;
-            slot.tail_off = t_off;
-            slot.tail_len = t_len;
-            slot.host_off = static_cast<std::uint32_t>(host_off);
-            slot.valid = true;
-            slot.negative = negative;
+            slot.rx_tag = rx;
+            slot.ep_off = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(code_epoch_)) << 32) |
+                          static_cast<std::uint32_t>(host_off);
         }
 
         void remember_non_jit(std::uint64_t pc0, std::uint64_t mem_version,
-                              const std::byte* host_page = nullptr) noexcept {
+                              std::uint64_t pa_page, std::uint32_t raw) noexcept {
+            const std::size_t ppn = static_cast<std::size_t>(pa_page >> 12);
+            const auto flags = cache_.page_code_flags();
+            if (flags != nullptr && ppn < cache_.page_code_flag_count() && flags[ppn] == 0)
+                return; // only cache raw words on pages that hold translated blocks
             pc_slot& slot = pc_slots_[pc_slot_index(pc0)];
             slot.pc = pc0;
             slot.version = mem_version;
-            slot.epoch = code_epoch_;
-            slot.rx = 0;
-            slot.pa_page = reinterpret_cast<std::uint64_t>(host_page);
-            slot.tail_off = 0;
-            slot.tail_len = 0;
-            slot.host_off = 0;
-            slot.valid = true;
-            slot.negative = true;
+            slot.rx_tag = 1;
+            slot.ep_off = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(code_epoch_)) << 32) | raw;
         }
 
         /// Publish the run-context fields that depend only on stable object
@@ -436,6 +426,7 @@ namespace cvm2::jit {
             // RV32 configurations always use the interpreter; the run-context
             // pointer width (uint64_t) only matches the RV64 register file.
             if constexpr (is_rv64) {
+                va_mask_ = va_table_.mask();
                 ctx_.x = vm_.regs().x.x.data();
                 ctx_.tlb = &va_table_;
                 ctx_.tlb_entries = va_table_.data();
@@ -455,7 +446,7 @@ namespace cvm2::jit {
                                         std::uint8_t required, std::uint64_t& pa_page,
                                         std::byte*& host_page) const noexcept {
             const auto vpn = va >> 12;
-            const auto& e = va_table_.data()[static_cast<std::size_t>(vpn) & va_table_.mask()];
+            const auto& e = va_table_.data()[static_cast<std::size_t>(vpn) & va_mask_];
             if (!e.valid || e.vpn != vpn || e.version != version ||
                 (e.permissions & required) != required || e.host_page == nullptr)
                 return false;
@@ -466,11 +457,11 @@ namespace cvm2::jit {
 
         /// Enter `b` at `host_off` and account for its exit. Always inlined into
         /// the two dispatch sites so the block-entry setup lives in one place.
-        CVM_FORCE_INLINE trap_ptr run_block_rx(std::uint64_t base_rx,
-                                               std::size_t host_off, std::uint64_t pc0,
-                                               std::uint64_t pa_page,
-                                               std::uint16_t tail_guest_offset,
-                                               std::uint8_t tail_length) {
+        CVM_FORCE_INLINE trap_ptr run_block_common(std::uint64_t base_rx,
+                                                   std::size_t host_off, std::uint64_t pc0,
+                                                   std::uint64_t pa_page,
+                                                   std::uint16_t tail_off, std::uint8_t tail_len,
+                                                   bool update_append) {
             using fn_t = void(*)(jit_run_context*);
             auto fn = reinterpret_cast<fn_t>(base_rx);
             const auto entry_host = base_rx + host_off;
@@ -494,7 +485,7 @@ namespace cvm2::jit {
                 ctx_.page_code_flag_count = flag_count;
             }
             fn(&ctx_);
-            return finish_block(pa_page, tail_guest_offset, tail_length, tail_guest_offset);
+            return finish_block(pa_page, tail_off, tail_len, tail_off, update_append);
         }
 
         static constexpr bool is_memory_instruction(
@@ -635,7 +626,8 @@ namespace cvm2::jit {
         trap_ptr finish_block(std::uint64_t pa_page,
                               std::uint16_t tail_guest_offset,
                               std::uint8_t tail_length,
-                              std::uint16_t block_guest_end) {
+                              std::uint16_t block_guest_end,
+                              bool update_append = true) {
             const std::uint64_t retired = ctx_.retired;
             const bool full_block = ctx_.exit_reason == exit_block_end;
             last_steps_ = retired;
@@ -643,7 +635,9 @@ namespace cvm2::jit {
             vm_.regs().pc = ctx_.guest_pc;
 
             if (retired != 0) {
-                if (full_block) {
+                if (!update_append) {
+                    last_jit_valid_ = false;
+                } else if (full_block) {
                     // A normal block exit retires the whole suffix from the entry
                     // point to the tail, so the last retired instruction is always
                     // the block's last instruction.
