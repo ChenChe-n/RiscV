@@ -112,6 +112,25 @@ CVMT_CASE(virtio_flow) {
             throw cvm2test::check_failed{"见上一行输出"};
         }
 
+    // 纯内存背板也必须支持客户机写入；它没有关联文件可穿写。
+    vm_t memory_vm{kMemLimit};
+    const auto memory_img = cvm2::load::load_vm(memory_vm, out + "/blk.elf");
+    check(memory_img.err.state == cvm2::load::load_fault::kind::none,
+          "纯内存背板 guest 应装载成功");
+    auto& memory_blk = memory_vm.io().get<isa::vio_virtio_blk>();
+    memory_blk.set_sectors(kSectors);
+    auto& memory_disk = memory_blk.disk();
+    for (std::size_t i = 0; i < 512; ++i)
+        memory_disk[5 * 512 + i] = static_cast<std::byte>((i * 7u + 5u) & 0xFFu);
+    const guest::run_result memory_run =
+        guest::run_until_stop(memory_vm, memory_img.img.stop, 0, kMaxSteps);
+    check(memory_run.err.empty(), "纯内存背板 virtio guest 应成功完成");
+    for (std::size_t i = 0; i < 512; ++i)
+        if (std::to_integer<unsigned>(memory_disk[7 * 512 + i]) != ((i * 11u + 7u) & 0xFFu)) {
+            std::printf("virtio 失败：纯内存背板扇区 7 写入不一致（第 %zu 字节）\n", i);
+            throw cvm2test::check_failed{"见上一行输出"};
+        }
+
     std::printf("virtio  OK（握手 / 建环 / 读 / 写 / flush 落盘 / 中断交付，文件背板已校验，%llu 步 %.2f 秒）\n",
                 static_cast<unsigned long long>(r.steps), r.sec);
 }
