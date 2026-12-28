@@ -557,12 +557,19 @@ namespace {
         guarded.set_priv(cvm2::mode_s, cvm2::mode_s);
         check(guarded.jit_version() != g2, "特权级变化改进 jit_version");
 
-        // 分页模式：set_ctx、bump_version 改进；普通写不改进
+        // 分页模式：上下文实际变化才改进版本（相同上下文 set_ctx 不重复失效）；bump_version 改进；普通写不改进
         cvm2::memory<isa::rv64i, isa::sv39> paged{0x20000};
         const std::uint64_t p0 = paged.jit_version();
         cvm2::detail::memory::mmu_ctx ctx{};
         paged.set_ctx(ctx);
-        check(paged.jit_version() != p0, "set_ctx 改进 jit_version");
+        check_eq(paged.jit_version(), p0, "相同上下文的 set_ctx 不重复改进 jit_version");
+        ctx.satp = 1; // 分页根页表/模式改变（即使未映射到可用地址，代数学仍须作废）
+        paged.set_ctx(ctx);
+        check(paged.jit_version() != p0, "satp 变化时 set_ctx 改进 jit_version");
+        const std::uint64_t p0s = paged.jit_version();
+        ctx.sum = true; // SUM 权限位变化同样影响访问权限
+        paged.set_ctx(ctx);
+        check(paged.jit_version() != p0s, "SUM 变化时 set_ctx 改进 jit_version");
         const std::uint64_t p1 = paged.jit_version();
         paged.bump_version();
         check(paged.jit_version() != p1, "bump_version 改进 jit_version");

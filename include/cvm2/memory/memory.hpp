@@ -315,8 +315,22 @@ namespace cvm2 {
         void set_ctx(const detail::memory::mmu_ctx& ctx) noexcept
             requires requires(base_t& b) { b.set_ctx(ctx); }
         {
+            // Only invalidate JIT TLB/PC generations when a translation- or
+            // permission-relevant input actually changes. Repeated sync() calls
+            // (e.g. traps/returns within the same privilege/context) leave every
+            // cached translation exact; SATP fences still use bump_version().
+            bool unchanged = false;
+            if constexpr (requires(const base_t& b) { b.ctx(); }) {
+                const auto& old = base_t::ctx();
+                unchanged = (old.satp == ctx.satp) &&
+                            (old.level == ctx.level) &&
+                            (old.data == ctx.data) &&
+                            (old.sum == ctx.sum) &&
+                            (old.mxr == ctx.mxr);
+            }
             base_t::set_ctx(ctx);
-            base_t::jit_bump_generation();
+            if (!unchanged)
+                base_t::jit_bump_generation();
         }
 
         /// 保留集；未启用 A 时不存在
