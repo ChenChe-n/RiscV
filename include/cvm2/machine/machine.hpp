@@ -136,20 +136,17 @@ namespace cvm2 {
             handled = false;
             if constexpr (!::cvm2::isa::has<::cvm2::isa::rv64i, Ext...>)
                 return nullptr;
-            bool supported = false;
             const auto q2 = raw & 3u;
-            if (q2 == 3u) {
-                const auto maj = raw & 0x7fu;
-                const auto f3 = (raw >> 12) & 7u;
-                if (maj == 0x6fu || (maj == 0x67u && f3 == 0u))
-                    supported = true;
-                else if (maj == 0x63u && (f3 == 0u || f3 == 1u || (f3 >= 4u && f3 <= 7u)))
-                    supported = true;
-            } else if (q2 == 1u || q2 == 2u) {
-                const auto f3 = (raw >> 13) & 7u;
-                if ((q2 == 1u && (f3 == 5u || f3 == 6u || f3 == 7u)) || (q2 == 2u && f3 == 4u))
-                    supported = true;
-            }
+            const auto maj = raw & 0x7fu;
+            const auto f3 = (raw >> 12) & 7u;
+            const auto cf3 = (raw >> 13) & 7u;
+            const bool branch = q2 == 3u && maj == 0x63u;
+            const bool supported = branch
+                ? (f3 == 0u || f3 == 1u || (f3 >= 4u && f3 <= 7u))
+                : (q2 == 3u
+                       ? (maj == 0x6fu || (maj == 0x67u && f3 == 0u))
+                       : ((q2 == 1u && (cf3 == 5u || cf3 == 6u || cf3 == 7u)) ||
+                          (q2 == 2u && cf3 == 4u)));
             if (!supported)
                 return nullptr;
 
@@ -160,28 +157,26 @@ namespace cvm2 {
             detail::reg::tick_cycle(r);
 
             trap_ptr err;
-            if (q2 == 3u) {
+            if (branch) {
                 namespace r32 = ::cvm2::detail::exec::rv32i;
-                switch (raw & 0x7fu) {
-                case 0x63:
-                    switch ((raw >> 12) & 7u) {
-                    case 0: err = r32::beq::exec(r, mem_, io_, raw); break;
-                    case 1: err = r32::bne::exec(r, mem_, io_, raw); break;
-                    case 4: err = r32::blt::exec(r, mem_, io_, raw); break;
-                    case 5: err = r32::bge::exec(r, mem_, io_, raw); break;
-                    case 6: err = r32::bltu::exec(r, mem_, io_, raw); break;
-                    case 7: err = r32::bgeu::exec(r, mem_, io_, raw); break;
-                    }
-                    break;
-                case 0x6f: err = r32::jal::exec(r, mem_, io_, raw); break;
-                default:   err = r32::jalr::exec(r, mem_, io_, raw); break;
+                switch (f3) {
+                case 0: err = r32::beq::exec(r, mem_, io_, raw); break;
+                case 1: err = r32::bne::exec(r, mem_, io_, raw); break;
+                case 4: err = r32::blt::exec(r, mem_, io_, raw); break;
+                case 5: err = r32::bge::exec(r, mem_, io_, raw); break;
+                case 6: err = r32::bltu::exec(r, mem_, io_, raw); break;
+                case 7: err = r32::bgeu::exec(r, mem_, io_, raw); break;
+                default: break;
                 }
+            } else if (q2 == 3u && maj == 0x6fu) {
+                err = ::cvm2::detail::exec::rv32i::jal::exec(r, mem_, io_, raw);
+            } else if (q2 == 3u) {
+                err = ::cvm2::detail::exec::rv32i::jalr::exec(r, mem_, io_, raw);
             } else {
                 namespace rc = ::cvm2::detail::exec::rv32i_c;
-                const auto f3 = (raw >> 13) & 7u;
                 if (q2 == 2u) err = rc::stack::exec(r, mem_, io_, raw);
-                else if (f3 == 5u) err = rc::j::exec(r, mem_, io_, raw);
-                else if (f3 == 6u) err = rc::beqz::exec(r, mem_, io_, raw);
+                else if (cf3 == 5u) err = rc::j::exec(r, mem_, io_, raw);
+                else if (cf3 == 6u) err = rc::beqz::exec(r, mem_, io_, raw);
                 else err = rc::bnez::exec(r, mem_, io_, raw);
             }
 

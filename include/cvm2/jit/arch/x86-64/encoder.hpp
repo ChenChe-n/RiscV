@@ -63,18 +63,52 @@ namespace cvm2::jit::x86_64 {
             b(std::uint8_t(0xc0 | ((src & 7) << 3) | (dst & 7)));
         }
         void mov_imm(unsigned r, std::uint64_t v) {
-            rex(true, 0, r);
-            b(std::uint8_t(0xb8 + (r & 7)));
-            d64(v);
+            if (v <= UINT32_MAX) {
+                // A 32-bit register write zero-extends to 64 bits.
+                if (r >= 8)
+                    b(std::uint8_t(0x41));
+                b(std::uint8_t(0xb8 + (r & 7)));
+                d32(static_cast<std::uint32_t>(v));
+            } else if (static_cast<std::int64_t>(v) >= INT32_MIN &&
+                       static_cast<std::int64_t>(v) <= INT32_MAX) {
+                rex(true, 0, r);
+                b(0xc7);
+                b(std::uint8_t(0xc0 | (r & 7)));
+                d32(static_cast<std::uint32_t>(v));
+            } else {
+                rex(true, 0, r);
+                b(std::uint8_t(0xb8 + (r & 7)));
+                d64(v);
+            }
         }
         void mem_disp(unsigned reg, unsigned base, std::size_t off, std::uint8_t opcode) {
             rex(true, reg, base);
             b(opcode);
             const unsigned rm = base & 7;
-            b(std::uint8_t(0x80 | ((reg & 7) << 3) | (rm == 4 ? 4 : rm)));
+            const bool short_disp = off <= 127;
+            b(std::uint8_t((short_disp ? 0x40 : 0x80) | ((reg & 7) << 3) |
+                           (rm == 4 ? 4 : rm)));
             if (rm == 4)
                 b(0x24); // SIB: no index, base R12
-            d32(static_cast<std::uint32_t>(off));
+            if (short_disp)
+                b(static_cast<std::uint8_t>(off));
+            else
+                d32(static_cast<std::uint32_t>(off));
+        }
+        /// Store a sign-extended imm32 as a full 64-bit value at [base+off].
+        void store_imm32(unsigned base, std::size_t off, std::int32_t imm) {
+            rex(true, 0, base);
+            b(0xc7);
+            const unsigned rm = base & 7;
+            const bool short_disp = off <= 127;
+            b(std::uint8_t((short_disp ? 0x40 : 0x80) | (rm == 4 ? 4 : rm)));
+            if (rm == 4)
+                b(0x24);
+            if (short_disp)
+                b(static_cast<std::uint8_t>(off));
+            else
+                d32(static_cast<std::uint32_t>(off));
+            d32(static_cast<std::uint32_t>(imm));
         }
         void mov_load(unsigned dst, unsigned base, std::size_t off) {
             mem_disp(dst, base, off, 0x8b);
@@ -125,6 +159,11 @@ namespace cvm2::jit::x86_64 {
                 d32(static_cast<std::uint32_t>(imm));
             }
         }
+        /// TEST AL, imm8. Used for low-bit alignment checks on RAX.
+        void test_al_imm8(std::uint8_t imm) {
+            b(0xa8);
+            b(imm);
+        }
         /// TEST r/m64, imm32 (the immediate is sign-extended).
         void test_imm64(unsigned reg, std::int32_t imm) {
             rex(true, 0, reg);
@@ -162,10 +201,15 @@ namespace cvm2::jit::x86_64 {
         /// ModRM/SIB for [base + disp32] (mod=10; handles RSP/R12 bases).
         void mem_modrm(unsigned reg, unsigned base, std::size_t off) {
             const unsigned rm = base & 7;
-            b(std::uint8_t(0x80 | ((reg & 7) << 3) | (rm == 4 ? 4 : rm)));
+            const bool short_disp = off <= 127;
+            b(std::uint8_t((short_disp ? 0x40 : 0x80) | ((reg & 7) << 3) |
+                           (rm == 4 ? 4 : rm)));
             if (rm == 4)
                 b(0x24); // SIB: no index, base=RSP/R12
-            d32(static_cast<std::uint32_t>(off));
+            if (short_disp)
+                b(static_cast<std::uint8_t>(off));
+            else
+                d32(static_cast<std::uint32_t>(off));
         }
         /// movzx dst, byte [base+off] / word [base+off]; zero-extends to 64 bits.
         void load8zx(unsigned dst, unsigned base, std::size_t off) {

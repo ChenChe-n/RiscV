@@ -80,8 +80,12 @@ namespace cvm2::jit::x86_64 {
         // callers must use a dst other than RCX and may not keep live data there.
         void load_current_va(unsigned dst) {
             mov_load(dst, abi_traits::context, va_page_base_offset_);
-            mov_imm(1, current_guest_offset_);
-            binary_rr(0x01, dst, 1);
+            if (current_guest_offset_ <= static_cast<std::uint64_t>(INT32_MAX))
+                add_imm(dst, static_cast<std::int32_t>(current_guest_offset_));
+            else {
+                mov_imm(1, current_guest_offset_);
+                binary_rr(0x01, dst, 1);
+            }
         }
 
         void retire() {
@@ -150,6 +154,7 @@ namespace cvm2::jit::x86_64 {
         void test_rr(unsigned a, unsigned b) { test_rr64(a, b); }
         /// TEST reg, imm32 (sign-extended 64-bit operand).
         void test_imm(unsigned reg, std::int32_t imm) { test_imm64(reg, imm); }
+        void test_al_imm8(std::uint8_t imm) { encoder::test_al_imm8(imm); }
         /// CMP a, b (sets flags as a - b, 64-bit).
         void cmp_rr(unsigned a, unsigned b) { cmp_rr64(a, b); }
         void add_imm(unsigned reg, std::int32_t imm) { alu_imm64(0, reg, imm); }
@@ -190,8 +195,12 @@ namespace cvm2::jit::x86_64 {
                        std::size_t retired_offset, std::uint64_t next_guest_offset) {
             mov_store(abi_traits::context, retired_offset, abi_traits::retired);
             mov_load(0, abi_traits::context, va_page_base_offset);
-            mov_imm(1, next_guest_offset);
-            binary_rr(0x01, 0, 1);
+            if (next_guest_offset <= static_cast<std::uint64_t>(INT32_MAX))
+                add_imm(0, static_cast<std::int32_t>(next_guest_offset));
+            else {
+                mov_imm(1, next_guest_offset);
+                binary_rr(0x01, 0, 1);
+            }
             mov_store(abi_traits::context, guest_pc_offset, 0);
             for (unsigned r : {15u, 14u, 13u, 12u})
                 pop_gpr(r);
@@ -209,12 +218,17 @@ namespace cvm2::jit::x86_64 {
                       std::size_t retired_offset, std::size_t exit_reason_offset,
                       std::uint64_t current_guest_offset, std::uint64_t delta_to_next_pc,
                       std::uint64_t reason) {
-            mov_imm(0, reason);
-            mov_store(abi_traits::context, exit_reason_offset, 0);
+            store_imm32(abi_traits::context, exit_reason_offset,
+                        static_cast<std::int32_t>(reason));
             mov_store(abi_traits::context, retired_offset, abi_traits::retired);
             mov_load(0, abi_traits::context, va_page_base_offset);
-            mov_imm(1, current_guest_offset + delta_to_next_pc);
-            binary_rr(0x01, 0, 1);
+            const std::uint64_t next_guest_offset = current_guest_offset + delta_to_next_pc;
+            if (next_guest_offset <= static_cast<std::uint64_t>(INT32_MAX))
+                add_imm(0, static_cast<std::int32_t>(next_guest_offset));
+            else {
+                mov_imm(1, next_guest_offset);
+                binary_rr(0x01, 0, 1);
+            }
             mov_store(abi_traits::context, guest_pc_offset, 0);
             for (unsigned r : {15u, 14u, 13u, 12u})
                 pop_gpr(r);

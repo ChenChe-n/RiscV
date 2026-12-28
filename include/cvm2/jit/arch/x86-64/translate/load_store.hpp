@@ -117,7 +117,7 @@ namespace cvm2::jit::x86_64::translate {
 
         // (a) Natural alignment: (EA & (width - 1)) != 0.
         if (width > 1) {
-            e.test_imm(r_ea, static_cast<std::int32_t>(width - 1));
+            e.test_al_imm8(static_cast<std::uint8_t>(width - 1));
             boundary_patch[boundary_patches++] = e.jcc_placeholder(0x85); // jne
         }
 
