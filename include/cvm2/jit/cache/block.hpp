@@ -18,6 +18,7 @@ namespace cvm2::jit {
 
     struct code_block {
         std::uint64_t pa_page = 0;
+        std::uint64_t block_id = 0; // unique while alive; 0 once retired/invalidated
         std::vector<translated_instruction> instructions;
         // Host offset of each instruction's body in the block image. The layout is
         // [prologue_dispatch][I0]...[Ik][exit_stub]; body_offsets stays aligned
@@ -35,6 +36,12 @@ namespace cvm2::jit {
         // guest offset immediately after the last translated instruction.
         std::size_t trap_offset = 0;
         std::uint16_t next_guest_offset = 0;
+        // Mirrors of instructions.back().guest_offset / .inst.length kept in the
+        // block header so the block-entry fast path does not chase into the
+        // translated_instruction vector just to read the block's tail. Updated
+        // by code_cache::create and append whenever the instruction list grows.
+        std::uint16_t tail_guest_offset = 0;
+        std::uint8_t tail_length = 0;
 
         std::uint16_t first_guest_offset() const noexcept {
             return instructions.empty() ? 0 : instructions.front().guest_offset;

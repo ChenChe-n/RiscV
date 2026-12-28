@@ -24,10 +24,10 @@ namespace cvm2::jit::x86_64 {
         using encoder::jmp_rel32_to;
 
         void prologue(std::size_t x_offset, std::size_t tlb_offset) {
-            // Entry RSP is 8 mod 16. Saving eight registers preserves the skew;
-            // no call is made in this M1 emitter. Helpers must reserve
+            // Entry RSP is 8 mod 16. Saving four registers (32 bytes) preserves
+            // the skew. Helpers must reserve
             // abi_traits::call_stack_reservation immediately around each CALL.
-            for (unsigned r : {3u, 5u, 6u, 7u, 12u, 13u, 14u, 15u})
+            for (unsigned r : {12u, 13u, 14u, 15u})
                 push_gpr(r);
             mov_reg_reg(abi_traits::context, abi_traits::context_arg);
             mov_load(abi_traits::guest_x, abi_traits::context, x_offset);
@@ -90,6 +90,38 @@ namespace cvm2::jit::x86_64 {
             b(0xc7);
         }
 
+        /// Adjust the host stack pointer by imm_bytes: a negative value grows
+        /// the frame (sub rsp, -imm), a positive value releases it (add rsp, imm).
+        /// Uses the sign-extended imm8 form when it fits, otherwise imm32.
+        /// Helpers bracket each call with -/+ abi_traits::call_stack_reservation.
+        void adjust_stack(int imm_bytes) {
+            if (imm_bytes == 0)
+                return;
+            const bool subtract = imm_bytes < 0;
+            const unsigned ext = subtract ? 5u : 0u; // /5 SUB, /0 ADD
+            const std::int64_t magnitude =
+                subtract ? -std::int64_t(imm_bytes) : std::int64_t(imm_bytes);
+            rex(true, 0, 4);
+            if (magnitude <= 127) {
+                b(0x83);
+                b(std::uint8_t(0xc0 | (ext << 3) | 4));
+                b(std::uint8_t(magnitude));
+            } else {
+                b(0x81);
+                b(std::uint8_t(0xc0 | (ext << 3) | 4));
+                d32(static_cast<std::uint32_t>(magnitude));
+            }
+        }
+
+        /// `call reg`: absolute register-indirect call (FF /2, 64-bit operand).
+        /// The callee pushes its return address, so callers must have reserved
+        /// abi_traits::call_stack_reservation beforehand.
+        void call_reg(unsigned reg) {
+            rex(true, 2, reg);
+            b(0xff);
+            b(std::uint8_t(0xc0 | (2u << 3) | (reg & 7u)));
+        }
+
         /// Byte offset of the next instruction emitted (relative to block start).
         std::size_t offset() const noexcept { return size(); }
         /// Guest byte offset of the instruction currently being translated; the
@@ -110,9 +142,10 @@ namespace cvm2::jit::x86_64 {
         }
 
         // ---- General-purpose primitives for multi-instruction sequences ----
-        // Scratch registers: callers may use 0=RAX, 1=RCX, 2=RDX as well as the
-        // prologue-preserved 3=RBX, 5=RBP, 6=RSI, 7=RDI. Registers 12..15 are
-        // JIT fixed state and must never be written.
+        // Scratch registers: callers may use 0=RAX, 1=RCX, 2=RDX, and 8..11;
+        // these are caller-clobbered under both supported ABIs. RBX/RBP/RSI/RDI
+        // are callee-saved on Win64 and must not be written. Registers 12..15
+        // are JIT fixed state and must never be written.
         void mov_rr(unsigned dst, unsigned src) { mov_reg_reg(dst, src); }
         void test_rr(unsigned a, unsigned b) { test_rr64(a, b); }
         /// TEST reg, imm32 (sign-extended 64-bit operand).
@@ -160,7 +193,7 @@ namespace cvm2::jit::x86_64 {
             mov_imm(1, next_guest_offset);
             binary_rr(0x01, 0, 1);
             mov_store(abi_traits::context, guest_pc_offset, 0);
-            for (unsigned r : {15u, 14u, 13u, 12u, 7u, 6u, 5u, 3u})
+            for (unsigned r : {15u, 14u, 13u, 12u})
                 pop_gpr(r);
             ret();
         }
@@ -183,7 +216,7 @@ namespace cvm2::jit::x86_64 {
             mov_imm(1, current_guest_offset + delta_to_next_pc);
             binary_rr(0x01, 0, 1);
             mov_store(abi_traits::context, guest_pc_offset, 0);
-            for (unsigned r : {15u, 14u, 13u, 12u, 7u, 6u, 5u, 3u})
+            for (unsigned r : {15u, 14u, 13u, 12u})
                 pop_gpr(r);
             ret();
         }

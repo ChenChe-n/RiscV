@@ -50,7 +50,7 @@ CVMT_CASE(virtio_flow) {
     // 扇区 7 留给客户机写。文件背板下宿主直接改背板不同步文件，
     // 所以扇区 5 只用于客户机读，持久化校验只看客户机写出的扇区 7
     // 装载：库侧接口一次完成拷段与指入口；返回镜像只为拿停表点
-    cvm2::load::loaded res = cvm2::load::load_vm(m, out + "/blk.elf");
+    cvm2::load::loaded res = cvm2::load::load_vm(cvm2::raw_vm(m), out + "/blk.elf");
     if (res.err.state != cvm2::load::load_fault::kind::none)
         throw std::runtime_error("装载失败：blk.elf");
     const cvm2::load::image& img = res.img;
@@ -114,7 +114,7 @@ CVMT_CASE(virtio_flow) {
 
     // 纯内存背板也必须支持客户机写入；它没有关联文件可穿写。
     vm_t memory_vm{kMemLimit};
-    const auto memory_img = cvm2::load::load_vm(memory_vm, out + "/blk.elf");
+    const auto memory_img = cvm2::load::load_vm(cvm2::raw_vm(memory_vm), out + "/blk.elf");
     check(memory_img.err.state == cvm2::load::load_fault::kind::none,
           "纯内存背板 guest 应装载成功");
     auto& memory_blk = memory_vm.io().get<isa::vio_virtio_blk>();

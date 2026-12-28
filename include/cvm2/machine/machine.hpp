@@ -109,21 +109,42 @@ namespace cvm2 {
                     return std::move(f.err);
             }
 
+            return execute_after_fetch(f.inst);
+        }
+
+        /// Execute an instruction word whose fetch has already been validated
+        /// by the JIT's executable code-page lookup. This keeps the interpreter
+        /// dispatch, trap delivery, WFI completion, retirement and IRQ behavior
+        /// identical to step(), while avoiding a second memory fetch.
+        /// Call only when not waiting and when the instruction is wholly within
+        /// the validated executable page; fetch faults must use step().
+        CVM_FORCE_INLINE trap_ptr jit_step_fetched(std::uint32_t inst_word) {
+            if constexpr (debug_t::has_steps)
+                ++debug_.steps.value.attempted;
+            // jit_vm routes WFI through step(), so this entry point always
+            // starts at an ordinary instruction boundary.
+            detail::reg::tick_cycle(regs_);
+            return execute_after_fetch(inst_word);
+        }
+
+    private:
+        CVM_FORCE_INLINE trap_ptr execute_after_fetch(std::uint32_t inst_word) {
+            regs_t& r = regs_;
             if constexpr (debug_t::has_decode) {
-                if (detail::exec::is_compressed(f.inst)) {
-                    const unsigned key = ((f.inst & 0x3u) << 3) | ((f.inst >> 13) & 0x7u);
+                if (detail::exec::is_compressed(inst_word)) {
+                    const unsigned key = ((inst_word & 0x3u) << 3) | ((inst_word >> 13) & 0x7u);
                     ++debug_.decode.value.compressed[key];
                     ++debug_.decode.value.compressed_total;
                 } else {
-                    const unsigned key = ((f.inst & 0x7Fu) << 10) |
-                                         (((f.inst >> 12) & 0x7u) << 7) |
-                                         ((f.inst >> 25) & 0x7Fu);
+                    const unsigned key = ((inst_word & 0x7Fu) << 10) |
+                                         (((inst_word >> 12) & 0x7u) << 7) |
+                                         ((inst_word >> 25) & 0x7Fu);
                     ++debug_.decode.value.standard[key];
                     ++debug_.decode.value.standard_total;
                 }
             }
 
-            trap_ptr err = detail::exec::execute(cpu_t::inst_map, r, mem_, io_, f.inst);
+            trap_ptr err = detail::exec::execute(cpu_t::inst_map, r, mem_, io_, inst_word);
             if (err) {
                 if constexpr (debug_t::has_steps)
                     ++debug_.steps.value.traps;
@@ -172,6 +193,8 @@ namespace cvm2 {
             }
             return nullptr;
         }
+
+    public:
 
         /// 是否停在 WFI 上等中断。宿主的循环看到真值就该让出 CPU，
         /// 而不是继续空转调用 step——库不替宿主决定等多久

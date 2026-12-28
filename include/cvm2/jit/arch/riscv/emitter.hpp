@@ -140,6 +140,18 @@ namespace cvm2::jit::riscv {
         }
 
         void retire() { addi(abi_traits::retired, abi_traits::retired, 1); }
+
+        // Host callee-save and call primitives for plan 3C pure-computation
+        // helper calls. The JIT block's own return address stays in ra and is
+        // not part of the prologue frame, so each helper call brackets ra with
+        // a 16-byte stack slot: save_callee(1) before the call and
+        // restore_callee(1) after it. Each pair keeps sp 16-byte aligned and
+        // balances the stack, because helpers are pure and always return.
+        void save_callee(unsigned r) { save(r); }
+        void restore_callee(unsigned r) { restore(r); }
+        // Indirect call through reg: jalr x1, reg, 0. ra holds the block
+        // continuation address after the helper returns.
+        void call_reg(unsigned reg) { jalr_ra(reg); }
         void exit_stub(std::size_t va_base_off, std::size_t pc_off,
                        std::size_t retired_off, std::uint64_t next_guest_offset) {
             sd(abi_traits::retired, abi_traits::context, retired_off);

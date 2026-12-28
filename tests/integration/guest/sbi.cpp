@@ -56,7 +56,7 @@ CVMT_CASE(sbi_async_serial) {
     guest::build(t, out);
 
     vm_t m{kMemSize};
-    auto r = cvm2::load::load_vm(m, out + "/sbi.elf");
+    auto r = cvm2::load::load_vm(cvm2::raw_vm(m), out + "/sbi.elf");
     if (r.err.state != cvm2::load::load_fault::kind::none)
         throw std::runtime_error("装载失败：sbi.elf");
 

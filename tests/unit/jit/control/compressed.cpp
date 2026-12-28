@@ -41,6 +41,18 @@ namespace {
         return (4u << 13) | (3u << 10) | (((rd_compact - 8) & 7) << 7) |
                (((rs2_compact - 8) & 7) << 2) | 1u;
     }
+    // RV64C C.LW / C.SW: funct3 = 010 / 110, imm[5:3] at 12:10, rs1' at 9:7,
+    // imm[2] at 6, imm[6] at 5, rd'/rs2' at 4:2, quadrant 00.
+    constexpr std::uint32_t c_lw(unsigned rd, unsigned rs1, unsigned imm) {
+        return (2u << 13) | (((imm >> 3) & 7u) << 10) |
+               (((rs1 - 8) & 7u) << 7) | (((imm >> 2) & 1u) << 6) |
+               (((imm >> 6) & 1u) << 5) | (((rd - 8) & 7u) << 2);
+    }
+    constexpr std::uint32_t c_sw(unsigned rs2, unsigned rs1, unsigned imm) {
+        return (6u << 13) | (((imm >> 3) & 7u) << 10) |
+               (((rs1 - 8) & 7u) << 7) | (((imm >> 2) & 1u) << 6) |
+               (((imm >> 6) & 1u) << 5) | (((rs2 - 8) & 7u) << 2);
+    }
 
     template <class M>
     void put32(M& m, std::uint64_t pc, std::uint32_t word) {
@@ -235,6 +247,157 @@ CVMT_CASE(compressed_page_boundary_fetches) {
           "cross-page fallback leaves pc after the 4-byte instruction");
     check(ref.regs().x.x[15] == jit.regs().x.x[15] && jit.regs().x.x[15] == 5,
           "cross-page fallback executed the instruction");
+}
+
+/// A translated compressed load whose data page is not yet in the JIT VA table
+/// must take the exit_tlb_miss path, run once in the interpreter, and have the
+/// data page refilled so the next pass executes the compressed load in JIT code.
+/// `is_memory_instruction` used to require length == 4, which left C.LW/C.SW
+/// permanently on the interpreter fallback path for cold data pages.
+CVMT_CASE(compressed_load_cold_data_page_is_refilled) {
+    constexpr std::uint64_t start = 0x1000;
+    constexpr std::uint64_t data_a = 0x10000;
+    constexpr std::uint64_t data_b = 0x12000;
+    jvm jit(0x40000);
+    // addi x10,x10,1 ; c.lw x9,0(x8) ; addi x11,x9,5 ; addi x12,x10,1 ; self-branch
+    put32(jit, start + 0, addi(10, 10, 1));
+    put16(jit, start + 4, static_cast<std::uint16_t>(c_lw(9, 8, 0)));
+    put32(jit, start + 6, addi(11, 9, 5));
+    put32(jit, start + 10, addi(12, 10, 1));
+    put32(jit, start + 14, 0x00000063u);
+    check(!jit.mem().store<std::uint32_t>(data_a, 0x11), "seed data page A");
+    check(!jit.mem().store<std::uint32_t>(data_b, 0x22), "seed data page B");
+    for (unsigned i = 0; i < 32; ++i)
+        jit.regs().x.x[i] = 0;
+    jit.regs().x.x[8] = data_a; // C.LW address register
+    jit.regs().pc = start;
+
+    // Build the single block incrementally while x8 points at data page A.
+    for (unsigned i = 0; i < 4; ++i)
+        check(!jit.step(), "warm-up step translates one more instruction");
+    check(jit.pc() == start + 14, "warm-up reached the self-branch");
+    check(jit.blocks_created() == 1 && jit.instructions_translated() == 4,
+          "one block contains addi/C.LW/addi/addi");
+    check(jit.regs().x.x[9] == 0x11 && jit.regs().x.x[11] == 0x16,
+          "C.LW loaded from data page A during warm-up");
+
+    // Point x8 at a brand-new, never-resolved data page and re-enter the block
+    // at its first instruction: C.LW deterministically misses the JIT TLB.
+    jit.regs().x.x[8] = data_b;
+    jit.regs().pc = start;
+    const auto entries_before = jit.jit_entries();
+    check(!jit.jit_step(), "first pass over the cold compressed load");
+    check(jit.last_steps() == 1,
+          "addi before C.LW retired in JIT, the load did not");
+    check(jit.last_total_steps() == 2,
+          "the faulting C.LW ran once in the interpreter");
+    check(jit.pc() == start + 6, "pc advanced past the compressed load");
+    check(jit.regs().x.x[9] == 0x22, "C.LW loaded from data page B");
+    check(jit.jit_entries() == entries_before + 1, "one JIT block entry");
+    check(jit.blocks_created() == 1 && jit.instructions_translated() == 4,
+          "the cold miss did not translate a duplicate block");
+
+    // The refill done by refill_faulting_memory_instruction must now let the
+    // compressed load execute inside the block on the very next full pass.
+    jit.regs().pc = start;
+    check(!jit.jit_step(), "second pass over the refilled compressed load");
+    check(jit.last_steps() == 4,
+          "addi/C.LW/addi/addi all retired in JIT after the data-TLB refill");
+    check(jit.last_total_steps() == 4, "no interpreter fallback on the second pass");
+    check(jit.pc() == start + 14, "second pass reaches the self-branch");
+    check(jit.regs().x.x[9] == 0x22 && jit.regs().x.x[11] == 0x27 &&
+              jit.regs().x.x[12] == 4,
+          "compressed load and following ALU saw data page B");
+}
+
+/// C.SW on a cold data page follows the same exit_tlb_miss refill path; the
+/// store must still be performed exactly once by the interpreter fallback and
+/// then execute in JIT code on the next pass.
+CVMT_CASE(compressed_store_cold_data_page_is_refilled) {
+    constexpr std::uint64_t start = 0x1000;
+    constexpr std::uint64_t data = 0x14000;
+    jvm jit(0x40000);
+    // addi x10,x10,1 ; c.sw x9,0(x8) ; addi x11,x10,1 ; self-branch
+    put32(jit, start + 0, addi(10, 10, 1));
+    put16(jit, start + 4, static_cast<std::uint16_t>(c_sw(9, 8, 0)));
+    put32(jit, start + 6, addi(11, 10, 1));
+    put32(jit, start + 10, 0x00000063u);
+    // Make both data pages resident in guest RAM (but absent from the JIT VA
+    // table): jit_query_page only resolves resident RAM pages.
+    check(!jit.mem().store<std::uint32_t>(data, 0), "touch data page A");
+    check(!jit.mem().store<std::uint32_t>(0x16000, 0), "touch data page B");
+    for (unsigned i = 0; i < 32; ++i)
+        jit.regs().x.x[i] = 0;
+    jit.regs().x.x[8] = data;
+    jit.regs().x.x[9] = 0xabcd1234u;
+    jit.regs().pc = start;
+    for (unsigned i = 0; i < 3; ++i)
+        check(!jit.step(), "warm-up step translates one more instruction");
+    check(jit.pc() == start + 10, "warm-up reached the self-branch");
+
+    // A second cold page, used for the first executed store.
+    constexpr std::uint64_t data_b = 0x16000;
+    jit.regs().x.x[8] = data_b;
+    jit.regs().pc = start;
+    check(!jit.jit_step(), "first pass over the cold compressed store");
+    check(jit.last_steps() == 1 && jit.last_total_steps() == 2,
+          "C.SW exited before retiring and ran once in the interpreter");
+    check(jit.pc() == start + 6, "pc advanced past the compressed store");
+    std::uint32_t word = 0;
+    check(!jit.mem().read(data_b, &word, sizeof(word)) && word == 0xabcd1234u,
+          "the interpreter fallback wrote data page B once");
+
+    jit.regs().pc = start;
+    check(!jit.jit_step(), "second pass over the refilled compressed store");
+    check(jit.last_steps() == 3 && jit.last_total_steps() == 3,
+          "C.SW and the following ALU now retire in JIT");
+    check(jit.pc() == start + 10, "second pass reaches the self-branch");
+    check(jit.regs().x.x[11] == 4, "following ALU observed the store's retirement");
+    check(!jit.mem().read(data_b, &word, sizeof(word)) && word == 0xabcd1234u,
+          "the JIT-executed compressed store wrote the same value");
+}
+
+/// A compressed load sitting at the very end of a guest page (offset 4094) can
+/// still be re-decoded from the cached code page when its data page misses: the
+/// refill helper fetches the 16-bit encoding instead of giving up on the
+/// cross-page 32-bit case.
+CVMT_CASE(compressed_load_at_page_end_cold_data_page_is_refilled) {
+    constexpr std::uint64_t start = 0x1ffe; // last halfword of the 0x1000 page
+    constexpr std::uint64_t next = 0x2000;
+    constexpr std::uint64_t data_a = 0x10000;
+    constexpr std::uint64_t data_b = 0x12000;
+    jvm jit(0x40000);
+    // c.lw x9,0(x8) at 0x1ffe ; addi x11,x9,5 at 0x2000 ; self-branch at 0x2004
+    put16(jit, start, static_cast<std::uint16_t>(c_lw(9, 8, 0)));
+    put32(jit, 0x2000, addi(11, 9, 5));
+    put32(jit, 0x2004, 0x00000063u);
+    check(!jit.mem().store<std::uint32_t>(data_a, 0x11), "seed data page A");
+    check(!jit.mem().store<std::uint32_t>(data_b, 0x22), "seed data page B");
+    for (unsigned i = 0; i < 32; ++i)
+        jit.regs().x.x[i] = 0;
+    jit.regs().x.x[8] = data_a;
+    jit.regs().pc = start;
+
+    check(!jit.step(), "warm-up page-end C.LW");
+    check(jit.pc() == next && jit.last_steps() == 1 && jit.regs().x.x[9] == 0x11,
+          "page-end C.LW retired in JIT during warm-up");
+    check(!jit.step(), "warm-up following addi");
+    check(jit.pc() == 0x2004 && jit.last_steps() == 1 && jit.regs().x.x[11] == 0x16,
+          "instruction on the next page retired in JIT");
+
+    jit.regs().x.x[8] = data_b; // brand-new, never-resolved data page
+    jit.regs().pc = start;
+    check(!jit.jit_step(), "first pass over the cold page-end C.LW");
+    check(jit.last_steps() == 0 && jit.last_total_steps() == 1,
+          "the page-end C.LW did not retire in JIT and ran once in the interpreter");
+    check(jit.pc() == next && jit.regs().x.x[9] == 0x22,
+          "interpreter fallback loaded from data page B and advanced past the page");
+
+    jit.regs().pc = start;
+    check(!jit.jit_step(), "second pass over the refilled page-end C.LW");
+    check(jit.last_steps() == 1 && jit.last_total_steps() == 1,
+          "page-end C.LW now retires in JIT after the two-byte refill");
+    check(jit.pc() == next, "page-end C.LW advances to the next page");
 }
 
 int main(int argc, char** argv) { return cvm2test::main_all(argc, argv); }

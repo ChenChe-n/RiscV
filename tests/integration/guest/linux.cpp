@@ -110,12 +110,12 @@ CVMT_CASE(linux_adapter) {
     guest::build(t, out);
 
     vm_t m{kMemSize};
-    auto r = cvm2::load::load_vm(m, out + "/sbi.elf");
+    auto r = cvm2::load::load_vm(cvm2::raw_vm(m), out + "/sbi.elf");
     if (r.err.state != cvm2::load::load_fault::kind::none)
         throw std::runtime_error("装载失败：sbi.elf");
 
     // ---- 生成器：从这台机器的清单与布局导出 DTB ----------------------------
-    const auto blob = cvm2::dt::generate(m);
+    const auto blob = cvm2::dt::generate(cvm2::raw_vm(m));
     check(blob.size() > 128 && blob.size() % 4 == 0, "DTB 尺寸应 4 字节对齐");
     check(blob[0] == std::byte{0xD0} && blob[1] == std::byte{0x0D} &&
               blob[2] == std::byte{0xFE} && blob[3] == std::byte{0xED},

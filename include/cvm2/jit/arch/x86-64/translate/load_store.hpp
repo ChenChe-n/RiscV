@@ -2,13 +2,14 @@
 
 /// RV64I load/store translation through the JIT TLB fast path (x86-64).
 ///
-/// Register plan inside this file (all caller-saved or prologue-preserved
+/// Register plan inside this file (all caller-clobbered
 /// scratch; the fixed registers 12..15 are never written):
 ///   0=RAX effective address, then the loaded value
 ///   1=RCX mask/operand temporary, finally the host data address
 ///   2=RDX TLB index, then the byte offset, then the page offset / store PA
-///   3=RBX stored guest value
-///   6=RSI pointer to the va_table::entry
+///   8=R8 stored guest value
+///   9=R9 pointer to the va_table::entry
+///   10=R10 page-offset scratch for store exits
 ///
 /// Before touching host memory the sequence checks, in order:
 ///   a) natural alignment of EA (size > 1),
@@ -70,9 +71,9 @@ namespace cvm2::jit::x86_64::translate {
         constexpr unsigned r_ea = 0;    // RAX
         constexpr unsigned r_tmp = 1;   // RCX
         constexpr unsigned r_idx = 2;   // RDX
-        constexpr unsigned r_val = 3;   // RBX
-        constexpr unsigned r_scratch = 7; // RDI (prologue-preserved scratch)
-        constexpr unsigned r_entry = 6; // RSI
+        constexpr unsigned r_val = 8;   // R8
+        constexpr unsigned r_scratch = 10; // R10
+        constexpr unsigned r_entry = 9; // R9
         constexpr unsigned ctx = abi_traits::context;
 
         constexpr std::size_t off_va_base = offsetof(jit_run_context, va_page_base);

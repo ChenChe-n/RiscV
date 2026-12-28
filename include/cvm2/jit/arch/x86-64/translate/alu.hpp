@@ -40,14 +40,19 @@ namespace cvm2::jit::x86_64::translate {
         case guest_op::slti:
         case guest_op::sltiu:
             e.load_guest(0, in.rs1);
-            e.load_imm(1, static_cast<std::uint64_t>(in.imm));
             switch (in.op) {
-            case guest_op::addi:  e.add_rr(0, 1); break;
-            case guest_op::andi:  e.and_rr(0, 1); break;
-            case guest_op::ori:   e.or_rr(0, 1); break;
-            case guest_op::xori:  e.xor_rr(0, 1); break;
-            case guest_op::slti:  e.slt_rr(0, 1); break;
-            case guest_op::sltiu: e.sltu_rr(0, 1); break;
+            case guest_op::addi:  e.add_imm(0, static_cast<std::int32_t>(in.imm)); break;
+            case guest_op::andi:  e.and_imm(0, static_cast<std::int32_t>(in.imm)); break;
+            case guest_op::ori:   e.or_imm(0, static_cast<std::int32_t>(in.imm)); break;
+            case guest_op::xori:  e.xor_imm(0, static_cast<std::int32_t>(in.imm)); break;
+            case guest_op::slti:
+            case guest_op::sltiu:
+                e.load_imm(1, static_cast<std::uint64_t>(in.imm));
+                if (in.op == guest_op::slti)
+                    e.slt_rr(0, 1);
+                else
+                    e.sltu_rr(0, 1);
+                break;
             default: return false;
             }
             break;

@@ -18,6 +18,10 @@ namespace cvm2::jit::riscv {
             const auto* p = static_cast<const std::uint8_t*>(src);
             code_.insert(code_.end(), p, p + n);
         }
+        // Indirect call through base: jalr x1, base, 0. ra receives the return
+        // address inside the JIT block. Kept separate from the protected jalr
+        // overloads so plan 3C helper calls read explicitly at their use site.
+        void jalr_ra(unsigned base) { emit32(i_type(0x67, 1, 0, base, 0)); }
 
     protected:
         void emit32(std::uint32_t word) {

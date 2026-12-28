@@ -73,15 +73,15 @@ CVMT_CASE(linux_disk_boot) {
     check(blk.attach_file(disk), "virtio 背板应能挂上测试盘");
 
     // 固件
-    auto fw = cvm2::load::load_vm(m, out + "/sbi_kernel.elf", false);
+    auto fw = cvm2::load::load_vm(cvm2::raw_vm(m), out + "/sbi_kernel.elf", false);
     check(fw.err.state == cvm2::load::load_fault::kind::none, "SBI 内核变体应装载成功");
 
     // 下一级：U-Boot 裸二进制摆到约定交接地址
-    auto ub = cvm2::load::load_flat(m, uboot_bin, kNextStage);
+    auto ub = cvm2::load::load_flat(cvm2::raw_vm(m), uboot_bin, kNextStage);
     check(ub.err.state == cvm2::load::load_fault::kind::none, "U-Boot 应装载成功");
 
     // 设备树：机器从自己的清单与布局生成，放在固件探测的约定地址
-    auto blob = cvm2::dt::generate(m);
+    auto blob = cvm2::dt::generate(cvm2::raw_vm(m));
     m.mem().write(kDtbAddr, blob.data(), blob.size());
     // 固件靠魔数认树；写完核对一眼
     std::uint32_t magic = 0;

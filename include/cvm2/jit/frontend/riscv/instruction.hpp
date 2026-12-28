@@ -20,7 +20,13 @@ namespace cvm2::jit::frontend::riscv {
         // RV64I word-size integer operations: compute on the low 32 bits and
         // sign-extend bit 31 to XLEN. Appended at the end so existing numeric
         // values of guest_op stay stable.
-        addw, subw, addiw, sllw, srlw, sraw, slliw, srliw, sraiw
+        addw, subw, addiw, sllw, srlw, sraw, slliw, srliw, sraiw,
+        // M extension (helper-based pure computation per plan 3C)
+        mul, mulh, mulhsu, mulhu, div, divu, rem, remu,
+        mulw, divw, divuw, remw, remuw,
+        // Zbb pure bit-manipulation (helper-based per plan 3C)
+        andn, orn, xnor, min_s, min_u, max_s, max_u, rol, ror, rori,
+        clz, ctz, cpop, sext_b, sext_h, zext_h, rev8, orc_b
     };
 
     struct decoded_instruction {
@@ -72,6 +78,13 @@ namespace cvm2::jit::frontend::riscv {
         default:
             return false;
         }
+    }
+
+    /// 可由 C++ 纯计算 helper 调用后继续块内执行的扩展指令（计划 3C）。
+    /// 这些 helper 不读写客户机内存、不修改 PC/CSR/特权级，因此 helper 返回后
+    /// 留在块内执行下一条翻译指令是安全的。
+    constexpr bool is_math_helper(guest_op op) noexcept {
+        return op >= guest_op::mul && op <= guest_op::orc_b;
     }
 
 } // namespace cvm2::jit::frontend::riscv

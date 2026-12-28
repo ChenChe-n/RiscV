@@ -488,6 +488,10 @@ CVMT_CASE(jit_x64_jit_vm_mixed_compressed_load_store) {
     both32(start + 38, 0x00000063);            // self branch (interpreter)
     constexpr unsigned straight = 14;
     constexpr std::uint64_t branch_pc = start + 38;
+    // Make the data page resident before the JIT runs: jit_query_page only
+    // accepts resident RAM pages, so this is what lets the 32-bit LW resolve and
+    // publish the data-TLB entry that the compressed accesses then hit.
+    check(!jit.mem().store<std::uint32_t>(data + 0x100, 0), "touch data page");
 
     auto reset_regs = [&](auto& m) {
         clear_regs(m);
@@ -611,8 +615,8 @@ CVMT_CASE(jit_x64_jit_vm_unaligned_compressed_accesses_fall_back) {
         }
         matches(expect[i], jit);
     }
-    check_eq(jit.blocks_created(), std::uint64_t{1},
-             "unaligned program still builds one cached block");
+    check_eq(jit.blocks_created(), std::uint64_t{5},
+             "each unaligned C memory boundary exit starts a fresh block");
     check_eq(jit.instructions_translated(), std::uint64_t{straight},
              "all unaligned C memory instructions were translated");
     check_eq(jit.jit_fallbacks(), std::uint64_t{1}, "only the terminal branch falls back");

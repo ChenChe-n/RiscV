@@ -18,9 +18,9 @@ namespace cvm2::jit::x86_64 {
         static constexpr std::size_t stack_alignment      = 16;
         static constexpr std::size_t windows_shadow_space = 32;
         static constexpr bool        has_shadow_space     = native_abi == abi::windows;
-        // Entry RSP is 8 mod 16. The prologue saves eight GPRs (64 bytes),
-        // retaining that skew. Before a future CALL, reserve 8 bytes to align
-        // RSP plus the Win64 32-byte home area; SysV reserves only the padding.
+        // Entry RSP is 8 mod 16. The prologue saves only R12-R15 (32 bytes),
+        // retaining that skew. Before CALL, reserve 8 bytes to align RSP plus
+        // the Win64 32-byte home area; SysV reserves only the padding.
         static constexpr std::size_t call_alignment_padding = 8;
         static constexpr std::size_t call_stack_reservation =
             call_alignment_padding + (has_shadow_space ? windows_shadow_space : 0);

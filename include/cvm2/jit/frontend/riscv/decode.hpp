@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "cvm2/jit/frontend/riscv/instruction.hpp"
+#include "cvm2/isa/isa.hpp"
 
 namespace cvm2::jit::frontend::riscv {
 
@@ -577,6 +578,110 @@ namespace cvm2::jit::frontend::riscv {
             break;
         default:
             return d;
+        }
+        return d;
+    }
+
+    /// 带客户机 ISA 扩展列表的解码：基础 RV64I/RV64C 部分与 decode() 完全相同；
+    /// 额外在 Ext... 显式启用 m 或 zbb 时把对应的纯计算指令标记为 helper 可 JIT。
+    /// 计划 3C：这些指令经 C++ 纯 helper 执行后继续块内，未启用扩展时必须仍走解释器
+    /// 交付 illegal_instruction，因此绝不能把未启用扩展的操作标记为 jit_able。
+    template <class... Ext>
+    constexpr decoded_instruction decode_for(std::uint32_t inst) noexcept {
+        decoded_instruction d = decode(inst);
+        if (d.length != 4 || (inst & 3u) != 3u)
+            return d;
+        const auto rd = static_cast<std::uint8_t>((inst >> 7) & 31);
+        const auto rs1 = static_cast<std::uint8_t>((inst >> 15) & 31);
+        const auto rs2 = static_cast<std::uint8_t>((inst >> 20) & 31);
+        const auto funct3 = static_cast<std::uint8_t>((inst >> 12) & 7);
+        const auto funct7 = static_cast<std::uint8_t>((inst >> 25) & 0x7f);
+        const auto imm12 = static_cast<std::uint32_t>(inst >> 20);
+        const auto major = static_cast<std::uint8_t>(inst & 0x7f);
+
+        auto set_helper = [&](guest_op op, std::int64_t imm = 0) constexpr {
+            d.op = op;
+            d.rd = rd;
+            d.rs1 = rs1;
+            d.rs2 = rs2;
+            d.funct3 = funct3;
+            d.funct7 = funct7;
+            d.imm = imm;
+            d.jit_able = true;
+            return d;
+        };
+
+        if constexpr (::cvm2::isa::has<::cvm2::isa::m, Ext...>) {
+            if (major == 0x33 && funct7 == 0x01) {
+                switch (funct3) {
+                case 0: return set_helper(guest_op::mul);
+                case 1: return set_helper(guest_op::mulh);
+                case 2: return set_helper(guest_op::mulhsu);
+                case 3: return set_helper(guest_op::mulhu);
+                case 4: return set_helper(guest_op::div);
+                case 5: return set_helper(guest_op::divu);
+                case 6: return set_helper(guest_op::rem);
+                case 7: return set_helper(guest_op::remu);
+                default: return d;
+                }
+            }
+            if (major == 0x3B && funct7 == 0x01) {
+                switch (funct3) {
+                case 0: return set_helper(guest_op::mulw);
+                case 4: return set_helper(guest_op::divw);
+                case 5: return set_helper(guest_op::divuw);
+                case 6: return set_helper(guest_op::remw);
+                case 7: return set_helper(guest_op::remuw);
+                default: return d;
+                }
+            }
+        }
+
+        if constexpr (::cvm2::isa::has<::cvm2::isa::zbb, Ext...>) {
+            if (major == 0x33) {
+                if (funct7 == 0x20) {
+                    switch (funct3) {
+                    case 7: return set_helper(guest_op::andn);
+                    case 6: return set_helper(guest_op::orn);
+                    case 4: return set_helper(guest_op::xnor);
+                    default: return d;
+                    }
+                }
+                if (funct7 == 0x05) {
+                    switch (funct3) {
+                    case 4: return set_helper(guest_op::min_s);
+                    case 5: return set_helper(guest_op::min_u);
+                    case 6: return set_helper(guest_op::max_s);
+                    case 7: return set_helper(guest_op::max_u);
+                    default: return d;
+                    }
+                }
+                if (funct7 == 0x30) {
+                    if (funct3 == 1) return set_helper(guest_op::rol);
+                    if (funct3 == 5) return set_helper(guest_op::ror);
+                    return d;
+                }
+            }
+            if (major == 0x3B && funct7 == 0x04 && funct3 == 4 && rs2 == 0) {
+                // RV64 ZEXT.H 在 OP-32 (0x3B) 下（RV32 才是 0x33）
+                return set_helper(guest_op::zext_h);
+            }
+            if (major == 0x13 && funct3 == 5 && (inst >> 26) == 0x18)
+                return set_helper(guest_op::rori, static_cast<std::int64_t>(imm12 & 63u));
+            if (major == 0x13 && funct3 == 1) {
+                switch (imm12) {
+                case 0x600: return set_helper(guest_op::clz);
+                case 0x601: return set_helper(guest_op::ctz);
+                case 0x602: return set_helper(guest_op::cpop);
+                case 0x604: return set_helper(guest_op::sext_b);
+                case 0x605: return set_helper(guest_op::sext_h);
+                default: return d;
+                }
+            }
+            if (major == 0x13 && funct3 == 5) {
+                if (imm12 == 0x6B8) return set_helper(guest_op::rev8);
+                if (imm12 == 0x287) return set_helper(guest_op::orc_b);
+            }
         }
         return d;
     }

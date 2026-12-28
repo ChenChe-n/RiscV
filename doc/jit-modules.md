@@ -8,31 +8,35 @@
 include/cvm2/jit/
   jit_vm.hpp                 公共入口：jit_vm<Backend, Ext...>，只做组合
   control/                   执行控制
-    context.hpp              jit_run_context / 退出原因
+    context.hpp              jit_run_context / 退出原因（页代码标志位、TLB 视图、entry_host）
+    math_helpers.hpp         3C 纯计算 C++ helper（M 13 条、Zbb 18 条）与函数地址表
     step.hpp                 jit_step 自由函数入口
-    (runner/dispatch policy 随后按控制职责拆分)
   cache/                     代码内存、分配、块/入口表、失效
     code_memory.hpp          平台双映射/刷新接口（零 OS 头）
     allocator.hpp            64B 起 2 倍大小类、独立 arena、空闲槽
-    code_cache.hpp           物理页→块、入口表、追加/搬迁/整块失效
-    block.hpp                （预留：块与指令元数据）
+    code_cache.hpp           物理页→块、线性块追加/搬迁、页桶 O(1) 整块失效、直查快表
+    block.hpp                块与指令元数据（有序 instructions/body_offsets 紧凑查找）
   memory/                    JIT 专用地址表/TLB 与内存查询
-    va_table.hpp             独立 VA→PA 表
-    tlb.hpp                  （预留：权限/版本/宿主页指针）
+    va_table.hpp             独立 VA→PA 表（权限/版本/宿主页指针）
+    write_hook.hpp           物理 RAM 成功写入的通知表（按来源 storage 过滤）
   frontend/riscv/            客户机前端，与宿主架构无关
     instruction.hpp          宿主无关的 guest_op / decoded_instruction
-    decode.hpp               RV64I 解码
-  backend/                   后端公共 concept/traits（预留）
+    decode.hpp               RV64I/RV64C/RV64W 解码 + decode_for<Ext...> 扩展门控
+  backend/                   后端公共 concept/traits
+    concept.hpp              jit_emitter / jit_backend C++20 概念
   arch/x86-64/               宿主后端
     abi.hpp                  Win64/SysV x64 约定、固定寄存器
     encoder.hpp              只生成 x86-64 字节
-    emitter.hpp              客户机状态访问原语、prologue/exit 桩
+    emitter.hpp              客户机状态访问原语、prologue/prologue_dispatch/exit 桩
     translate.hpp            后端指令分派
     translate/alu.hpp        ALU/比较
     translate/shift.hpp      移位
     translate/upper.hpp      LUI/AUIPC
+    translate/word.hpp       RV64W 字长整数运算
+    translate/load_store.hpp load/store TLB 快路径（含压缩访存 length=2）
+    translate/math_ext.hpp   M/Zbb 纯计算 C++ helper 调用序列（3C）
     backend.hpp              backend tag / emitter_type / emit_instruction
-  arch/riscv/                RISC-V 宿主后端（同构目录）
+  arch/riscv/                RISC-V 宿主后端（与 x86-64 同构的 abi/encoder/emitter/translate 文件）
 ```
 
 宿主后端不能把客户机指令语义写进公共层，也不能把指令族发射序列堆在
