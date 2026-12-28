@@ -1,4 +1,4 @@
-# 测试目标一览：unit 自包含，differential 依赖 QEMU/riscv-tests，benchmark 按需用交叉工具链。
+﻿# 测试目标一览：unit 自包含，differential 依赖 QEMU/riscv-tests，benchmark 按需用交叉工具链。
 # 外部工具缺失时用例自报返回码 77，ctest 计 skipped，不判失败。
 #
 #   ctest --preset gcc       全部注册用例
@@ -94,3 +94,14 @@ foreach(t isabench mixbench primebench)
     add_executable(${t} benchmark/${t}.cpp)
     target_link_libraries(${t} PRIVATE cvm cvm_flags)
 endforeach()
+
+# ---- JIT 公共层：代码分配器/双映射（平台绑定在宿主侧） ----
+if(WIN32)
+    set(CVM_JIT_MEM_SOURCE ${CMAKE_SOURCE_DIR}/examples/linux-console/jit/jit_mem_win.cpp)
+else()
+    set(CVM_JIT_MEM_SOURCE ${CMAKE_SOURCE_DIR}/examples/linux-console/jit/jit_mem_posix.cpp)
+endif()
+add_executable(jit_allocator unit/jit/allocator.cpp ${CVM_JIT_MEM_SOURCE})
+target_link_libraries(jit_allocator PRIVATE cvm cvm_flags)
+add_test(NAME unit.jit.allocator COMMAND jit_allocator)
+set_tests_properties(unit.jit.allocator PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} SKIP_RETURN_CODE 77)
