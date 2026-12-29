@@ -4,6 +4,7 @@
 /// 每个族一个文件，便于并行编写和独立测试。
 
 #include "cvm2/jit/arch/x86-64/translate/alu.hpp"
+#include "cvm2/jit/arch/x86-64/translate/control.hpp"
 #include "cvm2/jit/arch/x86-64/translate/load_store.hpp"
 #include "cvm2/jit/arch/x86-64/translate/math_ext.hpp"
 #include "cvm2/jit/arch/x86-64/translate/shift.hpp"
@@ -15,6 +16,8 @@ namespace cvm2::jit::x86_64::translate {
 
     inline bool emit(emitter& e, const frontend::riscv::decoded_instruction& in) {
         using frontend::riscv::guest_op;
+        if (in.op == guest_op::branch || in.op == guest_op::jal || in.op == guest_op::jalr)
+            return control(e, in);
         if (frontend::riscv::is_word(in.op))
             return word(e, in);
         if (frontend::riscv::is_alu(in.op))

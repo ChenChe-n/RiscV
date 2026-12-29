@@ -6,9 +6,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <vector>
 
 #include "cvm2/jit/arch/x86-64/abi.hpp"
 #include "cvm2/jit/arch/x86-64/encoder.hpp"
+#include "cvm2/jit/control/link_layout.hpp"
 
 namespace cvm2::jit::x86_64 {
 
@@ -22,6 +24,7 @@ namespace cvm2::jit::x86_64 {
         // prefix verbatim, and jump to an absolute offset within this buffer.
         using encoder::append_bytes;
         using encoder::jmp_rel32_to;
+        using encoder::movabs_imm64;
 
         void prologue(std::size_t x_offset, std::size_t tlb_offset) {
             // Entry RSP is 8 mod 16. Saving four registers (32 bytes) preserves
@@ -51,6 +54,27 @@ namespace cvm2::jit::x86_64 {
         }
         void set_guest_offset(std::uint64_t guest_offset) noexcept {
             current_guest_offset_ = guest_offset;
+        }
+        void set_native_link_ctx(const cvm2::jit::native_link_ctx_offsets& c) {
+            native_link_ctx_ = c;
+            native_links_.clear();
+        }
+        void set_native_link_src(std::uint64_t pa_page, std::uint64_t block_id) noexcept {
+            native_link_src_pa_ = pa_page;
+            native_link_block_id_ = block_id;
+        }
+        std::vector<cvm2::jit::native_link_site> take_native_links() {
+            auto result = std::move(native_links_);
+            native_links_.clear();
+            return result;
+        }
+        const cvm2::jit::native_link_ctx_offsets& native_link_ctx() const noexcept {
+            return native_link_ctx_;
+        }
+        std::uint64_t native_link_src_pa() const noexcept { return native_link_src_pa_; }
+        std::uint64_t native_link_block_id() const noexcept { return native_link_block_id_; }
+        void record_native_link_site(const cvm2::jit::native_link_site& site) {
+            native_links_.push_back(site);
         }
 
         void load_guest(unsigned dst, unsigned guest) {
@@ -123,6 +147,7 @@ namespace cvm2::jit::x86_64 {
             b(0xff);
             b(std::uint8_t(0xc0 | (2u << 3) | (reg & 7u)));
         }
+        void jmp_reg(unsigned reg) { encoder::jmp_reg(reg); }
 
         /// Byte offset of the next instruction emitted (relative to block start).
         std::size_t offset() const noexcept { return size(); }
@@ -284,6 +309,10 @@ namespace cvm2::jit::x86_64 {
     private:
         std::size_t   va_page_base_offset_ = 0;
         std::uint64_t current_guest_offset_ = 0;
+        cvm2::jit::native_link_ctx_offsets native_link_ctx_{};
+        std::uint64_t native_link_src_pa_ = 0;
+        std::uint64_t native_link_block_id_ = 0;
+        std::vector<cvm2::jit::native_link_site> native_links_;
     };
 
 } // namespace cvm2::jit::x86_64

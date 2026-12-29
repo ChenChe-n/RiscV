@@ -64,7 +64,7 @@ CVMT_CASE(jit_fetched_fallback_branch_and_csr_parity) {
         check(!b, "fallback path completed without a host trap");
         same(ref, jit);
     }
-    check(jit.jit_fallbacks() >= 8, "branches and CSR instructions used interpreter fallback");
+    check(jit.jit_fallbacks() >= 2, "non-JIT CSR instructions still use interpreter fallback");
 }
 
 int main(int argc, char** argv) { return cvm2test::main_all(argc, argv); }

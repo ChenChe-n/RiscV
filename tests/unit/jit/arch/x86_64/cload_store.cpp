@@ -466,9 +466,9 @@ CVMT_CASE(jit_x64_jit_vm_mixed_compressed_load_store) {
         put32(ref, pc, word);
         put32(jit, pc, word);
     };
-    auto both16 = [&](std::uint64_t pc, std::uint16_t half) {
-        put16(ref, pc, half);
-        put16(jit, pc, half);
+    auto both16 = [&](std::uint64_t pc, std::uint32_t half) {
+        put16(ref, pc, static_cast<std::uint16_t>(half));
+        put16(jit, pc, static_cast<std::uint16_t>(half));
     };
 
     both32(start + 0, lui(8, 2));              // x8 = 0x2000
@@ -510,9 +510,9 @@ CVMT_CASE(jit_x64_jit_vm_mixed_compressed_load_store) {
     }
     check_eq(jit.blocks_created(), std::uint64_t{1},
              "mixed program builds one block");
-    check_eq(jit.instructions_translated(), std::uint64_t{straight},
-             "all compressed loads/stores and ALU instructions were translated");
-    check_eq(jit.jit_fallbacks(), std::uint64_t{1}, "only the terminal branch falls back");
+    check_eq(jit.instructions_translated(), std::uint64_t{straight + 1},
+             "all compressed loads/stores, ALU instructions and terminal branch were translated");
+    check_eq(jit.jit_fallbacks(), std::uint64_t{0}, "native terminal branch does not fall back");
     check(jit.pc() == branch_pc, "warm-up reached the branch");
     check_eq(jit.regs().x.x[6], std::uint64_t{0}, "warm-up LW read initial zero");
     check_eq(jit.regs().x.x[10], 0xFFFFFFFF80000001ULL,
@@ -532,11 +532,13 @@ CVMT_CASE(jit_x64_jit_vm_mixed_compressed_load_store) {
     reset_regs(ref);
     const auto again = run_ref(ref, straight);
     reset_regs(jit);
+    jit.set_jit_stop_pc(branch_pc);
     check(!jit.jit_step(), "cached mixed compressed/32-bit block runs");
-    check_eq(jit.last_steps(), std::uint64_t{straight},
-             "compressed stores, loads and ALU retire in one JIT entry");
-    check_eq(jit.last_total_steps(), std::uint64_t{straight},
-             "full block used no interpreter fallback");
+    jit.set_jit_stop_pc(~std::uint64_t{0});
+    check_eq(jit.last_steps(), std::uint64_t{straight + 1},
+             "compressed stores, loads, ALU and native branch retire in one JIT entry");
+    check_eq(jit.last_total_steps(), std::uint64_t{straight + 1},
+             "full block including native branch used no interpreter fallback");
     check(jit.pc() == branch_pc, "cached block ends at the terminal branch");
     check_eq(jit.jit_fallbacks(), fallbacks_before, "inline C memory ops never fall back");
     check_eq(jit.blocks_created(), std::uint64_t{1}, "cached block was reused");
@@ -563,9 +565,9 @@ CVMT_CASE(jit_x64_jit_vm_unaligned_compressed_accesses_fall_back) {
         put32(ref, pc, word);
         put32(jit, pc, word);
     };
-    auto both16 = [&](std::uint64_t pc, std::uint16_t half) {
-        put16(ref, pc, half);
-        put16(jit, pc, half);
+    auto both16 = [&](std::uint64_t pc, std::uint32_t half) {
+        put16(ref, pc, static_cast<std::uint16_t>(half));
+        put16(jit, pc, static_cast<std::uint16_t>(half));
     };
     auto fill_data = [&](auto& m) {
         for (std::uint64_t off = 0; off < 0x100; off += 8)
@@ -617,9 +619,9 @@ CVMT_CASE(jit_x64_jit_vm_unaligned_compressed_accesses_fall_back) {
     }
     check_eq(jit.blocks_created(), std::uint64_t{5},
              "each unaligned C memory boundary exit starts a fresh block");
-    check_eq(jit.instructions_translated(), std::uint64_t{straight},
-             "all unaligned C memory instructions were translated");
-    check_eq(jit.jit_fallbacks(), std::uint64_t{1}, "only the terminal branch falls back");
+    check_eq(jit.instructions_translated(), std::uint64_t{straight + 1},
+             "all unaligned C memory instructions and native branch were translated");
+    check_eq(jit.jit_fallbacks(), std::uint64_t{0}, "native terminal branch does not fall back");
 
     // Second pass: cached block runs up to the first unaligned load, then each
     // unaligned instruction is handed to the interpreter one at a time.
@@ -644,11 +646,12 @@ CVMT_CASE(jit_x64_jit_vm_unaligned_compressed_accesses_fall_back) {
     check_eq(jit.last_steps(), std::uint64_t{0}, "no JIT retirement for unaligned C.SD");
     check_eq(jit.last_total_steps(), std::uint64_t{1}, "C.SD retired once in interpreter");
     check(jit.pc() == start + 30, "pc advanced by the C.SD's 2-byte length");
-    check(!jit.jit_step(), "32-bit ADDI after unaligned memory executes in JIT");
-    check_eq(jit.last_steps(), std::uint64_t{1}, "following ADDI retired in JIT");
-    check_eq(jit.last_total_steps(), std::uint64_t{1}, "no fallback for the following ADDI");
-    check(jit.pc() == branch_pc, "cached run reaches the terminal branch");
-    check(!jit.jit_step(), "terminal branch falls back to the interpreter");
+    jit.set_jit_stop_pc(branch_pc);
+    check(!jit.jit_step(), "ADDI and native self-branch execute in one native JIT chain");
+    jit.set_jit_stop_pc(~std::uint64_t{0});
+    check_eq(jit.last_steps(), std::uint64_t{2}, "following ADDI and native branch retire in JIT");
+    check_eq(jit.last_total_steps(), std::uint64_t{2}, "native chain needs no interpreter fallback");
+    check(jit.pc() == branch_pc, "chain stops exactly at terminal branch PC");
     matches(again.back(), jit);
     for (std::uint64_t off = 0; off < 0x100; off += 8)
         check_eq(read_u64(jit, data + off), read_u64(ref, data + off),

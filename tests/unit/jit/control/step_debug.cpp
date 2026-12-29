@@ -95,17 +95,20 @@ CVMT_CASE(step_debug_run_until_loop_and_fallback) {
     check(jit.pc() == stop_pc, "stopped before executing the stop label");
     // 1 init + 5 * (2 ALU + 1 interpreted branch).
     check(r.steps == 16, "report counts JIT ALU and interpreted branch retirements");
-    check(jit.jit_fallbacks() == 5, "each taken branch is an interpreter fallback");
+    check(jit.jit_fallbacks() == 0, "native loop branches do not use interpreter fallback");
 
-    // Budget smaller than the first block's retirement: stop at block boundary.
+    // Budget smaller than the native loop: the chain reaches the stop boundary
+    // before returning, so report.steps records all retired instructions.
     jit.reset();
     jit.regs().pc = start;
     auto b = cvm2::debug::run_until(jit, stop_pc, 2);
     check(b.how == stop::budget, "tiny budget stops after the first block");
-    // The cached block is [init(0x1000), addi x1, addi x3]; running it from the
-    // start retires three instructions and overshoots the budget by one.
-    check(b.steps == 3, "budget report equals the instructions retired in the block");
-    check(jit.regs().x.x[1] == 1 && jit.regs().x.x[3] == 2, "the first iteration body ran once");
+    check(b.steps > 2 && b.steps <= 2 + cvm2::jit::chain_budget_instructions,
+          "tiny-budget overshoot stays within one native chain budget");
+    check(jit.pc() == stop_pc, "native chain still stops exactly at the stop PC");
+    check(b.steps == 16, "budget report includes the complete native loop to its boundary");
+    check(jit.regs().x.x[1] == 5 && jit.regs().x.x[3] == 10,
+          "the native loop completed before the budget boundary");
 }
 
 /// A trapping instruction is handed back to the caller: the debug loop reports

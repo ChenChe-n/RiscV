@@ -121,13 +121,13 @@ CVMT_CASE(load_store_jit_tlb_fast_path) {
     const auto expect = run_ref(ref, static_cast<unsigned>(p.size()));
 
     // Sequential warm-up: every call either translates/appends one instruction
-    // and runs it, or (for the branch) falls back to the interpreter.
+    // and runs it, including the native branch terminator.
     jit.regs().pc = start;
     for (unsigned i = 0; i < p.size(); ++i) {
         check(!jit.step(), "JIT warm-up step");
         matches(expect[i], jit);
     }
-    check(jit.jit_fallbacks() == 1, "only the terminating branch falls back during warm-up");
+    check(jit.jit_fallbacks() == 0, "the terminating branch uses native JIT code");
     check(jit.instructions_translated() >= straight,
           "all straight-line instructions including loads/stores enter blocks");
     check(jit.blocks_created() == 1,
@@ -146,11 +146,13 @@ CVMT_CASE(load_store_jit_tlb_fast_path) {
     ref.regs().pc = start;
     const auto again = run_ref(ref, straight);
 
+    jit.set_jit_stop_pc(branch_pc);
     jit.regs().pc = start;
     check(!jit.jit_step(), "run the whole straight-line block");
-    check(jit.last_steps() == straight,
-          "stores continue in-block: loads and ALU retire in the same JIT entry");
-    check(jit.last_total_steps() == straight, "the full block used no interpreter fallback");
+    jit.set_jit_stop_pc(~std::uint64_t{0});
+    check(jit.last_steps() == straight + 1,
+          "stores continue and the native branch retires after the ALU suffix");
+    check(jit.last_total_steps() == straight + 1, "the full block needs no interpreter step");
     check(jit.pc() == branch_pc, "block ends at the branch");
     check(jit.jit_fallbacks() == fallbacks_before, "inline loads/stores never fall back");
     check(jit.blocks_created() == 1, "the second pass reused the cached block");
@@ -186,8 +188,7 @@ CVMT_CASE(load_store_tlb_miss_refills_and_falls_back) {
     ref.regs().pc = start;
     const auto expect = run_ref(ref, static_cast<unsigned>(p.size()));
 
-    // Warm up: one block accumulates [lui, addi, sw, lw, addi]; the branch is
-    // the only pure interpreter fallback.
+    // Warm up one block through [lui, addi, sw, lw, addi, native branch].
     jit.regs().pc = start;
     for (unsigned i = 0; i < p.size(); ++i) {
         check(!jit.step(), "JIT warm-up step");
@@ -197,7 +198,7 @@ CVMT_CASE(load_store_tlb_miss_refills_and_falls_back) {
     check(jit.regs().x.x[8] == 0x123 && jit.regs().x.x[9] == 0x123,
           "warm-up load produced the expected value");
     const auto fallbacks_before = jit.jit_fallbacks();
-    check(fallbacks_before == 1, "only the branch is a pure interpreter fallback");
+    check(fallbacks_before == 0, "native branch warm-up has no interpreter fallback");
 
     // Host write to a scratch word on the data page: bumps the memory/JIT
     // generation (clearing the VA table on the next entry) and notifies the
@@ -205,10 +206,12 @@ CVMT_CASE(load_store_tlb_miss_refills_and_falls_back) {
     write_u32(jit, data + 0x100, 0);
     const auto blocks_before = jit.blocks_created();
 
+    jit.set_jit_stop_pc(branch_pc);
     jit.regs().pc = start;
     check(!jit.jit_step(), "block refills and retries the store TLB miss");
-    check(jit.last_steps() == 5, "all translated instructions retire in JIT after refill");
-    check(jit.last_total_steps() == 5, "successful refill needs no interpreter step");
+    jit.set_jit_stop_pc(~std::uint64_t{0});
+    check(jit.last_steps() == 6, "all translated instructions including branch retire in JIT after refill");
+    check(jit.last_total_steps() == 6, "successful refill and native branch need no interpreter step");
     check(jit.pc() == branch_pc, "retried store continues through the block");
     check(read_u32(jit, data) == 0x123, "the retried inline store wrote RAM");
     check(jit.jit_fallbacks() == fallbacks_before,
@@ -216,10 +219,12 @@ CVMT_CASE(load_store_tlb_miss_refills_and_falls_back) {
     check(jit.blocks_created() == blocks_before, "the data-page write kept code blocks");
 
     // Re-enter at the start: the now warm data TLB hits directly.
+    jit.set_jit_stop_pc(branch_pc);
     jit.regs().pc = start;
     check(!jit.jit_step(), "store block runs inline after refill");
-    check(jit.last_steps() == 5, "store, load and ALU retire together on the warm path");
-    check(jit.last_total_steps() == 5, "no interpreter fallback on the inline rerun");
+    jit.set_jit_stop_pc(~std::uint64_t{0});
+    check(jit.last_steps() == 6, "store, load, ALU and native branch retire on the warm path");
+    check(jit.last_total_steps() == 6, "no interpreter step on the inline rerun");
     check(jit.pc() == branch_pc, "inline store continues through load/ALU to the branch");
 
     // Compare the complete result with the interpreter from the same start.

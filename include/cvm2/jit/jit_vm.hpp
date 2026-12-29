@@ -52,6 +52,8 @@ namespace cvm2::jit {
         static constexpr bool windowed = vm_t::windowed;
         static constexpr bool is_rv64 = ::cvm2::isa::has<::cvm2::isa::rv64i, Ext...>;
         static constexpr bool has_a = ::cvm2::isa::has<::cvm2::isa::a, Ext...>;
+        static constexpr bool native_branches = backend_supports_native_branches<Backend>();
+        static constexpr std::size_t kDispatchOff = native_branches ? block_header_bytes : 0;
 
         explicit jit_vm(std::uint64_t mem_size)
             : vm_(mem_size), allocator_(), cache_(allocator_),
@@ -208,6 +210,13 @@ namespace cvm2::jit {
                 case 0x13: case 0x17: case 0x1b: case 0x03:
                 case 0x23: case 0x33: case 0x37: case 0x3b:
                     break;
+                case 0x63: case 0x6f: case 0x67:
+                    if constexpr (native_branches)
+                        break;
+                    else {
+                        remember_non_jit(pc0, mem_version, pa_page, raw);
+                        return fallback_fetched(pc0, raw);
+                    }
                 default:
                     remember_non_jit(pc0, mem_version, pa_page, raw);
                     return fallback_fetched(pc0, raw);
@@ -219,7 +228,8 @@ namespace cvm2::jit {
             // on the interpreter (illegal-instruction) path.
             const auto d = frontend::riscv::decode_for<Ext...>(raw);
             const bool is_mem = is_memory_instruction(d);
-            if ((d.length != 2 && d.length != 4) || (!d.jit_able && !is_mem)) {
+            if ((d.length != 2 && d.length != 4) ||
+                (!d.jit_able && !is_mem && !is_native_control(d))) {
                 remember_non_jit(pc0, mem_version, pa_page, raw);
                 return fallback_fetched(pc0, raw);
             }
@@ -244,9 +254,11 @@ namespace cvm2::jit {
                         found->last_guest_offset() == last_block_guest_end_) {
                         if (!cache_.append(*found, guest_off, d,
                             offsetof(jit_run_context,va_page_base), offsetof(jit_run_context,guest_pc),
-                            offsetof(jit_run_context,retired)))
-                            return fallback(pc0);
-                        bump_code_epoch();
+                            offsetof(jit_run_context,retired))) {
+                            found = nullptr;
+                        } else {
+                            bump_code_epoch();
+                        }
                     } else {
                         found = nullptr;
                     }
@@ -310,6 +322,13 @@ namespace cvm2::jit {
             // Blocks survive a CPU reset, but cached VA->block entries do not:
             // a reset can switch the translation context.
             bump_code_epoch();
+            ctx_.stop_pc = ~std::uint64_t{0};
+            ctx_.indirect_target_va = 0;
+            ctx_.link_src_pa = 0;
+            ctx_.link_block_id = 0;
+            ctx_.link_slot_id = 0;
+            ctx_.jalr_align_mask = ::cvm2::isa::has<::cvm2::isa::c, Ext...>
+                ? std::uint64_t{1} : std::uint64_t{3};
         }
         static constexpr auto window_layout() noexcept requires requires { memory_t::window_layout(); } {
             return memory_t::window_layout();
@@ -323,6 +342,7 @@ namespace cvm2::jit {
         std::uint64_t instructions_translated() const noexcept { return cache_.instructions_translated(); }
         std::uint64_t jit_entries() const noexcept { return jit_entries_; }
         std::uint64_t jit_fallbacks() const noexcept { return jit_fallbacks_; }
+        void set_jit_stop_pc(std::uint64_t pc) noexcept { ctx_.stop_pc = pc; }
         void invalidate_write(std::uint64_t pa, std::uint64_t len) {
             // The PC dispatch cache holds raw block pointers, so it must be
             // invalidated whenever a block can actually have been removed.
@@ -423,6 +443,13 @@ namespace cvm2::jit {
         /// after a move, when vm_ and the VA table have new addresses); the
         /// remaining fields are refreshed per block entry.
         void init_ctx() noexcept {
+            ctx_.stop_pc = ~std::uint64_t{0};
+            ctx_.indirect_target_va = 0;
+            ctx_.link_src_pa = 0;
+            ctx_.link_block_id = 0;
+            ctx_.link_slot_id = 0;
+            ctx_.jalr_align_mask = ::cvm2::isa::has<::cvm2::isa::c, Ext...>
+                ? std::uint64_t{1} : std::uint64_t{3};
             // RV32 configurations always use the interpreter; the run-context
             // pointer width (uint64_t) only matches the RV64 register file.
             if constexpr (is_rv64) {
@@ -465,7 +492,7 @@ namespace cvm2::jit {
                                                    std::uint16_t tail_off, std::uint8_t tail_len,
                                                    bool update_append) {
             using fn_t = void(*)(jit_run_context*);
-            auto fn = reinterpret_cast<fn_t>(base_rx);
+            auto fn = reinterpret_cast<fn_t>(base_rx + kDispatchOff);
             const auto entry_host = base_rx + host_off;
             ctx_.va_page_base = pc0 & ~std::uint64_t{0xfff};
             ctx_.exit_reason = exit_block_end;
@@ -497,6 +524,13 @@ namespace cvm2::jit {
             // the instruction encoding length.
             return (d.length == 2 || d.length == 4) &&
                    (d.op == guest_op::load || d.op == guest_op::store);
+        }
+
+        static constexpr bool is_native_control(
+            const frontend::riscv::decoded_instruction& d) noexcept {
+            return native_branches &&
+                (d.op == guest_op::branch || d.op == guest_op::jal || d.op == guest_op::jalr) &&
+                (d.length == 2 || d.length == 4);
         }
 
         /// Resolve the code page for `pc0` without re-walking page tables when the
@@ -669,12 +703,28 @@ namespace cvm2::jit {
                     // A normal block exit retires the whole suffix from the entry
                     // point to the tail, so the last retired instruction is always
                     // the block's last instruction.
-                    last_retired_pc_ = ctx_.va_page_base + tail_guest_offset;
-                    last_retired_pa_page_ = pa_page;
-                    last_retired_pa_offset_ = tail_guest_offset;
-                    last_retired_len_ = tail_length;
-                    last_block_guest_end_ = block_guest_end;
-                    last_jit_valid_ = true;
+                    const auto expected_pc = ctx_.va_page_base + tail_guest_offset + tail_length;
+                    if constexpr (native_branches) {
+                        if (ctx_.guest_pc != expected_pc) {
+                            // A linked downstream block may end normally, but the
+                            // entry block's tail metadata is no longer applicable.
+                            last_jit_valid_ = false;
+                        } else {
+                            last_retired_pc_ = ctx_.va_page_base + tail_guest_offset;
+                            last_retired_pa_page_ = pa_page;
+                            last_retired_pa_offset_ = tail_guest_offset;
+                            last_retired_len_ = tail_length;
+                            last_block_guest_end_ = block_guest_end;
+                            last_jit_valid_ = true;
+                        }
+                    } else {
+                        last_retired_pc_ = ctx_.va_page_base + tail_guest_offset;
+                        last_retired_pa_page_ = pa_page;
+                        last_retired_pa_offset_ = tail_guest_offset;
+                        last_retired_len_ = tail_length;
+                        last_block_guest_end_ = block_guest_end;
+                        last_jit_valid_ = true;
+                    }
                 } else {
                     // store exit / TLB miss / access boundary: do not append to
                     // this block on the next call.
@@ -744,6 +794,39 @@ namespace cvm2::jit {
                     auto t = vm_.step();
                     last_total_steps_ += interpreter_step_count(before, t);
                     return t;
+                }
+            }
+            if constexpr (native_branches) {
+                if (ctx_.exit_reason == exit_link_miss && ctx_.store_len == 0)
+                    return resolve_native_link_miss();
+            }
+            return nullptr;
+        }
+
+        CVM_NOINLINE trap_ptr resolve_native_link_miss() {
+            // The branch/jump already retired inside JIT machine code. Per exact
+            // instruction semantics, never execute target instructions (or deliver
+            // target fetch page faults) inside this same m.step() call: patch the
+            // native link slot in place if target is already compiled, and return
+            // with vm.pc = target_va. The next m.step() fetches and executes target.
+            const std::uint64_t target_va = ctx_.guest_pc;
+            if (static_cast<std::uint64_t>(vm_.pc()) != target_va)
+                return nullptr;
+            if (target_va == ctx_.stop_pc)
+                return nullptr;
+            const std::uint64_t src_pa = ctx_.link_src_pa;
+            const std::uint64_t src_block_id = ctx_.link_block_id;
+            const std::uint64_t slot_id = ctx_.link_slot_id;
+            std::uint64_t target_pa_page = 0;
+            std::byte* target_host_page = nullptr;
+            if (resolve_code_page(target_va, vm_.mem().jit_version(),
+                                  target_pa_page, target_host_page)) {
+                if constexpr (requires(code_cache<Backend>& c) {
+                    c.relink_native_link(std::uint64_t{}, std::uint64_t{}, std::uint64_t{},
+                                         std::uint64_t{}, std::uint64_t{});
+                }) {
+                    (void)cache_.relink_native_link(src_pa, src_block_id, slot_id,
+                                                    target_va, target_pa_page);
                 }
             }
             return nullptr;

@@ -76,8 +76,9 @@ CVMT_CASE(jit_vm_rv64i_values_and_fallback) {
     check(jit.blocks_created()==1,"one contiguous physical page block");
     check(jit.instructions_translated()>=28,"all ALU instructions translated");
     check(jit.regs().pc==stop,"JIT next pc points at terminating branch");
-    check(!jit.step(),"branch uses interpreter fallback");
-    check(jit.jit_fallbacks()!=0,"fallback counter includes branch");
+    const auto fallbacks_before_branch=jit.jit_fallbacks();
+    check(!jit.step(),"branch executes in the native JIT path");
+    check(jit.jit_fallbacks()==fallbacks_before_branch,"native branch does not use interpreter fallback");
     for (unsigned i=0;i<32;++i) check(ref.regs().x.x[i]==jit.regs().x.x[i],"register equivalence");
     check(ref.regs().pc==start+28*4,"interpreter pc after ALU sequence");
 }
@@ -141,8 +142,9 @@ CVMT_CASE(jit_vm_zero_register_and_fallback_last_steps) {
     jit.regs().pc=start;
     check(!jit.step(),"cached block re-entry retires both instructions");
     check(jit.last_steps()==2,"block re-entry reports both translated instructions");
-    check(!jit.step(),"branch falls back to interpreter");
-    check(jit.last_steps()==0,"interpreter fallback reports no JIT retirements");
+    check(!jit.step(),"branch executes in native JIT code");
+    check(jit.last_steps()==1,"native branch reports its JIT retirement");
+    check(jit.last_total_steps()==1,"native branch needs no interpreter step");
     check(jit.pc()==start+8,"fallback executes exactly the branch");
 }
 

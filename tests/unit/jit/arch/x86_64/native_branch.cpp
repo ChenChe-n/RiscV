@@ -1,0 +1,207 @@
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+#include "cvm2/jit/arch/x86-64/backend.hpp"
+#include "cvm2/jit/cache/allocator.hpp"
+#include "cvm2/jit/control/context.hpp"
+#include "cvm2/jit/control/link_layout.hpp"
+#include "framework/framework.hpp"
+
+namespace {
+    using cvm2test::check;
+    using cvm2::jit::jit_code_allocator;
+    using cvm2::jit::jit_run_context;
+    using cvm2::jit::frontend::riscv::decoded_instruction;
+    using cvm2::jit::frontend::riscv::guest_op;
+    using cvm2::jit::x86_64::backend;
+    using cvm2::jit::x86_64::emitter;
+
+    cvm2::jit::native_link_ctx_offsets offsets() {
+        return {offsetof(jit_run_context, va_page_base), offsetof(jit_run_context, guest_pc),
+                offsetof(jit_run_context, retired), offsetof(jit_run_context, exit_reason),
+                offsetof(jit_run_context, indirect_target_va), offsetof(jit_run_context, link_src_pa),
+                offsetof(jit_run_context, link_block_id), offsetof(jit_run_context, link_slot_id),
+                offsetof(jit_run_context, stop_pc), offsetof(jit_run_context, jalr_align_mask)};
+    }
+
+    bool run(decoded_instruction in, std::uint64_t lhs, std::uint64_t rhs,
+             std::uint64_t pc, jit_run_context& ctx, std::uint64_t* x,
+             std::uint64_t source_slot = 1) {
+        jit_code_allocator allocator;
+        auto slot = allocator.allocate(2048);
+        if (!slot.valid()) return false;
+        ctx.x = x;
+        ctx.va_page_base = pc & ~std::uint64_t{0xfff};
+        x[1] = lhs;
+        x[2] = rhs;
+        emitter e;
+        e.prologue(offsetof(jit_run_context, x), offsetof(jit_run_context, tlb));
+        e.set_va_context(offsetof(jit_run_context, va_page_base));
+        e.set_guest_offset(pc & 0xfff);
+        e.set_native_link_ctx(offsets());
+        e.set_native_link_src(0x1234000, 77);
+        in.rs1 = 1;
+        in.rs2 = in.length == 2 ? 0 : 2;
+        if (!backend::emit_instruction(e, in)) return false;
+        if (e.take_native_links().size() != source_slot) return false;
+        const auto& bytes = e.bytes();
+        std::memcpy(slot.rw, bytes.data(), bytes.size());
+        allocator.flush(slot, bytes.size());
+        using entry = void(*)(jit_run_context*);
+        reinterpret_cast<entry>(slot.rx)(&ctx);
+        allocator.release(slot);
+        return true;
+    }
+}
+
+CVMT_CASE(jit_x64_native_branch_records_target_and_retires) {
+    std::uint64_t x[32]{};
+    jit_run_context ctx{};
+    decoded_instruction in{};
+    in.op = guest_op::branch;
+    in.funct3 = 0;
+    in.length = 4;
+    in.imm = 12;
+    check(run(in, 9, 9, 0x4000, ctx, x, 2), "beq native body emits both link slots");
+    check(ctx.exit_reason == cvm2::jit::exit_link_miss, "unlinked branch exits as link miss");
+    check(ctx.indirect_target_va == 0x400c, "taken branch stores target VA");
+    check(ctx.retired == 1, "branch retires before link lookup");
+    check(ctx.link_slot_id == 0 && ctx.link_src_pa == 0x1234000 && ctx.link_block_id == 77,
+          "taken slot records source identity");
+}
+
+CVMT_CASE(jit_x64_native_branch_fallthrough_and_compressed_length) {
+    std::uint64_t x[32]{};
+    jit_run_context ctx{};
+    decoded_instruction in{};
+    in.op = guest_op::branch;
+    in.funct3 = 1;
+    in.length = 2;
+    in.imm = 18;
+    check(run(in, 0, 0, 0x5000, ctx, x, 2), "compressed bnez emits native link slots");
+    check(ctx.indirect_target_va == 0x5002, "not-taken compressed branch advances two bytes");
+    check(ctx.link_slot_id == 1 && ctx.retired == 1, "fallthrough uses slot one and retires");
+}
+
+CVMT_CASE(jit_x64_native_branch_all_conditions) {
+    struct branch_case { std::uint8_t funct3; std::uint64_t lhs, rhs; bool taken; };
+    const branch_case cases[] = {
+        {0, 7, 7, true},                    // BEQ
+        {1, 7, 9, true},                    // BNE
+        {4, UINT64_MAX, 0, true},           // BLT signed -1 < 0
+        {5, 0, 0, true},                    // BGE equality
+        {6, UINT64_MAX, 0, false},          // BLTU high bit is unsigned above
+        {7, UINT64_MAX, 0, true}            // BGEU high bit is unsigned above
+    };
+    for (const auto& c : cases) {
+        std::uint64_t x[32]{};
+        jit_run_context ctx{};
+        decoded_instruction in{};
+        in.op = guest_op::branch;
+        in.funct3 = c.funct3;
+        in.length = 4;
+        in.imm = 20;
+        check(run(in, c.lhs, c.rhs, 0xa000, ctx, x, 2), "branch condition emits two links");
+        const auto expected = c.taken ? 0xa014u : 0xa004u;
+        check(ctx.indirect_target_va == expected, "RISC-V branch condition selects expected VA");
+        check(ctx.link_slot_id == (c.taken ? 0u : 1u), "branch condition selects expected link slot");
+    }
+}
+
+CVMT_CASE(jit_x64_native_jal_and_jalr_link_register) {
+    std::uint64_t x[32]{};
+    jit_run_context ctx{};
+    decoded_instruction jal{};
+    jal.op = guest_op::jal;
+    jal.rd = 5;
+    jal.imm = 16;
+    jal.length = 4;
+    check(run(jal, 0, 0, 0x6000, ctx, x), "jal emits one link slot");
+    check(x[5] == 0x6004 && ctx.indirect_target_va == 0x6010 && ctx.retired == 1,
+          "jal writes return VA and target");
+
+    std::memset(x, 0, sizeof(x));
+    ctx = {};
+    decoded_instruction jalr{};
+    jalr.op = guest_op::jalr;
+    jalr.rd = 1;
+    jalr.rs1 = 1;
+    jalr.imm = 3;
+    jalr.length = 4;
+    check(run(jalr, 0x7000, 0, 0x6100, ctx, x), "jalr rd=rs1 emits one link slot");
+    check(x[1] == 0x6104 && ctx.indirect_target_va == 0x7002,
+          "jalr reads source before link write and clears bit zero");
+}
+
+CVMT_CASE(jit_x64_native_branch_misalignment_does_not_retire) {
+    std::uint64_t x[32]{};
+    jit_run_context ctx{};
+    ctx.jalr_align_mask = 3;
+    decoded_instruction in{};
+    in.op = guest_op::jal;
+    in.rd = 0;
+    in.imm = 2;
+    in.length = 4;
+    check(run(in, 0, 0, 0x8000, ctx, x), "jal emits native link slot");
+    check(ctx.exit_reason == cvm2::jit::exit_access_boundary && ctx.guest_pc == 0x8000,
+          "misaligned jal bails at current instruction");
+    check(ctx.retired == 0, "misaligned jal does not retire");
+}
+
+CVMT_CASE(jit_x64_native_link_patches_fixed_imm64_slots_and_jumps) {
+    jit_code_allocator allocator;
+    auto source = allocator.allocate(2048);
+    auto target = allocator.allocate(128);
+    check(source.valid() && target.valid(), "native source and target slots allocate");
+    if (!source.valid() || !target.valid()) return;
+
+    std::uint64_t x[32]{};
+    jit_run_context ctx{};
+    ctx.x = x;
+    ctx.va_page_base = 0x9000;
+    emitter e;
+    e.prologue(offsetof(jit_run_context, x), offsetof(jit_run_context, tlb));
+    e.set_va_context(offsetof(jit_run_context, va_page_base));
+    e.set_guest_offset(0);
+    e.set_native_link_ctx(offsets());
+    e.set_native_link_src(0x4567000, 88);
+    decoded_instruction in{};
+    in.op = guest_op::jal;
+    in.rd = 1;
+    in.imm = 16;
+    in.length = 4;
+    check(backend::emit_instruction(e, in), "linked jal body emits");
+    const auto links = e.take_native_links();
+    check(links.size() == 1, "jal records one patchable native link site");
+    if (links.size() != 1) return;
+
+    constexpr std::uint64_t target_version = 0x1122334455667788ull;
+    cvm2::jit::write_u64_le(target.rw, target_version);
+    emitter target_body;
+    target_body.store_mem(13, offsetof(jit_run_context, retired), 15, 8);
+    target_body.exit_epilogue();
+    const auto before_target_copy = e.size();
+    std::memcpy(target.rw + cvm2::jit::block_header_bytes,
+                target_body.bytes().data(), target_body.size());
+    allocator.flush(target, cvm2::jit::block_header_bytes + target_body.size());
+
+    const auto& site = links.front();
+    std::memcpy(source.rw, e.bytes().data(), e.size());
+    cvm2::jit::write_u64_le(source.rw + site.patch_target_va_off, 0x9010);
+    cvm2::jit::write_u64_le(source.rw + site.patch_target_base_off,
+                            reinterpret_cast<std::uintptr_t>(target.rx));
+    cvm2::jit::write_u64_le(source.rw + site.patch_version_off, target_version);
+    cvm2::jit::write_u64_le(source.rw + site.patch_target_host_off,
+                            reinterpret_cast<std::uintptr_t>(target.rx + cvm2::jit::block_header_bytes));
+    check(e.size() == before_target_copy, "patching imm64 values leaves source layout fixed");
+    allocator.flush(source, e.size());
+    using entry = void(*)(jit_run_context*);
+    reinterpret_cast<entry>(source.rx)(&ctx);
+    check(ctx.retired == 1 && ctx.guest_pc == 0x9010,
+          "version-checked native link jumps directly to target body");
+    allocator.release(target);
+    allocator.release(source);
+}
+
+int main(int argc, char** argv) { return cvm2test::main_all(argc, argv); }

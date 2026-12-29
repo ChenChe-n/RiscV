@@ -10,6 +10,7 @@ namespace cvm2::jit::x86_64 {
 
     struct backend {
         using emitter_type = x86_64::emitter;
+        static constexpr bool supports_native_branches = true;
 
         static bool emit_instruction(emitter_type& e,
                                      const frontend::riscv::decoded_instruction& in) {

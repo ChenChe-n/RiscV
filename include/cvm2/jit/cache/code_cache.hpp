@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -22,6 +23,15 @@ namespace cvm2::jit {
     public:
         using translated = translated_instruction;
         struct block : code_block { jit_code_allocator::slot code{}; };
+        static constexpr bool native_capable = backend_supports_native_branches<Backend>();
+        static constexpr bool emitter_has_native_links = requires(
+            typename Backend::emitter_type& e, const native_link_ctx_offsets& c,
+            std::uint64_t pa, std::uint64_t id) {
+                e.set_native_link_ctx(c);
+                e.set_native_link_src(pa, id);
+                e.take_native_links();
+            };
+        static constexpr bool native_layout = native_capable && emitter_has_native_links;
 
         /// One physical-page bucket. Every block on the page shares this
         /// bucket's generation word; `find_fast` slots keep a pointer to it.
@@ -99,16 +109,27 @@ namespace cvm2::jit {
             const auto ppn = static_cast<std::size_t>(pa_page >> 12);
             ensure_page_capacity(ppn + 1);
 
-            // Layout: [prologue_dispatch][I0]...[Ik][exit_stub]. Every instruction
+            const auto new_block_id = next_block_id_++;
+            if (next_block_id_ == 0) next_block_id_ = 1;
+            const auto new_link_version = native_layout ? alloc_link_version() : 0;
+
+            // Layout: [optional native header][prologue_dispatch][I0]...[Ik][exit_stub]. Every instruction
             // body is emitted exactly once with its own guest offset baked in. The
             // shared prologue_dispatch reads ctx->entry_host and jumps to the body
             // offset selected by the caller, so machine code stays position independent.
             typename Backend::emitter_type e;
             e.set_va_context(va_base_off);
+            if constexpr (native_layout) {
+                const std::uint64_t hdr[2]{new_link_version, 0};
+                e.append_bytes(hdr, sizeof(hdr));
+                e.set_native_link_ctx(make_native_link_ctx_offsets());
+            }
             e.prologue_dispatch(offsetof(jit_run_context, x), offsetof(jit_run_context, tlb),
                                 offsetof(jit_run_context, entry_host));
             const auto body0 = e.size();
             e.set_guest_offset(guest_off);
+            if constexpr (native_layout)
+                e.set_native_link_src(pa_page, new_block_id);
             if (!Backend::emit_instruction(e, d)) return nullptr;
             const auto body_end = e.size();
             e.exit_stub(va_base_off, pc_off, retired_off,
@@ -120,8 +141,12 @@ namespace cvm2::jit {
 
             auto owned = std::make_unique<block>();
             owned->pa_page = pa_page;
-            owned->block_id = next_block_id_++;
-            if (next_block_id_ == 0) next_block_id_ = 1;
+            owned->block_id = new_block_id;
+            if constexpr (native_layout) {
+                owned->dispatch_off = block_header_bytes;
+                owned->link_version = new_link_version;
+                owned->native_links = e.take_native_links();
+            }
             owned->instructions.push_back({guest_off, d});
             owned->body_offsets.push_back(body0);
             owned->body_end = body_end;
@@ -132,6 +157,13 @@ namespace cvm2::jit {
             std::memcpy(slot.rw, bytes.data(), bytes.size());
             owned->code = slot;
             owned->code_used = bytes.size();
+            if constexpr (native_layout) {
+                if (!zero_native_link_slots(slot.rw, owned->code_used, owned->native_links)) {
+                    alloc_.release(slot);
+                    return nullptr;
+                }
+                write_u64_le(slot.rw + block_version_header_off, owned->link_version);
+            }
             alloc_.flush(owned->code, owned->code_used);
             auto* result = owned.get();
             bool fresh = false;
@@ -176,6 +208,7 @@ namespace cvm2::jit {
                     std::size_t va_base_off, std::size_t pc_off, std::size_t retired_off) {
             if (b.instructions.empty() || b.body_offsets.size() != b.instructions.size() ||
                 !b.code.valid() || !valid_instruction(guest_off, d) ||
+                is_control_terminator_op(b.instructions.back().inst.op) ||
                 guest_off != b.last_guest_offset() + b.instructions.back().inst.length ||
                 b.body_end > b.code_used)
                 return false;
@@ -185,9 +218,22 @@ namespace cvm2::jit {
             typename Backend::emitter_type ne;
             ne.set_va_context(va_base_off);
             ne.set_guest_offset(guest_off);
+            if constexpr (native_layout) {
+                ne.set_native_link_ctx(make_native_link_ctx_offsets());
+                ne.set_native_link_src(b.pa_page, b.block_id);
+            }
             if (!Backend::emit_instruction(ne, d)) return false;
 
             const auto old_body_end = b.body_end;
+            std::vector<native_link_site> new_native_links;
+            std::vector<native_link_site> emitted_sites;
+            if constexpr (native_layout) {
+                emitted_sites = ne.take_native_links();
+                new_native_links = b.native_links;
+                new_native_links.reserve(new_native_links.size() + emitted_sites.size());
+                for (auto site : emitted_sites)
+                    new_native_links.push_back(shift_native_link_site(site, old_body_end));
+            }
 
             // Reserve metadata first: once the code slot is replaced, committing the
             // remaining fields must not be able to throw.
@@ -200,8 +246,13 @@ namespace cvm2::jit {
             // the new body, and one new exit stub. No entry stubs exist.
             typename Backend::emitter_type full;
             full.set_va_context(va_base_off);
+            if constexpr (native_layout) {
+                const std::uint64_t hdr[2]{alloc_link_version(), 0};
+                full.append_bytes(hdr, sizeof(hdr));
+            }
             if (old_body_end != 0)
-                full.append_bytes(b.code.rw, old_body_end);
+                full.append_bytes(b.code.rw + (native_layout ? block_header_bytes : 0),
+                                  old_body_end - (native_layout ? block_header_bytes : 0));
             if (ne.size() != 0)
                 full.append_bytes(ne.bytes().data(), ne.size());
             const auto new_body_end = full.size();
@@ -210,12 +261,31 @@ namespace cvm2::jit {
             const auto new_size = full.size();
 
             if (new_size > b.code.capacity) {
+                if constexpr (native_layout) {
+                    write_u64_le(b.code.rw + block_version_header_off, 0);
+                    alloc_.flush(b.code, block_header_bytes);
+                }
                 auto grown = alloc_.relocate(b.code, new_size);
-                if (!grown.valid()) return false;
+                if (!grown.valid()) {
+                    if constexpr (native_layout)
+                        write_u64_le(b.code.rw + block_version_header_off, b.link_version);
+                    return false;
+                }
                 b.code = grown;
             }
             std::memcpy(b.code.rw, full.bytes().data(), new_size);
             b.code_used = new_size;
+            if constexpr (native_layout) {
+                b.link_version = read_u64_le(b.code.rw + block_version_header_off);
+                std::vector<native_link_site> shifted_new;
+                shifted_new.reserve(emitted_sites.size());
+                for (auto site : emitted_sites)
+                    shifted_new.push_back(shift_native_link_site(site, old_body_end));
+                if (!zero_native_link_slots(b.code.rw, b.code_used, shifted_new))
+                    return false;
+                write_u64_le(b.code.rw + block_version_header_off, b.link_version);
+                b.native_links = std::move(new_native_links);
+            }
             alloc_.flush(b.code, b.code_used);
             b.body_offsets = std::move(new_body_offsets);
             b.body_end = new_body_end;
@@ -270,6 +340,13 @@ namespace cvm2::jit {
                             blk.pa_page + blk.last_guest_offset() +
                             blk.instructions.back().inst.length;
                         if (pa < last && first < end) {
+                            if constexpr (native_layout) {
+                                blk.link_version = 0;
+                                if (blk.dispatch_off == block_header_bytes && blk.code.valid()) {
+                                    write_u64_le(blk.code.rw + block_version_header_off, 0);
+                                    alloc_.flush(blk.code, block_header_bytes);
+                                }
+                            }
                             blk.block_id = 0;
                             index_erase_block(blk);
                             alloc_.release(blk.code);
@@ -307,6 +384,52 @@ namespace cvm2::jit {
                 if (ppn == last_ppn) break;
             }
             return removed_any;
+        }
+
+        bool relink_native_link(std::uint64_t src_pa_page, std::uint64_t src_block_id,
+                                std::uint64_t slot_id, std::uint64_t target_va,
+                                std::uint64_t target_pa_page) noexcept {
+            if constexpr (!native_layout) {
+                (void)src_pa_page; (void)src_block_id; (void)slot_id;
+                (void)target_va; (void)target_pa_page;
+                return false;
+            } else {
+                const auto it = pages_.find(src_pa_page);
+                if (it == pages_.end() || !it->second) return false;
+                block* src = nullptr;
+                for (auto& candidate : it->second->blocks) {
+                    if (candidate && candidate->block_id == src_block_id && src_block_id != 0 &&
+                        candidate->code.valid() && candidate->dispatch_off == block_header_bytes &&
+                        slot_id < candidate->native_links.size()) {
+                        src = candidate.get();
+                        break;
+                    }
+                }
+                if (!src) return false;
+                const auto target_page = target_pa_page & ~std::uint64_t{0xfff};
+                const auto guest_off = static_cast<std::uint16_t>(target_va & 0xfff);
+                std::size_t body_off = 0;
+                auto* target = find_fast(target_page, guest_off, body_off);
+                if (!target || target->block_id == 0 || !target->code.valid() ||
+                    target->link_version == 0 || body_off == block::no_entry ||
+                    body_off >= target->code_used)
+                    return false;
+                const auto& site = src->native_links[static_cast<std::size_t>(slot_id)];
+                if (!patch_field_in_bounds(site.patch_target_va_off, src->code_used) ||
+                    !patch_field_in_bounds(site.patch_target_base_off, src->code_used) ||
+                    !patch_field_in_bounds(site.patch_version_off, src->code_used) ||
+                    !patch_field_in_bounds(site.patch_target_host_off, src->code_used))
+                    return false;
+                write_u64_le(src->code.rw + site.patch_target_va_off, target_va);
+                write_u64_le(src->code.rw + site.patch_target_base_off,
+                             reinterpret_cast<std::uint64_t>(target->code.rx));
+                write_u64_le(src->code.rw + site.patch_version_off, target->link_version);
+                write_u64_le(src->code.rw + site.patch_target_host_off,
+                             reinterpret_cast<std::uint64_t>(target->code.rx) + body_off);
+                // Relinking changes only imm64 fields; source body offsets and its incoming version stay valid.
+                alloc_.flush(src->code, src->code_used);
+                return true;
+            }
         }
 
         /// Total number of blocks currently held in pages_ (O(1)).
@@ -353,6 +476,50 @@ namespace cvm2::jit {
         std::uint64_t instructions_translated() const noexcept { return instructions_translated_; }
 
     private:
+        static constexpr bool is_control_terminator_op(frontend::riscv::guest_op op) noexcept {
+            using frontend::riscv::guest_op;
+            return op == guest_op::branch || op == guest_op::jal || op == guest_op::jalr;
+        }
+
+        static native_link_ctx_offsets make_native_link_ctx_offsets() noexcept {
+            return {offsetof(jit_run_context, va_page_base), offsetof(jit_run_context, guest_pc),
+                    offsetof(jit_run_context, retired), offsetof(jit_run_context, exit_reason),
+                    offsetof(jit_run_context, indirect_target_va), offsetof(jit_run_context, link_src_pa),
+                    offsetof(jit_run_context, link_block_id), offsetof(jit_run_context, link_slot_id),
+                    offsetof(jit_run_context, stop_pc), offsetof(jit_run_context, jalr_align_mask)};
+        }
+
+        std::uint64_t alloc_link_version() noexcept {
+            if (next_link_version_ == 0) next_link_version_ = 1;
+            return next_link_version_++;
+        }
+
+        static bool patch_field_in_bounds(std::size_t off, std::size_t used) noexcept {
+            return off <= used && sizeof(std::uint64_t) <= used - off;
+        }
+
+        static bool zero_native_link_slots(std::byte* rw, std::size_t used,
+                                           const std::vector<native_link_site>& links) noexcept {
+            for (const auto& site : links) {
+                const std::size_t fields[] = {site.patch_target_va_off, site.patch_target_base_off,
+                                              site.patch_version_off, site.patch_target_host_off};
+                for (const auto off : fields) {
+                    if (!patch_field_in_bounds(off, used)) {
+                        assert(false && "native link patch field outside code image");
+                        return false;
+                    }
+                    write_u64_le(rw + off, 0);
+                }
+            }
+            return true;
+        }
+
+        static std::uint64_t read_u64_le(const std::byte* src) noexcept {
+            std::uint64_t value = 0;
+            std::memcpy(&value, src, sizeof(value));
+            return value;
+        }
+
         static constexpr std::uint64_t u64_max =
             (std::numeric_limits<std::uint64_t>::max)();
         static_assert(std::atomic_ref<std::uint8_t>::is_always_lock_free,
@@ -464,9 +631,16 @@ namespace cvm2::jit {
 
         static bool valid_instruction(std::uint16_t off,
                                       const frontend::riscv::decoded_instruction& d) noexcept {
-            return (d.length == 2 || d.length == 4) && off < 4096 &&
+            const bool valid_length = d.length == 2 || d.length == 4;
+            const bool memory_instruction = valid_length &&
+                (d.op == frontend::riscv::guest_op::load ||
+                 d.op == frontend::riscv::guest_op::store);
+            return (d.jit_able || memory_instruction ||
+                    (native_capable && is_control_terminator_op(d.op))) &&
+                   valid_length && off < 4096 &&
                    std::size_t(off) + d.length <= 4096;
         }
+        std::uint64_t next_link_version_ = 1;
     };
 
 } // namespace cvm2::jit

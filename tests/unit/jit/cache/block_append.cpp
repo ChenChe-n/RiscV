@@ -144,8 +144,12 @@ CVMT_CASE(jit_block_append_x86_linear_layout_and_entry_host) {
               "append leaves every existing body offset unchanged");
         check(b->body_offsets.back() == old_prefix.size(),
               "new body is placed at the old exit-stub offset");
-        check(std::memcmp(b->code.rw, old_prefix.data(), old_prefix.size()) == 0,
-              "append copies the old prologue and bodies verbatim (no re-emission)");
+         const auto prefix_start = b->dispatch_off == cvm2::jit::block_header_bytes ?
+                                   cvm2::jit::block_header_bytes : 0;
+         check(old_prefix.size() >= prefix_start &&
+               std::memcmp(b->code.rw + prefix_start, old_prefix.data() + prefix_start,
+                           old_prefix.size() - prefix_start) == 0,
+               "append copies old dispatch and bodies verbatim; live version header may change");
         check(old_prefix.size() >= b->body_offsets[old_bodies.size() - 1] + 1,
               "old prefix ended after the previous last body");
         ++count;
@@ -184,7 +188,7 @@ CVMT_CASE(jit_block_append_x86_linear_layout_and_entry_host) {
     // Execute every interior entry through the shared prologue_dispatch using the
     // runtime entry_host address, after all relocations have moved the block.
     using fn_t = void (*)(jit_run_context*);
-    const fn_t entry = reinterpret_cast<fn_t>(b->code.rx);
+    const fn_t entry = reinterpret_cast<fn_t>(b->code.rx + b->dispatch_off);
     for (std::size_t j = 0; j < count; ++j) {
         std::uint64_t jit_x[32]{};
         std::uint64_t ref_x[32]{};

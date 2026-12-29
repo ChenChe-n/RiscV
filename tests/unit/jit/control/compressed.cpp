@@ -125,33 +125,39 @@ CVMT_CASE(compressed_mixed_block_and_interior_entries) {
               jit.regs().x.x[10] == 8 && jit.regs().x.x[11] == 9,
           "compressed ALU semantics match the interpreter");
     check(jit.blocks_created() == 1, "32-bit and 16-bit instructions share one block");
-    check(jit.instructions_translated() == straight,
-          "all compressed ALU instructions were translated");
-    check(jit.jit_fallbacks() == 1, "only the 32-bit branch falls back");
+    check(jit.instructions_translated() == straight + 1,
+          "compressed ALU instructions and the native branch were translated");
+    check(jit.jit_fallbacks() == 0, "the native 32-bit branch does not fall back");
 
-    // Whole block from the start retires the nine translated instructions.
+    // Stop at the branch target so the linked self-branch is retired once.
+    jit.set_jit_stop_pc(start + 22);
     jit.regs().pc = start;
     check(!jit.jit_step(), "cached mixed-length block runs");
-    check(jit.last_steps() == straight, "block retires all nine instructions across 2/4-byte lengths");
-    check(jit.last_total_steps() == straight, "no interpreter fallback on the fast path");
+    jit.set_jit_stop_pc(~std::uint64_t{0});
+    check(jit.last_steps() == straight + 1, "block retires ALU instructions and its native branch");
+    check(jit.last_total_steps() == straight + 1, "native branch needs no interpreter step");
     check(jit.pc() == start + 22, "block exit pc uses the last instruction length");
 
     // Interior entry at a 2-byte aligned offset (0x100a, C.SUB).
     const auto before = expect.back();
     ref.regs().pc = start + 10;
     const auto tail = run_ref(ref, 5);
+    jit.set_jit_stop_pc(start + 22);
     jit.regs().pc = start + 10;
     check(!jit.jit_step(), "interior entry at a 2-byte aligned guest offset");
-    check(jit.last_steps() == 5, "suffix from C.SUB retires five instructions");
+    jit.set_jit_stop_pc(~std::uint64_t{0});
+    check(jit.last_steps() == 6, "suffix retires five ALU instructions and the native branch");
     matches(tail.back(), jit);
     check(before.pc == start + 22, "warm-up ended at the branch");
 
     // Interior entry at a 2-byte aligned offset that is not 4-byte aligned.
     ref.regs().pc = start + 14;   // C.SLLI (offset 14)
     const auto tail2 = run_ref(ref, 3);   // C.SLLI, C.ANDI, ADDI
+    jit.set_jit_stop_pc(start + 22);
     jit.regs().pc = start + 14;
     check(!jit.jit_step(), "interior entry at offset 14");
-    check(jit.last_steps() == 3, "suffix from C.SLLI retires three instructions");
+    jit.set_jit_stop_pc(~std::uint64_t{0});
+    check(jit.last_steps() == 4, "suffix retires three ALU instructions and the native branch");
     matches(tail2.back(), jit);
 }
 
@@ -181,11 +187,13 @@ CVMT_CASE(compressed_only_block) {
         matches(expect[i], jit);
     }
     check(jit.regs().x.x[8] == 15, "compressed-only block computed the expected value");
-    check(jit.blocks_created() == 1 && jit.instructions_translated() == straight,
+    check(jit.blocks_created() == 1 && jit.instructions_translated() == straight + 1,
           "the compressed-only block is appended one 2-byte instruction at a time");
+    jit.set_jit_stop_pc(start + 8);
     jit.regs().pc = start;
     check(!jit.jit_step(), "cached compressed-only block runs");
-    check(jit.last_steps() == straight, "four compressed instructions retire in one block");
+    jit.set_jit_stop_pc(~std::uint64_t{0});
+    check(jit.last_steps() == straight + 1, "compressed block and native branch retire in one entry");
     check(jit.pc() == start + 8, "pc after the compressed block is start+8");
 }
 

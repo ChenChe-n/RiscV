@@ -24,6 +24,23 @@ namespace cvm2::jit::x86_64 {
             const auto* p = static_cast<const std::uint8_t*>(src);
             code_.insert(code_.end(), p, p + n);
         }
+        /// Emit REX.W + B8+r + imm64 regardless of the value's encoding size.
+        /// Returns the first immediate byte so native links can patch in place.
+        std::size_t movabs_imm64(unsigned r, std::uint64_t v) {
+            [[maybe_unused]] const auto before = code_.size();
+            rex(true, 0, r);
+            b(std::uint8_t(0xb8 + (r & 7u)));
+            const auto imm_off = code_.size();
+            d64(v);
+            assert(code_.size() == before + 10);
+            return imm_off;
+        }
+        /// JMP r/m64 register, never a call.
+        void jmp_reg(unsigned r) {
+            rex(true, 4, r);
+            b(0xff);
+            b(std::uint8_t(0xe0 | (r & 7u)));
+        }
         /// Position-independent local jump within the block: E9 rel32 to target_off
         /// measured from the start of the block buffer.
         void jmp_rel32_to(std::size_t target_off) {

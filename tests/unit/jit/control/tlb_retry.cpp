@@ -84,12 +84,14 @@ CVMT_CASE(control_tlb_retry_refills_and_continues_block) {
     // then run without an interpreter step.
     check(!jit.mem().write(data + 0x100, &zero, sizeof(zero)), "invalidate data TLB version");
     ref.regs().pc = start;
-    for (unsigned i = 0; i < translated; ++i)
+    for (unsigned i = 0; i < translated + 1; ++i)
         check(!ref.step(), "interpreter comparison pass");
+    jit.set_jit_stop_pc(start + translated * 4);
     jit.regs().pc = start;
     check(!jit.jit_step(), "JIT retries cold data TLB entry");
-    check(jit.last_steps() == translated, "every translated instruction retires in JIT");
-    check(jit.last_total_steps() == translated, "refill does not add an interpreter step");
+    jit.set_jit_stop_pc(~std::uint64_t{0});
+    check(jit.last_steps() == translated + 1, "every translated instruction and native branch retire in JIT");
+    check(jit.last_total_steps() == translated + 1, "refill and native branch add no interpreter step");
     check(jit.pc() == start + translated * 4, "block continues to its branch");
     same_arch_state(ref, jit);
     std::uint32_t actual = 0;
