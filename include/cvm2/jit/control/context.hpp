@@ -26,6 +26,9 @@ namespace cvm2::jit {
         // 0 on the store's physical page proves no translated block overlaps it.
         const void* page_code_flags = nullptr;   // const std::uint8_t* array
         std::uint64_t page_code_flag_count = 0;  // number of physical page entries
+        void* tlb_retry_mem = nullptr;
+        std::uint64_t (*tlb_retry_fn)(void*, jit_run_context*, std::uint64_t,
+                                      std::uint64_t) noexcept = nullptr;
     };
     enum exit_reason : std::uint64_t {
         exit_block_end       = 0,
@@ -35,5 +38,18 @@ namespace cvm2::jit {
     };
     static_assert(std::is_standard_layout_v<jit_run_context>);
     static_assert(offsetof(jit_run_context, x) == 0);
+    static_assert(offsetof(jit_run_context, tlb) == 8);
+    static_assert(offsetof(jit_run_context, va_page_base) == 16);
+    static_assert(offsetof(jit_run_context, guest_pc) == 24);
+    static_assert(offsetof(jit_run_context, retired) == 32);
+    static_assert(offsetof(jit_run_context, exit_reason) == 40);
+    static_assert(offsetof(jit_run_context, tlb_entries) == 48);
+    static_assert(offsetof(jit_run_context, tlb_count) == 56);
+    static_assert(offsetof(jit_run_context, tlb_version) == 64);
+    static_assert(offsetof(jit_run_context, store_pa) == 72);
+    static_assert(offsetof(jit_run_context, store_len) == 80);
+    static_assert(offsetof(jit_run_context, entry_host) == 88);
+    static_assert(offsetof(jit_run_context, page_code_flags) == 96);
+    static_assert(offsetof(jit_run_context, page_code_flag_count) == 104);
 
 } // namespace cvm2::jit

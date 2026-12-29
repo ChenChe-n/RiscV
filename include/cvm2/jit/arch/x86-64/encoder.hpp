@@ -146,6 +146,12 @@ namespace cvm2::jit::x86_64 {
         void mov_store(unsigned base, std::size_t off, unsigned src) {
             mem_disp(src, base, off, 0x89);
         }
+        /// JMP qword ptr [base+off] (absolute indirect target, no scratch reg).
+        void jmp_mem(unsigned base, std::size_t off) {
+            rex(true, 4, base);
+            b(0xff);
+            mem_modrm(4, base, off);
+        }
         void binary_rr(std::uint8_t opcode, unsigned dst, unsigned src) {
             rex(true, src, dst);
             b(opcode);

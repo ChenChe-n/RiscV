@@ -160,11 +160,8 @@ CVMT_CASE(load_store_jit_tlb_fast_path) {
               "data memory equivalence after second pass");
 }
 
-/// A memory-version bump (here a host `memory::write` to a data page) clears the
-/// JIT VA table. The next block run stops at the store with exit_tlb_miss; the
-/// control layer refills the data entry from the faulting instruction and runs
-/// exactly one interpreter step so the store retires and the call makes
-/// progress. The following run takes the inline fast path again.
+/// A memory-version bump clears the JIT VA table. The already translated block
+/// refills the cold data entry from its in-block retry stub and continues.
 CVMT_CASE(load_store_tlb_miss_refills_and_falls_back) {
     constexpr std::uint64_t start = 0x1000;
     constexpr std::uint64_t data = 0x10000;
@@ -209,29 +206,19 @@ CVMT_CASE(load_store_tlb_miss_refills_and_falls_back) {
     const auto blocks_before = jit.blocks_created();
 
     jit.regs().pc = start;
-    check(!jit.jit_step(), "block runs until the store TLB miss");
-    check(jit.last_steps() == 2, "only the two prior ALU instructions retired in JIT");
-    check(jit.last_total_steps() == 3, "one interpreter step retires the unexecuted store");
-    check(jit.pc() == start + 12, "pc advanced past the interpreter-executed store");
-    check(read_u32(jit, data) == 0x123, "the interpreter fallback performed the store");
+    check(!jit.jit_step(), "block refills and retries the store TLB miss");
+    check(jit.last_steps() == 5, "all translated instructions retire in JIT after refill");
+    check(jit.last_total_steps() == 5, "successful refill needs no interpreter step");
+    check(jit.pc() == branch_pc, "retried store continues through the block");
+    check(read_u32(jit, data) == 0x123, "the retried inline store wrote RAM");
     check(jit.jit_fallbacks() == fallbacks_before,
           "an internal fallback for an unexecuted JIT instruction is not a pure fallback");
     check(jit.blocks_created() == blocks_before, "the data-page write kept code blocks");
 
-    // Next call starts at the load. The data TLB entry was refilled before the
-    // fallback, so the load block runs entirely in JIT.
-    check(!jit.jit_step(), "load block runs in JIT");
-    check(jit.last_steps() == 2, "load and following ALU retire in JIT");
-    check(jit.last_total_steps() == 2, "no interpreter step for a TLB-hit load");
-    check(jit.pc() == branch_pc, "load block reached the branch");
-
-    // Re-enter at the start: after the refill the store's data TLB entry hits,
-    // and because the data page holds no translated code the store continues
-    // in-block. The load and the following ALU retire in the same JIT entry.
+    // Re-enter at the start: the now warm data TLB hits directly.
     jit.regs().pc = start;
     check(!jit.jit_step(), "store block runs inline after refill");
-    check(jit.last_steps() == 5,
-          "store, load and ALU retire together once the data TLB entry is refilled");
+    check(jit.last_steps() == 5, "store, load and ALU retire together on the warm path");
     check(jit.last_total_steps() == 5, "no interpreter fallback on the inline rerun");
     check(jit.pc() == branch_pc, "inline store continues through load/ALU to the branch");
 

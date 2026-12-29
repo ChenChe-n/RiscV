@@ -32,7 +32,7 @@ namespace cvm2::jit::x86_64 {
             mov_reg_reg(abi_traits::context, abi_traits::context_arg);
             mov_load(abi_traits::guest_x, abi_traits::context, x_offset);
             mov_load(abi_traits::tlb, abi_traits::context, tlb_offset);
-            mov_imm(abi_traits::retired, 0);
+            xor_rr(abi_traits::retired, abi_traits::retired);
         }
 
         /// Shared entry stub for interior block entries: establish the same
@@ -43,9 +43,7 @@ namespace cvm2::jit::x86_64 {
         void prologue_dispatch(std::size_t x_offset, std::size_t tlb_offset,
                                std::size_t entry_host_ctx_offset) {
             prologue(x_offset, tlb_offset);
-            mov_load(0, abi_traits::context, entry_host_ctx_offset);
-            b(0xff);
-            b(0xe0);
+            jmp_mem(abi_traits::context, entry_host_ctx_offset);
         }
 
         void set_va_context(std::size_t va_page_base_offset) noexcept {

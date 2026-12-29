@@ -249,9 +249,8 @@ CVMT_CASE(compressed_page_boundary_fetches) {
           "cross-page fallback executed the instruction");
 }
 
-/// A translated compressed load whose data page is not yet in the JIT VA table
-/// must take the exit_tlb_miss path, run once in the interpreter, and have the
-/// data page refilled so the next pass executes the compressed load in JIT code.
+/// A cold direct-RAM compressed load refills and retries in the same block
+/// (plan 12A refill-and-continue), and later passes use the warm TLB entry.
 /// `is_memory_instruction` used to require length == 4, which left C.LW/C.SW
 /// permanently on the interpreter fallback path for cold data pages.
 CVMT_CASE(compressed_load_cold_data_page_is_refilled) {
@@ -287,18 +286,15 @@ CVMT_CASE(compressed_load_cold_data_page_is_refilled) {
     jit.regs().pc = start;
     const auto entries_before = jit.jit_entries();
     check(!jit.jit_step(), "first pass over the cold compressed load");
-    check(jit.last_steps() == 1,
-          "addi before C.LW retired in JIT, the load did not");
-    check(jit.last_total_steps() == 2,
-          "the faulting C.LW ran once in the interpreter");
-    check(jit.pc() == start + 6, "pc advanced past the compressed load");
+    check(jit.last_steps() == 4 && jit.last_total_steps() == 4,
+          "cold C.LW refills once and the full suffix retires in JIT");
+    check(jit.pc() == start + 14, "retried C.LW continues to the block end");
     check(jit.regs().x.x[9] == 0x22, "C.LW loaded from data page B");
     check(jit.jit_entries() == entries_before + 1, "one JIT block entry");
     check(jit.blocks_created() == 1 && jit.instructions_translated() == 4,
           "the cold miss did not translate a duplicate block");
 
-    // The refill done by refill_faulting_memory_instruction must now let the
-    // compressed load execute inside the block on the very next full pass.
+    // The retry inserted the data page; a later full pass stays on the fast path.
     jit.regs().pc = start;
     check(!jit.jit_step(), "second pass over the refilled compressed load");
     check(jit.last_steps() == 4,
@@ -310,9 +306,8 @@ CVMT_CASE(compressed_load_cold_data_page_is_refilled) {
           "compressed load and following ALU saw data page B");
 }
 
-/// C.SW on a cold data page follows the same exit_tlb_miss refill path; the
-/// store must still be performed exactly once by the interpreter fallback and
-/// then execute in JIT code on the next pass.
+/// C.SW on a cold direct-RAM page refills and retries in-block, preserving one
+/// store and the following instruction (plan 12A refill-and-continue).
 CVMT_CASE(compressed_store_cold_data_page_is_refilled) {
     constexpr std::uint64_t start = 0x1000;
     constexpr std::uint64_t data = 0x14000;
@@ -340,9 +335,9 @@ CVMT_CASE(compressed_store_cold_data_page_is_refilled) {
     jit.regs().x.x[8] = data_b;
     jit.regs().pc = start;
     check(!jit.jit_step(), "first pass over the cold compressed store");
-    check(jit.last_steps() == 1 && jit.last_total_steps() == 2,
-          "C.SW exited before retiring and ran once in the interpreter");
-    check(jit.pc() == start + 6, "pc advanced past the compressed store");
+    check(jit.last_steps() == 3 && jit.last_total_steps() == 3,
+          "C.SW refills once and retires with the following ALU instruction");
+    check(jit.pc() == start + 10, "retried C.SW continues to the block end");
     std::uint32_t word = 0;
     check(!jit.mem().read(data_b, &word, sizeof(word)) && word == 0xabcd1234u,
           "the interpreter fallback wrote data page B once");
@@ -357,10 +352,8 @@ CVMT_CASE(compressed_store_cold_data_page_is_refilled) {
           "the JIT-executed compressed store wrote the same value");
 }
 
-/// A compressed load sitting at the very end of a guest page (offset 4094) can
-/// still be re-decoded from the cached code page when its data page misses: the
-/// refill helper fetches the 16-bit encoding instead of giving up on the
-/// cross-page 32-bit case.
+/// A compressed load at guest offset 4094 can refill and retry in-block; its
+/// two-byte length and next-page PC remain intact.
 CVMT_CASE(compressed_load_at_page_end_cold_data_page_is_refilled) {
     constexpr std::uint64_t start = 0x1ffe; // last halfword of the 0x1000 page
     constexpr std::uint64_t next = 0x2000;
@@ -388,8 +381,8 @@ CVMT_CASE(compressed_load_at_page_end_cold_data_page_is_refilled) {
     jit.regs().x.x[8] = data_b; // brand-new, never-resolved data page
     jit.regs().pc = start;
     check(!jit.jit_step(), "first pass over the cold page-end C.LW");
-    check(jit.last_steps() == 0 && jit.last_total_steps() == 1,
-          "the page-end C.LW did not retire in JIT and ran once in the interpreter");
+    check(jit.last_steps() == 1 && jit.last_total_steps() == 1,
+          "the page-end C.LW refills and retires in JIT");
     check(jit.pc() == next && jit.regs().x.x[9] == 0x22,
           "interpreter fallback loaded from data page B and advanced past the page");
 

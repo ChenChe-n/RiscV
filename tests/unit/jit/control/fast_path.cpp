@@ -147,10 +147,9 @@ CVMT_CASE(fast_path_cached_block_reentry) {
           "second pass produced the expected ALU results");
 }
 
-/// After a memory-version bump (mapping unchanged) cached code and data TLB
-/// entries must be rebuilt by re-walking, and the cached block must still be
-/// reused. The block contains a store, whose data-TLB miss exercises the
-/// lookup-first refill path.
+/// After a memory-version bump (mapping unchanged), cached code and data TLB
+/// entries are rebuilt by re-walking. Plan 12A's refill-and-continue option
+/// retries the cold direct-RAM store and executes the cached suffix in one entry.
 CVMT_CASE(fast_path_version_bump_rebuilds_tlb_and_reuses_block) {
     using vm_t = cvm2::vm<cvm2::isa::rv64i, cvm2::isa::sv39>;
     using jit_t = cvm2::jit::jit_vm<cvm2::jit::x86_64::backend, cvm2::isa::rv64i,
@@ -206,9 +205,9 @@ CVMT_CASE(fast_path_version_bump_rebuilds_tlb_and_reuses_block) {
         interpreter_retired += jit.last_total_steps() - jit.last_steps();
         ++calls;
     }
-    check(calls == 2, "store TLB miss refilled once, then the cached suffix resumed");
-    check(jit_retired == straight - 1, "the store was the only instruction not retired in JIT");
-    check(interpreter_retired == 1, "the unexecuted store ran once in the interpreter");
+    check(calls == 1, "store TLB miss refilled once and continued in the same block");
+    check(jit_retired == straight, "the retried store and complete suffix retired in JIT");
+    check(interpreter_retired == 0, "successful direct-RAM refill needs no interpreter step");
     check(jit.pc() == branch_pc, "post-bump run reaches the branch");
     check(jit.blocks_created() == 1, "the cached block is reused after the version bump");
     check(jit.instructions_translated() == straight, "the cached block is not translated again");

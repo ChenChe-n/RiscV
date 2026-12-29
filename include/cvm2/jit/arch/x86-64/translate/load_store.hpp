@@ -14,12 +14,13 @@
 /// Before touching host memory the sequence checks natural alignment (size > 1)
 /// and a matching TLB entry. A naturally aligned access no wider than eight
 /// bytes cannot cross a 4K page because 4096 is divisible by every width.
-/// Any failure jumps to a local inline exit that leaves the instruction
-/// unretired with ctx->guest_pc pointing at the instruction itself. A
-/// successful load continues in the block. A successful store retires once
-/// and then either continues in the block (when page_code_flags proves the
-/// store's physical page holds no translated code, clearing store_len) or
-/// records store_pa/store_len and immediately exits with exit_store_retired.
+/// Alignment failures exit without retiring. A TLB miss calls a cold refill
+/// helper and retries this instruction when it resolves direct RAM; unresolved,
+/// permission-denied, and MMIO accesses exit for precise interpreter handling.
+/// A successful load continues in the block. A successful store retires once
+/// and either continues in the block (when page_code_flags proves the store's
+/// physical page holds no translated code) or records store_pa/store_len and
+/// exits with exit_store_retired.
 
 #include <cstddef>
 #include <cstdint>
@@ -103,6 +104,7 @@ namespace cvm2::jit::x86_64::translate {
         unsigned boundary_patches = 0;
         std::size_t tlb_patch[5]{};
         unsigned tlb_patches = 0;
+        const std::size_t instruction_start = e.size();
         std::size_t jump_done = 0;
         std::size_t store_patch[3]{};
         unsigned store_patches = 0;
@@ -223,18 +225,6 @@ namespace cvm2::jit::x86_64::translate {
         std::size_t store_exit_jump = 0;
         std::size_t boundary_to_common = 0;
 
-        // Byte loads have one possible exit reason. Keep that single direct tail
-        // instead of paying for a reason stub and a shared non-retiring tail.
-        if (!is_store && boundary_patches == 0) {
-            const std::size_t at = e.size();
-            for (unsigned i = 0; i < tlb_patches; ++i)
-                e.patch_rel32(tlb_patch[i], at);
-            e.exit_now(off_va_base, off_guest_pc, off_retired, off_exit_reason,
-                       current, 0, cvm2::jit::exit_tlb_miss);
-            e.patch_rel32(jump_done, e.size());
-            return true;
-        }
-
         // The conservative store has a distinct next-PC/reason, then shares the
         // final register restore with the non-retiring exits below.
         if (is_store) {
@@ -252,9 +242,44 @@ namespace cvm2::jit::x86_64::translate {
             e.set_exit_reason(off_exit_reason, cvm2::jit::exit_access_boundary);
             boundary_to_common = e.jmp8_placeholder();
         }
-        const std::size_t tlb_at = e.size();
+        const std::size_t retry_at = e.size();
         for (unsigned i = 0; i < tlb_patches; ++i)
-            e.patch_rel32(tlb_patch[i], tlb_at);
+            e.patch_rel32(tlb_patch[i], retry_at);
+
+        // Cold TLB refill helper. A successful direct RAM refill retries this
+        // instruction from its beginning; all fast-path operands are reloaded.
+        constexpr unsigned arg0 = abi_traits::context_arg;
+        constexpr unsigned arg1 = native_abi == abi::windows ? 2u : 6u;
+        constexpr unsigned arg2 = native_abi == abi::windows ? 8u : 2u;
+        constexpr unsigned arg3 = native_abi == abi::windows ? 9u : 1u;
+        constexpr unsigned fn_reg = 0;
+        static_assert(arg0 != arg1 && arg0 != arg2 && arg0 != arg3 &&
+                      arg1 != arg2 && arg1 != arg3 && arg2 != arg3);
+        static_assert(arg0 != fn_reg && arg1 != fn_reg && arg2 != fn_reg && arg3 != fn_reg);
+        e.load_guest(arg2, in.rs1);
+        if (in.imm != 0) {
+            e.load_imm(arg3, static_cast<std::uint64_t>(in.imm));
+            e.add_rr(arg2, arg3);
+        }
+        e.load_imm(arg3, is_store ? 1 : 0);
+        e.mov_rr(arg1, ctx);
+        constexpr std::size_t off_retry_mem = offsetof(jit_run_context, tlb_retry_mem);
+        constexpr std::size_t off_retry_fn = offsetof(jit_run_context, tlb_retry_fn);
+        e.load_mem64(arg0, ctx, off_retry_mem);
+        // Arguments are (self, context, EA, is_store).
+        e.load_mem64(fn_reg, ctx, off_retry_fn);
+        e.test_rr(fn_reg, fn_reg);
+        const auto missing_helper = e.jcc_placeholder(0x84);
+        constexpr int reservation = static_cast<int>(abi_traits::call_stack_reservation);
+        e.adjust_stack(-reservation);
+        e.call_reg(fn_reg);
+        e.adjust_stack(reservation);
+        e.test_rr(fn_reg, fn_reg);
+        const auto retry_failed = e.jcc_placeholder(0x84);
+        e.jmp_rel32_to(instruction_start);
+        const std::size_t tlb_at = e.size();
+        e.patch_rel32(missing_helper, tlb_at);
+        e.patch_rel32(retry_failed, tlb_at);
         e.set_exit_reason(off_exit_reason, cvm2::jit::exit_tlb_miss);
         const std::size_t nonretiring_at = e.size();
         e.exit_position(off_va_base, off_guest_pc, off_retired, current);

@@ -434,6 +434,8 @@ namespace cvm2::jit {
                 ctx_.tlb_version = vm_.mem().jit_version();
                 ctx_.page_code_flags = cache_.page_code_flags();
                 ctx_.page_code_flag_count = cache_.page_code_flag_count();
+                ctx_.tlb_retry_mem = this;
+                ctx_.tlb_retry_fn = &jit_vm::tlb_retry_thunk_static;
             }
         }
 
@@ -559,6 +561,32 @@ namespace cvm2::jit {
                 return false;
             va_table_.insert(ea, info.pa_page, info.version, info.permissions, info.host_page);
             return true;
+        }
+
+        bool tlb_retry_refill(jit_run_context* ctx, std::uint64_t ea, bool is_store) noexcept {
+            const std::uint64_t version = vm_.mem().jit_version();
+            if (ctx == nullptr || ctx->tlb_version != version)
+                return false;
+            const std::uint8_t need = static_cast<std::uint8_t>(
+                is_store ? va_table::write : va_table::read);
+            std::uint64_t cached_pa = 0;
+            std::byte* cached_host = nullptr;
+            if (lookup_va(ea, version, 0, cached_pa, cached_host))
+                return lookup_va(ea, version, need, cached_pa, cached_host);
+            typename memory_t::jit_page_info info{};
+            if (!vm_.mem().jit_query_page(ea, info) ||
+                (info.permissions & need) != need || info.host_page == nullptr ||
+                info.version != version)
+                return false;
+            va_table_.insert(ea, info.pa_page, info.version, info.permissions, info.host_page);
+            return true;
+        }
+
+        static std::uint64_t tlb_retry_thunk_static(void* self_ptr, jit_run_context* ctx_ptr,
+                                                    std::uint64_t ea,
+                                                    std::uint64_t is_store) noexcept {
+            auto* self = static_cast<jit_vm*>(self_ptr);
+            return self->tlb_retry_refill(ctx_ptr, ea, is_store != 0) ? 1u : 0u;
         }
 
         /// Re-decode the instruction the JIT refused (it did not execute it) and
