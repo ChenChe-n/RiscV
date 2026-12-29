@@ -107,6 +107,12 @@ namespace cvm2::jit {
         /// block. Everything that can fetch, decode, translate, grow the cache or
         /// fall back lives in `jit_step_slow`.
         CVM_FORCE_INLINE trap_ptr jit_step() {
+            const auto st = current_satp_tag();
+            if (st != last_satp_) {
+                last_satp_ = st;
+                ctx_.link_map_version = st;
+                cache_.set_link_map_version(st);
+            }
             const std::uint64_t pc0 = static_cast<std::uint64_t>(vm_.pc());
             // WFI has its own no-cycle wait/IRQ sampling semantics in step().
             if (vm_.waiting())
@@ -317,6 +323,9 @@ namespace cvm2::jit {
             // version-change branch or (if the memory version is 0) already
             // matches the cleared table's entries.
             ctx_.tlb_version = 0;
+            last_satp_ = current_satp_tag();
+            ctx_.link_map_version = last_satp_;
+            cache_.set_link_map_version(last_satp_);
             // Blocks survive a CPU reset, but cached VA->block entries do not:
             // a reset can switch the translation context.
             bump_code_epoch();
@@ -386,6 +395,7 @@ namespace cvm2::jit {
         std::uint16_t last_retired_pa_offset_ = 0, last_block_guest_end_ = 0;
         std::uint8_t last_retired_len_ = 0;
         std::uint64_t tlb_mem_version_ = 0;
+        std::uint64_t last_satp_ = 0;
         std::uint64_t code_epoch_ = 1;
         std::size_t va_mask_ = 255;
         bool last_jit_valid_ = false;
@@ -393,6 +403,12 @@ namespace cvm2::jit {
         static std::size_t pc_slot_index(std::uint64_t pc) noexcept {
             return static_cast<std::size_t>(
                 (pc * 0x9E3779B97F4A7C15ull) >> (64 - pc_slot_bits));
+        }
+        std::uint64_t current_satp_tag() const noexcept {
+            if constexpr (requires { vm_.mem().ctx().satp; })
+                return vm_.mem().ctx().satp;
+            else
+                return 0;
         }
         static_assert(pc_slot_count == (std::size_t{1} << pc_slot_bits));
 
@@ -441,6 +457,9 @@ namespace cvm2::jit {
         /// after a move, when vm_ and the VA table have new addresses); the
         /// remaining fields are refreshed per block entry.
         void init_ctx() noexcept {
+            last_satp_ = current_satp_tag();
+            ctx_.link_map_version = last_satp_;
+            cache_.set_link_map_version(last_satp_);
             ctx_.stop_pc = ~std::uint64_t{0};
             ctx_.indirect_target_va = 0;
             ctx_.link_src_pa = 0;
@@ -815,6 +834,7 @@ namespace cvm2::jit {
             const std::uint64_t src_pa = ctx_.link_src_pa;
             const std::uint64_t src_block_id = ctx_.link_block_id;
             const std::uint64_t slot_id = ctx_.link_slot_id;
+            cache_.set_link_map_version(ctx_.link_map_version);
             std::uint64_t target_pa_page = 0;
             std::byte* target_host_page = nullptr;
             if (resolve_code_page(target_va, vm_.mem().jit_version(),

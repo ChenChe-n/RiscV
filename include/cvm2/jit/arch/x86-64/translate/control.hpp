@@ -111,6 +111,9 @@ namespace cvm2::jit::x86_64::translate {
             site.patch_version_off = e.movabs_imm64(rcx, 0);
             e.cmp_mem64_reg(rax, cvm2::jit::block_version_header_off, rcx);
             fail_jumps.push_back(e.jcc_placeholder(0x85));
+            site.patch_mem_version_off = e.movabs_imm64(rdx, 0);
+            e.cmp_mem64_reg(13, offsetof(jit_run_context, link_map_version), rdx);
+            fail_jumps.push_back(e.jcc_placeholder(0x85));
 
             e.mov_rr(rdx, r11);
             e.and_imm(rdx, -4096);
