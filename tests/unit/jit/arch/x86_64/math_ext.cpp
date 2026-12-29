@@ -706,6 +706,29 @@ CVMT_CASE(jit_x86_64_math_emitter_primitives_and_zero_destination) {
         };
         run_program<rv64i, m, zbb>(program, init);
     }
+
+    // Exercise each guest index as an ALU memory operand, including x0, x4,
+    // and registers above x15; rotate rs1 and rd through the full register file.
+    {
+        std::array<std::uint64_t, 32> init{};
+        for (unsigned reg = 1; reg < 32; ++reg)
+            init[reg] = 0x9e3779b97f4a7c15ull * reg;
+        init[1] = UINT64_MAX;
+        init[4] = 0x8000000000000000ull;
+        init[16] = 0;
+        init[31] = 0x0123456789abcdefull;
+        std::vector<std::uint32_t> program;
+        for (std::uint32_t rs2 = 0; rs2 < 32; ++rs2) {
+            const std::uint32_t rs1 = (rs2 + 1) & 31;
+            for (std::uint32_t op = 0; op < 7; ++op) {
+                const std::uint32_t rd = (rs2 * 7 + op) & 31;
+                const std::uint32_t f7 = op == 1 ? 0x20 : 0;
+                const std::uint32_t f3[] = {0, 0, 7, 6, 4, 2, 3};
+                program.push_back(alu_rr(f7, rs2, rs1, f3[op], rd, 0x33));
+            }
+        }
+        run_program<rv64i>(program, init);
+    }
 }
 
 int main(int argc, char** argv) { return cvm2test::main_all(argc, argv); }

@@ -86,6 +86,45 @@ namespace cvm2::jit::x86_64 {
         }
         void load_imm(unsigned dst, std::uint64_t imm) { mov_imm(dst, imm); }
 
+        bool add_guest_mem(unsigned dst, unsigned guest) {
+            return guest_binary_mem(0x03, dst, guest);
+        }
+        bool sub_guest_mem(unsigned dst, unsigned guest) {
+            return guest_binary_mem(0x2b, dst, guest);
+        }
+        bool and_guest_mem(unsigned dst, unsigned guest) {
+            return guest_binary_mem(0x23, dst, guest);
+        }
+        bool or_guest_mem(unsigned dst, unsigned guest) {
+            return guest_binary_mem(0x0b, dst, guest);
+        }
+        bool xor_guest_mem(unsigned dst, unsigned guest) {
+            return guest_binary_mem(0x33, dst, guest);
+        }
+        bool slt_guest_mem(unsigned dst, unsigned guest) {
+            if (guest == 0) return false;
+            compare_set_guest_mem(dst, abi_traits::guest_x,
+                                  std::size_t(guest) * 8, 0x9c);
+            return true;
+        }
+        bool sltu_guest_mem(unsigned dst, unsigned guest) {
+            if (guest == 0) return false;
+            compare_set_guest_mem(dst, abi_traits::guest_x,
+                                  std::size_t(guest) * 8, 0x92);
+            return true;
+        }
+
+    private:
+        bool guest_binary_mem(std::uint8_t opcode, unsigned dst, unsigned guest) {
+            if (guest == 0) return false;
+            rex(true, dst, abi_traits::guest_x);
+            b(opcode);
+            mem_modrm(dst, abi_traits::guest_x, std::size_t(guest) * 8);
+            return true;
+        }
+
+    public:
+
         void add_rr(unsigned dst, unsigned src) { binary_rr(0x01, dst, src); }
         void sub_rr(unsigned dst, unsigned src) { binary_rr(0x29, dst, src); }
         void and_rr(unsigned dst, unsigned src) { binary_rr(0x21, dst, src); }

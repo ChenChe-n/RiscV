@@ -15,15 +15,16 @@ namespace {
     using cvm2::jit::x86_64::emitter;
 
     bool run_one(guest_op op, std::uint64_t lhs, std::uint64_t rhs_or_imm,
-                 std::uint64_t expected, std::uint8_t rd = 3) {
+                 std::uint64_t expected, std::uint8_t rd = 3,
+                 std::uint8_t rs1 = 1, std::uint8_t rs2 = 2) {
         jit_code_allocator allocator;
         const auto slot = allocator.allocate(128);
         if (!slot.valid())
             return false;
 
         std::uint64_t x[32]{};
-        x[1] = lhs;
-        x[2] = rhs_or_imm;
+        x[rs1] = lhs;
+        x[rs2] = rhs_or_imm;
         jit_run_context ctx{};
         ctx.x = x;
         emitter e;
@@ -33,8 +34,8 @@ namespace {
         decoded_instruction in{};
         in.op = op;
         in.rd = rd;
-        in.rs1 = 1;
-        in.rs2 = 2;
+        in.rs1 = rs1;
+        in.rs2 = rs2;
         in.imm = static_cast<std::int64_t>(rhs_or_imm);
         if (!cvm2::jit::x86_64::translate::alu(e, in))
             return false;
@@ -73,6 +74,36 @@ CVMT_CASE(jit_x64_alu_zero_destination_and_classification) {
     check(rejects(guest_op::sll), "shift instruction is outside ALU translator");
     check(rejects(guest_op::lui), "upper instruction is outside ALU translator");
     check(rejects(guest_op::invalid), "invalid instruction is rejected without emission");
+}
+
+CVMT_CASE(jit_x64_alu_guest_register_index_fallbacks) {
+    const std::uint8_t regs[] = {0, 1, 4, 5, 8, 12, 15, 16, 31};
+    for (const auto rs2 : regs) {
+        const std::uint64_t rhs = rs2 == 0 ? 0 : 0x123456789abcdef0ull;
+        const std::uint8_t rs1 = rs2 == 2 ? 1 : 2;
+        check(run_one(guest_op::add, 0xfedcba9876543210ull, rhs,
+                      0xfedcba9876543210ull + rhs, 3, rs1, rs2),
+              "add handles guest register index");
+        check(run_one(guest_op::sub, 0xfedcba9876543210ull, rhs,
+                      0xfedcba9876543210ull - rhs, 3, rs1, rs2),
+              "sub handles guest register index");
+        check(run_one(guest_op::bit_and, 0xfedcba9876543210ull, rhs,
+                      0xfedcba9876543210ull & rhs, 3, rs1, rs2),
+              "and handles guest register index");
+        check(run_one(guest_op::bit_or, 0xfedcba9876543210ull, rhs,
+                      0xfedcba9876543210ull | rhs, 3, rs1, rs2),
+              "or handles guest register index");
+        check(run_one(guest_op::bit_xor, 0xfedcba9876543210ull, rhs,
+                      0xfedcba9876543210ull ^ rhs, 3, rs1, rs2),
+              "xor handles guest register index");
+        check(run_one(guest_op::slt, 0xfedcba9876543210ull, rhs,
+                      static_cast<std::int64_t>(0xfedcba9876543210ull) <
+                              static_cast<std::int64_t>(rhs), 3, rs1, rs2),
+              "slt handles guest register index");
+        check(run_one(guest_op::sltu, 0xfedcba9876543210ull, rhs,
+                      0xfedcba9876543210ull < rhs, 3, rs1, rs2),
+              "sltu handles guest register index");
+    }
 }
 
 int main(int argc, char** argv) {

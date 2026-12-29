@@ -195,6 +195,16 @@ namespace cvm2::jit::x86_64 {
             rex(true, src, dst);
             b(0x39); // cmp r/m64, r64
             b(std::uint8_t(0xc0 | ((src & 7) << 3) | (dst & 7)));
+            setcc_low(dst, setcc);
+        }
+        void compare_set_guest_mem(unsigned dst, unsigned base, std::size_t off,
+                                   std::uint8_t setcc) {
+            rex(true, dst, base);
+            b(0x3b); // cmp r64, r/m64
+            mem_modrm(dst, base, off);
+            setcc_low(dst, setcc);
+        }
+        void setcc_low(unsigned dst, std::uint8_t setcc) {
             if (dst >= 4)
                 b(std::uint8_t(0x40 | ((dst >> 3) & 1))); // SPL/BPL/... and r8b-r15b
             b(0x0f);
