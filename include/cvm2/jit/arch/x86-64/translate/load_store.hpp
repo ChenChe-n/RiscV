@@ -167,8 +167,13 @@ namespace cvm2::jit::x86_64::translate {
             e.retire();
             jump_done = e.jmp_placeholder(); // skip the exit tails
         } else {
-            e.load_guest(r_val, in.rs2);
-            e.store_mem(r_tmp, 0, r_val, width);
+            const int cached_value = emitter::cached_host(in.rs2);
+            if (cached_value >= 0)
+                e.store_mem(r_tmp, 0, static_cast<unsigned>(cached_value), width);
+            else {
+                e.load_guest(r_val, in.rs2);
+                e.store_mem(r_tmp, 0, r_val, width);
+            }
             // Retire exactly once on both the continue and the conservative
             // exit path; everything below only selects the continuation.
             e.retire();
@@ -252,9 +257,11 @@ namespace cvm2::jit::x86_64::translate {
         e.test_rr(fn_reg, fn_reg);
         const auto missing_helper = e.jcc_placeholder(0x84);
         constexpr int reservation = static_cast<int>(abi_traits::call_stack_reservation);
+        e.preserve_cached_for_call();
         e.adjust_stack(-reservation);
         e.call_reg(fn_reg);
         e.adjust_stack(reservation);
+        e.restore_cached_after_call();
         e.test_rr(fn_reg, fn_reg);
         const auto retry_failed = e.jcc_placeholder(0x84);
         e.jmp_rel32_to(instruction_start);

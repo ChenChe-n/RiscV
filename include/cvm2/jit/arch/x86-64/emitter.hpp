@@ -17,6 +17,9 @@ namespace cvm2::jit::x86_64 {
 
     class emitter : protected encoder {
     public:
+        static constexpr int cached_host(unsigned guest) noexcept {
+            return guest == 15 ? 6 : guest == 14 ? 7 : -1;
+        }
         using encoder::bytes;
         using encoder::clear;
         using encoder::size;
@@ -28,16 +31,18 @@ namespace cvm2::jit::x86_64 {
         using encoder::movabs_imm64;
 
         void prologue(std::size_t x_offset, std::size_t tlb_offset) {
-            // Entry RSP is 8 mod 16. Saving six registers (48 bytes) preserves
+            // Entry RSP is 8 mod 16. Saving eight registers (64 bytes) preserves
             // the skew. Helpers must reserve
             // abi_traits::call_stack_reservation immediately around each CALL.
-            for (unsigned r : {3u, 5u, 12u, 13u, 14u, 15u})
+            for (unsigned r : {3u, 5u, 6u, 7u, 12u, 13u, 14u, 15u})
                 push_gpr(r);
             mov_reg_reg(abi_traits::context, abi_traits::context_arg);
             mov_load(abi_traits::guest_x, abi_traits::context, x_offset);
             mov_load(3, abi_traits::context, offsetof(jit_run_context, tlb_entries));
             mov_load(5, abi_traits::context, offsetof(jit_run_context, tlb_version));
             mov_load(14, abi_traits::context, offsetof(jit_run_context, tlb_mask));
+            mov_load(6, abi_traits::guest_x, 15u * 8u);
+            mov_load(7, abi_traits::guest_x, 14u * 8u);
             (void)tlb_offset;
             xor_rr(abi_traits::retired, abi_traits::retired);
         }
@@ -82,11 +87,21 @@ namespace cvm2::jit::x86_64 {
         }
 
         void load_guest(unsigned dst, unsigned guest) {
-            mov_load(dst, abi_traits::guest_x, std::size_t(guest) * 8);
+            const int cached = cached_host(guest);
+            if (cached >= 0) {
+                if (dst != static_cast<unsigned>(cached)) mov_reg_reg(dst, static_cast<unsigned>(cached));
+            } else {
+                mov_load(dst, abi_traits::guest_x, std::size_t(guest) * 8);
+            }
         }
         void store_guest(unsigned guest, unsigned src) {
-            if (guest != 0)
+            if (guest == 0) return;
+            const int cached = cached_host(guest);
+            if (cached >= 0) {
+                if (src != static_cast<unsigned>(cached)) mov_reg_reg(static_cast<unsigned>(cached), src);
+            } else {
                 mov_store(abi_traits::guest_x, std::size_t(guest) * 8, src);
+            }
         }
         void load_imm(unsigned dst, std::uint64_t imm) { mov_imm(dst, imm); }
 
@@ -106,6 +121,8 @@ namespace cvm2::jit::x86_64 {
             return guest_binary_mem(0x33, dst, guest);
         }
         bool cmp_guest_mem(unsigned dst, unsigned guest) {
+            const int cached = cached_host(guest);
+            if (cached >= 0) { cmp_rr(dst, static_cast<unsigned>(cached)); return true; }
             if (guest == 0) return false;
             rex(true, dst, abi_traits::guest_x);
             b(0x3b); // cmp r64, r/m64
@@ -113,12 +130,16 @@ namespace cvm2::jit::x86_64 {
             return true;
         }
         bool slt_guest_mem(unsigned dst, unsigned guest) {
+            const int cached = cached_host(guest);
+            if (cached >= 0) { compare_set(dst, static_cast<unsigned>(cached), 0x9c); return true; }
             if (guest == 0) return false;
             compare_set_guest_mem(dst, abi_traits::guest_x,
                                   std::size_t(guest) * 8, 0x9c);
             return true;
         }
         bool sltu_guest_mem(unsigned dst, unsigned guest) {
+            const int cached = cached_host(guest);
+            if (cached >= 0) { compare_set(dst, static_cast<unsigned>(cached), 0x92); return true; }
             if (guest == 0) return false;
             compare_set_guest_mem(dst, abi_traits::guest_x,
                                   std::size_t(guest) * 8, 0x92);
@@ -128,6 +149,20 @@ namespace cvm2::jit::x86_64 {
     private:
         bool guest_binary_mem(std::uint8_t opcode, unsigned dst, unsigned guest) {
             if (guest == 0) return false;
+            const int cached = cached_host(guest);
+            if (cached >= 0) {
+                std::uint8_t rr_opcode = 0;
+                switch (opcode) {
+                case 0x03: rr_opcode = 0x01; break;
+                case 0x2b: rr_opcode = 0x29; break;
+                case 0x23: rr_opcode = 0x21; break;
+                case 0x0b: rr_opcode = 0x09; break;
+                case 0x33: rr_opcode = 0x31; break;
+                default: return false;
+                }
+                binary_rr(rr_opcode, dst, static_cast<unsigned>(cached));
+                return true;
+            }
             rex(true, dst, abi_traits::guest_x);
             b(opcode);
             mem_modrm(dst, abi_traits::guest_x, std::size_t(guest) * 8);
@@ -287,6 +322,13 @@ namespace cvm2::jit::x86_64 {
             store_width(base, off, src, width);
         }
 
+        void preserve_cached_for_call() {
+            if (native_abi == abi::sysv) { push_gpr(6); push_gpr(7); }
+        }
+        void restore_cached_after_call() {
+            if (native_abi == abi::sysv) { pop_gpr(7); pop_gpr(6); }
+        }
+
         /// Write one zero-extended exit reason without touching a scratch register.
         void set_exit_reason(std::size_t exit_reason_offset, std::uint64_t reason) {
             store_imm32(abi_traits::context, exit_reason_offset,
@@ -316,6 +358,7 @@ namespace cvm2::jit::x86_64 {
         }
         /// Restore prologue-saved registers and return from a shared exit tail.
         void exit_epilogue() {
+            flush_cached();
             restore_saved_registers();
             ret();
         }
@@ -331,6 +374,7 @@ namespace cvm2::jit::x86_64 {
                 binary_rr(0x01, 0, 1);
             }
             mov_store(abi_traits::context, guest_pc_offset, 0);
+            flush_cached();
             restore_saved_registers();
             ret();
         }
@@ -358,13 +402,18 @@ namespace cvm2::jit::x86_64 {
                 binary_rr(0x01, 0, 1);
             }
             mov_store(abi_traits::context, guest_pc_offset, 0);
+            flush_cached();
             restore_saved_registers();
             ret();
         }
 
     private:
+        void flush_cached() {
+            mov_store(abi_traits::guest_x, 15u * 8u, 6);
+            mov_store(abi_traits::guest_x, 14u * 8u, 7);
+        }
         void restore_saved_registers() {
-            for (unsigned r : {15u, 14u, 13u, 12u, 5u, 3u})
+            for (unsigned r : {15u, 14u, 13u, 12u, 7u, 6u, 5u, 3u})
                 pop_gpr(r);
         }
 

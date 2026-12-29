@@ -14,7 +14,10 @@ namespace cvm2::jit::x86_64::translate {
             return false;
 
         if (in.op == guest_op::lui) {
-            e.load_imm(0, static_cast<std::uint64_t>(in.imm));
+            const int cached = emitter::cached_host(in.rd);
+            e.load_imm(cached >= 0 ? static_cast<unsigned>(cached) : 0u,
+                       static_cast<std::uint64_t>(in.imm));
+            if (cached >= 0) { e.retire(); return true; }
         } else {
             e.load_current_va(0);
             e.load_imm(1, static_cast<std::uint64_t>(in.imm));

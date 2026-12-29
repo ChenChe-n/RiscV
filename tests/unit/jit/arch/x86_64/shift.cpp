@@ -49,6 +49,7 @@ CVMT_CASE(jit_x86_64_shift_register_and_immediate) {
         addi(9, 0, -8), op_imm(10, 9, 1, 5), op_imm(11, 9, 1, 5, 0x20),
         op(12, 9, 2, 5), op(13, 9, 2, 5, 0x20),
         op_imm(0, 1, 31, 1),
+        lui(15, 0x12345), op_imm(15, 15, 4, 1), op(14, 15, 15, 0),
         0x00000063
     };
     vm ref(0x10000);
@@ -74,6 +75,8 @@ CVMT_CASE(jit_x86_64_shift_register_and_immediate) {
     check(jit.regs().x.x[11] == 0xfffffffffffffffcULL, "arithmetic right shift");
     check(jit.regs().x.x[12] == 1u, "register logical right shift by 63");
     check(jit.regs().x.x[13] == UINT64_MAX, "register arithmetic right shift by 63");
+    check(jit.regs().x.x[15] == 0x123450000ULL, "cached LUI and immediate shift");
+    check(jit.regs().x.x[14] == 0x2468a0000ULL, "cached R-type alias uses both operands");
 }
 
 CVMT_CASE(jit_x86_64_shift_rejects_other_operations) {

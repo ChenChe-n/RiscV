@@ -91,6 +91,12 @@
     `load_ok`/`store_ok` 字节（`insert` 时按权限生成、`clear()` 清零），权限检查由 16 位掩码
     4 条指令缩成单条 `cmp byte [entry+load_ok/store_ok], 0; je`。分支条件第二操作数直接用内存
     操作数比较，压缩分支（C.BEQZ/C.BNEZ）用 `test` 代替清零寄存器比较。
+  - 动态指令混合与宿主寄存器缓存（2026-12-30）：实测 200M Linux 负载中压缩指令约 40.7%，ALU/word 约 57%，
+    x15/x14 为最热客户机寄存器（各占 rd/rs1 前列）。x86-64 入口把 guest x15→RSI、x14→RDI（Win64 均为
+    callee-saved；SysV 在 math helper 与 TLB retry 调用前后显式保存/恢复 RSI/RDI），prologue 从 x[] 装载、
+    所有退出路径写回；`load_guest/store_guest` 与直接 ALU/shift/LUI/分支比较/缓存值存储路径对该两寄存器
+    直接使用宿主寄存器操作（如 `addi x15,x15,imm` 直接 `add rsi,imm`），别名冲突的安全情况自动走通用路径。
+    实测 800M Linux 负载配对 +1.57%（5/5 胜），200M 基本持平。
 
 ## 四、步数/中断/退出
 

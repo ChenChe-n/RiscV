@@ -106,6 +106,14 @@ CVMT_CASE(jit_x64_alu_guest_register_index_fallbacks) {
     }
 }
 
+CVMT_CASE(jit_x64_alu_cached_x14_x15_direct_destinations) {
+    check(run_one(guest_op::addi, 91, 7, 98, 15, 1, 0), "addi writes cached x15 on exit");
+    check(run_one(guest_op::bit_xor, 0x55, 0xaa, 0xff, 14, 1, 2),
+          "xor writes cached x14 on exit");
+    check(run_one(guest_op::add, 0x1234, 0x5678, 0x68ac, 15, 1, 14),
+          "cached x14 is a direct second ALU operand");
+}
+
 int main(int argc, char** argv) {
     return cvm2test::main_all(argc, argv);
 }

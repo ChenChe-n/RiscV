@@ -56,10 +56,12 @@ namespace cvm2::jit::x86_64::translate {
         }
 
         constexpr int reservation = static_cast<int>(abi_traits::call_stack_reservation);
+        e.preserve_cached_for_call();
         e.adjust_stack(-reservation);
         e.load_imm(0, static_cast<std::uint64_t>(address));
         e.call_reg(0);
         e.adjust_stack(reservation);
+        e.restore_cached_after_call();
 
         e.store_guest(in.rd, 0);
         e.retire();

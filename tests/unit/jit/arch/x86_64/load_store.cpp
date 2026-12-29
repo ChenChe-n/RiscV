@@ -418,6 +418,23 @@ CVMT_CASE(jit_x64_store_writes_pa_len_and_exits) {
     }
 }
 
+CVMT_CASE(jit_x64_store_cached_x15_widths) {
+    constexpr std::uint64_t data = 0x1122334455667788ULL;
+    for (std::uint8_t f3 = 0; f3 < 4; ++f3) {
+        const unsigned width = 1u << f3;
+        env e;
+        fill_byte(e.page, 0xaa);
+        e.x[1] = kVa + 0x180;
+        e.x[15] = data;
+        run_scenario(e, store_inst(f3, 15, 0), 4);
+        for (unsigned i = 0; i < width; ++i)
+            check(e.page[0x180 + i] == static_cast<std::byte>((data >> (8 * i)) & 0xff),
+                  "cached x15 stores each supported width correctly");
+        check(e.page[0x180 + width] == static_cast<std::byte>(0xaa),
+              "cached x15 store does not overwrite following byte");
+    }
+}
+
 CVMT_CASE(jit_x64_store_zero_source_writes_zero) {
     env e;
     fill_byte(e.page, 0xaa);
