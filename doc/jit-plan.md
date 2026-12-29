@@ -27,15 +27,6 @@
 - **【2026-12-29 用户新指令取代原 5A】JIT 分支与 JIT 块直接跳转**（支持后端，首版 x86-64；
   不支持的后端保留默认解释器回退）：条件分支（含压缩分支）、`jal`、`jalr`（含 `c.j`/`c.jr`/`c.jalr`）
   编译进 JIT 机器码执行，不再回退解释器；块以控制转移指令作为收尾指令，提供 JIT→JIT 原生直接跳转链。
-- **【2026-12-29 用户跳转分类指令】相对跳转硬编码目标槽、寄存器跳转查 JIT 跳转表**（仅覆盖 CVM 当前 ISA
-  已有指令；当前 ISA 未实现的扩展如 Zibi/Zcmt 一律不处理）：
-  - PC 相对跳转（`jal` 含 `c.j`、六条条件分支 `beq/bne/blt/bge/bltu/bgeu` 含 `c.beqz`/`c.bnez`）保留
-    硬编码目标链接槽（`jal` 1 槽、分支保留 taken/fall-through 槽位空间），原地改写方便且命中极高；
-  - 寄存器间接跳转 `jalr`（含 `c.jr`/`c.jalr`）**不保留硬编码槽**（`native_links` 为空），机器码内按
-    目标 VA 索引共享 32B 跳转表项 `{key_va, code_rx_base, link_version, target_host}`，依次校验
-    `key_va == 目标VA`、`code_rx_base != 0`（目标有 JIT）、目标块头实时 64 位版本字等于表项 `link_version`，
-    通过 `stop_pc`/链预算守卫后加载 `target_host` 至 `rax` 执行 `jmp rax` 物理寄存器跳转；不符则
-    `exit_jump_table_miss` 回 C++ 原地更新该 32B 表项（纯数据写、无需改机器码或刷指令缓存）。
 - **原生跳转版本与重链协议**：
   - 支持原生跳转的块映像偏移 0 起为 **16 字节头**：`[0..8)` 存放该块的 64 位 `link_version`
     （全局单调递增，建块、追加改变布局/槽位搬迁时递增新版本并更新映像；偏移 16 起才是 `prologue_dispatch`，

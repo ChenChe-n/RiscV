@@ -1,7 +1,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <vector>
 
 #include "cvm2/jit/arch/x86-64/backend.hpp"
 #include "cvm2/jit/cache/allocator.hpp"
@@ -34,11 +33,6 @@ namespace {
         if (!slot.valid()) return false;
         ctx.x = x;
         ctx.va_page_base = pc & ~std::uint64_t{0xfff};
-        std::vector<cvm2::jit::jump_table_entry> table;
-        if (in.op == guest_op::jalr) {
-            table.resize(cvm2::jit::jump_table_size);
-            ctx.jump_table = table.data();
-        }
         x[1] = lhs;
         x[2] = rhs;
         emitter e;
@@ -135,10 +129,9 @@ CVMT_CASE(jit_x64_native_jal_and_jalr_link_register) {
     jalr.rs1 = 1;
     jalr.imm = 3;
     jalr.length = 4;
-    check(run(jalr, 0x7000, 0, 0x6100, ctx, x, 0), "jalr emits a table lookup without link slots");
-    check(x[1] == 0x6104 && ctx.indirect_target_va == 0x7002 &&
-          ctx.exit_reason == cvm2::jit::exit_jump_table_miss,
-          "jalr reads source before link write, clears bit zero, and reports table miss");
+    check(run(jalr, 0x7000, 0, 0x6100, ctx, x), "jalr rd=rs1 emits one link slot");
+    check(x[1] == 0x6104 && ctx.indirect_target_va == 0x7002,
+          "jalr reads source before link write and clears bit zero");
 }
 
 CVMT_CASE(jit_x64_native_branch_misalignment_does_not_retire) {
