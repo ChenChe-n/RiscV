@@ -58,8 +58,10 @@ namespace {
         aligned_page page;
         va_table vt{64};
         std::uint64_t x[32]{};
+        std::array<std::uint8_t, kPpn + 1> page_flags{};
         jit_run_context ctx{};
         env() {
+            page_flags.fill(1);
             vt.insert(kVa, kPpn << 12, kVersion, kRwx, page.data());
             ctx.x = x;
             ctx.tlb_entries = vt.data();
@@ -67,6 +69,8 @@ namespace {
             ctx.tlb_mask = vt.mask();
             ctx.tlb_version = kVersion;
             ctx.va_page_base = kVa;
+            ctx.page_code_flags = page_flags.data();
+            ctx.page_code_flag_count = page_flags.size();
         }
         std::size_t slot_index() const noexcept {
             return static_cast<std::size_t>((kVa >> 12) & (vt.size() - 1));
@@ -290,13 +294,6 @@ CVMT_CASE(jit_x64_load_tlb_miss_exits_at_instruction) {
         run_scenario(e, load_inst(3, 3, 0), 4);
         check_load_bailed(e, exit_tlb_miss);
     }
-    { // host page pointer null
-        env e;
-        e.vt.insert(kVa, kPpn << 12, kVersion, kRwx, nullptr);
-        e.x[1] = kVa + 0x40;
-        run_scenario(e, load_inst(3, 3, 0), 4);
-        check_load_bailed(e, exit_tlb_miss);
-    }
     { // index collision with a different VPN in the same slot
         env e;
         e.vt.insert(kVa + (std::uint64_t{64} << 12), kPpn << 12, kVersion, kRwx, e.page.data());
@@ -455,14 +452,6 @@ CVMT_CASE(jit_x64_store_tlb_miss_is_atomic) {
         run_scenario(e, store_inst(3, 2, 0), 4);
         check_store_bailed(e, exit_tlb_miss, before);
     }
-    { // host page pointer null
-        env e;
-        prepare(e);
-        const auto before = snapshot(e.page);
-        e.vt.insert(kVa, kPpn << 12, kVersion, kRwx, nullptr);
-        run_scenario(e, store_inst(3, 2, 0), 4);
-        check_store_bailed(e, exit_tlb_miss, before);
-    }
     { // empty TLB (tlb_count == 0)
         env e;
         prepare(e);
@@ -599,7 +588,7 @@ CVMT_CASE(jit_x64_store_exits_when_page_has_code) {
           "store does not touch the byte before the EA");
 }
 
-CVMT_CASE(jit_x64_store_flag_lookup_falls_back_conservatively) {
+CVMT_CASE(jit_x64_store_flag_lookup_uses_valid_contract) {
     const std::uint64_t data = 0x1122334455667788ULL;
     auto prepare = [&](env& e) {
         fill_byte(e.page, 0xaa);
@@ -607,43 +596,36 @@ CVMT_CASE(jit_x64_store_flag_lookup_falls_back_conservatively) {
         e.x[1] = kVa + 0x120;
         e.x[2] = data;
     };
-    auto check_fallback = [&](const env& e) {
-        check_eq(e.x[5], std::uint64_t{1}, "prior addi retired before fallback store");
-        check_eq(e.x[6], std::uint64_t{0},
-                 "fallback store exits before the following instruction");
-        check_eq(e.ctx.retired, std::uint64_t{2}, "fallback store retires exactly once");
-        check_eq(e.ctx.guest_pc, kVa + 8, "fallback store guest pc is the next instruction");
-        check_eq(e.ctx.exit_reason, std::uint64_t{exit_store_retired},
-                 "fallback store exit reason");
-        check_eq(e.ctx.store_pa, (kDataPpn << 12) | 0x120, "fallback store PA");
-        check_eq(e.ctx.store_len, std::uint64_t{8}, "fallback store length");
-        check(e.page[0x120] == std::byte{0x88}, "fallback store still wrote host memory");
-    };
-    { // ppn == page_code_flag_count: out of range, flags[ppn] must not be read.
-        env e;
-        std::array<std::uint8_t, 16> flags{}; // would claim "data page" if read OOB
-        prepare(e);
-        e.ctx.page_code_flags = flags.data();
-        e.ctx.page_code_flag_count = kDataPpn; // flags[kDataPpn] is out of range
-        run_scenario(e, store_inst(3, 2, 0), 4);
-        check_fallback(e);
-    }
-    { // zero-length flag array with a non-null pointer.
+    // Valid run contexts always provide a non-null flags array covering guest
+    // RAM. The x86 store path intentionally ignores page_code_flag_count.
+    { // A zero byte continues, while an all-ones byte takes the conservative exit.
         env e;
         std::array<std::uint8_t, 16> flags{};
         prepare(e);
         e.ctx.page_code_flags = flags.data();
-        e.ctx.page_code_flag_count = 0;
+        e.ctx.page_code_flag_count = 0; // companion count is not consulted by x86 fast path
         run_scenario(e, store_inst(3, 2, 0), 4);
-        check_fallback(e);
+        check_eq(e.x[6], std::uint64_t{1}, "data-page store continues through following instruction");
+        check_eq(e.ctx.retired, std::uint64_t{3}, "continued store retires exactly once");
+        check_eq(e.ctx.store_len, std::uint64_t{0}, "continued store leaves store_len clear");
+        check(e.page[0x120] == std::byte{0x88}, "continued store writes host memory");
     }
-    { // null flag pointer with a non-zero count.
+    {
         env e;
+        std::array<std::uint8_t, 16> flags{};
         prepare(e);
-        e.ctx.page_code_flags = nullptr;
-        e.ctx.page_code_flag_count = 16;
+        flags[kDataPpn] = 1;
+        e.ctx.page_code_flags = flags.data();
+        e.ctx.page_code_flag_count = flags.size();
         run_scenario(e, store_inst(3, 2, 0), 4);
-        check_fallback(e);
+        check_eq(e.x[5], std::uint64_t{1}, "prior addi retired before conservative store exit");
+        check_eq(e.x[6], std::uint64_t{0}, "code-page store exits before following instruction");
+        check_eq(e.ctx.retired, std::uint64_t{2}, "conservative store retires exactly once");
+        check_eq(e.ctx.guest_pc, kVa + 8, "conservative store guest pc is next instruction");
+        check_eq(e.ctx.exit_reason, std::uint64_t{exit_store_retired}, "conservative store exit reason");
+        check_eq(e.ctx.store_pa, (kDataPpn << 12) | 0x120, "conservative store PA");
+        check_eq(e.ctx.store_len, std::uint64_t{8}, "conservative store length");
+        check(e.page[0x120] == std::byte{0x88}, "conservative store still writes host memory");
     }
 }
 

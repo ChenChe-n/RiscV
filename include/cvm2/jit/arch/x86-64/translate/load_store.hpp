@@ -85,8 +85,6 @@ namespace cvm2::jit::x86_64::translate {
         constexpr std::size_t off_store_pa = offsetof(jit_run_context, store_pa);
         constexpr std::size_t off_store_len = offsetof(jit_run_context, store_len);
         constexpr std::size_t off_page_flags = offsetof(jit_run_context, page_code_flags);
-        constexpr std::size_t off_page_flag_count =
-            offsetof(jit_run_context, page_code_flag_count);
         constexpr std::size_t off_vpn = offsetof(va_table::entry, vpn);
         constexpr std::size_t off_ppn = offsetof(va_table::entry, ppn);
         constexpr std::size_t off_e_version = offsetof(va_table::entry, version);
@@ -154,11 +152,10 @@ namespace cvm2::jit::x86_64::translate {
         tlb_patch[tlb_patches] = e.jcc_placeholder(0x85); // jne
         ++tlb_patches;
 
-        // e.host_page != nullptr
+        // Every valid TLB entry carries a non-null host page: all va_table
+        // inserts come from memory::jit_query_page(), which rejects pages
+        // without a resident host pointer. No separate null check is needed.
         e.load_mem64(r_tmp, r_entry, off_host_page);
-        e.test_rr(r_tmp, r_tmp);
-        tlb_patch[tlb_patches] = e.jcc_placeholder(0x84); // jz
-        ++tlb_patches;
 
         // Host address = e.host_page + the retained page offset; left in RCX.
         e.add_rr(r_tmp, r_idx);
@@ -184,24 +181,19 @@ namespace cvm2::jit::x86_64::translate {
             // exit path; everything below only selects the continuation.
             e.retire();
 
-            // Keep ppn for store_pa and reuse the retained page offset in RDX.
+            // Run-context contract: ctx->page_code_flags is always non-null and
+            // covers every guest RAM page (jit_vm reserves the full guest RAM
+            // page count before publishing it; while an LR/SC reservation is
+            // armed it points at an all-ones array so every store takes the
+            // conservative exit). No bounds or null check belongs on this path.
             e.load_mem64(r_ea, r_entry, off_ppn);
-            e.mov_rr(r_scratch, r_ea);
-
-            // Continue only when flags != nullptr, ppn < flag_count and
-            // flags[ppn] == 0; otherwise fall through to the exit path.
             e.load_mem64(r_val, ctx, off_page_flags);
-            e.test_rr(r_val, r_val);
-            store_patch[store_patches++] = e.jcc8_placeholder(0x84); // jz: no flags
-            e.load_mem64(r_tmp, ctx, off_page_flag_count);
-            e.cmp_rr(r_scratch, r_tmp);
-            store_patch[store_patches++] = e.jcc8_placeholder(0x83); // jae: out of range
-            e.load8_zx_indexed(r_ea, r_val, r_scratch); // flags[ppn], bounds checked above
+            e.load8_zx_indexed(r_ea, r_val, r_ea);   // flags[ppn]
             e.test_rr(r_ea, r_ea);
             store_patch[store_patches++] = e.jcc8_placeholder(0x85); // jnz: page has code
-            // Data-only page: leave store_len = 0 and skip all inline exit tails.
-            e.xor_rr(r_tmp, r_tmp);
-            e.store_mem(ctx, off_store_len, r_tmp, 8);
+            // Data-only page: store_len is already 0 (run_block_common clears
+            // it at every native entry; only the conservative exit below ever
+            // sets it non-zero), so simply continue in-block.
             store_continue_jump = e.jmp_placeholder();
 
             // Conservative exit path: the stored page may carry translated code.
@@ -209,6 +201,7 @@ namespace cvm2::jit::x86_64::translate {
             for (unsigned i = 0; i < store_patches; ++i)
                 e.patch_rel8(store_patch[i], store_exit);
             // ctx->store_pa = (e.ppn << 12) | (EA & 0xfff)
+            e.load_mem64(r_scratch, r_entry, off_ppn);
             e.shl_imm(r_scratch, 12);
             e.or_rr(r_scratch, r_idx);
             e.store_mem(ctx, off_store_pa, r_scratch, 8);

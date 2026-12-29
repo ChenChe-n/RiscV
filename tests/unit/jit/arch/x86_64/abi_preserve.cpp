@@ -155,6 +155,7 @@ namespace {
 CVMT_CASE(jit_x64_four_register_prologue_preserves_host_abi) {
     std::uint64_t x[32]{};
     alignas(4096) std::byte page[4096]{};
+    std::array<std::uint8_t, 10> page_flags{};
     cvm2::jit::va_table tlb{1};
     tlb.insert(0x4000, 0x9000, 1,
                cvm2::jit::va_table::read | cvm2::jit::va_table::write,
@@ -168,6 +169,8 @@ CVMT_CASE(jit_x64_four_register_prologue_preserves_host_abi) {
     ctx.tlb_mask = tlb.mask();
     ctx.tlb_version = 1;
     ctx.va_page_base = 0x4000;
+    ctx.page_code_flags = page_flags.data();
+    ctx.page_code_flag_count = page_flags.size();
 
     emitter flat;
     flat.prologue(offsetof(jit_run_context, x), offsetof(jit_run_context, tlb));

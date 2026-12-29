@@ -68,6 +68,15 @@
 - helper 调用成功后是否继续块内：仅复杂纯计算 helper 可继续；任何可能修改
   PC/CSR/特权/中断使能/页表的指令按非 JIT 提前退出。故障指令由解释器重新执行交付
   精确陷阱，JIT 计数不含未退休的故障指令。
+- 运行时上下文契约（x86-64 load/store 快路径）：
+  - `ctx.page_code_flags` 由 `jit_vm` 在构造时保证**非空且覆盖全部 guest RAM 物理页**；
+    A 扩展的 LR/SC 预约未解除时发布全 1 数组，强制每次 store 走保守退出并记录
+    `store_pa/store_len`，块尾由 `finish_block` 调 `resv().note_store()`；因此 store 快路径
+    只做 `flags[ppn]` 字节测试，不再检查数组指针为空或 ppn 越界。
+  - `ctx.store_len` 在每次原生入口由 `run_block_common` 清零，只有保守 store 退出路径
+    才会把它置为非零并立即退出当前块；数据页续跑路径无需重复清零。
+  - 所有写入 `va_table` 的条目都来自 `memory::jit_query_page()`，它拒绝没有宿主页指针的
+    页；有效 TLB 条目的 `host_page` 因而保证非空，load/store 命中路径不再单独做空指针分支。
 
 ## 四、步数/中断/退出
 

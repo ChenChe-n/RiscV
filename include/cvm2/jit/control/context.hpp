@@ -23,6 +23,8 @@ namespace cvm2::jit {
         std::uint64_t store_len = 0;        // last inline store byte count (0 = none)
         std::uint64_t entry_host = 0;       // absolute host address of target instruction body
         // Physical page code-presence bitmap (uint8_t per physical 4K page).
+        // The jit_vm run loop guarantees a non-null array covering every guest
+        // RAM physical page. The x86 store fast path does not consult the count.
         // 0 on the store's physical page proves no translated block overlaps it.
         const void* page_code_flags = nullptr;   // const std::uint8_t* array
         std::uint64_t page_code_flag_count = 0;  // number of physical page entries

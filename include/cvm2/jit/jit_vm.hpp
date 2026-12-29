@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <type_traits>
 #include <utility>
 
@@ -62,6 +63,9 @@ namespace cvm2::jit {
             // may continue in-block. Reserve entries for all guest RAM up front
             // so the pointer published into the run context stays valid.
             cache_.ensure_page_capacity(static_cast<std::size_t>((vm_.mem().size() >> 12) + 16));
+            const auto flag_capacity = cache_.page_code_flag_count();
+            force_code_flags_ = std::make_unique<std::uint8_t[]>(flag_capacity);
+            std::memset(force_code_flags_.get(), 1, flag_capacity);
             // Only writes through this VM's own memory instance may invalidate
             // this VM's translated blocks. Other VMs in the same process (e.g. a
             // reference interpreter next to a JIT VM) use different storage
@@ -88,6 +92,9 @@ namespace cvm2::jit {
               jit_entries_(other.jit_entries_), jit_fallbacks_(other.jit_fallbacks_),
               tlb_mem_version_(other.tlb_mem_version_) {
             cache_.ensure_page_capacity(static_cast<std::size_t>((vm_.mem().size() >> 12) + 16));
+            const auto flag_capacity = cache_.page_code_flag_count();
+            force_code_flags_ = std::make_unique<std::uint8_t[]>(flag_capacity);
+            std::memset(force_code_flags_.get(), 1, flag_capacity);
             if (other.hook_slot_ >= 0) {
                 unregister_write_hook(other.hook_slot_);
                 other.hook_slot_ = -1;
@@ -375,6 +382,7 @@ namespace cvm2::jit {
         static constexpr std::size_t pc_slot_count = std::size_t{1} << pc_slot_bits;
 
         vm_t vm_;
+        std::unique_ptr<std::uint8_t[]> force_code_flags_;  // all-ones flags: force conservative store exits while an LR/SC reservation is armed
         va_table va_table_{512};
         jit_code_allocator allocator_;
         code_cache<Backend> cache_;
@@ -500,13 +508,18 @@ namespace cvm2::jit {
             const auto flag_count = cache_.page_code_flag_count();
             if constexpr (has_a) {
                 if (vm_.mem().resv().idle()) {
-                    if (ctx_.page_code_flag_count != flag_count) {
+                    if (ctx_.page_code_flags != cache_.page_code_flags() ||
+                        ctx_.page_code_flag_count != flag_count) {
                         ctx_.page_code_flags = cache_.page_code_flags();
                         ctx_.page_code_flag_count = flag_count;
                     }
                 } else {
-                    ctx_.page_code_flags = nullptr;
-                    ctx_.page_code_flag_count = 0;
+                    // Armed reservation: every store must exit conservatively so
+                    // finish_block can call resv().note_store(). An all-ones
+                    // flag array selects that path without a null/non-null branch
+                    // on the store fast path.
+                    ctx_.page_code_flags = force_code_flags_.get();
+                    ctx_.page_code_flag_count = flag_count;
                 }
             } else if (ctx_.page_code_flag_count != flag_count) {
                 ctx_.page_code_flags = cache_.page_code_flags();

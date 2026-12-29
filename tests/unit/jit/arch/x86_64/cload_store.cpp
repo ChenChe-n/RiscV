@@ -147,8 +147,10 @@ namespace {
         aligned_page page;
         va_table vt{64};
         std::uint64_t x[32]{};
+        std::array<std::uint8_t, kPpn + 1> page_flags{};
         jit_run_context ctx{};
         env() {
+            page_flags.fill(1);
             vt.insert(kVa, kPpn << 12, kVersion, kRwx, page.data());
             ctx.x = x;
             ctx.tlb_entries = vt.data();
@@ -156,6 +158,8 @@ namespace {
             ctx.tlb_mask = vt.mask();
             ctx.tlb_version = kVersion;
             ctx.va_page_base = kVa;
+            ctx.page_code_flags = page_flags.data();
+            ctx.page_code_flag_count = page_flags.size();
         }
     };
 
