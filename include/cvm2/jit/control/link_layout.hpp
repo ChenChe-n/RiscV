@@ -60,6 +60,7 @@ namespace cvm2::jit {
         std::size_t link_block_id = 0;
         std::size_t link_slot_id = 0;
         std::size_t stop_pc = 0;
+        std::size_t jalr_align_mask = 0;
     };
 
     inline native_link_site shift_native_link_site(native_link_site s, std::size_t delta) noexcept {

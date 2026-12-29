@@ -35,13 +35,15 @@ namespace cvm2::jit {
         std::uint64_t link_block_id = 0;         // source block block_id recorded on link miss
         std::uint64_t link_slot_id = 0;          // native_links index that missed
         std::uint64_t stop_pc = 0xffffffffffffffffull; // run_until stop PC guard (~0 = disabled)
+        std::uint64_t jalr_align_mask = 1;               // branch/jal/jalr target align mask (1 with C, 3 without C)
     };
     enum exit_reason : std::uint64_t {
         exit_block_end       = 0,
         exit_tlb_miss        = 1,
         exit_access_boundary = 2,
         exit_store_retired   = 3,
-        exit_link_miss       = 4,   // native jump link miss/version/target mismatch (or stop_pc guard exit)    };
+        exit_link_miss       = 4,   // native jump link miss/version/target mismatch (C++ relink/resume)
+        exit_chain_budget    = 5,   // native chain budget or stop_pc boundary exit (guest_pc = next target VA)    };
     static_assert(std::is_standard_layout_v<jit_run_context>);
     static_assert(offsetof(jit_run_context, x) == 0);
     static_assert(offsetof(jit_run_context, tlb) == 8);
