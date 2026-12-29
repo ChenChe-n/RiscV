@@ -43,7 +43,8 @@ namespace cvm2::jit {
         exit_access_boundary = 2,
         exit_store_retired   = 3,
         exit_link_miss       = 4,   // native jump link miss/version/target mismatch (C++ relink/resume)
-        exit_chain_budget    = 5,   // native chain budget or stop_pc boundary exit (guest_pc = next target VA)    };
+        exit_chain_budget    = 5,   // native chain budget or stop_pc boundary exit (guest_pc = next target VA)
+    };
     static_assert(std::is_standard_layout_v<jit_run_context>);
     static_assert(offsetof(jit_run_context, x) == 0);
     static_assert(offsetof(jit_run_context, tlb) == 8);
