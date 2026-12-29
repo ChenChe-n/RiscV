@@ -199,11 +199,17 @@ namespace cvm2 {
                 // JIT block-boundary deferred IRQ policy (plan 21A): avoid
                 // touching PLIC/CSR lines on every branch when nothing is pending;
                 // still poll timer periodically and immediately when pending.
+                // Leave the final 1->0 decrement to sample_irqs itself so its
+                // internal `--timer_countdown_ == 0` reset always fires and the
+                // counter can never underflow into negative values (which used
+                // to stop refresh_timer permanently after ~2 timer periods).
                 if (r.csr.pending() != 0) {
                     sample_irqs(r);
                     detail::deliver::take_interrupt(r, mem_);
-                } else if (--timer_countdown_ <= 0) {
+                } else if (timer_countdown_ <= 1 || r.csr.timer_dirty()) {
                     sample_irqs(r);
+                } else {
+                    --timer_countdown_;
                 }
             }
             return nullptr;

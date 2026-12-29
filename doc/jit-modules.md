@@ -172,3 +172,33 @@ tests 按同样功能拆分：`tests/unit/jit/{cache,control,frontend,memory,arc
 - 注意 `cvm2::memory` **不得新增非静态数据成员**（已实测 MSVC 14.51 下仅增加一个
   `uint64_t` 成员就会导致 `memory`/`rv64i_alu` 崩溃，疑似基类/[[msvc::no_unique_address]] 布局
   相关编译器缺陷）；版本号改用已有翻译缓存版本或 storage 基类中已有机制，必要时独立排查。
+
+
+## 后续性能与正确性落地补充（相对上文早期 M2 描述的最新状态）
+
+- **前端覆盖**：`decode.hpp` 已支持 RV64I ALU/shift/LUI/AUIPC、RV64W 字运算、压缩整数 ALU 与压缩 load/store，
+  并新增基础 RV64C 字运算 `C.ADDIW`/`C.SUBW`/`C.ADDW`（`length=2` 映射 `addiw`/`subw`/`addw`）。压缩可 JIT 编码共
+  **32,027** 种（穷举核对）。与 QEMU 三方差分 308/308 通过、307/307 与 QEMU 一致。M/Zbb 31 条纯计算经 C++ helper
+  调用后继续块内（3C）。
+- **分支与 5A**：条件分支/`jal`/`jalr`/压缩跳转分支仍由解释器执行、块在分支前结束、无 JIT→JIT 直接跳转。
+  `vm::jit_exec_control_fast` 直调原解释器 handler `exec()`，`decode` 位提取和 `exec_b/i/r/rw` 强制内联、分派单层化。
+  **分支中断节流计数器修复**：外层不再前自减 `--timer_countdown_`，改在 `timer_countdown_ <= 1 || timer_dirty()` 时
+  交给 `sample_irqs` 自身完成 `1→0` 自减并重置周期，消除无符号下溢回绕导致的 `refresh_timer` 永久停摆（旧 bug 在 Linux
+  启动 `jiffies` 等待环卡死，新回归测试 `control_timer_irq_refresh` 在旧代码上验证必失败）。
+- **PC 分派缓存**：16K 槽（`pc_slot_bits=14`）×32B 直接映射 PC 表（正项存 `code.rx` 与 `body` 偏移，负项缓存 `raw` 指令字并靠
+  `code_epoch_` 在写代码页时失效）。PC 表容量/组相联实验实测收益微弱或负向（瓶颈主要为架构 `sfence.vma`/宿主写版本失效与
+  块代码缓存工作集），保持当前简单布局。
+- **VA 表与 TLB**：`va_table` 类默认 256 项，`jit_vm` 实例化为 512 项（L1 友好）。x86-64 `translate/load_store.hpp` 实现计划 12A
+  允许的 **refill 后继续块内**：对齐通过后 TLB miss 调 `ctx.tlb_retry_fn`（C++ `tlb_retry_refill`，走权威 `jit_query_page` 检查
+  并要求 `info.version == ctx.tlb_version`、非空宿主直访页），成功则 `jmp rel32` 回指令起点重试（保证一次命中、不自旋），
+  失败（MMIO/页故障/权限拒绝）才按 `exit_tlb_miss` 交解释器。对齐后因 4096 可被 1/2/4/8 整除不可能跨页，去掉了死代码跨页检查。
+  RISC-V 宿主后端保持默认 12A TLB miss 退出（已用 qemu-riscv64 验证 123/123 与 31,501 检查全过）。
+- **上下文版本去重**：`cvm2::memory::set_ctx` 只在 `satp`/`level`/`data`/`sum`/`mxr` 实际变化时递增 `jit_generation`，消除无变化
+  同步（如同级陷入/返回或无关 CSR 写后的 `sync`）对整张 JIT TLB/PC 缓存的误作废；真实 SATP/SFENCE.VMA/宿主写仍照常递增失效。
+- **代码体积与编码**：x86-64 编码采用 disp8 偏移、短立即数形式与 `C7` 64 位立即数存储；访存序列共享单一弹栈 `ret` 尾并合并
+  `permissions+valid` 一次 16 位读单分支检查。`prologue`/`prologue_dispatch` 精简为 22B/26B（自零化 `xor` 与直接内存间接跳）。
+  访存指令机器码较初始版减少近一半。多次实验证明逐指令入口桩或跨指令写直达寄存器缓存会因代码膨胀在 Linux 负载净退步，已回退。
+- **中断与计数器**：块尾仍每块调用 `vm_.jit_block_sample_irqs()`（保持宏中断测试兼容），解释器 `vm::step()` 原始路径不变；
+  专用 R15 计 JIT 正常退休普通指令，`jit_step` 分支/非 JIT 回退不计入 `last_steps()`。
+- **测试与工具链验证**：宏 OFF 与 `CVM_TEST_JIT=ON` 全量 unit 均 100% 通过。MinGW GCC、Linux GCC、Clang（Windows GNU 与 Linux）、
+  MSVC 14.51 关键 JIT 目标编译与测试通过；MSVC `/W4 /WX`（无 `/wd4244`）零告警。
