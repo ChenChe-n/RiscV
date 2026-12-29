@@ -36,7 +36,7 @@ namespace cvm2::jit {
     /// Maximum guest instructions retired inside one native machine-code chain
     /// before returning to generic environment (block/chain boundary IRQ sample,
     /// stop_pc/max_steps checks, host polling). R15 accumulates across linked blocks.
-    inline constexpr std::uint64_t chain_budget_instructions = 256;
+    inline constexpr std::uint64_t chain_budget_instructions = 512;
 
     /// Byte offsets (block-image-relative) of patchable fields of ONE native link slot.
     /// Each field is an 8-byte little-endian imm64 field of a fixed-length `movabs`
