@@ -10,6 +10,8 @@
 
 namespace cvm2::jit::x86_64::translate {
 
+    inline constexpr unsigned jalr_cache_entries = 3;
+
     inline bool control(emitter& e, const frontend::riscv::decoded_instruction& in) {
         using frontend::riscv::guest_op;
         if ((in.length != 2 && in.length != 4) ||
@@ -99,28 +101,77 @@ namespace cvm2::jit::x86_64::translate {
         const unsigned slot_count = in.op == guest_op::branch ? 2u : 1u;
         std::size_t slot_offsets[2]{};
         for (unsigned slot = 0; slot < slot_count; ++slot) {
+            const bool cache_enabled = in.op == guest_op::jalr && jalr_cache_entries > 0;
             slot_offsets[slot] = e.offset();
             cvm2::jit::native_link_site site{};
             site.seq_off = e.offset();
             site.patch_target_va_off = e.movabs_imm64(rax, 0);
             e.cmp_rr(rax, r11);
-            std::vector<std::size_t> fail_jumps{e.jcc8_placeholder(0x85)};
+            std::vector<std::size_t> fail_jumps;
+            std::size_t va_mismatch = 0;
+            if (cache_enabled)
+                va_mismatch = e.jcc_placeholder(0x85); // rel32: probe lies past the tail
+            else
+                fail_jumps.push_back(e.jcc8_placeholder(0x85));
             site.patch_target_base_off = e.movabs_imm64(rax, 0);
             e.test_rr(rax, rax);
-            fail_jumps.push_back(e.jcc8_placeholder(0x84));
+            fail_jumps.push_back(cache_enabled ? e.jcc_placeholder(0x84)
+                                                : e.jcc8_placeholder(0x84));
             site.patch_version_off = e.movabs_imm64(rcx, 0);
             e.cmp_mem64_reg(rax, cvm2::jit::block_version_header_off, rcx);
-            fail_jumps.push_back(e.jcc8_placeholder(0x85));
+            fail_jumps.push_back(cache_enabled ? e.jcc_placeholder(0x85)
+                                                : e.jcc8_placeholder(0x85));
 
+            site.patch_target_host_off = e.movabs_imm64(r10, 0);
+            const auto tail_at = e.offset();
             e.mov_rr(rdx, r11);
             e.and_imm(rdx, -4096);
             e.store_mem(13, c.va_page_base, rdx, 8);
             e.cmp_mem64_reg(13, c.stop_pc, r11);
-            std::vector<std::size_t> budget_jumps{e.jcc8_placeholder(0x84)};
+            std::vector<std::size_t> budget_jumps;
+            budget_jumps.push_back(cache_enabled ? e.jcc_placeholder(0x84)
+                                                  : e.jcc8_placeholder(0x84));
             e.cmp_imm(15, static_cast<std::int32_t>(cvm2::jit::chain_budget_instructions));
-            budget_jumps.push_back(e.jcc8_placeholder(0x83));
-            site.patch_target_host_off = e.movabs_imm64(rax, 0);
-            e.jmp_reg(rax);
+            budget_jumps.push_back(cache_enabled ? e.jcc_placeholder(0x83)
+                                                  : e.jcc8_placeholder(0x83));
+            e.jmp_reg(r10);
+
+            std::size_t probe_fail = 0;
+            if (cache_enabled) {
+                const auto probe_at = e.offset();
+                e.patch_rel32(va_mismatch, probe_at);
+                const auto lea_disp = e.lea_rip_placeholder(8);
+                e.load_imm(9, jalr_cache_entries);
+                const auto loop_at = e.offset();
+                e.load_mem64(rax, 8, 0);
+                e.cmp_rr(rax, r11);
+                const auto s1 = e.jcc_placeholder(0x85);
+                e.load_mem64(rax, 8, 8);
+                e.test_rr(rax, rax);
+                const auto s2 = e.jcc_placeholder(0x84);
+                e.load_mem64(rcx, 8, 16);
+                e.cmp_mem64_reg(rax, cvm2::jit::block_version_header_off, rcx);
+                const auto s3 = e.jcc_placeholder(0x85);
+                e.load_mem64(r10, 8, 24);
+                e.jmp_rel32_to(tail_at);
+                const auto next_at = e.offset();
+                e.patch_rel32(s1, next_at);
+                e.patch_rel32(s2, next_at);
+                e.patch_rel32(s3, next_at);
+                e.add_imm(8, 32);
+                e.dec64(9);
+                const auto loop_back = e.jcc_placeholder(0x85);
+                e.patch_rel32(loop_back, loop_at);
+                probe_fail = e.jmp_placeholder();
+                const std::uint8_t padding[8]{};
+                const auto aligned = (e.offset() + 7u) & ~std::size_t{7u};
+                e.append_bytes(padding, aligned - e.offset());
+                const std::uint8_t table[jalr_cache_entries * 32]{};
+                site.cache_table_off = e.offset();
+                site.cache_entries = jalr_cache_entries;
+                e.append_bytes(table, sizeof(table));
+                e.patch_rip32(lea_disp, site.cache_table_off);
+            }
 
             const auto budget = e.offset();
             e.store_mem(13, c.guest_pc, r11, 8);
@@ -128,7 +179,10 @@ namespace cvm2::jit::x86_64::translate {
             e.store_mem(13, c.retired, 15, 8);
             const auto budget_to_epilogue = e.jmp_placeholder();
             const auto fail = e.offset();
-            for (auto p : fail_jumps) e.patch_rel8(p, fail);
+            for (auto p : fail_jumps) {
+                if (cache_enabled) e.patch_rel32(p, fail);
+                else e.patch_rel8(p, fail);
+            }
             e.load_imm(rax, e.native_link_src_pa());
             e.store_mem(13, c.link_src_pa, rax, 8);
             e.load_imm(rax, e.native_link_block_id());
@@ -141,9 +195,13 @@ namespace cvm2::jit::x86_64::translate {
             e.store_mem(13, c.indirect_target_va, r11, 8);
             const auto fail_to_epilogue = e.jmp_placeholder();
             const auto epilogue = e.offset();
-            for (auto p : budget_jumps) e.patch_rel8(p, budget);
+            for (auto p : budget_jumps) {
+                if (cache_enabled) e.patch_rel32(p, budget);
+                else e.patch_rel8(p, budget);
+            }
             e.patch_rel32(budget_to_epilogue, epilogue);
             e.patch_rel32(fail_to_epilogue, epilogue);
+            if (cache_enabled) e.patch_rel32(probe_fail, fail);
             e.exit_epilogue();
             e.record_native_link_site(site);
         }

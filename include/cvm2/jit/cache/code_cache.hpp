@@ -420,6 +420,27 @@ namespace cvm2::jit {
                     !patch_field_in_bounds(site.patch_version_off, src->code_used) ||
                     !patch_field_in_bounds(site.patch_target_host_off, src->code_used))
                     return false;
+                const std::size_t table_bytes = std::size_t(site.cache_entries) * 32;
+                if (site.cache_entries != 0 &&
+                    (site.cache_table_off > src->code_used ||
+                     table_bytes > src->code_used - site.cache_table_off))
+                    return false;
+                const std::uint64_t old[4] = {
+                    read_u64_le(src->code.rw + site.patch_target_va_off),
+                    read_u64_le(src->code.rw + site.patch_target_base_off),
+                    read_u64_le(src->code.rw + site.patch_version_off),
+                    read_u64_le(src->code.rw + site.patch_target_host_off)};
+                if (site.cache_entries != 0) {
+                    for (std::size_t i = site.cache_entries; i-- > 1;) {
+                        const auto* from = src->code.rw + site.cache_table_off + (i - 1) * 32;
+                        auto* to = src->code.rw + site.cache_table_off + i * 32;
+                        for (std::size_t field = 0; field < 4; ++field)
+                            write_u64_le(to + field * 8, read_u64_le(from + field * 8));
+                    }
+                    auto* first = src->code.rw + site.cache_table_off;
+                    for (std::size_t field = 0; field < 4; ++field)
+                        write_u64_le(first + field * 8, old[field]);
+                }
                 write_u64_le(src->code.rw + site.patch_target_va_off, target_va);
                 write_u64_le(src->code.rw + site.patch_target_base_off,
                              reinterpret_cast<std::uint64_t>(target->code.rx));

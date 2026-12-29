@@ -208,4 +208,63 @@ CVMT_CASE(jit_x64_native_link_patches_fixed_imm64_slots_and_jumps) {
     allocator.release(source);
 }
 
+CVMT_CASE(jit_x64_jalr_secondary_cache_probe_jumps_to_target) {
+    jit_code_allocator allocator;
+    auto source = allocator.allocate(2048);
+    auto target = allocator.allocate(128);
+    check(source.valid() && target.valid(), "jalr cache source and target slots allocate");
+    if (!source.valid() || !target.valid()) return;
+
+    std::uint64_t x[32]{};
+    jit_run_context ctx{};
+    ctx.x = x;
+    ctx.va_page_base = 0x9000;
+    x[5] = 0xa000;
+    constexpr std::uint64_t target_version = 0x8877665544332211ull;
+    cvm2::jit::write_u64_le(target.rw, target_version);
+    emitter target_body;
+    target_body.load_mem64(0, 13, offsetof(jit_run_context, va_page_base));
+    target_body.add_imm(0, 0x20);
+    target_body.store_mem(13, offsetof(jit_run_context, guest_pc), 0, 8);
+    target_body.store_mem(13, offsetof(jit_run_context, retired), 15, 8);
+    target_body.exit_epilogue();
+    std::memcpy(target.rw + cvm2::jit::block_header_bytes,
+                target_body.bytes().data(), target_body.size());
+    allocator.flush(target, cvm2::jit::block_header_bytes + target_body.size());
+
+    emitter e;
+    e.prologue(offsetof(jit_run_context, x), offsetof(jit_run_context, tlb));
+    e.set_va_context(offsetof(jit_run_context, va_page_base));
+    e.set_guest_offset(0);
+    e.set_native_link_ctx(offsets());
+    e.set_native_link_src(0x4567000, 89);
+    decoded_instruction in{};
+    in.op = guest_op::jalr;
+    in.rd = 0;
+    in.rs1 = 5;
+    in.length = 4;
+    check(backend::emit_instruction(e, in), "jalr cache body emits");
+    const auto links = e.take_native_links();
+    check(links.size() == 1 && links.front().cache_entries == 3,
+          "jalr records one primary link and three secondary entries");
+    if (links.size() != 1) return;
+    std::memcpy(source.rw, e.bytes().data(), e.size());
+    const auto& site = links.front();
+    auto* entry_bytes = source.rw + site.cache_table_off;
+    cvm2::jit::write_u64_le(entry_bytes, 0xa000);
+    cvm2::jit::write_u64_le(entry_bytes + 8,
+                            reinterpret_cast<std::uintptr_t>(target.rx));
+    cvm2::jit::write_u64_le(entry_bytes + 16, target_version);
+    cvm2::jit::write_u64_le(entry_bytes + 24,
+                            reinterpret_cast<std::uintptr_t>(target.rx + cvm2::jit::block_header_bytes));
+    allocator.flush(source, e.size());
+    using entry = void(*)(jit_run_context*);
+    reinterpret_cast<entry>(source.rx)(&ctx);
+    check(ctx.retired == 1 && ctx.guest_pc == 0xa020 && ctx.va_page_base == 0xa000 &&
+              ctx.exit_reason == cvm2::jit::exit_block_end,
+          "secondary jalr cache hit jumps to the versioned target");
+    allocator.release(target);
+    allocator.release(source);
+}
+
 int main(int argc, char** argv) { return cvm2test::main_all(argc, argv); }

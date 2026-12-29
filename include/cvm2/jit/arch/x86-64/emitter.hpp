@@ -148,6 +148,10 @@ namespace cvm2::jit::x86_64 {
             b(std::uint8_t(0xc0 | (2u << 3) | (reg & 7u)));
         }
         void jmp_reg(unsigned reg) { encoder::jmp_reg(reg); }
+        std::size_t lea_rip_placeholder(unsigned dst) { return encoder::lea_rip_placeholder(dst); }
+        void patch_rip32(std::size_t disp_pos, std::size_t target_off) {
+            encoder::patch_rip32(disp_pos, target_off);
+        }
 
         /// Byte offset of the next instruction emitted (relative to block start).
         std::size_t offset() const noexcept { return size(); }

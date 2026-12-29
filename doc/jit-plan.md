@@ -43,6 +43,14 @@
     `ctx.va_page_base`/`guest_pc`；任一检查不符则记录 `link_src_pa/link_block_id/link_slot_id`、
     `exit_reason=exit_link_miss` 并把下一条目标 `guest_pc` 写出后交 C++，由 C++ 查询目标物理页与 JIT 块
     并**原地重新生成当前跳转点**（目标尚无 JIT 块时先走原冷路径建块/执行保证前进，下轮再链接）。
+  - **jalr 次级目标缓存（2026-12-30 合入）**：`jalr` 主槽目标 VA 校验失败时，机器码不再直接退出，而是进入
+    同一指令体内嵌的冷路径循环，线性检查 3 个 32 字节表项 `{预期目标 VA, 目标块基址, 预期 64 位块版本,
+    目标宿主入口}`（表地址由 RIP 相对 LEA 定位）；任一项 VA/基址/版本有效即把命中宿主放入 R10 并经共享的
+    `stop_pc`/链预算尾部跳转，全部未命中才以 `slot_id=0` 退出 `exit_link_miss` 交 C++ 重链。C++ 重链时把
+    旧主槽旋转进 `table[0]`、`table[0]→table[1]`、`table[1]→table[2]`（LRU），再把新目标写入主槽；
+    `native_link_site` 记录 `cache_table_off/cache_entries` 并随块追加一起平移。该缓存只用于
+    `jalr`（含 `C.JR/C.JALR` 解码后的间接跳转），直接 branch/jal 保持原有单/双槽协议。实测 Linux 200M
+    link-miss 减少 22.6%、吞吐 +4.9%，800M +3.4%。
 ## 二、写失效
 
 - 判断依据：被写物理地址字节范围与已翻译指令范围相交；相交则失效**覆盖相交范围

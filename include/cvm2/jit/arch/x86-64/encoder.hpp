@@ -49,6 +49,22 @@ namespace cvm2::jit::x86_64 {
             const auto rel  = static_cast<std::int64_t>(target_off) - next;
             d32(static_cast<std::uint32_t>(rel));
         }
+        /// LEA r64, [RIP+disp32] with a placeholder displacement; returns its offset.
+        std::size_t lea_rip_placeholder(unsigned dst) {
+            rex(true, dst, 0);
+            b(0x8d);
+            b(std::uint8_t(((dst & 7u) << 3) | 5u));
+            const std::size_t pos = code_.size();
+            d32(0);
+            return pos;
+        }
+        void patch_rip32(std::size_t disp_pos, std::size_t target_off) {
+            const auto rel = static_cast<std::int64_t>(target_off) -
+                             static_cast<std::int64_t>(disp_pos + 4);
+            const auto u = static_cast<std::uint32_t>(rel);
+            for (unsigned i = 0; i < 4; ++i)
+                code_[disp_pos + i] = std::uint8_t(u >> (i * 8));
+        }
 
     protected:
         void b(std::uint8_t v) { code_.push_back(v); }
