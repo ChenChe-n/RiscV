@@ -418,14 +418,12 @@ namespace cvm2::jit {
                 if (!patch_field_in_bounds(site.patch_target_va_off, src->code_used) ||
                     !patch_field_in_bounds(site.patch_target_base_off, src->code_used) ||
                     !patch_field_in_bounds(site.patch_version_off, src->code_used) ||
-                    !patch_field_in_bounds(site.patch_mem_version_off, src->code_used) ||
                     !patch_field_in_bounds(site.patch_target_host_off, src->code_used))
                     return false;
                 write_u64_le(src->code.rw + site.patch_target_va_off, target_va);
                 write_u64_le(src->code.rw + site.patch_target_base_off,
                              reinterpret_cast<std::uint64_t>(target->code.rx));
                 write_u64_le(src->code.rw + site.patch_version_off, target->link_version);
-                write_u64_le(src->code.rw + site.patch_mem_version_off, link_map_version_);
                 write_u64_le(src->code.rw + site.patch_target_host_off,
                              reinterpret_cast<std::uint64_t>(target->code.rx) + body_off);
                 // Relinking changes only imm64 fields; source body offsets and its incoming version stay valid.
@@ -476,7 +474,6 @@ namespace cvm2::jit {
 
         std::uint64_t blocks_created() const noexcept { return blocks_created_; }
         std::uint64_t instructions_translated() const noexcept { return instructions_translated_; }
-        void set_link_map_version(std::uint64_t v) noexcept { link_map_version_ = v; }
 
     private:
         static constexpr bool is_control_terminator_op(frontend::riscv::guest_op op) noexcept {
@@ -505,8 +502,7 @@ namespace cvm2::jit {
                                            const std::vector<native_link_site>& links) noexcept {
             for (const auto& site : links) {
                 const std::size_t fields[] = {site.patch_target_va_off, site.patch_target_base_off,
-                                              site.patch_version_off, site.patch_target_host_off,
-                                              site.patch_mem_version_off};
+                                              site.patch_version_off, site.patch_target_host_off};
                 for (const auto off : fields) {
                     if (!patch_field_in_bounds(off, used)) {
                         assert(false && "native link patch field outside code image");
@@ -632,7 +628,6 @@ namespace cvm2::jit {
         std::size_t page_flag_count_ = 0;
         std::uint64_t blocks_created_=0, instructions_translated_=0;
         std::size_t resident_blocks_ = 0;
-        std::uint64_t link_map_version_ = 0;
 
         static bool valid_instruction(std::uint16_t off,
                                       const frontend::riscv::decoded_instruction& d) noexcept {

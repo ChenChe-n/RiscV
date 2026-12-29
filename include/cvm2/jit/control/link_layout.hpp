@@ -47,7 +47,6 @@ namespace cvm2::jit {
         std::size_t patch_target_base_off = 0;   // 8B imm64: target block code.rx base (0 = unlinked; loaded for version read)
         std::size_t patch_version_off = 0;       // 8B imm64: expected target 64-bit link_version
         std::size_t patch_target_host_off = 0;   // 8B imm64: target body host entry pointer (code.rx + body_offsets[j])
-        std::size_t patch_mem_version_off = 0;   // 8B imm64: expected satp mapping tag
     };
 
     /// Runtime context field byte offsets used by backend native-link code.
@@ -70,7 +69,6 @@ namespace cvm2::jit {
         s.patch_target_base_off += delta;
         s.patch_version_off += delta;
         s.patch_target_host_off += delta;
-        s.patch_mem_version_off += delta;
         return s;
     }
 
