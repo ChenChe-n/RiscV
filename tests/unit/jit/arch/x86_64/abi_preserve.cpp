@@ -165,6 +165,7 @@ CVMT_CASE(jit_x64_four_register_prologue_preserves_host_abi) {
     ctx.x = x;
     ctx.tlb_entries = tlb.data();
     ctx.tlb_count = tlb.size();
+    ctx.tlb_mask = tlb.mask();
     ctx.tlb_version = 1;
     ctx.va_page_base = 0x4000;
 

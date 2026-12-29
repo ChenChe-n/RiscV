@@ -36,6 +36,7 @@ namespace cvm2::jit {
         std::uint64_t link_slot_id = 0;          // native_links index that missed
         std::uint64_t stop_pc = 0xffffffffffffffffull; // run_until stop PC guard (~0 = disabled)
         std::uint64_t jalr_align_mask = 1;               // branch/jal/jalr target align mask (1 with C, 3 without C)
+        std::uint64_t tlb_mask = 0;
     };
     enum exit_reason : std::uint64_t {
         exit_block_end       = 0,
@@ -60,5 +61,6 @@ namespace cvm2::jit {
     static_assert(offsetof(jit_run_context, entry_host) == 88);
     static_assert(offsetof(jit_run_context, page_code_flags) == 96);
     static_assert(offsetof(jit_run_context, page_code_flag_count) == 104);
+    static_assert(offsetof(jit_run_context, tlb_mask) == 176);
 
 } // namespace cvm2::jit

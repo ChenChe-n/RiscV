@@ -80,7 +80,7 @@ namespace cvm2::jit::x86_64::translate {
         constexpr std::size_t off_retired = offsetof(jit_run_context, retired);
         constexpr std::size_t off_exit_reason = offsetof(jit_run_context, exit_reason);
         constexpr std::size_t off_entries = offsetof(jit_run_context, tlb_entries);
-        constexpr std::size_t off_count = offsetof(jit_run_context, tlb_count);
+        constexpr std::size_t off_tlb_mask = offsetof(jit_run_context, tlb_mask);
         constexpr std::size_t off_version = offsetof(jit_run_context, tlb_version);
         constexpr std::size_t off_store_pa = offsetof(jit_run_context, store_pa);
         constexpr std::size_t off_store_len = offsetof(jit_run_context, store_len);
@@ -102,7 +102,7 @@ namespace cvm2::jit::x86_64::translate {
         // are the inline exit tails emitted after the fast path below.
         std::size_t boundary_patch[2]{};
         unsigned boundary_patches = 0;
-        std::size_t tlb_patch[5]{};
+        std::size_t tlb_patch[4]{};
         unsigned tlb_patches = 0;
         const std::size_t instruction_start = e.size();
         std::size_t jump_done = 0;
@@ -128,12 +128,8 @@ namespace cvm2::jit::x86_64::translate {
         e.and32_imm(r_idx, 0xfff); // page offset, retained through loads/stores
         e.shr_imm(r_ea, 12);       // VPN, retained for the exact-entry check
 
-        // TLB lookup: entry = ctx->tlb_entries[(vpn) & (count - 1)].
-        e.load_mem64(r_tmp, ctx, off_count);
-        e.test_rr(r_tmp, r_tmp);
-        tlb_patch[tlb_patches] = e.jcc_placeholder(0x84); // jz: empty table
-        ++tlb_patches;
-        e.dec64(r_tmp); // mask = tlb_count - 1
+        // TLB lookup: entry = ctx->tlb_entries[(vpn) & ctx->tlb_mask].
+        e.load_mem64(r_tmp, ctx, off_tlb_mask);
         e.and_rr(r_tmp, r_ea);
         e.imul_imm(r_tmp, r_tmp, entry_stride); // byte offset of the entry
         e.load_mem64(r_entry, ctx, off_entries);

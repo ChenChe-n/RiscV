@@ -64,6 +64,7 @@ namespace {
             ctx.x = x;
             ctx.tlb_entries = vt.data();
             ctx.tlb_count = vt.size();
+            ctx.tlb_mask = vt.mask();
             ctx.tlb_version = kVersion;
             ctx.va_page_base = kVa;
         }
@@ -306,6 +307,9 @@ CVMT_CASE(jit_x64_load_tlb_miss_exits_at_instruction) {
     { // empty TLB (tlb_count == 0): must miss instead of indexing out of bounds
         env e;
         e.ctx.tlb_count = 0;
+        e.ctx.tlb_mask = 0;
+        va_table::entry dummy{};
+        e.ctx.tlb_entries = &dummy;
         e.x[1] = kVa + 0x40;
         run_scenario(e, load_inst(3, 3, 0), 4);
         check_load_bailed(e, exit_tlb_miss);
@@ -464,6 +468,9 @@ CVMT_CASE(jit_x64_store_tlb_miss_is_atomic) {
         prepare(e);
         const auto before = snapshot(e.page);
         e.ctx.tlb_count = 0;
+        e.ctx.tlb_mask = 0;
+        va_table::entry dummy{};
+        e.ctx.tlb_entries = &dummy;
         run_scenario(e, store_inst(3, 2, 0), 4);
         check_store_bailed(e, exit_tlb_miss, before);
     }

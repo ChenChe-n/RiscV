@@ -153,6 +153,7 @@ namespace {
             ctx.x = x;
             ctx.tlb_entries = vt.data();
             ctx.tlb_count = vt.size();
+            ctx.tlb_mask = vt.mask();
             ctx.tlb_version = kVersion;
             ctx.va_page_base = kVa;
         }

@@ -456,6 +456,7 @@ namespace cvm2::jit {
                 ctx_.tlb = &va_table_;
                 ctx_.tlb_entries = va_table_.data();
                 ctx_.tlb_count = va_table_.size();
+                ctx_.tlb_mask = va_table_.mask();
                 ctx_.tlb_version = vm_.mem().jit_version();
                 ctx_.page_code_flags = cache_.page_code_flags();
                 ctx_.page_code_flag_count = cache_.page_code_flag_count();

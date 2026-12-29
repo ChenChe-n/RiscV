@@ -104,21 +104,21 @@ namespace cvm2::jit::x86_64::translate {
             site.seq_off = e.offset();
             site.patch_target_va_off = e.movabs_imm64(rax, 0);
             e.cmp_rr(rax, r11);
-            std::vector<std::size_t> fail_jumps{e.jcc_placeholder(0x85)};
+            std::vector<std::size_t> fail_jumps{e.jcc8_placeholder(0x85)};
             site.patch_target_base_off = e.movabs_imm64(rax, 0);
             e.test_rr(rax, rax);
-            fail_jumps.push_back(e.jcc_placeholder(0x84));
+            fail_jumps.push_back(e.jcc8_placeholder(0x84));
             site.patch_version_off = e.movabs_imm64(rcx, 0);
             e.cmp_mem64_reg(rax, cvm2::jit::block_version_header_off, rcx);
-            fail_jumps.push_back(e.jcc_placeholder(0x85));
+            fail_jumps.push_back(e.jcc8_placeholder(0x85));
 
             e.mov_rr(rdx, r11);
             e.and_imm(rdx, -4096);
             e.store_mem(13, c.va_page_base, rdx, 8);
             e.cmp_mem64_reg(13, c.stop_pc, r11);
-            std::vector<std::size_t> budget_jumps{e.jcc_placeholder(0x84)};
+            std::vector<std::size_t> budget_jumps{e.jcc8_placeholder(0x84)};
             e.cmp_imm(15, static_cast<std::int32_t>(cvm2::jit::chain_budget_instructions));
-            budget_jumps.push_back(e.jcc_placeholder(0x83));
+            budget_jumps.push_back(e.jcc8_placeholder(0x83));
             site.patch_target_host_off = e.movabs_imm64(rax, 0);
             e.jmp_reg(rax);
 
@@ -128,7 +128,7 @@ namespace cvm2::jit::x86_64::translate {
             e.store_mem(13, c.retired, 15, 8);
             const auto budget_to_epilogue = e.jmp_placeholder();
             const auto fail = e.offset();
-            for (auto p : fail_jumps) e.patch_rel32(p, fail);
+            for (auto p : fail_jumps) e.patch_rel8(p, fail);
             e.load_imm(rax, e.native_link_src_pa());
             e.store_mem(13, c.link_src_pa, rax, 8);
             e.load_imm(rax, e.native_link_block_id());
@@ -141,7 +141,7 @@ namespace cvm2::jit::x86_64::translate {
             e.store_mem(13, c.indirect_target_va, r11, 8);
             const auto fail_to_epilogue = e.jmp_placeholder();
             const auto epilogue = e.offset();
-            for (auto p : budget_jumps) e.patch_rel32(p, budget);
+            for (auto p : budget_jumps) e.patch_rel8(p, budget);
             e.patch_rel32(budget_to_epilogue, epilogue);
             e.patch_rel32(fail_to_epilogue, epilogue);
             e.exit_epilogue();
