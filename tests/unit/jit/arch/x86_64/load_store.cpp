@@ -282,6 +282,8 @@ CVMT_CASE(jit_x64_load_tlb_miss_exits_at_instruction) {
     { // invalid entry
         env e;
         e.slot().valid = false;
+        e.slot().load_ok = false;
+        e.slot().store_ok = false;
         e.x[1] = kVa + 0x40;
         run_scenario(e, load_inst(3, 3, 0), 4);
         check_load_bailed(e, exit_tlb_miss);
@@ -293,6 +295,15 @@ CVMT_CASE(jit_x64_load_tlb_miss_exits_at_instruction) {
         e.x[1] = kVa + 0x40;
         run_scenario(e, load_inst(3, 3, 0), 4);
         check_load_bailed(e, exit_tlb_miss);
+    }
+    { // read-only entry is accepted by load permission byte
+        env e;
+        e.vt.insert(kVa, kPpn << 12, kVersion, va_table::read, e.page.data());
+        e.x[1] = kVa + 0x40;
+        run_scenario(e, load_inst(3, 3, 0), 4);
+        check_eq(e.x[3], expected_load(e.page, 0x40, 8, false),
+                 "read-only TLB entry permits load fast path");
+        check_eq(e.ctx.retired, std::uint64_t{3}, "read-only TLB load retires with setup instructions");
     }
     { // index collision with a different VPN in the same slot
         env e;
@@ -449,6 +460,8 @@ CVMT_CASE(jit_x64_store_tlb_miss_is_atomic) {
         prepare(e);
         const auto before = snapshot(e.page);
         e.slot().valid = false;
+        e.slot().load_ok = false;
+        e.slot().store_ok = false;
         run_scenario(e, store_inst(3, 2, 0), 4);
         check_store_bailed(e, exit_tlb_miss, before);
     }

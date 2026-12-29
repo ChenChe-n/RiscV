@@ -85,6 +85,12 @@
     才会把它置为非零并立即退出当前块；数据页续跑路径无需重复清零。
   - 所有写入 `va_table` 的条目都来自 `memory::jit_query_page()`，它拒绝没有宿主页指针的
     页；有效 TLB 条目的 `host_page` 因而保证非空，load/store 命中路径不再单独做空指针分支。
+  - x86-64 入口（prologue）把 `ctx.tlb_entries`/`ctx.tlb_version`/`ctx.tlb_mask` 分别常驻在
+    callee-save 的 RBX/RBP/R14（每次 C++ 入口重新装载、退出恢复调用者值），load/store 快路径
+    直接用寄存器寻址 TLB 表并比较版本；`va_table::entry` 仍是 40 字节，在保留填充中派生
+    `load_ok`/`store_ok` 字节（`insert` 时按权限生成、`clear()` 清零），权限检查由 16 位掩码
+    4 条指令缩成单条 `cmp byte [entry+load_ok/store_ok], 0; je`。分支条件第二操作数直接用内存
+    操作数比较，压缩分支（C.BEQZ/C.BNEZ）用 `test` 代替清零寄存器比较。
 
 ## 四、步数/中断/退出
 

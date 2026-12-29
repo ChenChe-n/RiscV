@@ -10,6 +10,7 @@
 
 #include "cvm2/jit/arch/x86-64/abi.hpp"
 #include "cvm2/jit/arch/x86-64/encoder.hpp"
+#include "cvm2/jit/control/context.hpp"
 #include "cvm2/jit/control/link_layout.hpp"
 
 namespace cvm2::jit::x86_64 {
@@ -27,14 +28,17 @@ namespace cvm2::jit::x86_64 {
         using encoder::movabs_imm64;
 
         void prologue(std::size_t x_offset, std::size_t tlb_offset) {
-            // Entry RSP is 8 mod 16. Saving four registers (32 bytes) preserves
+            // Entry RSP is 8 mod 16. Saving six registers (48 bytes) preserves
             // the skew. Helpers must reserve
             // abi_traits::call_stack_reservation immediately around each CALL.
-            for (unsigned r : {12u, 13u, 14u, 15u})
+            for (unsigned r : {3u, 5u, 12u, 13u, 14u, 15u})
                 push_gpr(r);
             mov_reg_reg(abi_traits::context, abi_traits::context_arg);
             mov_load(abi_traits::guest_x, abi_traits::context, x_offset);
-            mov_load(abi_traits::tlb, abi_traits::context, tlb_offset);
+            mov_load(3, abi_traits::context, offsetof(jit_run_context, tlb_entries));
+            mov_load(5, abi_traits::context, offsetof(jit_run_context, tlb_version));
+            mov_load(14, abi_traits::context, offsetof(jit_run_context, tlb_mask));
+            (void)tlb_offset;
             xor_rr(abi_traits::retired, abi_traits::retired);
         }
 
@@ -100,6 +104,13 @@ namespace cvm2::jit::x86_64 {
         }
         bool xor_guest_mem(unsigned dst, unsigned guest) {
             return guest_binary_mem(0x33, dst, guest);
+        }
+        bool cmp_guest_mem(unsigned dst, unsigned guest) {
+            if (guest == 0) return false;
+            rex(true, dst, abi_traits::guest_x);
+            b(0x3b); // cmp r64, r/m64
+            mem_modrm(dst, abi_traits::guest_x, std::size_t(guest) * 8);
+            return true;
         }
         bool slt_guest_mem(unsigned dst, unsigned guest) {
             if (guest == 0) return false;
@@ -218,9 +229,8 @@ namespace cvm2::jit::x86_64 {
 
         // ---- General-purpose primitives for multi-instruction sequences ----
         // Scratch registers: callers may use 0=RAX, 1=RCX, 2=RDX, and 8..11;
-        // these are caller-clobbered under both supported ABIs. RBX/RBP/RSI/RDI
-        // are callee-saved on Win64 and must not be written. Registers 12..15
-        // are JIT fixed state and must never be written.
+        // these are caller-clobbered under both supported ABIs. RBX/RBP/R14
+        // hold reserved TLB state; R12..R15 are fixed JIT state.
         void mov_rr(unsigned dst, unsigned src) { mov_reg_reg(dst, src); }
         void mov32_rr(unsigned dst, unsigned src) { mov32_reg_reg(dst, src); }
         void dec64(unsigned reg) { dec_reg64(reg); }
@@ -236,6 +246,12 @@ namespace cvm2::jit::x86_64 {
         void cmp_rr(unsigned a, unsigned b) { cmp_rr64(a, b); }
         void cmp_mem64_reg(unsigned base, std::size_t off, unsigned src) {
             encoder::cmp_mem64_reg(base, off, src);
+        }
+        void cmp_mem8_imm8(unsigned base, std::size_t off, std::uint8_t imm) {
+            rex(false, 7, base);
+            b(0x80);
+            mem_modrm(7, base, off);
+            b(imm);
         }
         void add_imm(unsigned reg, std::int32_t imm) { alu_imm64(0, reg, imm); }
         void or_imm(unsigned reg, std::int32_t imm) { alu_imm64(1, reg, imm); }
@@ -300,8 +316,7 @@ namespace cvm2::jit::x86_64 {
         }
         /// Restore prologue-saved registers and return from a shared exit tail.
         void exit_epilogue() {
-            for (unsigned r : {15u, 14u, 13u, 12u})
-                pop_gpr(r);
+            restore_saved_registers();
             ret();
         }
 
@@ -316,8 +331,7 @@ namespace cvm2::jit::x86_64 {
                 binary_rr(0x01, 0, 1);
             }
             mov_store(abi_traits::context, guest_pc_offset, 0);
-            for (unsigned r : {15u, 14u, 13u, 12u})
-                pop_gpr(r);
+            restore_saved_registers();
             ret();
         }
 
@@ -344,12 +358,16 @@ namespace cvm2::jit::x86_64 {
                 binary_rr(0x01, 0, 1);
             }
             mov_store(abi_traits::context, guest_pc_offset, 0);
-            for (unsigned r : {15u, 14u, 13u, 12u})
-                pop_gpr(r);
+            restore_saved_registers();
             ret();
         }
 
     private:
+        void restore_saved_registers() {
+            for (unsigned r : {15u, 14u, 13u, 12u, 5u, 3u})
+                pop_gpr(r);
+        }
+
         std::size_t   va_page_base_offset_ = 0;
         std::uint64_t current_guest_offset_ = 0;
         cvm2::jit::native_link_ctx_offsets native_link_ctx_{};

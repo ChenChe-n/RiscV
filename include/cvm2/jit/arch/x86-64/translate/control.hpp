@@ -50,9 +50,11 @@ namespace cvm2::jit::x86_64::translate {
 
         if (in.op == guest_op::branch) {
             e.load_guest(rax, in.rs1);
-            if (in.length == 2) e.xor_rr(rcx, rcx);
-            else e.load_guest(rcx, in.rs2);
-            e.cmp_rr(rax, rcx);
+            if (in.length == 2) e.test_rr(rax, rax);
+            else if (!e.cmp_guest_mem(rax, in.rs2)) {
+                e.load_guest(rcx, in.rs2);
+                e.cmp_rr(rax, rcx);
+            }
             const std::uint8_t cc[] = {0x84, 0x85, 0, 0, 0x8c, 0x8d, 0x82, 0x83};
             const auto taken = e.jcc_placeholder(cc[in.funct3]);
 

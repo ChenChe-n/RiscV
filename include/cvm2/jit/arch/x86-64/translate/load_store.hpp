@@ -43,7 +43,6 @@ namespace cvm2::jit::x86_64::translate {
             return false;
 
         unsigned width = 0;
-        unsigned required_perm = 0;
         bool is_store = false;
         if (in.op == guest_op::load) {
             switch (in.funct3) {
@@ -56,12 +55,10 @@ namespace cvm2::jit::x86_64::translate {
             case 6: width = 4; break; // LWU
             default: return false;
             }
-            required_perm = va_table::read;
         } else if (in.op == guest_op::store) {
             if (in.funct3 > 3)
                 return false;
             width = 1u << in.funct3; // SB/SH/SW/SD = 1/2/4/8
-            required_perm = va_table::write;
             is_store = true;
         } else {
             return false;
@@ -79,9 +76,6 @@ namespace cvm2::jit::x86_64::translate {
         constexpr std::size_t off_guest_pc = offsetof(jit_run_context, guest_pc);
         constexpr std::size_t off_retired = offsetof(jit_run_context, retired);
         constexpr std::size_t off_exit_reason = offsetof(jit_run_context, exit_reason);
-        constexpr std::size_t off_entries = offsetof(jit_run_context, tlb_entries);
-        constexpr std::size_t off_tlb_mask = offsetof(jit_run_context, tlb_mask);
-        constexpr std::size_t off_version = offsetof(jit_run_context, tlb_version);
         constexpr std::size_t off_store_pa = offsetof(jit_run_context, store_pa);
         constexpr std::size_t off_store_len = offsetof(jit_run_context, store_len);
         constexpr std::size_t off_page_flags = offsetof(jit_run_context, page_code_flags);
@@ -91,8 +85,11 @@ namespace cvm2::jit::x86_64::translate {
         constexpr std::size_t off_host_page = offsetof(va_table::entry, host_page);
         constexpr std::size_t off_permissions = offsetof(va_table::entry, permissions);
         constexpr std::size_t off_valid = offsetof(va_table::entry, valid);
-        static_assert(off_valid == off_permissions + 1,
-                      "TLB valid byte must immediately follow permissions");
+        constexpr std::size_t off_load_ok = offsetof(va_table::entry, load_ok);
+        constexpr std::size_t off_store_ok = offsetof(va_table::entry, store_ok);
+        static_assert(off_valid == off_permissions + 1 && off_load_ok == off_valid + 1 &&
+                      off_store_ok == off_load_ok + 1,
+                      "TLB fast-path bytes must be contiguous");
         constexpr std::int32_t entry_stride =
             static_cast<std::int32_t>(sizeof(va_table::entry));
 
@@ -127,18 +124,14 @@ namespace cvm2::jit::x86_64::translate {
         e.shr_imm(r_ea, 12);       // VPN, retained for the exact-entry check
 
         // TLB lookup: entry = ctx->tlb_entries[(vpn) & ctx->tlb_mask].
-        e.load_mem64(r_tmp, ctx, off_tlb_mask);
-        e.and_rr(r_tmp, r_ea);
+        e.mov_rr(r_tmp, r_ea);
+        e.and_rr(r_tmp, 14);
         e.imul_imm(r_tmp, r_tmp, entry_stride); // byte offset of the entry
-        e.load_mem64(r_entry, ctx, off_entries);
-        e.lea_base_index(r_entry, r_entry, r_tmp);
+        e.lea_base_index(r_entry, 3, r_tmp);
 
-        // permissions | (valid << 8): one 16-bit load and one exact check.
-        const std::int32_t perm_valid_mask = 0x100 | static_cast<std::int32_t>(required_perm);
-        e.load_mem16_zx(r_tmp, r_entry, off_permissions);
-        e.and_imm(r_tmp, perm_valid_mask);
-        e.cmp_imm(r_tmp, perm_valid_mask);
-        tlb_patch[tlb_patches] = e.jcc_placeholder(0x85); // jne
+        // Derived permission byte is zero for invalid entries.
+        e.cmp_mem8_imm8(r_entry, is_store ? off_store_ok : off_load_ok, 0);
+        tlb_patch[tlb_patches] = e.jcc_placeholder(0x84); // je
         ++tlb_patches;
 
         // e.vpn == the already computed VPN.
@@ -147,8 +140,7 @@ namespace cvm2::jit::x86_64::translate {
         ++tlb_patches;
 
         // e.version == ctx->tlb_version
-        e.load_mem64(r_scratch, ctx, off_version);
-        e.cmp_mem64_reg(r_entry, off_e_version, r_scratch);
+        e.cmp_mem64_reg(r_entry, off_e_version, 5);
         tlb_patch[tlb_patches] = e.jcc_placeholder(0x85); // jne
         ++tlb_patches;
 

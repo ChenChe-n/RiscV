@@ -20,12 +20,18 @@ namespace {
         check(!table.lookup(0x1234, 7, cvm2::jit::va_table::write, pa), "permission mismatch misses");
 
         table.insert(0x3234, 0xA000, 7, cvm2::jit::va_table::read, pages[1]);
+        const auto index = (0x3234u >> 12) % table.size();
+        check(table.data()[index].load_ok && !table.data()[index].store_ok,
+              "read-only mapping derives load/store fast-path bytes");
         check(!table.lookup(0x1234, 7, cvm2::jit::va_table::read, pa), "direct-map collision replaces entry");
         table.insert(0x4234, 0xB000, 8);
         check(table.lookup(0x4234, 8, pa) && pa == 0xB000, "legacy lookup/insert remain compatible");
         const auto old_version = table.version();
         table.clear();
         check(table.version() == old_version + 1, "clear bumps table generation");
+        for (std::size_t i = 0; i < table.size(); ++i)
+            check(!table.data()[i].load_ok && !table.data()[i].store_ok,
+                  "clear resets permission fast-path bytes");
         check(!table.lookup(0x4234, 8, pa), "clear invalidates entries");
     }
 }

@@ -17,8 +17,11 @@ namespace cvm2::jit {
             std::byte* host_page = nullptr;
             std::uint8_t permissions = read | write | execute;
             bool valid = false;
+            std::uint8_t load_ok = false;
+            std::uint8_t store_ok = false;
         };
         static_assert(std::is_standard_layout_v<entry>);
+        static_assert(sizeof(entry) == 40);
 
         explicit va_table(std::size_t entries = 256) : entries_(round_pow2(entries)) {}
         std::size_t mask() const noexcept { return entries_.size() - 1; }
@@ -60,12 +63,17 @@ namespace cvm2::jit {
                     std::uint8_t permissions, std::byte* host_page) noexcept {
             const auto vpn = va >> 12;
             entries_[vpn % entries_.size()] = {vpn, pa_page >> 12, version,
-                                               host_page, permissions, true};
+                                               host_page, permissions, true,
+                                               static_cast<std::uint8_t>((permissions & read) != 0),
+                                               static_cast<std::uint8_t>((permissions & write) != 0)};
         }
 
         void clear() noexcept {
-            for (auto& e : entries_)
+            for (auto& e : entries_) {
                 e.valid = false;
+                e.load_ok = false;
+                e.store_ok = false;
+            }
             ++version_;
         }
         std::uint64_t version() const noexcept { return version_; }
