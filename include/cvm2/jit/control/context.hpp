@@ -29,13 +29,19 @@ namespace cvm2::jit {
         void* tlb_retry_mem = nullptr;
         std::uint64_t (*tlb_retry_fn)(void*, jit_run_context*, std::uint64_t,
                                       std::uint64_t) noexcept = nullptr;
+        // Native link / direct chain fields (appended; prior offsets unchanged):
+        std::uint64_t indirect_target_va = 0;    // branch/jal/jalr target VA set by control body
+        std::uint64_t link_src_pa = 0;           // source block pa_page recorded on link miss
+        std::uint64_t link_block_id = 0;         // source block block_id recorded on link miss
+        std::uint64_t link_slot_id = 0;          // native_links index that missed
+        std::uint64_t stop_pc = 0xffffffffffffffffull; // run_until stop PC guard (~0 = disabled)
     };
     enum exit_reason : std::uint64_t {
         exit_block_end       = 0,
         exit_tlb_miss        = 1,
         exit_access_boundary = 2,
         exit_store_retired   = 3,
-    };
+        exit_link_miss       = 4,   // native jump link miss/version/target mismatch (or stop_pc guard exit)    };
     static_assert(std::is_standard_layout_v<jit_run_context>);
     static_assert(offsetof(jit_run_context, x) == 0);
     static_assert(offsetof(jit_run_context, tlb) == 8);

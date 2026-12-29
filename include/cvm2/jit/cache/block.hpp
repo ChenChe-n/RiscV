@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "cvm2/jit/control/link_layout.hpp"
 #include "cvm2/jit/frontend/riscv/instruction.hpp"
 
 namespace cvm2::jit {
@@ -42,6 +43,10 @@ namespace cvm2::jit {
         // by code_cache::create and append whenever the instruction list grows.
         std::uint16_t tail_guest_offset = 0;
         std::uint8_t tail_length = 0;
+        // Native-link fields (non-native blocks keep dispatch_off = 0, link_version = 0, empty native_links):
+        std::size_t dispatch_off = 0;         // byte offset of prologue_dispatch (16 when 16B link header present)
+        std::uint64_t link_version = 0;       // monotonic 64-bit block version (header word at block base + 0)
+        std::vector<native_link_site> native_links;
 
         std::uint16_t first_guest_offset() const noexcept {
             return instructions.empty() ? 0 : instructions.front().guest_offset;
