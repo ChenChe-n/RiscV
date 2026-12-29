@@ -25,16 +25,20 @@ namespace cvm2::jit::x86_64::translate {
             return false;
 
         const auto& c = e.native_link_ctx();
-        constexpr unsigned rax = 0, rcx = 1, rdx = 2, r8 = 8, r9 = 9, r10 = 10, r11 = 11;
+        constexpr unsigned rax = 0, rcx = 1, rdx = 2, r10 = 10, r11 = 11;
         e.load_mem64(r10, 13, c.va_page_base);
         e.add_imm(r10, static_cast<std::int32_t>(e.current_guest_offset()));
         std::vector<std::size_t> slot_jumps;
         std::vector<std::size_t> misaligned_jumps;
 
-        auto emit_target = [&](std::uint64_t imm, unsigned dst) {
+        auto emit_target = [&](std::int64_t imm, unsigned dst) {
             e.mov_rr(dst, r10);
-            e.load_imm(rcx, static_cast<std::uint64_t>(imm));
-            e.add_rr(dst, rcx);
+            if (imm >= INT32_MIN && imm <= INT32_MAX) {
+                e.add_imm(dst, static_cast<std::int32_t>(imm));
+            } else {
+                e.load_imm(rcx, static_cast<std::uint64_t>(imm));
+                e.add_rr(dst, rcx);
+            }
         };
         auto emit_alignment_check = [&](unsigned target) {
             e.load_mem64(rdx, 13, c.jalr_align_mask);
@@ -54,32 +58,33 @@ namespace cvm2::jit::x86_64::translate {
             e.mov_rr(r11, r10);
             e.add_imm(r11, in.length);
             e.retire();
-            e.store_mem(13, c.indirect_target_va, r11, 8);
             slot_jumps.push_back(e.jmp_placeholder());
 
             const auto taken_label = e.offset();
             e.patch_rel32(taken, taken_label);
-            emit_target(static_cast<std::uint64_t>(in.imm), r11);
+            emit_target(in.imm, r11);
             emit_alignment_check(r11);
             e.retire();
-            e.store_mem(13, c.indirect_target_va, r11, 8);
             slot_jumps.push_back(e.jmp_placeholder());
             // Paths were emitted fall-through then taken; reorder their fixup mapping.
             // slot_jumps[0] -> slot 1, slot_jumps[1] -> slot 0.
         } else if (in.op == guest_op::jal) {
-            emit_target(static_cast<std::uint64_t>(in.imm), r11);
+            emit_target(in.imm, r11);
             emit_alignment_check(r11);
             e.mov_rr(rax, r10);
             e.add_imm(rax, in.length);
             e.store_guest(in.rd, rax);
             e.retire();
-            e.store_mem(13, c.indirect_target_va, r11, 8);
             slot_jumps.push_back(e.jmp_placeholder());
         } else {
             // Read rs1 before writing rd; rd may alias rs1.
             e.load_guest(r11, in.rs1);
-            e.load_imm(rcx, static_cast<std::uint64_t>(in.imm));
-            e.add_rr(r11, rcx);
+            if (in.imm >= INT32_MIN && in.imm <= INT32_MAX) {
+                e.add_imm(r11, static_cast<std::int32_t>(in.imm));
+            } else {
+                e.load_imm(rcx, static_cast<std::uint64_t>(in.imm));
+                e.add_rr(r11, rcx);
+            }
             e.and_imm(r11, -2);
             e.load_mem64(r10, 13, c.va_page_base);
             e.add_imm(r10, static_cast<std::int32_t>(e.current_guest_offset()));
@@ -88,7 +93,6 @@ namespace cvm2::jit::x86_64::translate {
             e.add_imm(rax, in.length);
             e.store_guest(in.rd, rax);
             e.retire();
-            e.store_mem(13, c.indirect_target_va, r11, 8);
             slot_jumps.push_back(e.jmp_placeholder());
         }
 
@@ -99,8 +103,7 @@ namespace cvm2::jit::x86_64::translate {
             cvm2::jit::native_link_site site{};
             site.seq_off = e.offset();
             site.patch_target_va_off = e.movabs_imm64(rax, 0);
-            e.load_mem64(rcx, 13, c.indirect_target_va);
-            e.cmp_rr(rax, rcx);
+            e.cmp_rr(rax, r11);
             std::vector<std::size_t> fail_jumps{e.jcc_placeholder(0x85)};
             site.patch_target_base_off = e.movabs_imm64(rax, 0);
             e.test_rr(rax, rax);
@@ -109,13 +112,10 @@ namespace cvm2::jit::x86_64::translate {
             e.cmp_mem64_reg(rax, cvm2::jit::block_version_header_off, rcx);
             fail_jumps.push_back(e.jcc_placeholder(0x85));
 
-            e.load_mem64(rdx, 13, c.indirect_target_va);
-            e.store_mem(13, c.guest_pc, rdx, 8);
-            e.mov_rr(r8, rdx);
-            e.and_imm(r8, -4096);
-            e.store_mem(13, c.va_page_base, r8, 8);
-            e.load_mem64(r9, 13, c.stop_pc);
-            e.cmp_rr(rdx, r9);
+            e.mov_rr(rdx, r11);
+            e.and_imm(rdx, -4096);
+            e.store_mem(13, c.va_page_base, rdx, 8);
+            e.cmp_mem64_reg(13, c.stop_pc, r11);
             std::vector<std::size_t> budget_jumps{e.jcc_placeholder(0x84)};
             e.cmp_imm(15, static_cast<std::int32_t>(cvm2::jit::chain_budget_instructions));
             budget_jumps.push_back(e.jcc_placeholder(0x83));
@@ -123,6 +123,7 @@ namespace cvm2::jit::x86_64::translate {
             e.jmp_reg(rax);
 
             const auto budget = e.offset();
+            e.store_mem(13, c.guest_pc, r11, 8);
             e.set_exit_reason(c.exit_reason, cvm2::jit::exit_chain_budget);
             e.store_mem(13, c.retired, 15, 8);
             const auto budget_to_epilogue = e.jmp_placeholder();
@@ -136,8 +137,8 @@ namespace cvm2::jit::x86_64::translate {
             e.store_mem(13, c.link_slot_id, rax, 8);
             e.set_exit_reason(c.exit_reason, cvm2::jit::exit_link_miss);
             e.store_mem(13, c.retired, 15, 8);
-            e.load_mem64(rax, 13, c.indirect_target_va);
-            e.store_mem(13, c.guest_pc, rax, 8);
+            e.store_mem(13, c.guest_pc, r11, 8);
+            e.store_mem(13, c.indirect_target_va, r11, 8);
             const auto fail_to_epilogue = e.jmp_placeholder();
             const auto epilogue = e.offset();
             for (auto p : budget_jumps) e.patch_rel32(p, budget);

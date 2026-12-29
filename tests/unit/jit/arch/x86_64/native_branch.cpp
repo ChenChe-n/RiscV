@@ -169,7 +169,7 @@ CVMT_CASE(jit_x64_native_link_patches_fixed_imm64_slots_and_jumps) {
     decoded_instruction in{};
     in.op = guest_op::jal;
     in.rd = 1;
-    in.imm = 16;
+    in.imm = 0x1010;
     in.length = 4;
     check(backend::emit_instruction(e, in), "linked jal body emits");
     const auto links = e.take_native_links();
@@ -179,6 +179,9 @@ CVMT_CASE(jit_x64_native_link_patches_fixed_imm64_slots_and_jumps) {
     constexpr std::uint64_t target_version = 0x1122334455667788ull;
     cvm2::jit::write_u64_le(target.rw, target_version);
     emitter target_body;
+    target_body.load_mem64(0, 13, offsetof(jit_run_context, va_page_base));
+    target_body.add_imm(0, 0x14);
+    target_body.store_mem(13, offsetof(jit_run_context, guest_pc), 0, 8);
     target_body.store_mem(13, offsetof(jit_run_context, retired), 15, 8);
     target_body.exit_epilogue();
     const auto before_target_copy = e.size();
@@ -188,7 +191,7 @@ CVMT_CASE(jit_x64_native_link_patches_fixed_imm64_slots_and_jumps) {
 
     const auto& site = links.front();
     std::memcpy(source.rw, e.bytes().data(), e.size());
-    cvm2::jit::write_u64_le(source.rw + site.patch_target_va_off, 0x9010);
+    cvm2::jit::write_u64_le(source.rw + site.patch_target_va_off, 0xa010);
     cvm2::jit::write_u64_le(source.rw + site.patch_target_base_off,
                             reinterpret_cast<std::uintptr_t>(target.rx));
     cvm2::jit::write_u64_le(source.rw + site.patch_version_off, target_version);
@@ -198,7 +201,8 @@ CVMT_CASE(jit_x64_native_link_patches_fixed_imm64_slots_and_jumps) {
     allocator.flush(source, e.size());
     using entry = void(*)(jit_run_context*);
     reinterpret_cast<entry>(source.rx)(&ctx);
-    check(ctx.retired == 1 && ctx.guest_pc == 0x9010,
+    check(ctx.retired == 1 && ctx.guest_pc == 0xa014 && ctx.va_page_base == 0xa000 &&
+              ctx.exit_reason == cvm2::jit::exit_block_end,
           "version-checked native link jumps directly to target body");
     allocator.release(target);
     allocator.release(source);
