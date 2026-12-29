@@ -820,22 +820,25 @@ namespace {
     }
 
     // ------------------------------------------------------------------
-    // [3b] Forced in-block TLB miss: data page collides with the code page in
-    // the direct-mapped 256-entry va_table (0x101000 & 255 == 0x1000 & 255 == 1).
+    // [3b] Forced in-block TLB miss: data and code VPNs collide in the
+    // direct-mapped va_table.
     // ------------------------------------------------------------------
     void test_tlb_miss_collision() {
-        std::printf("\n=== [3b] forced in-block TLB miss (data VPN 0x101 and code VPN 1 share va_table slot 1) ===\n");
+        std::printf("\n=== [3b] forced in-block TLB miss (data and code VPNs share a va_table slot) ===\n");
         using jit_t = cvm2::jit::jit_vm<cvm2::jit::riscv::backend, cvm2::isa::rv64i>;
         using ref_t = cvm2::vm<cvm2::isa::rv64i>;
-        constexpr std::uint64_t k_mem = 0x120000;
         constexpr std::uint64_t k_code = 0x1000;
-        constexpr std::uint64_t k_data = 0x101000;
+        // Mirror jit_vm's configured 512-entry table; the class default is 256.
+        const std::uint64_t va_sz = cvm2::jit::va_table{512}.size();
+        const std::uint64_t data_vpn = (k_code >> 12) + va_sz;
+        const std::uint64_t k_data = data_vpn << 12;
+        const std::uint64_t k_mem = k_data + 0x100000;
         constexpr std::uint64_t k_init = 0x1122334455667788ull;
         constexpr std::uint64_t k_step = 0x55;
         constexpr unsigned k_body = 7;
 
         program p;
-        p.u32(rv64::lui(5, 0x101));          // x5 = 0x101000
+        p.u32(rv64::lui(5, static_cast<std::uint32_t>(data_vpn))); // x5 = computed data VA
         p.u32(rv64::addi(6, 0, 0x55));       // x6 = 0x55
         p.u32(rv64::ld(7, 5, 0));            // load from the data page
         p.u32(rv64::add(8, 7, 6));           // add 0x55
@@ -854,7 +857,7 @@ namespace {
         check(install_program(ref, k_code, p), "[3b] install collision loop in reference vm memory");
         check(!jit.mem().template store<std::uint64_t>(k_data, k_init) &&
                   !ref.mem().template store<std::uint64_t>(k_data, k_init),
-              "[3b] initialize data page word at 0x101000 in both VMs");
+              "[3b] initialize data page word in both VMs");
         init_regs(jit.regs(), k_code);
         init_regs(ref.regs(), k_code);
         jit.regs().x.st(28, 2);
@@ -871,7 +874,7 @@ namespace {
         check(same_regs(jit.regs(), ref.regs(), "tlb-miss"),
               "[3b] all 32 guest x registers match the interpreter reference");
         check(same_memory(jit, ref, k_data, 8, "tlb-miss"),
-              "[3b] data word at 0x101000 matches the reference VM");
+              "[3b] data word matches the reference VM");
         check(jit.mem().template load<std::uint64_t>(k_data).value == k_init + 2 * k_step &&
                   jit.regs().x.ld(9) == k_init + 2 * k_step,
               "[3b] both loop passes read-modify-wrote the data word (init + 0xaa)");

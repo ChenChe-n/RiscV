@@ -391,7 +391,7 @@ namespace {
              0x0001000000000000ULL, 0ULL},
             {"rev8", enc_i(0x6b8, 1, 5, 3, 0x13), guest_op::rev8,
              0x0123456789abcdefULL, 0ULL},
-            {"zext_h", enc_r(0x04, 0, 1, 4, 3, 0x33), guest_op::zext_h,
+            {"zext_h", enc_r(0x04, 0, 1, 4, 3, 0x3B), guest_op::zext_h,
              0xffffffffffffabcdULL, 1ULL},
         };
         for (const auto& c : cases) {

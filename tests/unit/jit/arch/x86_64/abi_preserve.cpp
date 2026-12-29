@@ -36,6 +36,7 @@ namespace {
     __attribute__((noinline))
 #endif
     void invoke_with_sentinels(entry_fn fn, jit_run_context* ctx, saved_state& out) {
+        saved_state* out_ptr = &out;
 #if defined(_WIN32)
         asm volatile(
             "movabs $0x1122334455667703, %%rbx\n\t"
@@ -61,7 +62,7 @@ namespace {
             "mov %%r14, 48(%%r11)\n\t mov %%r15, 56(%%r11)\n\t"
             "mov %%rsp, 72(%%r11)\n\t"
             :
-            : [fn] "m"(fn), [ctx] "m"(ctx), [out] "m"(&out)
+            : [fn] "m"(fn), [ctx] "m"(ctx), [out] "m"(out_ptr)
             : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "rbx", "rbp",
               "rsi", "rdi", "r12", "r13", "r14", "r15", "memory", "cc");
 #else
@@ -87,7 +88,7 @@ namespace {
             "mov %%r14, 48(%%r11)\n\t mov %%r15, 56(%%r11)\n\t"
             "mov %%rsp, 72(%%r11)\n\t"
             :
-            : [fn] "m"(fn), [ctx] "m"(ctx), [out] "m"(&out)
+            : [fn] "m"(fn), [ctx] "m"(ctx), [out] "m"(out_ptr)
             : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "rbx", "rbp",
               "rsi", "rdi", "r12", "r13", "r14", "r15", "memory", "cc");
 #endif
