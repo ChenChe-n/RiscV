@@ -124,13 +124,12 @@ namespace cvm2::jit {
                     return fallback(pc0);
 
                 // A mapping/permission/privilege change bumps mem().jit_version().
-                // Entries carry the version they were resolved with, so old
-                // entries miss in machine code; clearing here also bounds stale
-                // direct-mapped entries and bumps the table's own generation.
+                // Entries carry their resolved version, so old entries are lazily
+                // overwritten and fail both C++ and machine-code entry.version
+                // checks against mem_version; ctx_.tlb_version is updated below.
                 const std::uint64_t mem_version = vm_.mem().jit_version();
                 if (mem_version != tlb_mem_version_) [[unlikely]] {
                     tlb_mem_version_ = mem_version;
-                    va_table_.clear();
                     // Blocks built under the old mapping must not be extended:
                     // their physical pages may no longer correspond to this VA.
                     last_jit_valid_ = false;
