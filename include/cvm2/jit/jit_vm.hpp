@@ -7,6 +7,7 @@
 #include <limits>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "cvm2/core/port.hpp"
 #include "cvm2/machine/machine.hpp"
@@ -327,6 +328,9 @@ namespace cvm2::jit {
             ctx_.link_slot_id = 0;
             ctx_.jalr_align_mask = ::cvm2::isa::has<::cvm2::isa::c, Ext...>
                 ? std::uint64_t{1} : std::uint64_t{3};
+            if (!jump_table_.empty())
+                std::fill(jump_table_.begin(), jump_table_.end(), jump_table_entry{});
+            ctx_.jump_table = jump_table_.empty() ? nullptr : jump_table_.data();
         }
         static constexpr auto window_layout() noexcept requires requires { memory_t::window_layout(); } {
             return memory_t::window_layout();
@@ -380,6 +384,7 @@ namespace cvm2::jit {
         code_cache<Backend> cache_;
         jit_run_context ctx_{};
         std::vector<pc_slot> pc_slots_;
+        std::vector<jump_table_entry> jump_table_;
         int hook_slot_ = -1;
         std::uint64_t last_steps_ = 0, last_total_steps_ = 0, jit_entries_ = 0, jit_fallbacks_ = 0;
         std::uint64_t last_retired_pc_ = 0, last_retired_pa_page_ = 0;
@@ -448,6 +453,13 @@ namespace cvm2::jit {
             ctx_.link_slot_id = 0;
             ctx_.jalr_align_mask = ::cvm2::isa::has<::cvm2::isa::c, Ext...>
                 ? std::uint64_t{1} : std::uint64_t{3};
+            if constexpr (native_branches) {
+                if (jump_table_.size() != jump_table_size)
+                    jump_table_.assign(jump_table_size, jump_table_entry{});
+                ctx_.jump_table = jump_table_.data();
+            } else {
+                ctx_.jump_table = nullptr;
+            }
             // RV32 configurations always use the interpreter; the run-context
             // pointer width (uint64_t) only matches the RV64 register file.
             if constexpr (is_rv64) {
@@ -797,6 +809,8 @@ namespace cvm2::jit {
             if constexpr (native_branches) {
                 if (ctx_.exit_reason == exit_link_miss && ctx_.store_len == 0)
                     return resolve_native_link_miss();
+                if (ctx_.exit_reason == exit_jump_table_miss && ctx_.store_len == 0)
+                    return resolve_jump_table_miss();
             }
             return nullptr;
         }
@@ -827,6 +841,33 @@ namespace cvm2::jit {
                                                     target_va, target_pa_page);
                 }
             }
+            return nullptr;
+        }
+
+        CVM_NOINLINE trap_ptr resolve_jump_table_miss() {
+            const std::uint64_t target_va = ctx_.guest_pc;
+            if (static_cast<std::uint64_t>(vm_.pc()) != target_va ||
+                target_va == ctx_.stop_pc || (target_va & 1) != 0 ||
+                ctx_.jump_table == nullptr || ctx_.store_len != 0)
+                return nullptr;
+            std::uint64_t target_pa_page = 0;
+            std::byte* target_host_page = nullptr;
+            if (!resolve_code_page(target_va, vm_.mem().jit_version(),
+                                   target_pa_page, target_host_page))
+                return nullptr;
+            std::size_t body_off = 0;
+            block_t* target = cache_.find_fast(
+                target_pa_page, static_cast<std::uint16_t>(target_va & 0xfff), body_off);
+            if (target == nullptr || target->block_id == 0 || !target->code.valid() ||
+                target->link_version == 0 || body_off == block_t::no_entry ||
+                body_off >= target->code_used || target->instructions.empty() ||
+                target->code.rx == nullptr)
+                return nullptr;
+            const std::size_t idx = static_cast<std::size_t>(target_va >> 1) &
+                                    (jump_table_size - 1);
+            const auto base = reinterpret_cast<std::uint64_t>(target->code.rx);
+            jump_table_[idx] = {target_va, base, target->link_version, base + body_off};
+            remember_block_entry(target_va, vm_.mem().jit_version(), base, body_off);
             return nullptr;
         }
 

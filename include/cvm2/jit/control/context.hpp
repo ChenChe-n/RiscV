@@ -6,6 +6,21 @@
 
 namespace cvm2::jit {
 
+    inline constexpr unsigned jump_table_bits = 15;
+    inline constexpr std::size_t jump_table_size = std::size_t{1} << jump_table_bits;
+
+    struct jump_table_entry {
+        std::uint64_t key_va = 0;
+        std::uint64_t code_rx_base = 0;
+        std::uint64_t link_version = 0;
+        std::uint64_t target_host = 0;
+    };
+    static_assert(sizeof(jump_table_entry) == 32);
+    static_assert(offsetof(jump_table_entry, key_va) == 0);
+    static_assert(offsetof(jump_table_entry, code_rx_base) == 8);
+    static_assert(offsetof(jump_table_entry, link_version) == 16);
+    static_assert(offsetof(jump_table_entry, target_host) == 24);
+
     // Stable host/JIT boundary. The backend uses offsetof rather than relying
     // on compiler-generated access sequences or a particular C++ ABI layout.
     struct jit_run_context {
@@ -36,7 +51,11 @@ namespace cvm2::jit {
         std::uint64_t link_slot_id = 0;          // native_links index that missed
         std::uint64_t stop_pc = 0xffffffffffffffffull; // run_until stop PC guard (~0 = disabled)
         std::uint64_t jalr_align_mask = 1;               // branch/jal/jalr target align mask (1 with C, 3 without C)
+        jump_table_entry* jump_table = nullptr;
     };
+    static_assert(offsetof(jit_run_context, jump_table) ==
+                  offsetof(jit_run_context, jalr_align_mask) + 8,
+                  "jump_table appended at end");
     enum exit_reason : std::uint64_t {
         exit_block_end       = 0,
         exit_tlb_miss        = 1,
@@ -44,6 +63,7 @@ namespace cvm2::jit {
         exit_store_retired   = 3,
         exit_link_miss       = 4,   // native jump link miss/version/target mismatch (C++ relink/resume)
         exit_chain_budget    = 5,   // native chain budget or stop_pc boundary exit (guest_pc = next target VA)
+        exit_jump_table_miss = 6,
     };
     static_assert(std::is_standard_layout_v<jit_run_context>);
     static_assert(offsetof(jit_run_context, x) == 0);

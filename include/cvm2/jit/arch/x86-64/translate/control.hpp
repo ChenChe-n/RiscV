@@ -24,6 +24,10 @@ namespace cvm2::jit::x86_64::translate {
         if ((in.op == guest_op::jal || in.op == guest_op::jalr) && in.funct3 != 0)
             return false;
 
+        constexpr bool kAllControlTableJump = false;
+        const bool use_jump_table = in.op == guest_op::jalr ||
+            (kAllControlTableJump && (in.op == guest_op::branch || in.op == guest_op::jal));
+
         const auto& c = e.native_link_ctx();
         constexpr unsigned rax = 0, rcx = 1, rdx = 2, r10 = 10, r11 = 11;
         e.load_mem64(r10, 13, c.va_page_base);
@@ -96,6 +100,53 @@ namespace cvm2::jit::x86_64::translate {
             slot_jumps.push_back(e.jmp_placeholder());
         }
 
+        if (use_jump_table) {
+            const auto table_stub_start = e.offset();
+            std::vector<std::size_t> miss_jumps;
+            std::vector<std::size_t> budget_jumps;
+            e.mov_rr(rdx, r11);
+            e.shr_imm(rdx, 1);
+            e.and_imm(rdx, static_cast<std::int32_t>(cvm2::jit::jump_table_size - 1));
+            e.shl_imm(rdx, 5);
+            e.load_mem64(rcx, 13, offsetof(jit_run_context, jump_table));
+            e.lea_base_index(rcx, rcx, rdx);
+            e.cmp_mem64_reg(rcx, offsetof(jump_table_entry, key_va), r11);
+            miss_jumps.push_back(e.jcc_placeholder(0x85));
+            e.load_mem64(rax, rcx, offsetof(jump_table_entry, code_rx_base));
+            e.test_rr(rax, rax);
+            miss_jumps.push_back(e.jcc_placeholder(0x84));
+            e.load_mem64(rdx, rcx, offsetof(jump_table_entry, link_version));
+            e.cmp_mem64_reg(rax, cvm2::jit::block_version_header_off, rdx);
+            miss_jumps.push_back(e.jcc_placeholder(0x85));
+            e.mov_rr(rdx, r11);
+            e.and_imm(rdx, -4096);
+            e.store_mem(13, c.va_page_base, rdx, 8);
+            e.cmp_mem64_reg(13, c.stop_pc, r11);
+            budget_jumps.push_back(e.jcc_placeholder(0x84));
+            e.cmp_imm(15, static_cast<std::int32_t>(cvm2::jit::chain_budget_instructions));
+            budget_jumps.push_back(e.jcc_placeholder(0x83));
+            e.load_mem64(rax, rcx, offsetof(jump_table_entry, target_host));
+            e.jmp_reg(rax);
+
+            const auto budget = e.offset();
+            for (auto p : budget_jumps) e.patch_rel32(p, budget);
+            e.store_mem(13, c.guest_pc, r11, 8);
+            e.set_exit_reason(c.exit_reason, cvm2::jit::exit_chain_budget);
+            e.store_mem(13, c.retired, 15, 8);
+            const auto to_ep1 = e.jmp_placeholder();
+            const auto miss = e.offset();
+            for (auto p : miss_jumps) e.patch_rel32(p, miss);
+            e.store_mem(13, c.guest_pc, r11, 8);
+            e.store_mem(13, c.indirect_target_va, r11, 8);
+            e.set_exit_reason(c.exit_reason, cvm2::jit::exit_jump_table_miss);
+            e.store_mem(13, c.retired, 15, 8);
+            const auto to_ep2 = e.jmp_placeholder();
+            const auto epilogue = e.offset();
+            e.patch_rel32(to_ep1, epilogue);
+            e.patch_rel32(to_ep2, epilogue);
+            e.exit_epilogue();
+            for (auto p : slot_jumps) e.patch_rel32(p, table_stub_start);
+        } else {
         const unsigned slot_count = in.op == guest_op::branch ? 2u : 1u;
         std::size_t slot_offsets[2]{};
         for (unsigned slot = 0; slot < slot_count; ++slot) {
@@ -152,6 +203,7 @@ namespace cvm2::jit::x86_64::translate {
             e.patch_rel32(slot_jumps[1], slot_offsets[0]);
         } else {
             e.patch_rel32(slot_jumps[0], slot_offsets[0]);
+        }
         }
         if (!misaligned_jumps.empty()) {
             const auto bail = e.offset();
