@@ -26,7 +26,9 @@ namespace cvm2::jit::frontend::riscv {
         mulw, divw, divuw, remw, remuw,
         // Zbb pure bit-manipulation (helper-based per plan 3C)
         andn, orn, xnor, min_s, min_u, max_s, max_u, rol, ror, rori,
-        clz, ctz, cpop, sext_b, sext_h, zext_h, rev8, orc_b
+        clz, ctz, cpop, sext_b, sext_h, zext_h, rev8, orc_b,
+        // Memory-ordering fence; appended to preserve existing numeric values.
+        fence_barrier
     };
 
     struct decoded_instruction {

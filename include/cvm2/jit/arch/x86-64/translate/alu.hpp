@@ -11,6 +11,11 @@ namespace cvm2::jit::x86_64::translate {
     inline bool alu(emitter& e, const frontend::riscv::decoded_instruction& in) {
         using frontend::riscv::guest_op;
 
+        if (in.op == guest_op::addi && in.rd == 0) {
+            e.retire();
+            return true;
+        }
+
         switch (in.op) {
         case guest_op::add:
         case guest_op::sub:

@@ -3,7 +3,7 @@
 /// RV64I 基本指令（含 32 位字运算 ADDW/SUBW/ADDIW/SLLW/SRLW/SRAW/
 /// SLLIW/SRLIW/SRAIW）与 RV64C 纯整数 ALU 解码：输出宿主无关的 decoded_instruction。
 /// 压缩的访存/分支/跳转/字运算/浮点/系统指令以及乘除、浮点/向量、CSR 等
-/// 仍不标记为 jit_able，由解释器执行。
+/// 仍不标记为 jit_able，由解释器执行；C.NOP/C.ADDI x0 hints 可作为纯 no-op JIT。
 
 #include <cstdint>
 
@@ -122,8 +122,8 @@ namespace cvm2::jit::frontend::riscv {
             return sign_extend(raw, 8) * 2;
         }
 
-        /// 解码 16 位压缩指令（quadrant != 3）。只把纯整数 ALU 标为 jit_able；
-        /// 其余合法指令按 guest_op 分类但留给解释器，保留编码与提示保持 invalid。
+        /// 解码 16 位压缩指令（quadrant != 3）。只把纯整数 ALU 和 C.NOP hints 标为 jit_able；
+        /// 其余合法指令按 guest_op 分类但留给解释器，保留编码保持 invalid。
         constexpr void decode_compressed(std::uint32_t inst, decoded_instruction& d) noexcept {
             const std::uint8_t quadrant = static_cast<std::uint8_t>(inst & 3u);
             const std::uint8_t funct3 = static_cast<std::uint8_t>((inst >> 13) & 7u);
@@ -188,8 +188,15 @@ namespace cvm2::jit::frontend::riscv {
             if (quadrant == 1) {
                 switch (funct3) {
                 case 0: // C.ADDI / C.NOP / hint
-                    if (rd == 0)
-                        return; // C.NOP (0x0001) 与 rd=x0 提示保持非 JIT
+                    if (rd == 0) {
+                        d.op = guest_op::addi;
+                        d.funct3 = 0;
+                        d.rd = 0;
+                        d.rs1 = 0;
+                        d.imm = 0;
+                        d.jit_able = true;
+                        return;
+                    }
                     d.op = guest_op::addi;
                     d.funct3 = 0;
                     d.rd = rd;
@@ -604,8 +611,11 @@ namespace cvm2::jit::frontend::riscv {
     template <class... Ext>
     constexpr decoded_instruction decode_for(std::uint32_t inst) noexcept {
         decoded_instruction d = decode(inst);
-        if (d.length != 4 || (inst & 3u) != 3u)
+        if (d.length != 4 || (inst & 3u) != 3u) {
+            if constexpr (!::cvm2::isa::has<::cvm2::isa::c, Ext...>)
+                d.jit_able = false;
             return d;
+        }
         const auto rd = static_cast<std::uint8_t>((inst >> 7) & 31);
         const auto rs1 = static_cast<std::uint8_t>((inst >> 15) & 31);
         const auto rs2 = static_cast<std::uint8_t>((inst >> 20) & 31);
@@ -613,6 +623,15 @@ namespace cvm2::jit::frontend::riscv {
         const auto funct7 = static_cast<std::uint8_t>((inst >> 25) & 0x7f);
         const auto imm12 = static_cast<std::uint32_t>(inst >> 20);
         const auto major = static_cast<std::uint8_t>(inst & 0x7f);
+
+        if (major == 0x0f) {
+            if (funct3 == 0 ||
+                (funct3 == 1 && ::cvm2::isa::has<::cvm2::isa::zifencei, Ext...>)) {
+                d.op = guest_op::fence_barrier;
+                d.jit_able = true;
+            }
+            return d;
+        }
 
         auto set_helper = [&](guest_op op, std::int64_t imm = 0) constexpr {
             d.op = op;

@@ -312,11 +312,11 @@ CVMT_CASE(rv64c_decode_load_store_exhaustive_fields) {
     //   Q0 C.LW/LD/SW/SD 4 * 8 * 8 * 32 = 8192
     //   Q2 C.LWSP/LDSP (rd != 0) 2 * 31 * 64 = 3968
     //   Q2 C.SWSP/SDSP 2 * 32 * 64 = 4096
-    // Total 16256 loads/stores; base ALU 15771 gives 32027 total jit_able C encodings.
+    // Total 16256 loads/stores; base ALU 15835 gives 32091 total jit_able C encodings.
     check(new_jit == 16256,
           std::format("expected 16256 jit_able C load/store encodings, got {}", new_jit));
-    check(total_jit == 32027,
-          std::format("expected 32027 jit_able C encodings in total, got {}", total_jit));
+    check(total_jit == 32091,
+          std::format("expected 32091 jit_able C encodings in total, got {}", total_jit));
 }
 
 CVMT_CASE(rv64c_decode_load_store_semantics_exhaustive) {

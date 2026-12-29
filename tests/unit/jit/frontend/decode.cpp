@@ -87,8 +87,13 @@ CVMT_CASE(riscv_decode_non_jit_groups) {
 
 CVMT_CASE(riscv_decode_compressed_and_invalid) {
     const auto compressed = decode(0x00000001);
-    check(compressed.length == 2 && compressed.op == guest_op::invalid && !compressed.jit_able,
-          "compressed instruction is length two and non-JIT");
+    check(compressed.length == 2 && compressed.op == guest_op::addi &&
+              compressed.rd == 0 && compressed.rs1 == 0 && compressed.imm == 0 &&
+              compressed.jit_able,
+          "C.NOP is a canonical JIT-able addi x0,x0,0");
+    check(!decode_for<cvm2::isa::rv64i>(0x0001).jit_able &&
+              decode_for<cvm2::isa::rv64i, cvm2::isa::c>(0x0001).jit_able,
+          "C.NOP JIT admission follows the configured C extension");
     check(decode(i(0x400, 0, 1, 0, 0x13)).op == guest_op::invalid,
           "illegal SLLI funct6 rejected");
     check(decode(i(0x220, 0, 5, 0, 0x13)).op == guest_op::invalid,

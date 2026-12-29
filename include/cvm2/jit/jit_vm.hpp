@@ -201,14 +201,13 @@ namespace cvm2::jit {
                 std::uint32_t full = 0;
                 std::memcpy(&full, host_page + page_off, sizeof(full));
                 raw = full;
-                // A 32-bit instruction whose major opcode is not one of the
-                // integer ALU/upper/load/store families is never translated
-                // (branches, jumps, CSRs, fences, atomics, ...). Skip the full
-                // decode and hand it straight to the interpreter; the opcode
-                // dispatch below cannot mark any other major opcode jit_able.
+                // Decode candidates from ALU/load/store/control/fence families;
+                // `decode_for` marks only extension-enabled JIT-able ops and the
+                // non-jit_able check below hands everything else to the interpreter.
                 switch (raw & 0x7fu) {
                 case 0x13: case 0x17: case 0x1b: case 0x03:
                 case 0x23: case 0x33: case 0x37: case 0x3b:
+                case 0x0f:
                     break;
                 case 0x63: case 0x6f: case 0x67:
                     if constexpr (native_branches)

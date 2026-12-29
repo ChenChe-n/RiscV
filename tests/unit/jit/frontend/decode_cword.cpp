@@ -36,7 +36,10 @@ bool expected_q1_jit(std::uint16_t raw) {
         if (rd == 2)
             return detail::c_addi16sp_imm(raw) != 0;
         return rd != 0 && detail::c_ci_simm(raw) != 0;
-    }    if (f3 == 0 || f3 == 2)
+    }
+    if (f3 == 0)
+        return true;
+    if (f3 == 2)
         return rd != 0;
     if (f3 == 1)
         return rd != 0;
@@ -105,7 +108,7 @@ CVMT_CASE(rv64c_q1_exhaustive_decode_and_word_differential) {
         values[0] = 0;
         compare_word(static_cast<std::uint16_t>(raw), d, values);
     }
-    check(jit_count == 9825, std::format("Q1 JIT count {}, expected 9825", jit_count));
+    check(jit_count == 9889, std::format("Q1 JIT count {}, expected 9889", jit_count));
     check(word_count == 2112, std::format("Q1 word count {}, expected 2112", word_count));
 }
 

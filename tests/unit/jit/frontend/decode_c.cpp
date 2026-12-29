@@ -214,7 +214,8 @@ namespace {
             const auto d = decode(raw);
             check(d.length == 2, std::format("C length must be 2 for {:#06x}", raw));
             check(d.jit_able, std::format("C ALU must be jit_able for {:#06x}", raw));
-            check(d.rd != 0, std::format("jit_able C ALU must not write x0: {:#06x}", raw));
+            check(d.rd != 0 || (d.op == guest_op::addi && d.rs1 == 0 && d.imm == 0),
+                  std::format("only canonical C.ADDI x0 no-op hints may have rd=0: {:#06x}", raw));
 
             for (unsigned i = 0; i < 32; ++i) {
                 const std::uint64_t value = i == 0 ? 0 : state[i];
@@ -284,7 +285,8 @@ CVMT_CASE(rv64c_decode_exhaustive_supported_set) {
             continue;
         }
         ++alu_count;
-        check(d.rd != 0, "jit_able C ALU must not target x0");
+        check(d.rd != 0 || (d.op == guest_op::addi && d.rs1 == 0 && d.imm == 0),
+              "only canonical C.ADDI x0 no-op hints may have rd=0");
         check(compressed_alu_op(d.op),
               "jit_able C instruction must map to a supported pure-integer ALU op");
         for (unsigned i = 1; i < 32; ++i)
@@ -296,7 +298,7 @@ CVMT_CASE(rv64c_decode_exhaustive_supported_set) {
     // 支持集计数（所有 jit_able 压缩编码，全部为 16 位）：
     //   ALU:
     //   C.ADDI4SPN   8 * 255            = 2040
-    //   C.ADDI      31 * 64             = 1984
+    //   C.ADDI      32 * 64             = 2048 (includes 64 rd=0 hints)
     //   C.LI        31 * 64             = 1984
     //   C.ADDI16SP  63  +  C.LUI 30*63  = 1953
     //   C.SRLI/C.SRAI/C.ANDI 3 * 8 * 64 = 1536
@@ -305,17 +307,17 @@ CVMT_CASE(rv64c_decode_exhaustive_supported_set) {
     //   C.MV/C.ADD  2 * 31 * 31         = 1922
     //   C.ADDIW     31 * 64             = 1984
     //   C.SUBW/ADDW 2 * 8 * 8           = 128
-    //   ALU total                       = 15771
+    //   ALU total                       = 15835
     //   Integer memory (newly JIT-enabled, verified in decode_cload.cpp):
     //   C.LW/LD/SW/SD 4 * 8 * 8 * 32    = 8192
     //   C.LWSP/LDSP (rd != 0) 2 * 31 * 64 = 3968
     //   C.SWSP/SDSP 2 * 32 * 64         = 4096
     //   Memory total                    = 16256
-    //   Grand total                     = 32027
-    check(jit_count == 32027,
-          std::format("expected 32027 jit_able RV64C encodings, got {}", jit_count));
-    check(alu_count == 15771,
-          std::format("expected 15771 jit_able RV64C ALU encodings, got {}", alu_count));
+    //   Grand total                     = 32091
+    check(jit_count == 32091,
+          std::format("expected 32091 jit_able RV64C encodings, got {}", jit_count));
+    check(alu_count == 15835,
+          std::format("expected 15835 jit_able RV64C ALU encodings, got {}", alu_count));
     check(memory_count == 16256,
           std::format("expected 16256 jit_able RV64C memory encodings, got {}", memory_count));
 }
@@ -426,20 +428,28 @@ CVMT_CASE(rv64c_decode_non_jit_classification) {
         return d;
     };
 
-    // c.nop (0x0001) 必须保持与既有 decode.cpp 相同的 invalid/non-JIT 结果。
+    // C.NOP and canonical C.ADDI x0 hints JIT as a canonical no-op.
     check(ci(0, 0, 0) == 0x0001, "encoder must produce canonical C.NOP 0x0001");
     {
-        const auto d = expect_non_jit(0x0001, guest_op::invalid);
-        check(d.rd == 0 && d.rs1 == 0 && d.rs2 == 0 && d.imm == 0, "C.NOP metadata");
+        const auto d = decode(0x0001);
+        check(d.length == 2 && d.op == guest_op::addi && d.jit_able && d.rd == 0 &&
+                  d.rs1 == 0 && d.imm == 0,
+              "C.NOP decodes as a JIT-able canonical no-op");
     }
     {
-        const auto d = decode(0x00000001u); // 既有 32 位取值形式的同一编码
-        check(d.length == 2 && d.op == guest_op::invalid && !d.jit_able,
-              "decode(0x00000001) stays length-2 non-JIT invalid");
+        const auto d = decode(0x00000001u); // 32-bit fetch form of the same encoding
+        check(d.length == 2 && d.op == guest_op::addi && d.jit_able && d.rd == 0 &&
+                  d.rs1 == 0 && d.imm == 0,
+              "decode(0x00000001) is a JIT-able canonical no-op");
     }
 
-    // Hints（rd=x0，以及移位量为 0 的 C.SLLI 等）：非 JIT，保持 invalid。
-    expect_non_jit(ci(0, 0, 1), guest_op::invalid);
+    // Every C.ADDI x0 immediate hint is canonicalized to the same JIT no-op.
+    for (unsigned imm6 = 0; imm6 < 64; ++imm6) {
+        const auto d = decode(ci(0, 0, imm6));
+        check(d.length == 2 && d.op == guest_op::addi && d.jit_able && d.rd == 0 &&
+                  d.rs1 == 0 && d.imm == 0,
+              std::format("C.ADDI x0 hint imm={} decodes as a JIT-able canonical no-op", imm6));
+    }
     expect_non_jit(ci(2, 0, 1), guest_op::invalid);
     expect_non_jit(ci(3, 0, 1), guest_op::invalid);
     expect_non_jit(ci_q2(0, 0, 1), guest_op::invalid);

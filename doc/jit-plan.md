@@ -17,10 +17,13 @@
 - 未命中时：若前一条指令已在 JIT 块中且不是分支，把该块尾部陷阱替换为
   “新指令+陷阱”；否则新建块。非 JIT 指令：块在它之前结束退出，解释器执行该指令；
   下一条未缓存指令新建块。
-- 可 JIT 指令（首版）：RV64I 基本整数 ALU/移位/比较、LUI、AUIPC、load/store
-  （走 JIT TLB 快路径）。复杂纯计算（乘除、Zba/Zbb/Zbs/Zicond 等）后续可经
-  helper 调用后继续块内；其余（分支/跳转、CSR/系统、fence、WFI/ecall/ebreak、
-  原子、浮点/向量、MMIO、跨页/非对齐等）按非 JIT 指令由解释器执行。
+- 可 JIT 指令：RV64I 基本整数 ALU/移位/比较、LUI、AUIPC、load/store（走 JIT TLB 快路径）、
+  压缩整数 ALU 与整数 load/store、M/Zbb 纯计算 helper（对应扩展在 `Ext...` 中启用时）；
+  C.NOP / `C.ADDI x0` 提示规范化为无寄存器读写的块内 no-op（`decode_for` 仅在 `isa::c`
+  启用时放行压缩 `jit_able`）；x86-64 原生链分支/跳转见下方 2026-12-29 条款，`fence`
+  （`0x0f` funct3=0）与 Zifencei 启用时的 `fence.i` 内联为仅退休计数、留在原生链内继续执行。
+  其余（CSR/系统、SFENCE.VMA、WFI/ecall/ebreak、原子、cbo.*、浮点/向量、MMIO、
+  跨页/非对齐等）按非 JIT 指令由解释器执行。
 - **【2026-12-29 用户新指令取代原 5A】JIT 分支与 JIT 块直接跳转**（支持后端，首版 x86-64；
   不支持的后端保留默认解释器回退）：条件分支（含压缩分支）、`jal`、`jalr`（含 `c.j`/`c.jr`/`c.jalr`）
   编译进 JIT 机器码执行，不再回退解释器；块以控制转移指令作为收尾指令，提供 JIT→JIT 原生直接跳转链。
