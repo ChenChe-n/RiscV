@@ -1,9 +1,8 @@
 #pragma once
 
-/// Request the best documented user-mode timer precision while a VM is alive.
-/// Windows has a process-wide timer-period request; Linux timer slack belongs to
-/// the calling thread, so VM construction and destruction should stay on the same
-/// thread. Other platforms intentionally use a no-op implementation.
+/// VM 存活期间请求平台能提供的最高用户态计时器精度。
+/// Windows 是进程级周期请求；Linux 的 timer slack 属于调用线程，
+/// 因此 VM 应在构造它的线程上使用和析构。其他平台显式 no-op。
 
 #include <atomic>
 #include <utility>
@@ -33,8 +32,8 @@ namespace cvm2::platform {
         };
 
         inline precision_state& process_state() noexcept {
-            // Intentionally retain this tiny state until process exit. It avoids
-            // static destruction ordering and stays balanced across late VM teardown.
+            // 故意把这点状态留到进程退出：避免静态析构顺序问题，
+            // 迟到的 VM 析构也仍能正确配对。
             static auto* state = new precision_state;
             return *state;
         }
@@ -55,9 +54,9 @@ namespace cvm2::platform {
             auto& state = process_state();
             state_lock lock{state};
             if (state.references == 0) {
-                // timeBeginPeriod(1) is the documented minimum-resolution request.
-                // Windows 10 2004+ applies it per process; Windows 11 may ignore it
-                // for fully occluded/minimized processes, per the platform contract.
+                // timeBeginPeriod(1) 是文档规定的最小分辨率请求。
+                // Windows 10 2004+ 仅对本进程生效；Windows 11 对完全遮挡/
+                // 最小化进程可能忽略，这是平台契约。
                 if (timeBeginPeriod(1) != TIMERR_NOERROR)
                     return false;
                 state.active = true;
@@ -137,7 +136,7 @@ namespace cvm2::platform {
 
     } // namespace detail
 
-    /// Move-only reference-counted lifetime for the platform timer request.
+    /// 只可移动的平台计时器精度作用域；引用计数保证嵌套 VM 正确配对。
     class timer_precision_scope {
     public:
         timer_precision_scope() noexcept : active_(detail::acquire_precision()) {}

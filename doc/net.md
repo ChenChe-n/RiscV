@@ -67,9 +67,9 @@ destination-unreachable，诚实报不可达，不假装成功。回应按 NAT �
 挂上真实后端，整机不再可复现——帧是外部输入。要逐字节复现的场合
 必须不设 `CVM_NET`。
 
-`grep -rn "sys/socket\|winsock2\|windows.h" include/` 必须为空：平台
-差异只允许出现在 `examples/linux-console/net/` 的两个绑定文件里。NAT 本体在 Windows 与
-Linux 上必须逐位一致。
+网络的平台差异只允许出现在 `examples/linux-console/net/` 的两个绑定
+文件里；设备与 NAT 本体不引入系统头。NAT 本体在 Windows 与 Linux 上
+必须逐位一致。
 
 DNS 阻塞：解析是同步的，宿主 resolver 慢时客户机停在那里等。console
 是单线程同步循环，这是设计内的行为，不是卡死。

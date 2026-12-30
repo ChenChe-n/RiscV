@@ -20,7 +20,7 @@ if(WIN32)
     target_link_libraries(cvm INTERFACE winmm)
 endif()
 
-# JIT 代码双映射平台绑定（主库零 OS 头，宿主侧编译进平台库）
+# JIT 代码双映射平台绑定（JIT 接口零 OS 头，宿主侧实现编译进平台库）
 if(WIN32)
     set(CVM_JIT_PLATFORM_SOURCE examples/linux-console/jit/jit_mem_win.cpp)
 else()
