@@ -254,7 +254,7 @@ CVMT_CASE(struct_checks) {
     /// 在给定 pc 上放一条指令并单步；返回是否得到指定类型的陷入
     template <class Ex, class... Ext>
     bool steps_to_trap(std::uint64_t pc, std::uint32_t inst, std::uint16_t width) {
-        cvm2::vm<Ext...> machine{mem_size};
+        cvm2::test_vm<Ext...> machine{mem_size};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(pc);
         if (width == 2)
             machine.mem().template store<std::uint16_t>(base, static_cast<std::uint16_t>(inst));
@@ -267,7 +267,7 @@ CVMT_CASE(struct_checks) {
     /// 放一条指令单步后取 pc；抛异常返回 0
     template <class... Ext>
     std::uint64_t step_pc(std::uint32_t inst, std::uint16_t width) {
-        cvm2::vm<Ext...> machine{mem_size};
+        cvm2::test_vm<Ext...> machine{mem_size};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         if (width == 2)
             machine.mem().template store<std::uint16_t>(base, static_cast<std::uint16_t>(inst));
@@ -298,7 +298,7 @@ CVMT_CASE(behavior_checks) {
         check(steps_to_trap<cvm2::misaligned_fetch, rv32, isa::c>(base + 1, addi, 4),
               "启用 C：pc 奇数应报 misaligned_fetch");
         {
-            cvm2::vm<rv32, isa::c> machine{mem_size};
+            cvm2::test_vm<rv32, isa::c> machine{mem_size};
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base + 2);
             machine.mem().template store<std::uint32_t>(base + 2, addi);
             machine.step();
@@ -311,7 +311,7 @@ CVMT_CASE(behavior_checks) {
               "未启用 Zicsr：csrrw 应报非法指令");
         // 启用 Zicsr：能执行并读到 mscratch
         {
-            cvm2::vm<rv32, isa::zicsr> machine{mem_size};
+            cvm2::test_vm<rv32, isa::zicsr> machine{mem_size};
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.regs().csr.write(0x340, 0x1234'5678u);
             machine.mem().template store<std::uint32_t>(base, csrrw);
@@ -328,7 +328,7 @@ CVMT_CASE(behavior_checks) {
         check(steps_to_trap<cvm2::illegal_instruction, rv32>(base, mul, 4),
               "未启用 M：mul 应报非法指令");
         {
-            cvm2::vm<rv32, isa::m> machine{mem_size};
+            cvm2::test_vm<rv32, isa::m> machine{mem_size};
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.regs().x.st(6, 0xFFFF'FFFFu);
             machine.regs().x.st(7, 2u);
@@ -353,7 +353,7 @@ CVMT_CASE(behavior_checks) {
 
         // RV64 的 Q0/3 是 C.LD，不能被 C.FLW 顶掉
         {
-            cvm2::vm<rv64, isa::f, isa::d, isa::c> machine{mem_size};
+            cvm2::test_vm<rv64, isa::f, isa::d, isa::c> machine{mem_size};
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.regs().x.st(8, base + 16);
             machine.mem().template store<std::uint16_t>(base, 0x6000u); // c.ld x8, 0(x8)
@@ -372,7 +372,7 @@ CVMT_CASE(behavior_checks) {
               "RV32 启用 A：amoadd.d 仍应非法（只有 RV64 注册）");
 
         {
-            cvm2::vm<rv32, isa::a> machine{mem_size};
+            cvm2::test_vm<rv32, isa::a> machine{mem_size};
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
             machine.regs().x.st(5, 0x100);
             machine.regs().x.st(6, 5);
@@ -419,7 +419,7 @@ CVMT_CASE(behavior_checks) {
                   base, csrr_timeh, 4),
               "RV64 上 timeh 是保留地址，应报非法指令");
         {
-            cvm2::vm<rv32, isa::zicsr, isa::zicntr> machine{mem_size};
+            cvm2::test_vm<rv32, isa::zicsr, isa::zicntr> machine{mem_size};
             const std::uint32_t addi0 = enc::I::encode(0x13, 0, 0, 0, 0);
             for (int i = 0; i < 10; ++i) {
                 machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
@@ -494,7 +494,7 @@ CVMT_CASE(behavior_checks) {
         }
         // 计数器是每台机器自己的状态，两台机器互不干扰
         {
-            cvm2::vm<rv32, isa::zicsr, isa::zicntr> a{mem_size}, b{mem_size};
+            cvm2::test_vm<rv32, isa::zicsr, isa::zicntr> a{mem_size}, b{mem_size};
             const std::uint32_t addi0 = enc::I::encode(0x13, 0, 0, 0, 0);
             for (auto* m : {&a, &a, &a, &b}) {
                 m->regs().pc = static_cast<decltype(m->regs().pc)>(base);
@@ -506,7 +506,7 @@ CVMT_CASE(behavior_checks) {
         }
         // RV64 的 rdtime 直接给出完整 64 位，不需要 *h
         {
-            cvm2::vm<rv64, isa::zicsr, isa::zicntr> machine{mem_size};
+            cvm2::test_vm<rv64, isa::zicsr, isa::zicntr> machine{mem_size};
             machine.regs().ctr.time_frozen = true;
             machine.regs().ctr.time_base   = 0x1'0000'0042ull;
             machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);

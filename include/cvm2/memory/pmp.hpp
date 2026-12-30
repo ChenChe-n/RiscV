@@ -103,6 +103,26 @@ namespace cvm2::detail::memory {
 
         /// pa 处的这一类访问在 p 级是否允许
         bool check(std::uint64_t pa, pmp_access acc, mode p) const noexcept {
+            return check_bits(pa, need(acc), p);
+        }
+
+        /// Every byte in [pa, pa + len) must allow this permission. A range
+        /// wholly decided by its first overlapping entry needs only one scan
+        /// over the fixed PMP table; partial/priority-overlap cases keep the
+        /// byte-exact behavior through the original point check.
+        bool check_range(std::uint64_t pa, std::uint64_t len,
+                         pmp_access acc, mode p) const noexcept {
+            return check_range_bits(pa, len, need(acc), p);
+        }
+
+        /// CMO management accepts either read or write permission per byte.
+        bool check_read_or_write_range(std::uint64_t pa, std::uint64_t len,
+                                       mode p) const noexcept {
+            return check_range_bits(pa, len, r | w, p);
+        }
+
+    private:
+        bool check_bits(std::uint64_t pa, std::uint8_t required, mode p) const noexcept {
             if (live_ == 0)
                 return p == mode_m;
 
@@ -114,12 +134,47 @@ namespace cvm2::detail::memory {
                 // 命中即定论：机器模式只被锁定条目约束
                 if (p == mode_m && (c & l) == 0)
                     return true;
-                return (c & need(acc)) != 0;
+                return (c & required) != 0;
             }
             return p == mode_m;
         }
 
-    private:
+        bool check_range_bits(std::uint64_t pa, std::uint64_t len,
+                              std::uint8_t required, mode p) const noexcept {
+            if (len == 0)
+                return true;
+            if (len > ~std::uint64_t{0} - pa)
+                return false;
+            if (live_ == 0)
+                return p == mode_m;
+
+            for (unsigned i = 0; i < pmp_entries; ++i) {
+                const std::uint64_t size = size_[i];
+                if (size == 0)
+                    continue;
+                const std::uint64_t base = base_[i];
+                const bool starts_inside = pa >= base && pa - base < size;
+                const bool entry_starts_inside = pa < base && base - pa < len;
+                if (!starts_inside && !entry_starts_inside)
+                    continue;
+
+                // Since this is the first entry overlapping the request, it
+                // decides every byte when it contains the whole range.
+                if (starts_inside && len <= size - (pa - base)) {
+                    const std::uint8_t c = cfg_[i];
+                    return p == mode_m && (c & l) == 0 ? true : (c & required) != 0;
+                }
+
+                // A partial first overlap can leave bytes for later entries
+                // (or the M-mode default), so preserve exact priority semantics.
+                for (std::uint64_t offset = 0; offset < len; ++offset)
+                    if (!check_bits(pa + offset, required, p))
+                        return false;
+                return true;
+            }
+            return p == mode_m;
+        }
+
         static constexpr std::uint8_t need(pmp_access acc) noexcept {
             return acc == pmp_access::read  ? r
                    : acc == pmp_access::write ? w
@@ -207,6 +262,16 @@ namespace cvm2::detail::memory {
         /// 取指按取指一侧的级判，数据访问按数据一侧的级判
         bool allows(std::uint64_t pa, pmp_access acc, bool as_code) const noexcept {
             return file_.check(pa, acc, as_code ? code_ : data_);
+        }
+
+        bool allows_range(std::uint64_t pa, std::uint64_t len,
+                          pmp_access acc, bool as_code) const noexcept {
+            return file_.check_range(pa, len, acc, as_code ? code_ : data_);
+        }
+
+        bool allows_read_or_write_range(std::uint64_t pa, std::uint64_t len,
+                                        bool as_code) const noexcept {
+            return file_.check_read_or_write_range(pa, len, as_code ? code_ : data_);
         }
 
     private:

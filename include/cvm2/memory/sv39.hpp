@@ -237,6 +237,20 @@ namespace cvm2::detail::memory {
             return translate(va, acc);
         }
 
+        /// JIT query uses the interpreter translation cache while rechecking
+        /// permissions against the current context, just like load/store hits.
+        phys_result jit_phys_of(std::uint64_t va, page_fault::access acc) const {
+            const mode who = acc == page_fault::access::instruction ? ctx_.current() : ctx_.accessor();
+            if (!translates(who))
+                return ok_phys(va);
+            if (const entry* e = lookup_traced(va)) {
+                if (auto err = check_permission(e->pte, acc, va))
+                    return {0, std::move(err)};
+                return ok_phys(e->pa | (va & (page_size - 1)));
+            }
+            return translate(va, acc);
+        }
+
         phys_result translate(std::uint64_t va, page_fault::access acc) const {
             if constexpr (Debug::has_translate) {
                 ++debug_->translate.value.page_walks;

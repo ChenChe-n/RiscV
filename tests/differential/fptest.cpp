@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "cvm2/cvm2.hpp"
+#include "framework/test_vm.hpp"
 
 namespace {
 
@@ -417,7 +418,7 @@ namespace {
                             const std::string& data,
                             std::uint64_t      end_pc,
                             std::size_t        out_len) {
-        cvm2::vm<Ext...> machine{kMemSize};
+        cvm2::test_vm<Ext...> machine{kMemSize};
         machine.mem().write(kBase, text.data(), text.size());
         machine.mem().write(kData, data.data(), data.size());
         machine.regs().pc = kBase;

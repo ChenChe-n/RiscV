@@ -50,7 +50,15 @@ namespace cvm2::debug {
                 r.err = std::move(t);
                 return r;
             }
-            ++r.steps;
+            // JIT machines may retire several instructions in one block entry.
+            // Charge the budget for all of them; plain interpreters report no
+            // total and are charged exactly one step here like before.
+            if constexpr (requires { m.last_total_steps(); }) {
+                const auto n = m.last_total_steps();
+                r.steps += n != 0 ? n : 1;
+            } else {
+                ++r.steps;
+            }
         }
         return r;
     }
@@ -59,7 +67,11 @@ namespace cvm2::debug {
     /// 的死循环标签，pc 落上去即视为跑完，那条自跳不执行。
     template <class VM>
     report run_until(VM& m, std::uint64_t stop_pc, std::uint64_t max_steps) {
+        if constexpr (requires { m.set_jit_stop_pc(stop_pc); })
+            m.set_jit_stop_pc(stop_pc);
         auto r = for_each_step(m, [&](std::uint64_t pc) { return pc != stop_pc; }, max_steps);
+        if constexpr (requires { m.set_jit_stop_pc(std::uint64_t{0}); })
+            m.set_jit_stop_pc(~std::uint64_t{0});
         if (r.how == stop::visitor)
             r.how = stop::reached;
         return r;

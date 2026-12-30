@@ -16,7 +16,7 @@ namespace {
 
     template <class... Ext>
     std::uint64_t run(std::uint32_t inst, std::uint64_t a, std::uint64_t b = 0) {
-        cvm2::vm<Ext...> machine{0x4000};
+        cvm2::test_vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         machine.regs().x.st(6, a);
         machine.regs().x.st(7, b);
@@ -38,7 +38,7 @@ namespace {
 
     template <class... Ext>
     bool illegal(std::uint32_t inst) {
-        cvm2::vm<Ext...> machine{0x4000};
+        cvm2::test_vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         constexpr std::uint64_t destination_before = 0xA5A5'5A5A'D3C7'19E1ull;
         machine.regs().x.st(5, destination_before);

@@ -14,14 +14,14 @@ namespace {
     namespace reg = cvm2::detail::reg;
     namespace exec = cvm2::detail::exec;
 
-    using bare_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::supm>;
-    using atomic_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using bare_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::supm>;
+    using atomic_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                               isa::a, isa::supm>;
-    using fp_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using fp_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                           isa::f, isa::d, isa::supm>;
-    using cmo_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using cmo_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                            isa::zicboz, isa::supm>;
-    using paged_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using paged_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                              isa::sv39, isa::supm>;
     using regs32 = cvm2::vcpu<isa::rv32i, isa::zicsr, isa::mode_s, isa::mode_u,
                              isa::supm>::regs_t;

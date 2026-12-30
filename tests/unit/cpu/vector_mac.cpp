@@ -9,10 +9,10 @@
 namespace {
     using cvm2test::check;
     namespace isa = cvm2::isa;
-    using vm64 = cvm2::vm<isa::rv64i, isa::v>;
-    using vm64_zvkt = cvm2::vm<isa::rv64i, isa::v, isa::zvkt>;
-    using vm32 = cvm2::vm<isa::rv32i, isa::v>;
-    using vm_plain = cvm2::vm<isa::rv64i>;
+    using vm64 = cvm2::test_vm<isa::rv64i, isa::v>;
+    using vm64_zvkt = cvm2::test_vm<isa::rv64i, isa::v, isa::zvkt>;
+    using vm32 = cvm2::test_vm<isa::rv32i, isa::v>;
+    using vm_plain = cvm2::test_vm<isa::rv64i>;
     constexpr std::uint64_t code = 0x1000;
 
     constexpr std::uint32_t vsetvli(unsigned rd, unsigned rs1, unsigned vtype) {

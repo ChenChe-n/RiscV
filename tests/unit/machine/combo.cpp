@@ -93,11 +93,11 @@ namespace {
     // ---- 机器形态 ----------------------------------------------------------
 
     /// 分页 + 串口 + 块设备：MMIO 访问要先过页表再命中窗口
-    using paged_dev_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::sv39, isa::mode_s, isa::mode_u,
+    using paged_dev_t = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::sv39, isa::mode_s, isa::mode_u,
                                 isa::vio_uart, isa::vio_virtio_blk>;
 
     /// 分页 + 浮点：浮点访存要在 MPRV 降权之下过权限判定
-    using paged_fp_t = cvm2::vm<isa::rv64i, isa::f, isa::zicsr, isa::sv39, isa::mode_s,
+    using paged_fp_t = cvm2::test_vm<isa::rv64i, isa::f, isa::zicsr, isa::sv39, isa::mode_s,
                                isa::mode_u, isa::zifencei>;
 
     static_assert(paged_dev_t::windowed);

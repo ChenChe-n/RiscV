@@ -80,8 +80,12 @@ namespace {
 
     template <class... Ext>
     fdt_props props_for() {
-        cvm2::vm<Ext...> machine{0x1000};
-        return fdt_props{cvm2::dt::generate(machine)};
+        cvm2::test_vm<Ext...> machine{0x1000};
+        // dt::generate takes vm<Ext...>&: unwrap the JIT alias, pass the plain VM.
+        if constexpr (cvm2::cvm_test_jit_enabled)
+            return fdt_props{cvm2::dt::generate(machine.inner())};
+        else
+            return fdt_props{cvm2::dt::generate(machine)};
     }
 }
 

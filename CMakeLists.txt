@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(CVM_BUILD_TESTS "Build CVM tests and benchmarks" ON)
 option(CVM_BUILD_EXAMPLES "Build CVM examples" ON)
+option(CVM_TEST_JIT "Route test vm aliases through jit_vm (31C)" OFF)
 
 # 库接口头文件由宿主使用，浮点实现由 Berkeley SoftFloat 提供
 add_subdirectory(third_party/berkeley-softfloat-3)
@@ -14,6 +15,15 @@ add_subdirectory(third_party/berkeley-softfloat-3)
 add_library(cvm INTERFACE)
 target_include_directories(cvm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(cvm INTERFACE BerkeleySoftFloat::softfloat)
+
+# JIT 代码双映射平台绑定（主库零 OS 头，宿主侧编译进平台库）
+if(WIN32)
+    set(CVM_JIT_PLATFORM_SOURCE examples/linux-console/jit/jit_mem_win.cpp)
+else()
+    set(CVM_JIT_PLATFORM_SOURCE examples/linux-console/jit/jit_mem_posix.cpp)
+endif()
+add_library(cvm_jit_platform STATIC ${CVM_JIT_PLATFORM_SOURCE})
+target_link_libraries(cvm_jit_platform PUBLIC cvm)
 
 if(CVM_BUILD_TESTS)
     enable_testing()

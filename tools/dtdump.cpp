@@ -21,7 +21,8 @@ int main(int argc, char** argv) {
                          isa::f, isa::d, isa::zihpm, isa::smstateen, isa::zifencei,
                          isa::sv39, isa::mode_s, isa::mode_u, isa::vio_uart,
                          isa::vio_plic, isa::vio_msip, isa::vio_mtime,
-                         isa::vio_mtimecmp, isa::vio_virtio_blk, isa::vio_virtio_rng>;
+                         isa::vio_mtimecmp, isa::vio_goldfish_rtc,
+                         isa::vio_virtio_blk, isa::vio_virtio_rng>;
     static_assert(vm_t::windowed);
 
     vm_t m{0xC000'0000ull};

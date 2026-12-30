@@ -10,7 +10,10 @@
 /// 服务完请求、写完 used 环、置起中断位，然后才轮到下一条指令。
 /// 字节序按小端（客户机与宿主一致），无障栅可用。
 
+#include <algorithm>
+#include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -114,8 +117,8 @@ namespace cvm2 {
             dma_write_ = w;
         }
 
-        /// 关联宿主文件：现有内容读入为背板，文件不存在则建空盘。
-        /// 此后写请求穿写到文件，落盘请求刷宿主缓冲——flush 的语义就此落地。
+        /// 关联宿主文件：记录容量并按请求直接读写文件，不把整盘载入内存；
+        /// 写请求穿写到文件，落盘请求刷宿主缓冲。文件不存在则建空盘。
         /// 应先关联文件再定容量；关联后手工改背板不会同步到文件
         bool attach_file(const std::string& path) {
             std::FILE* f = std::fopen(path.c_str(), "r+b");
@@ -134,12 +137,8 @@ namespace cvm2 {
             if (file_ != nullptr)
                 std::fclose(file_);
             file_ = f;
-            const auto bytes = static_cast<std::size_t>(n);
-            disk_.resize(bytes); // resize 即清零新位，短读的部分按零处理
-            if (bytes != 0) {
-                seek_file(0);
-                std::fread(disk_.data(), 1, bytes, f);
-            }
+            file_bytes_ = n;
+            disk_.clear(); // 文件背板按需读写，不把整张大盘常驻宿主内存
             return true;
         }
 
@@ -150,12 +149,23 @@ namespace cvm2 {
         /// 背板容量，单位扇区。分配即清零
         void set_sectors(std::uint64_t n) {
             disk_.assign(static_cast<std::size_t>(n) * sector_size, std::byte{0});
+            file_bytes_ = disk_.size();
         }
         std::uint64_t sectors() const noexcept {
-            return disk_.size() / sector_size;
+            return (file_ != nullptr && disk_.empty() ? file_bytes_ : disk_.size()) /
+                   sector_size;
         }
-        /// 背板直接视图：宿主预置数据、校验结果都用它
-        std::vector<std::byte>& disk() noexcept {
+        /// 背板直接视图：显式请求时才把文件背板物化到内存；正常块请求不调用它
+        std::vector<std::byte>& disk() {
+            if (file_ != nullptr && disk_.empty() && file_bytes_ != 0) {
+                disk_.resize(static_cast<std::size_t>(file_bytes_));
+                seek_file(0);
+                const std::size_t bytes = disk_.size();
+                const std::size_t got = std::fread(disk_.data(), 1, bytes, file_);
+                if (got < bytes)
+                    std::fill(disk_.begin() + static_cast<std::ptrdiff_t>(got), disk_.end(),
+                              std::byte{0});
+            }
             return disk_;
         }
 
@@ -311,21 +321,26 @@ namespace cvm2 {
 
         /// 文件偏移一律按 64 位定位：Windows 的 fseek 把偏移截成 32 位，
         /// 超过 2 GiB 的写请求会落到盘头而不是目标扇区，直接毁掉文件系统
-        void seek_file(std::uint64_t off) noexcept {
+        bool seek_file(std::uint64_t off) noexcept {
 #ifdef _WIN32
-            ::_fseeki64(file_, static_cast<__int64>(off), SEEK_SET);
+            return ::_fseeki64(file_, static_cast<__int64>(off), SEEK_SET) == 0;
 #else
-            ::fseeko(file_, static_cast<off_t>(off), SEEK_SET);
+            return ::fseeko(file_, static_cast<off_t>(off), SEEK_SET) == 0;
 #endif
         }
 
         /// 穿写背板区间到宿主文件；未关联文件时无事可做。
         /// 偏移超出文件现长时按需扩展——中间的空隙读作零
-        void write_back(std::uint64_t off, std::uint64_t len) {
+        bool write_back(std::uint64_t off, const void* data, std::uint64_t len) {
             if (file_ == nullptr || len == 0)
-                return;
-            seek_file(off);
-            std::fwrite(disk_.data() + off, 1, static_cast<std::size_t>(len), file_);
+                return true;
+            return seek_file(off) &&
+                   std::fwrite(data, 1, static_cast<std::size_t>(len), file_) == len;
+        }
+
+        bool read_back(std::uint64_t off, void* data, std::uint64_t len) {
+            return file_ != nullptr && seek_file(off) &&
+                   std::fread(data, 1, static_cast<std::size_t>(len), file_) == len;
         }
 
         void flush_file() {
@@ -397,7 +412,9 @@ namespace cvm2 {
             if ((status.flags & d_write) == 0 || status.len < 1)
                 return out;
 
-            const std::uint64_t disk_bytes = disk_.size();
+            const std::uint64_t disk_bytes = file_ != nullptr && disk_.empty()
+                                                 ? file_bytes_
+                                                 : disk_.size();
             std::uint64_t       pos        = h.sector * sector_size;
             out.status                     = s_ok;
 
@@ -407,8 +424,22 @@ namespace cvm2 {
                         const descriptor& d = descs[k];
                         if ((d.flags & d_write) == 0 || pos + d.len > disk_bytes)
                             out.status = s_ioerr;
-                        else if (!dma_out(d.addr, disk_.data() + pos, d.len))
+                        else if (file_ != nullptr && disk_.empty()) {
+                            std::array<std::byte, 64 * 1024> chunk{};
+                            std::uint32_t copied = 0;
+                            while (copied < d.len) {
+                                const auto count = static_cast<std::uint32_t>(
+                                    std::min<std::uint64_t>(chunk.size(), d.len - copied));
+                                if (!read_back(pos + copied, chunk.data(), count) ||
+                                    !dma_out(d.addr + copied, chunk.data(), count)) {
+                                    out.status = s_ioerr;
+                                    break;
+                                }
+                                copied += count;
+                            }
+                        } else if (!dma_out(d.addr, disk_.data() + pos, d.len)) {
                             out.status = s_ioerr;
+                        }
                         pos += d.len;
                     }
                     out.len = static_cast<std::uint32_t>(pos - h.sector * sector_size);
@@ -418,10 +449,23 @@ namespace cvm2 {
                         const descriptor& d = descs[k];
                         if ((d.flags & d_write) != 0 || pos + d.len > disk_bytes)
                             out.status = s_ioerr;
-                        else if (!dma_in(d.addr, disk_.data() + pos, d.len))
+                        else if (file_ != nullptr && disk_.empty()) {
+                            std::array<std::byte, 64 * 1024> chunk{};
+                            std::uint32_t copied = 0;
+                            while (copied < d.len) {
+                                const auto count = static_cast<std::uint32_t>(
+                                    std::min<std::uint64_t>(chunk.size(), d.len - copied));
+                                if (!dma_in(d.addr + copied, chunk.data(), count) ||
+                                    !write_back(pos + copied, chunk.data(), count)) {
+                                    out.status = s_ioerr;
+                                    break;
+                                }
+                                copied += count;
+                            }
+                        } else if (!dma_in(d.addr, disk_.data() + pos, d.len) ||
+                                   !write_back(pos, disk_.data() + pos, d.len)) {
                             out.status = s_ioerr;
-                        else
-                            write_back(pos, d.len);
+                        }
                         pos += d.len;
                     }
                     break;
@@ -496,6 +540,7 @@ namespace cvm2 {
 
         /// 宿主文件背板；未关联时为空，背板只是内存
         std::FILE*             file_ = nullptr;
+        std::uint64_t          file_bytes_ = 0;
         std::vector<std::byte> disk_;
     };
 

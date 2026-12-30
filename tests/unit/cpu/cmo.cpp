@@ -17,6 +17,11 @@ namespace {
     constexpr std::uint32_t op(std::uint32_t base, unsigned rs1 = 0) {
         return base | ((rs1 & 31u) << 15);
     }
+
+    struct cmo_test_window {
+        static constexpr std::uint64_t base_addr = 0x3000;
+        static constexpr std::uint64_t window_size = 0x1000;
+    };
 }
 
 CVMT_CASE(cmo_encodings_and_feature_gating) {
@@ -49,7 +54,7 @@ CVMT_CASE(cmo_isa_gating_has_no_instance_storage) {
 CVMT_CASE(cbo_zero_clears_physical_aligned_block) {
     constexpr std::uint64_t pc = 0x1000;
     constexpr std::uint64_t target = 0x1087;
-    cvm2::vm<isa::rv64i, isa::a, isa::zicboz> machine{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::a, isa::zicboz> machine{0x4000};
     machine.regs().pc = pc;
     machine.regs().x.st(5, target);
     machine.mem().resv().arm(target);
@@ -75,7 +80,7 @@ CVMT_CASE(cbo_zero_clears_physical_aligned_block) {
 
 CVMT_CASE(cbo_zero_range_failure_is_atomic) {
     constexpr std::uint64_t pc = 0x1000;
-    cvm2::vm<isa::rv64i, isa::zicboz> machine{0x4010};
+    cvm2::test_vm<isa::rv64i, isa::zicboz> machine{0x4010};
     machine.regs().pc = pc;
     machine.regs().x.st(5, 0x4008);
     machine.mem().template store<std::uint32_t>(pc, op(0x0040200Fu, 5));
@@ -85,6 +90,85 @@ CVMT_CASE(cbo_zero_range_failure_is_atomic) {
     check(static_cast<bool>(trap), "out-of-range CBO.ZERO block faults");
     check(machine.mem().template load<std::uint64_t>(0x4008).value == 0xDEADBEEFCAFEBABEull,
           "failed CBO.ZERO leaves the in-range tail untouched");
+}
+
+
+CVMT_CASE(cmo_range_validation_checks_windows_and_readonly_pages_by_range) {
+    using namespace cvm2::detail::memory;
+    using window_mem = storage<no_protect, window_set<cmo_test_window>>;
+    window_mem mem{0x10000};
+
+    check(!mem.validate_cmo_range(0x2FF0, 0x10, true, 0x2FF0),
+          "CMO range ending at a device window boundary is permitted");
+    check(!mem.validate_cmo_range(0x3000, 0, true, 0x3000),
+          "empty CMO range inside a device window remains a no-op");
+    check(static_cast<bool>(mem.validate_cmo_range(0x3000, 1, true, 0x3000)),
+          "single-byte CMO range inside a device window is rejected");
+    check(static_cast<bool>(mem.validate_cmo_range(0x2FF0, 0x20, true, 0x2FF0)),
+          "CMO range crossing into a device window is rejected");
+    check(!mem.validate_cmo_range(0x2FC0, 64, true, 0x2FC0),
+          "64-byte CMO range ending at a device window boundary is permitted");
+    check(static_cast<bool>(mem.validate_cmo_range(0x2FE0, 64, true, 0x2FE0)),
+          "64-byte CMO range crossing into a device window is rejected");
+    check(static_cast<bool>(mem.validate_cmo_range(0xFFFF, 2, true, 0xFFFF)),
+          "CMO range beyond the physical limit is rejected");
+
+    std::array<std::byte, 4096> readonly{};
+    check(!mem.map_borrowed(0x1000, readonly.data(), readonly.size(), true),
+          "readonly host page maps for CMO validation");
+    check(static_cast<bool>(mem.validate_cmo_range(0x0FF0, 0x20, true, 0x0FF0)),
+          "CMO spanning into a readonly page is rejected");
+    check(static_cast<bool>(mem.validate_cmo_range(0x1000, 64, true, 0x1000)),
+          "CMO starting within the readonly page is rejected");
+    check(!mem.validate_cmo_range(0x0FF0, 0x10, true, 0x0FF0),
+          "CMO ending at a readonly page boundary is permitted");
+    check(!mem.validate_cmo_range(0x1000, 64, true, 0x1000, false),
+          "optional readonly validation can be skipped");
+}
+
+
+CVMT_CASE(cmo_range_pmp_preserves_per_byte_priority_and_m_mode_rules) {
+    using namespace cvm2::detail::memory;
+    using pmp_t = pmp_file;
+    storage<protect> mem{0x10000};
+    auto& pmp = mem.pmp();
+
+    // Adjacent entries split the span: CMO's read-or-write rule applies per
+    // byte, so read-only followed by write-only allows management but not ZERO.
+    pmp.set_addr(0, 0x2000 >> 2);
+    pmp.set_cfg(0, pmp_t::r | pmp_t::a_na4);
+    pmp.set_addr(1, 0x2004 >> 2);
+    pmp.set_cfg(1, pmp_t::w | pmp_t::a_na4);
+    mem.set_priv(cvm2::mode_s, cvm2::mode_s);
+    check(!mem.validate_cmo_range(0x2000, 8, false, 0x2000),
+          "read-or-write management accepts adjacent read-only and write-only entries");
+    check(static_cast<bool>(mem.validate_cmo_range(0x2000, 8, true, 0x2000)),
+          "CBO.ZERO requires write permission for every byte");
+
+    // The first entry only partially overlaps and wins those bytes; the later
+    // entry grants writes elsewhere. This exercises the exact fallback path.
+    pmp.clear();
+    pmp.set_addr(0, 0x4000 >> 2);
+    pmp.set_cfg(0, pmp_t::r | pmp_t::a_na4);
+    pmp.set_addr(1, (0x4000 >> 2) | 31);
+    pmp.set_cfg(1, pmp_t::w | pmp_t::a_napot);
+    check(!mem.validate_cmo_range(0x4000, 8, false, 0x4000),
+          "partial higher-priority overlap keeps per-byte management semantics");
+    check(static_cast<bool>(mem.validate_cmo_range(0x4000, 8, true, 0x4000)),
+          "partial higher-priority read-only overlap denies ZERO");
+    check(!pmp.check_range((~std::uint64_t{0}) - 1, 4, pmp_access::write,
+                           cvm2::mode_s),
+          "PMP range query rejects arithmetic overflow");
+
+    // Unlocked entries do not constrain M mode, but a locked first entry does.
+    pmp.clear();
+    pmp.set_addr(0, 0x5000 >> 2);
+    pmp.set_cfg(0, pmp_t::r | pmp_t::l | pmp_t::a_na4);
+    mem.set_priv(cvm2::mode_m, cvm2::mode_m);
+    check(static_cast<bool>(mem.validate_cmo_range(0x5000, 4, true, 0x5000)),
+          "locked read-only PMP entry denies M-mode write");
+    check(!mem.validate_cmo_range(0x5004, 4, true, 0x5004),
+          "unmatched M-mode range remains allowed");
 }
 
 
@@ -128,7 +212,7 @@ CVMT_CASE(cmo_sv39_management_and_zero_permissions) {
 
 CVMT_CASE(cbo_zero_disabled_is_illegal) {
     constexpr std::uint64_t pc = 0x1000;
-    cvm2::vm<isa::rv64i> machine{0x4000};
+    cvm2::test_vm<isa::rv64i> machine{0x4000};
     machine.regs().pc = pc;
     machine.mem().template store<std::uint32_t>(pc, 0x0040200Fu);
     const auto trap = machine.step();
@@ -138,7 +222,7 @@ CVMT_CASE(cbo_zero_disabled_is_illegal) {
 
 CVMT_CASE(cbo_management_requires_zicbom) {
     constexpr std::uint64_t pc = 0x1000;
-    cvm2::vm<isa::rv64i> machine{0x4000};
+    cvm2::test_vm<isa::rv64i> machine{0x4000};
     machine.regs().pc = pc;
     machine.mem().template store<std::uint32_t>(pc, 0x0010200Fu);
     const auto trap = machine.step();
@@ -149,7 +233,7 @@ CVMT_CASE(cbo_management_requires_zicbom) {
 
 CVMT_CASE(cbo_permission_is_controlled_by_envcfg) {
     constexpr std::uint64_t pc = 0x1000;
-    using privileged_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicbom>;
+    using privileged_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicbom>;
     privileged_vm machine{0x4000};
     machine.regs().pc = pc;
     machine.regs().x.st(5, 0x1800);
@@ -174,7 +258,7 @@ CVMT_CASE(cbo_permission_is_controlled_by_envcfg) {
 CVMT_CASE(cbo_environment_denial_precedes_address_faults) {
     constexpr std::uint64_t pc = 0x1000;
     constexpr std::uint64_t invalid_target = 0x8000;
-    using privileged_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
+    using privileged_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u,
                                   isa::zicbom, isa::zicboz>;
     privileged_vm machine{0x4000};
     machine.regs().pc = pc;
@@ -195,7 +279,7 @@ CVMT_CASE(cbo_clean_flush_u_mode_requires_both_environment_permissions) {
     constexpr std::uint64_t pc = 0x1000;
     constexpr std::uint64_t target = 0x1807;
     constexpr std::uint64_t cbcfe = 1ull << 6;
-    using privileged_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicbom>;
+    using privileged_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicbom>;
     privileged_vm machine{0x4000};
     machine.regs().pc = pc;
     machine.regs().x.st(5, target);
@@ -227,7 +311,7 @@ CVMT_CASE(cbo_zero_u_mode_requires_both_environment_permissions) {
     constexpr std::uint64_t pc = 0x1000;
     constexpr std::uint64_t target = 0x1807;
     constexpr std::uint64_t cbze = 1ull << 7;
-    using privileged_vm = cvm2::vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicboz>;
+    using privileged_vm = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::mode_s, isa::mode_u, isa::zicboz>;
     privileged_vm machine{0x4000};
     machine.regs().pc = pc;
     machine.regs().x.st(5, target);

@@ -27,7 +27,7 @@ namespace {
 
     /// SBI 跑在机器模式、负载在监督级：设备全家桶——控制台、控制器、
     /// CLINT 三件套都在清单里，SBI 的服务面就是围绕它们搭的
-    using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
+    using vm_t = cvm2::test_vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
                          isa::zifencei, isa::mode_s, isa::mode_u,
                          isa::vio_uart, isa::vio_plic, isa::vio_msip,
                          isa::vio_mtime, isa::vio_mtimecmp>;
@@ -56,7 +56,7 @@ CVMT_CASE(sbi_async_serial) {
     guest::build(t, out);
 
     vm_t m{kMemSize};
-    auto r = cvm2::load::load_vm(m, out + "/sbi.elf");
+    auto r = cvm2::load::load_vm(cvm2::raw_vm(m), out + "/sbi.elf");
     if (r.err.state != cvm2::load::load_fault::kind::none)
         throw std::runtime_error("装载失败：sbi.elf");
 

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "cvm2/cvm2.hpp"
+#include "framework/test_vm.hpp"
 
 namespace {
 
@@ -143,7 +144,7 @@ namespace {
 
     /// 只取指：同一片 32 位代码，无 C 时一次整字读
     double run_fetch() {
-        cvm2::vm<isa::rv32i> vm(mem_size);
+        cvm2::test_vm<isa::rv32i> vm(mem_size);
         load(vm, prog_alu());
         return measure([&] {
             std::uint64_t acc = 0;
@@ -173,8 +174,8 @@ namespace {
 } // namespace
 
 int main() {
-    cvm2::vm<isa::rv32i>    vm_i(mem_size);
-    cvm2::vm<isa::rv32i, isa::f> vm_f(mem_size);
+    cvm2::test_vm<isa::rv32i>    vm_i(mem_size);
+    cvm2::test_vm<isa::rv32i, isa::f> vm_f(mem_size);
 
     const double t_int    = run_step(vm_i, prog_alu(), [](auto& vm) { reset_x(vm); });
     const double t_fp     = run_step(vm_f, prog_fadd(), [](auto& vm) { reset_f(vm); });

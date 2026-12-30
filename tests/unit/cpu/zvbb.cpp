@@ -21,9 +21,9 @@ namespace {
     template <class... Ext>
     auto start(std::uint32_t inst, unsigned sew_code, unsigned lmul_code,
                std::uint64_t vl, std::uint64_t vtype_extra = 0) {
-        cvm2::vm<Ext...> m{0x4000};
+        cvm2::test_vm<Ext...> m{0x4000};
         m.regs().pc = static_cast<decltype(m.regs().pc)>(pc0);
-        if constexpr (cvm2::detail::reg::has_vreg<typename cvm2::vm<Ext...>::regs_t>::value) {
+        if constexpr (cvm2::detail::reg::has_vreg<typename cvm2::test_vm<Ext...>::regs_t>::value) {
             m.regs().v.csr.vtype = lmul_code | (sew_code << 3) | vtype_extra;
             m.regs().v.csr.vl = vl;
         }

@@ -162,9 +162,59 @@ namespace cvm2::detail::memory {
                 return 0;
         }
 
+        /// JIT 失效代数：映射/解除映射、宿主写入、栅栏、上下文与特权级变化由
+        /// memory 门面递增；JIT TLB 条目按它（连同 pmp_generation）作废。
+        /// 计数器放在存储基类而不是 memory 门面：MSVC 14.51 给门面追加数据成员
+        /// 时会把成员错排到偏移 0，覆盖这里的第一项 index_。
+        std::uint64_t jit_generation() const noexcept {
+            return jit_generation_;
+        }
+        void jit_bump_generation() noexcept {
+            ++jit_generation_;
+        }
+
+        /// 本存储实例的稳定标识，用于写通知的来源过滤（同一进程里多个 VM
+        /// 实例互不作废对方的 JIT 代码缓存）。地址在对象有生之年不变。
+        const void* jit_source_id() const noexcept {
+            return this;
+        }
+
         /// 可寻址的物理地址上界
         std::uint64_t limit() const noexcept {
             return limit_;
+        }
+
+        /// JIT inspection only: return a direct pointer for a resident RAM byte,
+        /// rejecting device windows and out-of-range addresses without allocating.
+        std::byte* jit_host_ptr(std::uint64_t pa) const noexcept {
+            if (!in_range(pa, 1))
+                return nullptr;
+            if constexpr (windowed) {
+                for (const auto& region : Window::layout)
+                    if (pa >= region.base && pa - region.base < region.size)
+                        return nullptr;
+            }
+            const page_ref* r = find_raw(pa);
+            return r != nullptr ? r->ptr + (pa & (page_size - 1)) : nullptr;
+        }
+
+        bool jit_ram_page(std::uint64_t pa_page) const noexcept {
+            if ((pa_page & (page_size - 1)) != 0 || !in_range(pa_page, page_size))
+                return false;
+            if constexpr (windowed) {
+                for (const auto& region : Window::layout) {
+                    if (pa_page < region.base + region.size && region.base < pa_page + page_size)
+                        return false;
+                }
+            }
+            return find_raw(pa_page) != nullptr;
+        }
+
+        bool jit_writable_page(std::uint64_t pa_page) const noexcept {
+            if ((pa_page & (page_size - 1)) != 0 || !in_range(pa_page, page_size))
+                return false;
+            const page_ref* r = find_raw(pa_page);
+            return r != nullptr && !r->readonly;
         }
 
         /// [pa, pa + len) 是否完整落在地址空间内；先判 pa 避免下溢
@@ -209,28 +259,38 @@ namespace cvm2::detail::memory {
             if constexpr (windowed) {
                 // 用静态窗口布局检查，与设备是否已 attach 无关；避免 CMO
                 // 在设备窗口未装配时把 MMIO 地址误当作普通 RAM。
-                for (std::uint64_t i = 0; i < len; ++i) {
-                    const std::uint64_t cur = pa + i;
-                    for (const auto& region : Window::layout)
-                        if (cur >= region.base && cur - region.base < region.size) [[unlikely]]
-                            return store_fault();
+                for (const auto& region : Window::layout) {
+                    const bool starts_in_window = len != 0 && pa >= region.base &&
+                        pa - region.base < region.size;
+                    const bool window_starts_in_range = len != 0 && pa < region.base &&
+                        region.base - pa < len;
+                    if (starts_in_window || window_starts_in_range) [[unlikely]]
+                        return store_fault();
                 }
             }
 
-            for (std::uint64_t i = 0; i < len; ++i) {
-                const std::uint64_t cur = pa + i;
-                if constexpr (guarded) {
-                    const bool allowed = require_write
-                        ? prot_.allows(cur, pmp_access::write, false)
-                        : (prot_.allows(cur, pmp_access::read, false) ||
-                           prot_.allows(cur, pmp_access::write, false));
-                    if (!allowed) [[unlikely]]
-                        return store_fault();
-                }
-                if (check_readonly) {
+            if constexpr (guarded) {
+                const bool allowed = require_write
+                    ? prot_.allows_range(pa, len, pmp_access::write, false)
+                    : prot_.allows_read_or_write_range(pa, len, false);
+                if (!allowed) [[unlikely]]
+                    return store_fault();
+            }
+
+            if (check_readonly) {
+                std::uint64_t cur = pa;
+                std::uint64_t remaining = len;
+                while (remaining != 0) {
                     const page_ref* r = find_raw(cur);
                     if (r != nullptr && r->readonly) [[unlikely]]
                         return store_fault();
+                    const std::uint64_t page_remaining =
+                        page_size - (cur & (page_size - 1));
+                    const std::uint64_t step = remaining < page_remaining
+                        ? remaining : page_remaining;
+                    remaining -= step;
+                    if (remaining != 0)
+                        cur += step;
                 }
             }
             return nullptr;
@@ -403,6 +463,9 @@ namespace cvm2::detail::memory {
         /// 保护策略与设备窗口；未启用时都是空类型，被空基类优化抹成零字节
         CVM_NO_UNIQUE_ADDRESS Protect prot_{};
         CVM_NO_UNIQUE_ADDRESS Window  win_{};
+
+        /// JIT 失效代数，见 jit_generation()
+        std::uint64_t jit_generation_ = 1;
     };
 
     template <class Protect, class Window>

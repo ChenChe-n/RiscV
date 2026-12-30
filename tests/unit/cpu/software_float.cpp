@@ -17,14 +17,14 @@ namespace {
     namespace isa = cvm2::isa;
     using cvm2test::check;
 
-    using machine = cvm2::vm<isa::rv64i, isa::f>;
-    using machine_d = cvm2::vm<isa::rv64i, isa::f, isa::d>;
-    using machine_zfa_s = cvm2::vm<isa::rv64i, isa::f, isa::zfa>;
-    using machine_zfa_d = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfa>;
-    using machine_zfhmin = cvm2::vm<isa::rv64i, isa::f, isa::zfhmin>;
-    using machine_zfhmin_d = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zfhmin>;
+    using machine = cvm2::test_vm<isa::rv64i, isa::f>;
+    using machine_d = cvm2::test_vm<isa::rv64i, isa::f, isa::d>;
+    using machine_zfa_s = cvm2::test_vm<isa::rv64i, isa::f, isa::zfa>;
+    using machine_zfa_d = cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zfa>;
+    using machine_zfhmin = cvm2::test_vm<isa::rv64i, isa::f, isa::zfhmin>;
+    using machine_zfhmin_d = cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zfhmin>;
     using privileged_machine =
-        cvm2::vm<isa::rv64i, isa::mode_u, isa::mode_s, isa::f, isa::d, isa::zicsr>;
+        cvm2::test_vm<isa::rv64i, isa::mode_u, isa::mode_s, isa::f, isa::d, isa::zicsr>;
 
     template <int From, int To>
     auto convert_with_flags(typename cvm2::detail::exec::softfp::api<From>::raw x,

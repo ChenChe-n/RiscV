@@ -109,21 +109,130 @@ namespace cvm2 {
                     return std::move(f.err);
             }
 
+            return execute_after_fetch(f.inst);
+        }
+
+        /// Execute an instruction word whose fetch has already been validated
+        /// by the JIT's executable code-page lookup. This keeps the interpreter
+        /// dispatch, trap delivery, WFI completion, retirement and IRQ behavior
+        /// identical to step(), while avoiding a second memory fetch.
+        /// Call only when not waiting and when the instruction is wholly within
+        /// the validated executable page; fetch faults must use step().
+        CVM_FORCE_INLINE trap_ptr jit_step_fetched(std::uint32_t inst_word) {
+            if constexpr (debug_t::has_steps)
+                ++debug_.steps.value.attempted;
+            // jit_vm routes WFI through step(), so this entry point always
+            // starts at an ordinary instruction boundary.
+            detail::reg::tick_cycle(regs_);
+            return execute_after_fetch(inst_word);
+        }
+
+        /// Interpreter fast path for control transfers (branches/JAL/JALR and
+        /// compressed jumps/branches): invokes the exact interpreter handler's
+        /// exec() directly without dispatch-table lookup/thunk. Handler source
+        /// code is unchanged; post-execution tail matches execute_after_fetch.
+        /// Sets handled=false (and touches nothing) for non-supported opcodes.
+        CVM_FORCE_INLINE trap_ptr jit_exec_control_fast(std::uint32_t raw, bool& handled) {
+            handled = false;
+            if constexpr (!::cvm2::isa::has<::cvm2::isa::rv64i, Ext...>)
+                return nullptr;
+            const auto q2 = raw & 3u;
+            const auto maj = raw & 0x7fu;
+            const auto f3 = (raw >> 12) & 7u;
+            const auto cf3 = (raw >> 13) & 7u;
+            const bool branch = q2 == 3u && maj == 0x63u;
+            const bool supported = branch
+                ? (f3 == 0u || f3 == 1u || (f3 >= 4u && f3 <= 7u))
+                : (q2 == 3u
+                       ? (maj == 0x6fu || (maj == 0x67u && f3 == 0u))
+                       : ((q2 == 1u && (cf3 == 5u || cf3 == 6u || cf3 == 7u)) ||
+                          (q2 == 2u && cf3 == 4u)));
+            if (!supported)
+                return nullptr;
+
+            handled = true;
+            if constexpr (debug_t::has_steps)
+                ++debug_.steps.value.attempted;
+            regs_t& r = regs_;
+            detail::reg::tick_cycle(r);
+
+            trap_ptr err;
+            if (branch) {
+                namespace r32 = ::cvm2::detail::exec::rv32i;
+                switch (f3) {
+                case 0: err = r32::beq::exec(r, mem_, io_, raw); break;
+                case 1: err = r32::bne::exec(r, mem_, io_, raw); break;
+                case 4: err = r32::blt::exec(r, mem_, io_, raw); break;
+                case 5: err = r32::bge::exec(r, mem_, io_, raw); break;
+                case 6: err = r32::bltu::exec(r, mem_, io_, raw); break;
+                case 7: err = r32::bgeu::exec(r, mem_, io_, raw); break;
+                default: break;
+                }
+            } else if (q2 == 3u && maj == 0x6fu) {
+                err = ::cvm2::detail::exec::rv32i::jal::exec(r, mem_, io_, raw);
+            } else if (q2 == 3u) {
+                err = ::cvm2::detail::exec::rv32i::jalr::exec(r, mem_, io_, raw);
+            } else {
+                namespace rc = ::cvm2::detail::exec::rv32i_c;
+                if (q2 == 2u) err = rc::stack::exec(r, mem_, io_, raw);
+                else if (cf3 == 5u) err = rc::j::exec(r, mem_, io_, raw);
+                else if (cf3 == 6u) err = rc::beqz::exec(r, mem_, io_, raw);
+                else err = rc::bnez::exec(r, mem_, io_, raw);
+            }
+
+            if (err) [[unlikely]] {
+                if constexpr (debug_t::has_steps)
+                    ++debug_.steps.value.traps;
+                if constexpr (debug_t::has_trap) {
+                    ++debug_.trap.value.execute_faults;
+                    if constexpr (privileged)
+                        ++debug_.trap.value.delivered;
+                }
+                if constexpr (privileged)
+                    return detail::deliver::deliver(r, mem_, std::move(err));
+                return err;
+            }
+            if constexpr (debug_t::has_steps)
+                ++debug_.steps.value.retired;
+            detail::reg::tick_instret(r);
+            if constexpr (privileged) {
+                // JIT block-boundary deferred IRQ policy (plan 21A): avoid
+                // touching PLIC/CSR lines on every branch when nothing is pending;
+                // still poll timer periodically and immediately when pending.
+                // Leave the final 1->0 decrement to sample_irqs itself so its
+                // internal `--timer_countdown_ == 0` reset always fires and the
+                // counter can never underflow into negative values (which used
+                // to stop refresh_timer permanently after ~2 timer periods).
+                if (r.csr.pending() != 0) {
+                    sample_irqs(r);
+                    detail::deliver::take_interrupt(r, mem_);
+                } else if (timer_countdown_ <= 1 || r.csr.timer_dirty()) {
+                    sample_irqs(r);
+                } else {
+                    --timer_countdown_;
+                }
+            }
+            return nullptr;
+        }
+
+    private:
+        CVM_FORCE_INLINE trap_ptr execute_after_fetch(std::uint32_t inst_word) {
+            regs_t& r = regs_;
             if constexpr (debug_t::has_decode) {
-                if (detail::exec::is_compressed(f.inst)) {
-                    const unsigned key = ((f.inst & 0x3u) << 3) | ((f.inst >> 13) & 0x7u);
+                if (detail::exec::is_compressed(inst_word)) {
+                    const unsigned key = ((inst_word & 0x3u) << 3) | ((inst_word >> 13) & 0x7u);
                     ++debug_.decode.value.compressed[key];
                     ++debug_.decode.value.compressed_total;
                 } else {
-                    const unsigned key = ((f.inst & 0x7Fu) << 10) |
-                                         (((f.inst >> 12) & 0x7u) << 7) |
-                                         ((f.inst >> 25) & 0x7Fu);
+                    const unsigned key = ((inst_word & 0x7Fu) << 10) |
+                                         (((inst_word >> 12) & 0x7u) << 7) |
+                                         ((inst_word >> 25) & 0x7Fu);
                     ++debug_.decode.value.standard[key];
                     ++debug_.decode.value.standard_total;
                 }
             }
 
-            trap_ptr err = detail::exec::execute(cpu_t::inst_map, r, mem_, io_, f.inst);
+            trap_ptr err = detail::exec::execute(cpu_t::inst_map, r, mem_, io_, inst_word);
             if (err) {
                 if constexpr (debug_t::has_steps)
                     ++debug_.steps.value.traps;
@@ -173,6 +282,8 @@ namespace cvm2 {
             return nullptr;
         }
 
+    public:
+
         /// 是否停在 WFI 上等中断。宿主的循环看到真值就该让出 CPU，
         /// 而不是继续空转调用 step——库不替宿主决定等多久
         bool waiting() const noexcept {
@@ -180,6 +291,17 @@ namespace cvm2 {
                 return regs_.csr.waiting();
             else
                 return false;
+        }
+
+        /// JIT 块在块尾统一退休 N 条普通指令后的中断采样；不改变现有 step() 路径。
+        /// cycle/instret/steps 计数由调用方（jit_vm）按退休条数累加。
+        void jit_block_sample_irqs() noexcept {
+            if constexpr (privileged) {
+                if (regs_.csr.waiting())
+                    return;
+                sample_irqs(regs_);
+                detail::deliver::take_interrupt(regs_, mem_);
+            }
         }
 
         /// 宿主注入一次唤醒：设备事件、宿主定时器或调试请求都走这里。
@@ -246,6 +368,8 @@ namespace cvm2 {
                     timer_countdown_ = timer_period;
                     r.csr.clear_timer_dirty();
                     detail::deliver::refresh_timer(r, io_);
+                    if constexpr (requires { io_.poll_devices(); })
+                        io_.poll_devices();
                 }
                 sample_lines(r);
             }

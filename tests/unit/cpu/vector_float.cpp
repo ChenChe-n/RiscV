@@ -11,16 +11,16 @@
 namespace {
     namespace isa = cvm2::isa;
     using cvm2test::check;
-    using vm = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::v, isa::zvfhmin>;
-    using vm_without_zvfhmin = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::v>;
-    using vm_without_v = cvm2::vm<isa::rv64i, isa::f, isa::d, isa::zvfhmin>;
-    using vm_without_f = cvm2::vm<isa::rv64i, isa::v, isa::zvfhmin>;
-    using vm_vf = cvm2::vm<isa::rv64i, isa::v, isa::f, isa::d>;
-    using vm_vf_zvkt = cvm2::vm<isa::rv64i, isa::v, isa::f, isa::d, isa::zvkt>;
-    using vm_vf_csr = cvm2::vm<isa::rv64i, isa::v, isa::f, isa::d, isa::zicsr>;
-    using vm_vf_without_d = cvm2::vm<isa::rv64i, isa::v, isa::f>;
-    using vm_zvfh_without_d = cvm2::vm<isa::rv64i, isa::v, isa::f, isa::zvfhmin>;
-    using vm_v_only = cvm2::vm<isa::rv64i, isa::v>;
+    using vm = cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::v, isa::zvfhmin>;
+    using vm_without_zvfhmin = cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::v>;
+    using vm_without_v = cvm2::test_vm<isa::rv64i, isa::f, isa::d, isa::zvfhmin>;
+    using vm_without_f = cvm2::test_vm<isa::rv64i, isa::v, isa::zvfhmin>;
+    using vm_vf = cvm2::test_vm<isa::rv64i, isa::v, isa::f, isa::d>;
+    using vm_vf_zvkt = cvm2::test_vm<isa::rv64i, isa::v, isa::f, isa::d, isa::zvkt>;
+    using vm_vf_csr = cvm2::test_vm<isa::rv64i, isa::v, isa::f, isa::d, isa::zicsr>;
+    using vm_vf_without_d = cvm2::test_vm<isa::rv64i, isa::v, isa::f>;
+    using vm_zvfh_without_d = cvm2::test_vm<isa::rv64i, isa::v, isa::f, isa::zvfhmin>;
+    using vm_v_only = cvm2::test_vm<isa::rv64i, isa::v>;
     constexpr std::uint64_t code = 0x1000;
     constexpr unsigned vd = 8;
     constexpr unsigned vs2 = 16;

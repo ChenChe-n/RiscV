@@ -18,6 +18,8 @@ include/cvm2/
   devices/    device interfaces, bus, IRQ lines, UART, timers, PLIC, virtio
   cpu/        architectural state, registers, decode, execution and dispatch
   machine/    VM assembly, machine configuration, DTB and image loading
+  jit/        multi-backend JIT wrapping machine VM: control/, cache/, memory/,
+              frontend/riscv/, arch/x86-64/, arch/riscv/, backend/ (zero OS headers)
   host/       host-facing network/NAT and explicitly requested OS integration
   cvm2.hpp    small public umbrella header
 
@@ -52,9 +54,9 @@ memory       devices
    \           /
        cpu
         ↑
-     machine
-        ↑
-      host
+      machine
+        ↑   \
+      host   jit (independent wrapper; does not change vm::step)
 ```
 
 The arrows mean “may include or use”. More precisely:
@@ -64,6 +66,7 @@ The arrows mean “may include or use”. More precisely:
 - `memory` and `devices` may use `core` and the minimal ISA contracts they need. They do not include CPU register state or each other’s concrete implementations.
 - `cpu` may use `core`, `isa`, and narrow memory/device interfaces. Execution handlers do not include the machine assembler.
 - `machine` composes selected CPU, memory, and device components and owns integration policy such as DTB generation and image setup.
+- `jit` is an independent JIT layer above `machine` (it wraps `cvm2::vm<Ext...>` and never modifies `vm::step`); host backends live in `jit/arch/<arch>/translate/` and are selected by template parameter. Its OS dual-mapping implementations live in the platform binding (`examples/linux-console/jit/jit_mem_*.cpp`, compiled into `cvm_jit_platform`). One narrow callback leaf `jit/memory/write_hook.hpp` (depending only on `<atomic>`, never including JIT/machine headers) is included by `memory` so guest RAM writes can invalidate overlapping JIT blocks; when no JIT instance is registered it is a single atomic load and branch. Detailed JIT layout is in `doc/jit-modules.md`.
 - `host` adapts an assembled machine to explicit host facilities. Core and component layers never call host APIs.
 - Tests and examples depend on the public library surface. Production headers never include test or example code.
 

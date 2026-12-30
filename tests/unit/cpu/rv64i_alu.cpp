@@ -26,7 +26,7 @@ namespace {
 
     template <class... Ext>
     std::uint64_t run(std::uint32_t inst, std::uint64_t a, std::uint64_t b = 0) {
-        cvm2::vm<Ext...> machine{0x4000};
+        cvm2::test_vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         machine.regs().x.st(6, a);
         machine.regs().x.st(7, b);
@@ -39,7 +39,7 @@ namespace {
 
     template <class... Ext>
     bool illegal(std::uint32_t inst) {
-        cvm2::vm<Ext...> machine{0x4000};
+        cvm2::test_vm<Ext...> machine{0x4000};
         machine.regs().pc = static_cast<decltype(machine.regs().pc)>(base);
         machine.mem().template store<std::uint32_t>(base, inst);
         const auto trap = machine.step();
@@ -116,7 +116,7 @@ CVMT_CASE(rv64i_control_flow_branches) {
     using rv64i = isa::rv64i;
     const auto branch = [](std::uint8_t funct3, std::uint64_t lhs, std::uint64_t rhs,
                            std::int32_t offset, bool taken) {
-        cvm2::vm<rv64i> machine{0x4000};
+        cvm2::test_vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(6, lhs);
         machine.regs().x.st(7, rhs);
@@ -145,7 +145,7 @@ CVMT_CASE(rv64i_control_flow_branches) {
 CVMT_CASE(rv64i_control_flow_jumps) {
     using rv64i = isa::rv64i;
     {
-        cvm2::vm<rv64i> machine{0x4000};
+        cvm2::test_vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         const auto inst = enc::J::encode(0x6F, 5, 20);
         machine.mem().template store<std::uint32_t>(base, inst);
@@ -154,7 +154,7 @@ CVMT_CASE(rv64i_control_flow_jumps) {
               "JAL takes positive offset and writes sequential link address");
     }
     {
-        cvm2::vm<rv64i> machine{0x4000};
+        cvm2::test_vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         const auto inst = enc::J::encode(0x6F, 0, -12);
         machine.mem().template store<std::uint32_t>(base, inst);
@@ -163,7 +163,7 @@ CVMT_CASE(rv64i_control_flow_jumps) {
               "JAL supports backward offset and discards link to x0");
     }
     {
-        cvm2::vm<rv64i> machine{0x4000};
+        cvm2::test_vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(6, base + 0x21);
         const auto inst = enc::I::encode(0x67, 5, 0, 6, 0);
@@ -173,7 +173,7 @@ CVMT_CASE(rv64i_control_flow_jumps) {
               "JALR clears target bit 0 and writes sequential link address");
     }
     {
-        cvm2::vm<rv64i> machine{0x4000};
+        cvm2::test_vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(6, base + 0x40);
         const auto inst = enc::I::encode(0x67, 0, 0, 6, 0);
@@ -189,7 +189,7 @@ CVMT_CASE(rv64i_control_flow_jumps) {
 
 CVMT_CASE(rv64i_memory_load_store) {
     using rv64i = isa::rv64i;
-    cvm2::vm<rv64i> machine{0x4000};
+    cvm2::test_vm<rv64i> machine{0x4000};
     constexpr std::uint64_t data = 0x3000;
     machine.regs().pc = base;
     machine.regs().x.st(6, data);
@@ -254,7 +254,7 @@ CVMT_CASE(rv64i_xlen_specific_memory_and_word_encodings) {
 CVMT_CASE(rv64i_control_transfer_misaligned_target) {
     using rv64i = isa::rv64i;
     {
-        cvm2::vm<rv64i> machine{0x4000};
+        cvm2::test_vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(6, 0);
         machine.regs().x.st(7, 1);
@@ -265,7 +265,7 @@ CVMT_CASE(rv64i_control_transfer_misaligned_target) {
               "not-taken branch does not fault on its misaligned encoded target");
     }
     {
-        cvm2::vm<rv64i> machine{0x4000};
+        cvm2::test_vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(6, 9);
         machine.regs().x.st(7, 9);
@@ -277,7 +277,7 @@ CVMT_CASE(rv64i_control_transfer_misaligned_target) {
               "taken branch reports target and traps before changing PC with IALIGN=32");
     }
     {
-        cvm2::vm<rv64i> machine{0x4000};
+        cvm2::test_vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(5, 0xAABB'CCDD);
         const auto inst = enc::J::encode(0x6F, 5, 2);
@@ -289,7 +289,7 @@ CVMT_CASE(rv64i_control_transfer_misaligned_target) {
               "JAL reports target and traps without updating PC or link register");
     }
     {
-        cvm2::vm<rv64i> machine{0x4000};
+        cvm2::test_vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(5, 0xAABB'CCDD);
         machine.regs().x.st(6, base + 0x22);
@@ -302,7 +302,7 @@ CVMT_CASE(rv64i_control_transfer_misaligned_target) {
               "JALR reports target and traps without updating PC or link register");
     }
     {
-        cvm2::vm<rv64i, isa::c> machine{0x4000};
+        cvm2::test_vm<rv64i, isa::c> machine{0x4000};
         machine.regs().pc = base;
         machine.regs().x.st(6, base + 0x22);
         const auto inst = enc::I::encode(0x67, 0, 0, 6, 0);
@@ -315,7 +315,7 @@ CVMT_CASE(rv64i_control_transfer_misaligned_target) {
 
 CVMT_CASE(rv64i_misaligned_control_transfer_delivers_target_mtval) {
     using rv64i = isa::rv64i;
-    cvm2::vm<rv64i, isa::zicsr, isa::mode_u> machine{0x4000};
+    cvm2::test_vm<rv64i, isa::zicsr, isa::mode_u> machine{0x4000};
     constexpr std::uint64_t code = 0x1000;
     constexpr std::uint64_t trap_code = 0x3000;
     const auto beq = enc::B::encode(0x63, 0, 6, 7, 2);
@@ -338,7 +338,7 @@ CVMT_CASE(rv64i_misaligned_control_transfer_delivers_target_mtval) {
     check(mtval == code + 2, std::format("M trap mtval reports target: got {:#x}", mtval));
     check(mcause == 0, "misaligned branch target reports cause 0");
 
-    cvm2::vm<rv64i, isa::zicsr, isa::mode_u> fetch_machine{0x4000};
+    cvm2::test_vm<rv64i, isa::zicsr, isa::mode_u> fetch_machine{0x4000};
     fetch_machine.regs().csr.write(cvm2::detail::reg::csr_addr::mtvec, trap_code);
     fetch_machine.regs().pc = code + 2;
     const auto fetch_trap = fetch_machine.step();
@@ -352,7 +352,7 @@ CVMT_CASE(rv64i_misaligned_control_transfer_delivers_target_mtval) {
 
 CVMT_CASE(rv64i_memory_access_faults_preserve_architectural_state) {
     using rv64i = isa::rv64i;
-    cvm2::vm<rv64i> machine{0x4000};
+    cvm2::test_vm<rv64i> machine{0x4000};
     machine.regs().pc = base;
     machine.regs().x.st(5, 0xCAFE'BABE'DEAD'1234ull);
     machine.regs().x.st(6, 0x4000); // First byte beyond the allocated RAM.
@@ -394,7 +394,7 @@ CVMT_CASE(rv64i_fence_reserved_configurations) {
                                      0x1330'000Fu, // Reserved fm is treated as fm=0
                                      0x0000'808Fu  // Reserved rd/rs1 fields are ignored
                                      }) {
-        cvm2::vm<rv64i> machine{0x4000};
+        cvm2::test_vm<rv64i> machine{0x4000};
         machine.regs().pc = base;
         machine.mem().template store<std::uint32_t>(base, inst);
         const auto trap = machine.step();

@@ -50,7 +50,7 @@ namespace {
     static_assert(net_t::device_id == 1);
     static_assert(net_t::queue_count == 2);
 
-    using vm_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::vio_virtio_net>;
+    using vm_t = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::vio_virtio_net>;
     static_assert(vm_t::windowed);
     static_assert(vm_t::memory_t::window_layout().size() == 1);
     static_assert(vm_t::memory_t::window_layout()[0].base == net_t::base_addr);

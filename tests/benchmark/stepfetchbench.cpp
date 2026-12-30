@@ -8,12 +8,13 @@
 #include <cstdio>
 
 #include "cvm2/cvm2.hpp"
+#include "framework/test_vm.hpp"
 
 namespace {
 
     namespace isa = cvm2::isa;
     namespace enc = cvm2::detail::decode;
-    using vm_t = cvm2::vm<isa::rv64i, isa::c, isa::zicsr, isa::mode_s,
+    using vm_t = cvm2::test_vm<isa::rv64i, isa::c, isa::zicsr, isa::mode_s,
                          isa::mode_u, isa::sv39, isa::vio_mtime, isa::vio_mtimecmp>;
     using steady_clock = std::chrono::steady_clock;
 

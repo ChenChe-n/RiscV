@@ -72,10 +72,10 @@ namespace {
     // 超集只在基准配置上加「不改解码宽度」的扩展：C 会改变指令流的
     // 取指宽度，对含裸字写入的镜像（如 icache-alias）不是正交增量，
     // 所以默认超集不带 C；带 C 的版本专供压缩指令套件复跑
-    using all32 = cvm2::vm<isa32, isa_m, isa_a, isa_f, isa_d, isa_zicsr, isa_zif>;
-    using all64 = cvm2::vm<isa64, isa_m, isa_a, isa_f, isa_d, isa_zicsr, isa_zif>;
-    using all32c = cvm2::vm<isa32, isa_m, isa_a, isa_f, isa_d, isa_c, isa_zicsr, isa_zif>;
-    using all64c = cvm2::vm<isa64, isa_m, isa_a, isa_f, isa_d, isa_c, isa_zicsr, isa_zif>;
+    using all32 = cvm2::test_vm<isa32, isa_m, isa_a, isa_f, isa_d, isa_zicsr, isa_zif>;
+    using all64 = cvm2::test_vm<isa64, isa_m, isa_a, isa_f, isa_d, isa_zicsr, isa_zif>;
+    using all32c = cvm2::test_vm<isa32, isa_m, isa_a, isa_f, isa_d, isa_c, isa_zicsr, isa_zif>;
+    using all64c = cvm2::test_vm<isa64, isa_m, isa_a, isa_f, isa_d, isa_c, isa_zicsr, isa_zif>;
 
     enum class IsaKind {
         rv32i, rv32ic, rv32im, rv32ia, rv32mi, rv32si, rv32f, rv32d,
@@ -114,7 +114,7 @@ namespace {
     Result run_machine(const std::string& elf) {
         Result r;
         VM machine{kMemSize};
-        auto loaded = cvm2::load::load_vm(machine, elf, false);
+        auto loaded = cvm2::load::load_vm(cvm2::raw_vm(machine), elf, false);
         if (loaded.err.state != cvm2::load::load_fault::kind::none) {
             r.note = std::format("装载失败（kind={}）", static_cast<int>(loaded.err.state));
             return r;
@@ -146,34 +146,34 @@ namespace {
 
     Result run_one(IsaKind kind, const std::string& elf) {
         switch (kind) {
-        case IsaKind::rv32i:   return run_machine<cvm2::vm<isa32, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv32ic:  return run_machine<cvm2::vm<isa32, isa_c, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv32im:  return run_machine<cvm2::vm<isa32, isa_m, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv32ia:  return run_machine<cvm2::vm<isa32, isa_a, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv32mi:  return run_machine<cvm2::vm<isa32, isa_c, isa_zicsr, isa_zicntr, isa_sv32, isa_s, isa_u, isa_zif>>(elf);
-        case IsaKind::rv32si:  return run_machine<cvm2::vm<isa32, isa_c, isa_zicsr, isa_zicntr, isa_sv32, isa_s, isa_u, isa_zif>>(elf);
-        case IsaKind::rv32f:   return run_machine<cvm2::vm<isa32, isa_f, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv32d:   return run_machine<cvm2::vm<isa32, isa_f, isa_d, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32i:   return run_machine<cvm2::test_vm<isa32, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32ic:  return run_machine<cvm2::test_vm<isa32, isa_c, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32im:  return run_machine<cvm2::test_vm<isa32, isa_m, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32ia:  return run_machine<cvm2::test_vm<isa32, isa_a, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32mi:  return run_machine<cvm2::test_vm<isa32, isa_c, isa_zicsr, isa_zicntr, isa_sv32, isa_s, isa_u, isa_zif>>(elf);
+        case IsaKind::rv32si:  return run_machine<cvm2::test_vm<isa32, isa_c, isa_zicsr, isa_zicntr, isa_sv32, isa_s, isa_u, isa_zif>>(elf);
+        case IsaKind::rv32f:   return run_machine<cvm2::test_vm<isa32, isa_f, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv32d:   return run_machine<cvm2::test_vm<isa32, isa_f, isa_d, isa_zicsr, isa_zif>>(elf);
         case IsaKind::rv32all: return run_machine<all32>(elf);
         case IsaKind::rv32allc: return run_machine<all32c>(elf);
-        case IsaKind::rv32ma: return run_machine<cvm2::vm<isa32, isa_m, isa_a, isa_zicsr,
+        case IsaKind::rv32ma: return run_machine<cvm2::test_vm<isa32, isa_m, isa_a, isa_zicsr,
                                                    isa_zif>>(elf);
-        case IsaKind::rv32allsu: return run_machine<cvm2::vm<isa32, isa_m, isa_a, isa_f, isa_d,
+        case IsaKind::rv32allsu: return run_machine<cvm2::test_vm<isa32, isa_m, isa_a, isa_f, isa_d,
                                                      isa_c, isa_zicsr, isa_zicntr, isa_sv32,
                                                      isa_zif, isa_s, isa_u>>(elf);
-        case IsaKind::rv64i:   return run_machine<cvm2::vm<isa64, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv64ic:  return run_machine<cvm2::vm<isa64, isa_c, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv64im:  return run_machine<cvm2::vm<isa64, isa_m, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv64ia:  return run_machine<cvm2::vm<isa64, isa_a, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv64mi:  return run_machine<cvm2::vm<isa64, isa_c, isa_zicsr, isa_zicntr, isa_sv39, isa_s, isa_u, isa_zif>>(elf);
-        case IsaKind::rv64si:  return run_machine<cvm2::vm<isa64, isa_c, isa_zicsr, isa_zicntr, isa_sv39, isa_s, isa_u, isa_zif>>(elf);
-        case IsaKind::rv64f:   return run_machine<cvm2::vm<isa64, isa_f, isa_zicsr, isa_zif>>(elf);
-        case IsaKind::rv64d:   return run_machine<cvm2::vm<isa64, isa_f, isa_d, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64i:   return run_machine<cvm2::test_vm<isa64, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64ic:  return run_machine<cvm2::test_vm<isa64, isa_c, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64im:  return run_machine<cvm2::test_vm<isa64, isa_m, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64ia:  return run_machine<cvm2::test_vm<isa64, isa_a, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64mi:  return run_machine<cvm2::test_vm<isa64, isa_c, isa_zicsr, isa_zicntr, isa_sv39, isa_s, isa_u, isa_zif>>(elf);
+        case IsaKind::rv64si:  return run_machine<cvm2::test_vm<isa64, isa_c, isa_zicsr, isa_zicntr, isa_sv39, isa_s, isa_u, isa_zif>>(elf);
+        case IsaKind::rv64f:   return run_machine<cvm2::test_vm<isa64, isa_f, isa_zicsr, isa_zif>>(elf);
+        case IsaKind::rv64d:   return run_machine<cvm2::test_vm<isa64, isa_f, isa_d, isa_zicsr, isa_zif>>(elf);
         case IsaKind::rv64all: return run_machine<all64>(elf);
         case IsaKind::rv64allc: return run_machine<all64c>(elf);
-        case IsaKind::rv64ma: return run_machine<cvm2::vm<isa64, isa_m, isa_a, isa_zicsr,
+        case IsaKind::rv64ma: return run_machine<cvm2::test_vm<isa64, isa_m, isa_a, isa_zicsr,
                                                    isa_zif>>(elf);
-        case IsaKind::rv64allsu: return run_machine<cvm2::vm<isa64, isa_m, isa_a, isa_f, isa_d,
+        case IsaKind::rv64allsu: return run_machine<cvm2::test_vm<isa64, isa_m, isa_a, isa_f, isa_d,
                                                      isa_c, isa_zicsr, isa_zicntr, isa_sv39,
                                                      isa_zif, isa_s, isa_u>>(elf);
         }

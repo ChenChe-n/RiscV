@@ -38,12 +38,24 @@
     {
       "name": "gcc",
       "configurePreset": "gcc",
-      "jobs": 8
+      "jobs": 16
     },
     {
       "name": "clang",
       "configurePreset": "clang",
-      "jobs": 8
+      "jobs": 16
+    },
+    {
+      "name": "gcc-unit",
+      "configurePreset": "gcc",
+      "targets": ["unit-tests"],
+      "jobs": 16
+    },
+    {
+      "name": "clang-unit",
+      "configurePreset": "clang",
+      "targets": ["unit-tests"],
+      "jobs": 16
     }
   ],
   "testPresets": [
@@ -69,6 +81,9 @@
           "label": "unit"
         }
       },
+      "execution": {
+        "jobs": 16
+      },
       "output": {
         "outputOnFailure": true
       }
@@ -80,6 +95,9 @@
         "include": {
           "label": "unit"
         }
+      },
+      "execution": {
+        "jobs": 16
       },
       "output": {
         "outputOnFailure": true

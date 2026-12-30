@@ -33,18 +33,18 @@ namespace {
     constexpr std::uint16_t csr_time    = 0xC01;
     constexpr std::uint16_t csr_timeh   = 0xC81;
 
-    using plain_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr>;
-    using time_t  = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::vio_mtime>;
-    using cmp_t   = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::vio_mtimecmp>;
+    using plain_t = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr>;
+    using time_t  = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::vio_mtime>;
+    using cmp_t   = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::vio_mtimecmp>;
     /// 清单顺序故意与地址顺序相反：布局表仍该按基址排
-    using both_t   = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr,
+    using both_t   = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr,
                              isa::vio_mtime, isa::vio_mtimecmp>;
-    using both32_t = cvm2::vm<isa::rv32i, isa::zicsr, isa::zicntr,
+    using both32_t = cvm2::test_vm<isa::rv32i, isa::zicsr, isa::zicntr,
                              isa::vio_mtime, isa::vio_mtimecmp>;
     /// 定时器中断要有可交付的特权级
-    using priv_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u,
+    using priv_t = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u,
                            isa::vio_mtime, isa::vio_mtimecmp>;
-    using priv_cmp_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u,
+    using priv_cmp_t = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u,
                                isa::vio_mtimecmp>;
 
     template <class M>

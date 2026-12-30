@@ -120,14 +120,14 @@ CVMT_CASE(zicbop_isa_gating) {
 
 CVMT_CASE(zicbop_vm_dispatch) {
     constexpr std::uint64_t pc = 0x1000;
-    cvm2::vm<isa::rv64i, isa::zicbop> machine{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::zicbop> machine{0x4000};
     machine.regs().pc = pc;
     machine.mem().template store<std::uint32_t>(pc, 0x00106013u); // PREFETCH.R
     const auto trap = machine.step();
     check(!trap, "enabled Zicbop encoding executes through normal vm dispatch");
     check(machine.pc() == pc + 4, "vm dispatch advances PC");
 
-    cvm2::vm<isa::rv64i, isa::zicbop> invalid_address_machine{0x4000};
+    cvm2::test_vm<isa::rv64i, isa::zicbop> invalid_address_machine{0x4000};
     invalid_address_machine.regs().pc = pc;
     invalid_address_machine.regs().x.st(5, UINT64_MAX);
     invalid_address_machine.mem().template store<std::uint32_t>(

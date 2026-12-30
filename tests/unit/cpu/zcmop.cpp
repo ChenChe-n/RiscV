@@ -13,7 +13,7 @@ namespace {
 
     template <class... Ext>
     bool illegal(std::uint16_t inst) {
-        cvm2::vm<Ext...> m{0x4000};
+        cvm2::test_vm<Ext...> m{0x4000};
         m.regs().pc = static_cast<decltype(m.regs().pc)>(base);
         m.mem().template store<std::uint16_t>(base, inst);
         const auto trap = m.step();
@@ -37,7 +37,7 @@ CVMT_CASE(zcmop_all_hints_are_noops) {
         const auto inst = static_cast<std::uint16_t>(0x6081u + (((n - 1) / 2) << 8));
         check(illegal<isa::rv64i, isa::c>(inst), "未启用 Zcmop 时 C.MOP.N 编码应保留/非法");
 
-        cvm2::vm<isa::rv64i, isa::c, isa::zcmop> m{0x4000};
+        cvm2::test_vm<isa::rv64i, isa::c, isa::zcmop> m{0x4000};
         m.regs().pc                = static_cast<decltype(m.regs().pc)>(base);
         const std::uint64_t before = 0x1234'5678'9ABC'0000ull | n;
         m.regs().x.st(static_cast<std::uint8_t>(n), before);

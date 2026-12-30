@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "cvm2/cvm2.hpp"
+#include "framework/test_vm.hpp"
 
 namespace isa = cvm2::isa;
 namespace enc = cvm2::detail::decode;
@@ -169,7 +170,7 @@ namespace {
     /// 而同一档在两次构建之间对比，量的是取指快路径本身
     template <bool Paged, class... Ext>
     Result run(const char* name) {
-        using VM = cvm2::vm<Ext...>;
+        using VM = cvm2::test_vm<Ext...>;
         VM vm(mem_size);
         load(vm, prog_alu());
         if constexpr (Paged)

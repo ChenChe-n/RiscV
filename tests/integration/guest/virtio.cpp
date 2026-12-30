@@ -42,7 +42,7 @@ CVMT_CASE(virtio_flow) {
                           "tests/guest/primebench/prime.ld", "blk.elf"};
     guest::build(t, out);
 
-    using vm_t = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
+    using vm_t = cvm2::test_vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
                          isa::mode_s, isa::mode_u, isa::mode_m, isa::vio_virtio_blk>;
     vm_t m{kMemLimit};
 
@@ -50,7 +50,7 @@ CVMT_CASE(virtio_flow) {
     // 扇区 7 留给客户机写。文件背板下宿主直接改背板不同步文件，
     // 所以扇区 5 只用于客户机读，持久化校验只看客户机写出的扇区 7
     // 装载：库侧接口一次完成拷段与指入口；返回镜像只为拿停表点
-    cvm2::load::loaded res = cvm2::load::load_vm(m, out + "/blk.elf");
+    cvm2::load::loaded res = cvm2::load::load_vm(cvm2::raw_vm(m), out + "/blk.elf");
     if (res.err.state != cvm2::load::load_fault::kind::none)
         throw std::runtime_error("装载失败：blk.elf");
     const cvm2::load::image& img = res.img;
@@ -109,6 +109,25 @@ CVMT_CASE(virtio_flow) {
     for (std::size_t i = 0; i < 512; ++i)
         if (std::to_integer<unsigned>(from_file[i]) != ((i * 11u + 7u) & 0xFFu)) {
             std::printf("virtio  失败：宿主文件里的扇区 7 不一致（第 %zu 字节）\n", i);
+            throw cvm2test::check_failed{"见上一行输出"};
+        }
+
+    // 纯内存背板也必须支持客户机写入；它没有关联文件可穿写。
+    vm_t memory_vm{kMemLimit};
+    const auto memory_img = cvm2::load::load_vm(cvm2::raw_vm(memory_vm), out + "/blk.elf");
+    check(memory_img.err.state == cvm2::load::load_fault::kind::none,
+          "纯内存背板 guest 应装载成功");
+    auto& memory_blk = memory_vm.io().get<isa::vio_virtio_blk>();
+    memory_blk.set_sectors(kSectors);
+    auto& memory_disk = memory_blk.disk();
+    for (std::size_t i = 0; i < 512; ++i)
+        memory_disk[5 * 512 + i] = static_cast<std::byte>((i * 7u + 5u) & 0xFFu);
+    const guest::run_result memory_run =
+        guest::run_until_stop(memory_vm, memory_img.img.stop, 0, kMaxSteps);
+    check(memory_run.err.empty(), "纯内存背板 virtio guest 应成功完成");
+    for (std::size_t i = 0; i < 512; ++i)
+        if (std::to_integer<unsigned>(memory_disk[7 * 512 + i]) != ((i * 11u + 7u) & 0xFFu)) {
+            std::printf("virtio 失败：纯内存背板扇区 7 写入不一致（第 %zu 字节）\n", i);
             throw cvm2test::check_failed{"见上一行输出"};
         }
 

@@ -1,44 +1,4 @@
-// Focused RVV vsetvli / vsetivli / vsetvl configuration tests.
-// Compile: g++ -std=c++23 -Wall -Wextra -Werror -I include tests/unit/vector_config.cpp -o vector_config.exe
-
-#include <cstdint>
-#include <cstdio>
-#include <initializer_list>
-#include <variant>
-
-#include "cvm2/cvm2.hpp"
-#include "framework/framework.hpp"
-
-namespace {
-    using cvm2test::check;
-    namespace isa = cvm2::isa;
-
-    using vm64 = cvm2::vm<isa::rv64i, isa::v>;
-    using vm32 = cvm2::vm<isa::rv32i, isa::v>;
-    using vm_no_v = cvm2::vm<isa::rv64i>;
-
-    constexpr std::uint64_t code = 0x1000;
-
-    constexpr std::uint32_t vsetvli(unsigned rd, unsigned rs1, unsigned vtype) {
-        return ((vtype & 0x7FFu) << 20) | ((rs1 & 31u) << 15) | (7u << 12) |
-               ((rd & 31u) << 7) | 0x57u;
-    }
-    constexpr std::uint32_t vsetivli(unsigned rd, unsigned avl, unsigned vtype) {
-        return (3u << 30) | ((vtype & 0x3FFu) << 20) | ((avl & 31u) << 15) |
-               (7u << 12) | ((rd & 31u) << 7) | 0x57u;
-    }
-    constexpr std::uint32_t vsetvl(unsigned rd, unsigned rs1, unsigned rs2) {
-        return (0x40u << 25) | ((rs2 & 31u) << 20) | ((rs1 & 31u) << 15) |
-               (7u << 12) | ((rd & 31u) << 7) | 0x57u;
-    }
-
-    template <class VM>
-    auto execute(VM& m, std::uint32_t inst) {
-        m.mem().template store<std::uint32_t>(code, inst);
-        m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
-        return m.step();
-    }
-}
+#include "vector_config_common.hpp"
 
 CVMT_CASE(vsetvli_avl_and_rd_rules) {
     vm64 m{0x4000};
@@ -376,34 +336,4 @@ CVMT_CASE(vsetvl_rd_rs1_x0_keeps_vl_at_vlmax_and_updates_policy) {
           "vsetvl rd=x0,rs1=x0 accepts same VLMAX at the upper vl boundary");
     check(m.regs().v.csr.vtype == new_vtype && m.regs().v.csr.vl == 16,
           "rd=x0,rs1=x0 retains vl=VLMAX and applies new vtype policy bits");
-}
-
-CVMT_CASE(rv32_and_v_gating) {
-    vm32 m{0x4000};
-    m.regs().x.st(1, 9);
-    m.regs().v.csr.vstart = 0x1'0000'0001ull;
-    check(!execute(m, vsetvli(4, 1, 0)), "RV32 vsetvli executes");
-    check(m.regs().v.csr.vl == 9 && m.regs().x.ld(4) == 9,
-          "RV32 computes and writes vl at XLEN width");
-    check(m.regs().v.csr.vstart == 0, "RV32 vset instruction resets vstart");
-
-    m.regs().x.st(1, 1);
-    m.regs().x.st(2, 0x8000'0000ull);
-    check(!execute(m, vsetvl(4, 1, 2)), "RV32 vsetvl rejects vtype XLEN sign bit");
-    check(m.regs().v.csr.vtype == 0x8000'0000ull && m.regs().v.csr.vl == 0,
-          "RV32 vsetvl XLEN sign bit sets vill and clears vl");
-    check(!execute(m, vsetvli(4, 1, 0x100)), "RV32 unsupported vtype sets vill");
-    check(m.regs().v.csr.vtype == 0x8000'0000ull,
-          "RV32 vill is bit 31 only");
-    check(m.regs().v.csr.vl == 0 && m.regs().x.ld(4) == 0,
-          "RV32 vill path clears vl and writes zero");
-
-    vm_no_v plain{0x4000};
-    const auto trap = execute(plain, vsetvli(1, 0, 0));
-    check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
-          "vset instruction is absent when V is disabled");
-}
-
-int main(int argc, char** argv) {
-    return cvm2test::main_all(argc, argv);
 }

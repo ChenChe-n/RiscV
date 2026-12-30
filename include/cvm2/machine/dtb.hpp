@@ -363,6 +363,14 @@ namespace cvm2::dt {
                     // MAC 从配置区读，这里不写 local-mac-address：
                     // 两处都给就多了一个真值，改一处忘一处必然对不上
                     b.end_node();
+                } else if constexpr (std::is_same_v<D, ::cvm2::goldfish_rtc>) {
+                    b.begin_node("rtc@101000");
+                    b.prop_str("compatible", "google,goldfish-rtc");
+                    b.prop_cells("reg", {0, static_cast<std::uint32_t>(D::base_addr),
+                                         0, static_cast<std::uint32_t>(D::window_size)});
+                    b.prop_u32("interrupt-parent", 1);
+                    b.prop_u32("interrupts", D::irq_source);
+                    b.end_node();
                 } else if constexpr (std::is_same_v<D, ::cvm2::plic>) {
                     b.begin_node("plic@c000000");
                     // 多字符串兼容列表：串间以 NUL 分隔，尾部一个终止 NUL

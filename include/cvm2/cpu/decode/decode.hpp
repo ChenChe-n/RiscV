@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 
+#include "cvm2/core/port.hpp"
 #include "cvm2/core/bits.hpp"
 
 namespace cvm2::detail::decode {
@@ -25,13 +26,13 @@ namespace cvm2::detail::decode {
 
         /// 取位段为无符号小整数
         template <cvm2::detail::bits::bit_span Span>
-        constexpr std::uint8_t field(std::uint32_t inst) noexcept {
+        CVM_FORCE_INLINE constexpr std::uint8_t field(std::uint32_t inst) noexcept {
             return cvm2::detail::bits::extract_bits<std::uint32_t, std::uint8_t, Span>(inst);
         }
 
         /// 非立即数字段按 spans 落位，拼成指令字
         template <std::size_t N, std::array<cvm2::detail::bits::bit_span, N> Spans>
-        constexpr std::uint32_t scatter(std::array<std::uint32_t, N> values) noexcept {
+        CVM_FORCE_INLINE constexpr std::uint32_t scatter(std::array<std::uint32_t, N> values) noexcept {
             std::uint32_t inst = 0;
             cvm2::detail::bits::select_insert_bits<std::uint32_t, std::uint32_t, N, Spans>(inst, values);
             return inst;
@@ -39,20 +40,20 @@ namespace cvm2::detail::decode {
 
         /// 从指令字按成对位段拼出立即数
         template <std::size_t N, std::array<cvm2::detail::bits::bit_span, N> Src, std::array<cvm2::detail::bits::bit_span, N> Dst>
-        constexpr std::uint32_t gather(std::uint32_t inst) noexcept {
+        CVM_FORCE_INLINE constexpr std::uint32_t gather(std::uint32_t inst) noexcept {
             return cvm2::detail::bits::remap_bits<std::uint32_t, std::uint32_t, N, Src, Dst>(inst);
         }
 
         /// 立即数按成对位段落位到指令字
         template <std::size_t N, std::array<cvm2::detail::bits::bit_span, N> Src, std::array<cvm2::detail::bits::bit_span, N> Dst>
-        constexpr std::uint32_t place_imm(std::uint32_t inst, std::uint32_t imm) noexcept {
+        CVM_FORCE_INLINE constexpr std::uint32_t place_imm(std::uint32_t inst, std::uint32_t imm) noexcept {
             cvm2::detail::bits::remap_bits<std::uint32_t, std::uint32_t, N, Src, Dst>(inst, imm);
             return inst;
         }
 
         /// 立即数符号扩展
         template <std::size_t Width>
-        constexpr std::int32_t simm(std::uint32_t bits) noexcept {
+        CVM_FORCE_INLINE constexpr std::int32_t simm(std::uint32_t bits) noexcept {
             return cvm2::detail::bits::sign_extend<std::uint32_t, std::int32_t, Width, 32>(bits);
         }
     } // namespace detail
@@ -87,7 +88,7 @@ namespace cvm2::detail::decode {
             return detail::place_imm<1, imm_value, imm_inst>(inst, static_cast<std::uint32_t>(imm));
         }
 
-        static constexpr decoded decode(std::uint32_t inst) noexcept {
+        static CVM_FORCE_INLINE constexpr decoded decode(std::uint32_t inst) noexcept {
             return {
                 detail::field<bits::opcode>(inst),
                 detail::field<bits::rd>(inst),
@@ -125,7 +126,7 @@ namespace cvm2::detail::decode {
             return detail::scatter<6, spans>({opcode, rd, funct3, rs1, rs2, funct7});
         }
 
-        static constexpr decoded decode(std::uint32_t inst) noexcept {
+        static CVM_FORCE_INLINE constexpr decoded decode(std::uint32_t inst) noexcept {
             return {
                 detail::field<bits::opcode>(inst),
                 detail::field<bits::rd>(inst),
@@ -169,7 +170,7 @@ namespace cvm2::detail::decode {
             return detail::place_imm<2, imm_value, imm_inst>(inst, static_cast<std::uint32_t>(imm));
         }
 
-        static constexpr decoded decode(std::uint32_t inst) noexcept {
+        static CVM_FORCE_INLINE constexpr decoded decode(std::uint32_t inst) noexcept {
             return {
                 detail::field<bits::opcode>(inst),
                 detail::field<bits::funct3>(inst),
@@ -221,7 +222,7 @@ namespace cvm2::detail::decode {
             return detail::place_imm<4, imm_value, imm_inst>(inst, static_cast<std::uint32_t>(imm));
         }
 
-        static constexpr decoded decode(std::uint32_t inst) noexcept {
+        static CVM_FORCE_INLINE constexpr decoded decode(std::uint32_t inst) noexcept {
             return {
                 detail::field<bits::opcode>(inst),
                 detail::field<bits::funct3>(inst),
@@ -255,7 +256,7 @@ namespace cvm2::detail::decode {
             return detail::place_imm<1, imm_value, imm_inst>(inst, static_cast<std::uint32_t>(imm));
         }
 
-        static constexpr decoded decode(std::uint32_t inst) noexcept {
+        static CVM_FORCE_INLINE constexpr decoded decode(std::uint32_t inst) noexcept {
             return {
                 detail::field<bits::opcode>(inst),
                 detail::field<bits::rd>(inst),
@@ -299,7 +300,7 @@ namespace cvm2::detail::decode {
             return detail::place_imm<4, imm_value, imm_inst>(inst, static_cast<std::uint32_t>(imm));
         }
 
-        static constexpr decoded decode(std::uint32_t inst) noexcept {
+        static CVM_FORCE_INLINE constexpr decoded decode(std::uint32_t inst) noexcept {
             return {
                 detail::field<bits::opcode>(inst),
                 detail::field<bits::rd>(inst),

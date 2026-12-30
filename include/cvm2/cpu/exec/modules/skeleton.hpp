@@ -99,7 +99,7 @@ namespace cvm2::detail::exec {
 
     /// I 型算术：op 吃 (rs1, sext(imm))
     template <class Regs, class Op>
-    void exec_i(Regs& c, std::uint32_t raw, Op op) {
+    CVM_FORCE_INLINE void exec_i(Regs& c, std::uint32_t raw, Op op) {
         const enc::I::decoded d = enc::I::decode(raw);
         c.x.st(d.rd,
                static_cast<xreg_t<Regs>>(op(c.x.ld(d.rs1), static_cast<xreg_t<Regs>>(d.imm))));
@@ -108,7 +108,7 @@ namespace cvm2::detail::exec {
 
     /// R 型算术：op 吃 (rs1, rs2)
     template <class Regs, class Op>
-    void exec_r(Regs& c, std::uint32_t raw, Op op) {
+    CVM_FORCE_INLINE void exec_r(Regs& c, std::uint32_t raw, Op op) {
         const enc::R::decoded d = enc::R::decode(raw);
         c.x.st(d.rd, static_cast<xreg_t<Regs>>(op(c.x.ld(d.rs1), c.x.ld(d.rs2))));
         c.pc += 4;
@@ -116,7 +116,7 @@ namespace cvm2::detail::exec {
 
     /// R 型 32 位运算：算完低 32 位再符号扩展回 xlen
     template <class Regs, class Op>
-    void exec_rw(Regs& c, std::uint32_t raw, Op op) {
+    CVM_FORCE_INLINE void exec_rw(Regs& c, std::uint32_t raw, Op op) {
         const enc::R::decoded d = enc::R::decode(raw);
         c.x.st(d.rd, sext_to<Regs>(op(static_cast<std::uint32_t>(c.x.ld(d.rs1)),
                                       static_cast<std::uint32_t>(c.x.ld(d.rs2)))));
@@ -125,7 +125,7 @@ namespace cvm2::detail::exec {
 
     /// 条件分支；非压缩 ISA 对 taken target 的四字节对齐失败必须在分支本身陷入。
     template <class Regs, class Cond>
-    trap_ptr exec_b(Regs& c, std::uint32_t raw, Cond cond) {
+    CVM_FORCE_INLINE trap_ptr exec_b(Regs& c, std::uint32_t raw, Cond cond) {
         const enc::B::decoded d = enc::B::decode(raw);
         const bool taken = cond(c.x.ld(d.rs1), c.x.ld(d.rs2));
         const xreg_t<Regs> target = taken
