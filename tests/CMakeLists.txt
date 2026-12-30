@@ -37,10 +37,47 @@ else()
     target_compile_options(cvm_flags INTERFACE -Wall -Wextra -Werror)
 endif()
 
+# Unit targets share these flags so GCC/Clang can reuse one compatible PCH.
+add_library(cvm_test_flags INTERFACE)
+target_link_libraries(cvm_test_flags INTERFACE cvm_flags)
+target_compile_definitions(cvm_test_flags INTERFACE CVM_TEST_LAZY_TRANSLATION=1)
+
+# GCC and GNU-style Clang accept the same PCH/optimization options here;
+# clang-cl keeps the MSVC-style build configuration untouched.
+set(CVM_UNIT_OPT_FLAG "")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
+   AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(CVM_UNIT_OPT_FLAG -O1)
+endif()
+
+add_library(cvm_unit_flags INTERFACE)
+target_link_libraries(cvm_unit_flags INTERFACE cvm_test_flags)
+if(CVM_UNIT_OPT_FLAG)
+    target_compile_options(cvm_unit_flags INTERFACE ${CVM_UNIT_OPT_FLAG})
+endif()
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # Large vector test objects exceed MinGW's default COFF section limit.
+    target_compile_options(cvm_unit_flags INTERFACE -Wa,-mbig-obj)
+endif()
+
+add_library(cvm_test_pch STATIC framework/pch.cpp)
+target_link_libraries(cvm_test_pch PRIVATE cvm cvm_unit_flags)
+if(CVM_UNIT_OPT_FLAG)
+    target_precompile_headers(cvm_test_pch PRIVATE
+        <cvm2/cvm2.hpp>
+        "framework/framework.hpp")
+endif()
+
 function(cvm_test name dir level module)
     add_executable(${name} ${dir}/${name}.cpp)
-    target_link_libraries(${name} PRIVATE cvm cvm_flags)
-    target_compile_definitions(${name} PRIVATE CVM_TEST_LAZY_TRANSLATION=1)
+    if(level STREQUAL "unit")
+        target_link_libraries(${name} PRIVATE cvm cvm_unit_flags)
+        if(CVM_UNIT_OPT_FLAG)
+            target_precompile_headers(${name} REUSE_FROM cvm_test_pch)
+        endif()
+    else()
+        target_link_libraries(${name} PRIVATE cvm cvm_test_flags)
+    endif()
     add_test(NAME ${level}.${module}.${name} COMMAND ${name})
     set_tests_properties(${level}.${module}.${name} PROPERTIES
         LABELS "${level}"
@@ -64,12 +101,6 @@ endforeach()
 foreach(t nat)
     cvm_test(${t} unit/host unit host)
 endforeach()
-# MinGW's default COFF object format caps the number of sections in a large
-# translation unit. vector_float instantiates enough test templates to hit it.
-if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(vector_float PRIVATE -Wa,-mbig-obj)
-endif()
-
 # ---- 部件级：需要交叉工具链编译裸机客户机 ----
 cvm_test(virtio integration/guest integration guest)
 cvm_test(sbi integration/guest integration guest)
@@ -106,8 +137,10 @@ endforeach()
 # ---- JIT 公共层：代码分配器/双映射（平台绑定在 cvm_jit_platform） ----
 function(cvm_jit_test case_name source)
     add_executable(jit_${case_name} ${source})
-    target_link_libraries(jit_${case_name} PRIVATE cvm cvm_flags cvm_jit_platform)
-    target_compile_definitions(jit_${case_name} PRIVATE CVM_TEST_LAZY_TRANSLATION=1)
+    target_link_libraries(jit_${case_name} PRIVATE cvm cvm_unit_flags cvm_jit_platform)
+    if(CVM_UNIT_OPT_FLAG)
+        target_precompile_headers(jit_${case_name} REUSE_FROM cvm_test_pch)
+    endif()
     add_test(NAME unit.jit.${case_name} COMMAND jit_${case_name})
     set_tests_properties(unit.jit.${case_name} PROPERTIES
         LABELS "unit"
@@ -116,14 +149,18 @@ function(cvm_jit_test case_name source)
 endfunction()
 
 add_executable(jit_allocator unit/jit/cache/allocator.cpp)
-target_link_libraries(jit_allocator PRIVATE cvm cvm_flags cvm_jit_platform)
-target_compile_definitions(jit_allocator PRIVATE CVM_TEST_LAZY_TRANSLATION=1)
+target_link_libraries(jit_allocator PRIVATE cvm cvm_unit_flags cvm_jit_platform)
+if(CVM_UNIT_OPT_FLAG)
+    target_precompile_headers(jit_allocator REUSE_FROM cvm_test_pch)
+endif()
 add_test(NAME unit.jit.allocator COMMAND jit_allocator)
 set_tests_properties(unit.jit.allocator PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} SKIP_RETURN_CODE 77)
 
 add_executable(jit_vm unit/jit/control/jit_vm.cpp)
-target_link_libraries(jit_vm PRIVATE cvm cvm_flags cvm_jit_platform)
-target_compile_definitions(jit_vm PRIVATE CVM_TEST_LAZY_TRANSLATION=1)
+target_link_libraries(jit_vm PRIVATE cvm cvm_unit_flags cvm_jit_platform)
+if(CVM_UNIT_OPT_FLAG)
+    target_precompile_headers(jit_vm REUSE_FROM cvm_test_pch)
+endif()
 add_test(NAME unit.jit.vm COMMAND jit_vm)
 set_tests_properties(unit.jit.vm PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} SKIP_RETURN_CODE 77)
 
