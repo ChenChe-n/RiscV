@@ -425,7 +425,7 @@ namespace cvm2 {
                         if ((d.flags & d_write) == 0 || pos + d.len > disk_bytes)
                             out.status = s_ioerr;
                         else if (file_ != nullptr && disk_.empty()) {
-                            std::array<std::byte, 64 * 1024> chunk{};
+                            std::array<std::byte, 64 * 1024> chunk;
                             std::uint32_t copied = 0;
                             while (copied < d.len) {
                                 const auto count = static_cast<std::uint32_t>(
@@ -450,7 +450,7 @@ namespace cvm2 {
                         if ((d.flags & d_write) != 0 || pos + d.len > disk_bytes)
                             out.status = s_ioerr;
                         else if (file_ != nullptr && disk_.empty()) {
-                            std::array<std::byte, 64 * 1024> chunk{};
+                            std::array<std::byte, 64 * 1024> chunk;
                             std::uint32_t copied = 0;
                             while (copied < d.len) {
                                 const auto count = static_cast<std::uint32_t>(
