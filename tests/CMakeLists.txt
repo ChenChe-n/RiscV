@@ -72,6 +72,7 @@ function(cvm_test name dir level module)
     add_executable(${name} ${dir}/${name}.cpp)
     if(level STREQUAL "unit")
         target_link_libraries(${name} PRIVATE cvm cvm_unit_flags)
+        set_property(GLOBAL APPEND PROPERTY CVM_UNIT_TEST_TARGETS ${name})
         if(CVM_UNIT_OPT_FLAG)
             target_precompile_headers(${name} REUSE_FROM cvm_test_pch)
         endif()
@@ -86,7 +87,7 @@ function(cvm_test name dir level module)
 endfunction()
 
 # ---- 部件级：自包含，无需外部工具 ----
-foreach(t gating software_float m rv64c rv64i_alu zba zbb zbs zicond zcb zcmop zimop zihintpause zihintntl zfa zfhmin zawrs zicclsm zicbop cmo ziccif vector_state vector_config vector_integer vector_compare vector_carry vector_mac vector_float zvbb zvkt_multiply vector_memory zvbc supm_config supm rva23_profile amo envtrap priv debug)
+foreach(t gating software_float m rv64c rv64i_alu zba zbb zbs zicond zcb zcmop zimop zihintpause zihintntl zfa zfhmin zawrs zicclsm zicbop cmo ziccif vector_state vector_config vector_config_rv32 vector_integer vector_integer_zvkt vector_compare vector_compare_zvkt vector_compare_rv32 vector_carry vector_carry_zvkt vector_carry_rv32 vector_mac vector_float zvbb zvkt_multiply vector_memory vector_memory_zicclsm vector_memory_supm zvbc supm_config supm rva23_profile amo envtrap priv debug)
     cvm_test(${t} unit/cpu unit cpu)
 endforeach()
 foreach(t memory window)
@@ -142,6 +143,8 @@ function(cvm_jit_test case_name source)
         target_precompile_headers(jit_${case_name} REUSE_FROM cvm_test_pch)
     endif()
     add_test(NAME unit.jit.${case_name} COMMAND jit_${case_name})
+    set_property(GLOBAL APPEND PROPERTY CVM_UNIT_TEST_TARGETS jit_${case_name})
+    set_property(GLOBAL APPEND PROPERTY CVM_UNIT_JIT_TARGETS jit_${case_name})
     set_tests_properties(unit.jit.${case_name} PROPERTIES
         LABELS "unit"
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
@@ -154,6 +157,8 @@ if(CVM_UNIT_OPT_FLAG)
     target_precompile_headers(jit_allocator REUSE_FROM cvm_test_pch)
 endif()
 add_test(NAME unit.jit.allocator COMMAND jit_allocator)
+set_property(GLOBAL APPEND PROPERTY CVM_UNIT_TEST_TARGETS jit_allocator)
+set_property(GLOBAL APPEND PROPERTY CVM_UNIT_JIT_TARGETS jit_allocator)
 set_tests_properties(unit.jit.allocator PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} SKIP_RETURN_CODE 77)
 
 add_executable(jit_vm unit/jit/control/jit_vm.cpp)
@@ -162,6 +167,8 @@ if(CVM_UNIT_OPT_FLAG)
     target_precompile_headers(jit_vm REUSE_FROM cvm_test_pch)
 endif()
 add_test(NAME unit.jit.vm COMMAND jit_vm)
+set_property(GLOBAL APPEND PROPERTY CVM_UNIT_TEST_TARGETS jit_vm)
+set_property(GLOBAL APPEND PROPERTY CVM_UNIT_JIT_TARGETS jit_vm)
 set_tests_properties(unit.jit.vm PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} SKIP_RETURN_CODE 77)
 
 cvm_jit_test(alu unit/jit/arch/x86_64/alu.cpp)
@@ -209,3 +216,32 @@ cvm_jit_test(control_fast_equiv unit/jit/control/control_fast_equiv.cpp)
 cvm_jit_test(x64_native_branch unit/jit/arch/x86_64/native_branch.cpp)
 cvm_jit_test(control_native_branch unit/jit/control/native_branch.cpp)
 cvm_jit_test(x64_nop_fence unit/jit/arch/x86_64/nop_fence.cpp)
+
+# Selective build entry points; these custom targets are deliberately not part
+# of ALL, so normal builds keep the existing target set and behavior.
+get_property(CVM_UNIT_EXECUTABLES GLOBAL PROPERTY CVM_UNIT_TEST_TARGETS)
+add_custom_target(unit-tests DEPENDS ${CVM_UNIT_EXECUTABLES})
+
+set(CVM_UNIT_CPU_TARGETS
+    gating software_float m rv64c rv64i_alu zba zbb zbs zicond zcb zcmop zimop
+    zihintpause zihintntl zfa zfhmin zawrs zicclsm zicbop cmo ziccif vector_state
+    vector_config vector_config_rv32 vector_integer vector_integer_zvkt
+    vector_compare vector_compare_zvkt vector_compare_rv32
+    vector_carry vector_carry_zvkt vector_carry_rv32 vector_mac vector_float
+    zvbb zvkt_multiply vector_memory
+    vector_memory_zicclsm vector_memory_supm zvbc supm_config supm rva23_profile
+    amo envtrap priv debug)
+add_custom_target(unit-cpu DEPENDS ${CVM_UNIT_CPU_TARGETS})
+add_custom_target(unit-vector DEPENDS
+    vector_state vector_config vector_config_rv32 vector_integer vector_integer_zvkt
+    vector_compare vector_compare_zvkt vector_compare_rv32
+    vector_carry vector_carry_zvkt vector_carry_rv32 vector_mac vector_float
+    vector_memory vector_memory_zicclsm
+    vector_memory_supm zvbb zvkt_multiply zvbc)
+add_custom_target(unit-memory DEPENDS memory window vector_memory
+    vector_memory_zicclsm vector_memory_supm)
+add_custom_target(unit-devices DEPENDS mtime uart plic virtio_net rtc)
+add_custom_target(unit-machine DEPENDS dtb_isa combo)
+add_custom_target(unit-host DEPENDS nat)
+get_property(CVM_UNIT_JIT_TARGETS GLOBAL PROPERTY CVM_UNIT_JIT_TARGETS)
+add_custom_target(unit-jit DEPENDS ${CVM_UNIT_JIT_TARGETS})

@@ -1,106 +1,4 @@
-#include <array>
-#include <cstdint>
-#include <cstddef>
-
-#include "cvm2/cvm2.hpp"
-#include "framework/framework.hpp"
-
-namespace {
-    using cvm2test::check;
-    namespace isa = cvm2::isa;
-    using vm64_zvkt = cvm2::test_vm<isa::rv64i, isa::v, isa::zvkt>;
-    using vm64_v = cvm2::test_vm<isa::rv64i, isa::v>;
-    using vm32_v = cvm2::test_vm<isa::rv32i, isa::v>;
-    using vm64_plain = cvm2::test_vm<isa::rv64i>;
-    constexpr std::uint64_t code = 0x1000;
-    constexpr unsigned vd = 8, vs1 = 10, vs2 = 12;
-
-    constexpr std::uint32_t vsetvli(unsigned rd, unsigned rs1, unsigned vtype) {
-        return ((vtype & 0x7FFu) << 20) | ((rs1 & 31u) << 15) | (7u << 12) |
-               ((rd & 31u) << 7) | 0x57u;
-    }
-    constexpr std::uint32_t compare_inst(unsigned funct6, unsigned funct3, unsigned dst,
-                                          unsigned operand, unsigned rhs, bool vm = true) {
-        return ((funct6 & 0x3Fu) << 26) | ((rhs & 31u) << 20) |
-               ((operand & 31u) << 15) | ((funct3 & 7u) << 12) |
-               (static_cast<std::uint32_t>(vm) << 25) | ((dst & 31u) << 7) | 0x57u;
-    }
-    template <class VM>
-    auto execute(VM& m, std::uint32_t inst) {
-        m.mem().template store<std::uint32_t>(code, inst);
-        m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
-        return m.step();
-    }
-    constexpr std::uint64_t element_mask(unsigned sew) {
-        return sew == 64 ? ~std::uint64_t{0} : ((std::uint64_t{1} << sew) - 1);
-    }
-    void put(std::array<std::array<std::uint64_t, 2>, 32>& regs, unsigned base,
-             std::uint64_t lane, unsigned sew, std::uint64_t value) {
-        const std::uint64_t bit = lane * sew;
-        const unsigned reg = base + static_cast<unsigned>(bit / 128);
-        const unsigned offset = static_cast<unsigned>(bit % 128);
-        const unsigned word = offset / 64;
-        const unsigned shift = offset % 64;
-        const auto mask = element_mask(sew) << shift;
-        regs[reg][word] = (regs[reg][word] & ~mask) | ((value << shift) & mask);
-    }
-    template <class VM>
-    void configure(VM& m, unsigned vtype) {
-        m.regs().x.st(1, ~std::uint64_t{0});
-        check(!execute(m, vsetvli(2, 1, vtype)), "vsetvli configures comparison test");
-    }
-
-    enum class relation { equal, not_equal, less_u, less_s, less_equal_u, less_equal_s, greater_u, greater_s };
-    struct form_case {
-        unsigned funct6;
-        unsigned funct3;
-        relation op;
-        bool immediate;
-        bool vector;
-    };
-    constexpr std::array forms{
-        form_case{0x18, 0, relation::equal, false, true},
-        form_case{0x18, 4, relation::equal, false, false},
-        form_case{0x18, 3, relation::equal, true, false},
-        form_case{0x19, 0, relation::not_equal, false, true},
-        form_case{0x19, 4, relation::not_equal, false, false},
-        form_case{0x19, 3, relation::not_equal, true, false},
-        form_case{0x1A, 0, relation::less_u, false, true},
-        form_case{0x1A, 4, relation::less_u, false, false},
-        form_case{0x1B, 0, relation::less_s, false, true},
-        form_case{0x1B, 4, relation::less_s, false, false},
-        form_case{0x1C, 0, relation::less_equal_u, false, true},
-        form_case{0x1C, 4, relation::less_equal_u, false, false},
-        form_case{0x1C, 3, relation::less_equal_u, true, false},
-        form_case{0x1D, 0, relation::less_equal_s, false, true},
-        form_case{0x1D, 4, relation::less_equal_s, false, false},
-        form_case{0x1D, 3, relation::less_equal_s, true, false},
-        form_case{0x1E, 4, relation::greater_u, false, false},
-        form_case{0x1E, 3, relation::greater_u, true, false},
-        form_case{0x1F, 4, relation::greater_s, false, false},
-        form_case{0x1F, 3, relation::greater_s, true, false},
-    };
-    bool expected(relation op, std::uint64_t lhs, std::uint64_t rhs, unsigned sew) {
-        const auto sign = std::uint64_t{1} << (sew - 1);
-        const bool signed_op = op == relation::less_s || op == relation::less_equal_s ||
-                               op == relation::greater_s;
-        if (signed_op) {
-            lhs ^= sign;
-            rhs ^= sign;
-        }
-        switch (op) {
-        case relation::equal: return lhs == rhs;
-        case relation::not_equal: return lhs != rhs;
-        case relation::less_u:
-        case relation::less_s: return rhs < lhs;
-        case relation::less_equal_u:
-        case relation::less_equal_s: return rhs <= lhs;
-        case relation::greater_u:
-        case relation::greater_s: return rhs > lhs;
-        }
-        return false;
-    }
-}
+#include "vector_compare_common.hpp"
 
 CVMT_CASE(vector_compare_v1_width_signedness_forms_and_base_v_gating) {
     constexpr std::array<unsigned, 4> sew_bits{8, 16, 32, 64};
@@ -177,47 +75,6 @@ CVMT_CASE(vector_compare_v_only_vmslt_vx_scalar_at_sew) {
     }
 }
 
-CVMT_CASE(vector_compare_rv32_scalar_sign_extends_to_sew64) {
-    vm32_v m{0x4000};
-    m.regs().x.st(1, ~std::uint32_t{0});
-    check(!execute(m, vsetvli(2, 1, 3u << 3)),
-          "RV32 configures SEW=64 for scalar comparison");
-    m.regs().v.csr.vl = 2;
-    m.regs().v.csr.vstart = 0;
-    m.regs().x.st(3, 0x8000'0000u);
-    put(m.regs().v.reg, vs2, 0, 64, 0xFFFF'FFFF'7FFF'FFFFull);
-    put(m.regs().v.reg, vs2, 1, 64, 0xFFFF'FFFF'8000'0000ull);
-
-    check(!execute(m, compare_inst(0x1B, 4, vd, 3, vs2)),
-          "RV32 vmslt.vx sign-extends its scalar to SEW=64");
-    check((m.regs().v.reg[vd][0] & 0x3u) == 0x1u,
-          "SEW=64 comparison distinguishes below from equal after scalar sign extension");
-}
-
-CVMT_CASE(vector_compare_zvkt_mask_vstart_and_tail_semantics) {
-    constexpr unsigned sew = 8;
-    vm64_zvkt m{0x4000};
-    configure(m, 0); // e8,m1, vma=0, vta=0
-    m.regs().v.csr.vl = 4;
-    m.regs().v.csr.vstart = 1;
-    m.regs().v.reg[0][0] = 0b1011; // lanes 1 and 3 active; lane 2 masked off
-    m.regs().v.reg[vd][0] = 0b0101; // lane 0 and lane 2 sentinel bits
-    put(m.regs().v.reg, vs2, 1, sew, 7);
-    put(m.regs().v.reg, vs2, 2, sew, 9);
-    put(m.regs().v.reg, vs2, 3, sew, 8);
-    m.regs().x.st(3, 7);
-
-    check(!execute(m, compare_inst(0x18, 4, vd, 3, vs2, false)),
-          "masked vmseq.vx resumes at vstart");
-    const auto mask = m.regs().v.reg[vd][0];
-    check((mask & 0xFu) == 0b0111,
-          "comparison preserves prestart and masked-off bits and writes active result bits");
-    check(((mask >> 4) & 0xFFFu) == 0xFFFu,
-          "comparison sets mask-result tail bits agnostic through VLMAX");
-    check(m.regs().v.csr.vstart == 0,
-          "comparison clears vstart after mask writeback");
-}
-
 CVMT_CASE(vector_compare_vmsltu_vv_mask_vstart_vl_and_tail_e16) {
     constexpr unsigned sew = 16;
     vm64_v m{0x4000};
@@ -241,55 +98,6 @@ CVMT_CASE(vector_compare_vmsltu_vv_mask_vstart_vl_and_tail_e16) {
           "vmsltu.vv leaves mask bits above VLMAX unchanged");
     check(m.regs().v.csr.vstart == 0 && m.regs().pc == code + 4,
           "vmsltu.vv clears vstart and retires after masked tail handling");
-}
-
-CVMT_CASE(vector_compare_v0_destination_restarts_with_old_predicate) {
-    constexpr unsigned sew = 8;
-    constexpr unsigned vd = 0;
-    constexpr unsigned rhs = 12;
-    vm64_zvkt m{0x4000};
-    configure(m, (1u << 6) | (1u << 7)); // e8,m1, vta=1, vma=1
-    m.regs().v.csr.vl = 5;
-    m.regs().v.csr.vstart = 2;
-    m.regs().v.reg[0][0] = (1u << 0) | (1u << 2) | (1u << 4) | (0x55ull << 16);
-    put(m.regs().v.reg, rhs, 2, sew, 7); // active and equal
-    put(m.regs().v.reg, rhs, 3, sew, 99); // masked by the old v0 bit
-    put(m.regs().v.reg, rhs, 4, sew, 9); // active and not equal
-    m.regs().x.st(3, 7);
-
-    check(!execute(m, compare_inst(0x18, 4, vd, 3, rhs, false)),
-          "vmseq.vx writes v0 while resuming with v0 as its predicate");
-    const auto mask = m.regs().v.reg[0][0];
-    check((mask & 0x1Fu) == 0b01101,
-          "v0 comparison preserves prestart bits, uses the old predicate, and applies vma");
-    check(((mask >> 5) & 0x7FFu) == 0x7FFu,
-          "v0 comparison sets mask-result tail bits agnostic through VLMAX");
-    check(((mask >> 16) & 0xFFu) == 0x55u && m.regs().v.csr.vstart == 0,
-          "v0 comparison preserves bits above VLMAX and clears vstart");
-}
-
-CVMT_CASE(vector_compare_vstart_at_or_past_vl_preserves_destination) {
-    constexpr unsigned sew = 8;
-    constexpr unsigned vl = 4;
-    vm64_zvkt m{0x4000};
-    configure(m, (1u << 6) | (1u << 7)); // e8,m1, vta=1, vma=1
-    m.regs().v.csr.vl = vl;
-    m.regs().x.st(3, 0);
-    for (std::uint64_t lane = 0; lane < vl; ++lane)
-        put(m.regs().v.reg, vs2, lane, sew, lane + 1);
-
-    constexpr std::array<std::uint64_t, 2> starts{vl, vl + 2};
-    for (const std::uint64_t start : starts) {
-        m.regs().v.csr.vstart = start;
-        m.regs().v.reg[vd] = {0xA55A'0123'FEDC'BA98ull, 0x1357'9BDF'2468'ACE0ull};
-        const auto before = m.regs().v.reg[vd];
-        check(!execute(m, compare_inst(0x18, 4, vd, 3, vs2, false)),
-              "comparison with vstart at or past vl completes");
-        check(m.regs().v.reg[vd] == before,
-              "comparison with no body elements preserves the full mask destination");
-        check(m.regs().v.csr.vstart == 0,
-              "comparison with vstart at or past vl clears vstart");
-    }
 }
 
 CVMT_CASE(vector_compare_reserved_encodings_are_illegal) {
@@ -346,9 +154,3 @@ CVMT_CASE(vector_compare_lmul_group_overlap_boundary) {
     check((lowest.regs().v.reg[rhs][0] & 0x3u) == 0x1u,
           "lowest-register overlap compares source lanes before writing mask results");
 }
-int main(int argc, char** argv) {
-    return cvm2test::main_all(argc, argv);
-}
-
-
-

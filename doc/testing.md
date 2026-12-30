@@ -78,6 +78,38 @@ CTest 默认用它当快速闸门；完整档再与模拟器快照逐字节比�
 而不判失败——p 环境骨架与上游 m 环境不完全等价，不冤枉任何一侧。
 这一层抓出过自写用例漏掉的浮点缺陷，不能省。
 
+## 日常变更验证
+
+GCC/Clang 的构建并行度设为 16。`gcc-unit` 和 `clang-unit` 构建预设只构建
+`unit-tests`，对应的 `ctest --preset gcc-unit` / `clang-unit` 以 16 个 worker
+并行运行单元测试。测试按独立源文件粒度组织；CPU、vector、memory、devices、
+machine、host 与 JIT 组目标便于有需要时单独构建。全量功能回归不由定时器自动触发，
+由团队手动安排（例如每次提交或每几次提交，交给子代理执行）；普通开发使用 affected
+模式，避免每个小改动都构建或运行无关测试。
+
+`tools/affected_tests.py` 从所选 build tree 的 CTest JSON 动态发现测试名称与
+`unit` / `integration` 标签，并按测试名称推导可执行目标，再根据变更路径选目标并
+用精确名称过滤 CTest：
+
+```sh
+python tools/affected_tests.py --preset gcc --list
+python tools/affected_tests.py --preset gcc                 # 默认变更集
+python tools/affected_tests.py --preset gcc --base main     # 与 ref 比较，含未跟踪文件
+python tools/affected_tests.py --preset gcc --files include/cvm2/jit/cache/code_cache.hpp
+python tools/affected_tests.py --preset gcc --full
+python tools/affected_tests.py --build-dir out/build/win-jit-all --files doc/testing.md
+cmake --build --preset gcc-unit && ctest --preset gcc-unit
+```
+
+`--list` 只显示选择，不构建或运行；`--no-build` 与 `--no-run` 可独立省略阶段。
+也可用 `CVM_BUILD_DIR` 指定默认 build tree。默认 affected 模式只选匹配的功能测试；
+头文件按模块或安全的宽组映射，例如 JIT 公共头选全部 `unit.jit.*`，向量头选
+`unit.cpu.vector_*` 及直接覆盖向量的测试。未识别路径会警告并回退到全部功能测试；
+文档、构建输出、示例、差分与基准变更默认不触发功能测试。集成测试只在其源文件
+受影响或 `--full` 时运行。手动完整功能回归包括全部 unit 与 integration，不含
+benchmark；可用上面的 `--full` 命令，或用 `gcc-unit` 构建与 CTest 预设。
+benchmark 与 differential 保持独立，不属于 affected 功能选择。
+
 ## 平台矩阵
 
 同一套验收以 GCC 和 Clang Release 为必跑矩阵；两者使用各自的 CMake Preset，
