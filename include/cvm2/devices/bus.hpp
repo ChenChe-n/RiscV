@@ -152,8 +152,8 @@ namespace cvm2::detail {
             return get<isa::vio_mtime>().read();
         }
 
-        /// 摊薄采样的时基：每步一次的定时器中断判定走这里，
-        /// 把 vDSO 时钟调用摊薄（详见 mtime::sample 的注释）
+        /// 兼容的摊薄采样视图；定时器中断判定在外层步数节流后改走 mtime()，
+        /// 避免此处 64 次调用的缓存刷新再增加一层到期延迟
         std::uint64_t mtime_sampled() const noexcept
             requires(std::is_same_v<D, ::cvm2::mtime> || ...)
         {

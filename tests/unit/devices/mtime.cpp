@@ -44,6 +44,14 @@ namespace {
     /// 定时器中断要有可交付的特权级
     using priv_t = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u,
                            isa::vio_mtime, isa::vio_mtimecmp>;
+    using sstc_t = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr,
+                           isa::mode_s, isa::mode_u, isa::sv39,
+                           isa::vio_mtime, isa::vio_mtimecmp>;
+    using interp_sstc_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr,
+                             isa::mode_s, isa::mode_u, isa::sv39,
+                             isa::vio_mtime, isa::vio_mtimecmp>;
+    using interp_priv_t = cvm2::vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u,
+                             isa::vio_mtime, isa::vio_mtimecmp>;
     using priv_cmp_t = cvm2::test_vm<isa::rv64i, isa::zicsr, isa::zicntr, isa::mode_u,
                                isa::vio_mtimecmp>;
 
@@ -235,7 +243,7 @@ CVMT_CASE(compare_register) {
 
     // ---------------------------------------------------------------- 定时器交付
 
-CVMT_CASE(timer_delivery) {
+    CVMT_CASE(timer_delivery) {
         std::printf("-- 定时器中断 --\n");
         constexpr std::uint64_t base = cvm2::mtimecmp::base_addr;
         {
@@ -275,6 +283,65 @@ CVMT_CASE(timer_delivery) {
             check(mcause_of(m) == (1ull << 63 | 0x7ull),
                   "旧时基下的中断原因号应为 7");
         }
+    }
+
+    CVMT_CASE(timer_dirty_refresh_uses_live_mtime) {
+        constexpr auto csr_menvcfg = cvm2::detail::reg::csr_addr::menvcfg;
+        constexpr auto csr_stimecmp = cvm2::detail::reg::csr_addr::stimecmp;
+        auto verify = [&](auto& m) {
+            check(m.regs().csr.write(csr_menvcfg, std::uint64_t{1} << 63),
+                  "enable Sstc before programming stimecmp");
+            check(m.regs().csr.write(csr_stimecmp, ~std::uint64_t{0}),
+                  "set a future initial supervisor compare value");
+            put(m, code, {addi(5, 0, 1), addi(6, 0, 1)});
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
+            check(!m.step(), "consume initial timer-dirty refresh");
+            check(!m.regs().csr.timer_dirty(), "initial compare write is sampled immediately");
+
+            // Leave the compatibility sampled view behind the live clock. A dirty
+            // compare write must bypass this cache and use current mtime on the next
+            // instruction, regardless of the 128-step outer timer throttle.
+            for (unsigned i = 0; i < cvm2::mtime::refresh_every; ++i)
+                (void)m.io().mtime_sampled();
+            const auto cached = m.io().mtime_sampled();
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+            const auto now = m.io().mtime();
+            check(now > cached, "compatibility sample is stale after the host delay");
+            check(m.regs().csr.write(csr_stimecmp, now), "write a compare value already reached");
+            check(m.regs().csr.timer_dirty(), "compare write marks timer state dirty");
+            check(!m.step(), "next instruction remains executable after compare write");
+            check(!m.regs().csr.timer_dirty(), "dirty compare is consumed on the next step");
+            check((m.regs().csr.mip() & (std::uint64_t{1} << 5)) != 0,
+                  "live timer refresh sets STIP immediately despite stale sampled cache");
+        };
+        interp_sstc_t interpreter{mem_size};
+        verify(interpreter);
+        sstc_t test_vm{mem_size};
+        verify(test_vm); // interpreter in OFF builds, JIT mixed path in ON builds
+    }
+
+    CVMT_CASE(wfi_timer_expiry_is_sampled_each_poll) {
+        auto verify = [&](auto& m) {
+            enable_mtip(m);
+            m.io().mtimecmp = m.io().mtime() + 2'000;
+            put(m, code, {0x1050'0073u, addi(5, 0, 1)}); // WFI; then a visible successor
+            m.regs().pc = static_cast<decltype(m.regs().pc)>(code);
+            check(!m.step() && m.waiting(), "WFI enters waiting before timer expiry");
+            unsigned polls = 0;
+            while (m.waiting() && polls < 8) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                check(!m.step(), "waiting poll does not host-trap");
+                ++polls;
+            }
+            check(!m.waiting(), "WFI wakes within a small number of timer polls");
+            check(m.pc() == trap_vec, "timer wake delivers the machine timer interrupt");
+            check(mcause_of(m) == ((std::uint64_t{1} << 63) | 7u),
+                  "WFI expiry reports machine timer interrupt cause 7");
+        };
+        interp_priv_t interpreter{mem_size};
+        verify(interpreter);
+        priv_t test_vm{mem_size};
+        verify(test_vm); // interpreter in OFF builds, JIT WFI fallback in ON builds
     }
 
 } // namespace
