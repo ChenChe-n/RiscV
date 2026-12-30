@@ -104,6 +104,18 @@
     复制整个块镜像；超容量时才走原有 `relocate` 协议（先置零版本头并刷新、搬迁后补写新头/新版本/清零新链接槽、
     最后一次 flush），元数据、版本号与 flush 次数语义与旧实现完全一致。实测 Linux 200M 配对 +16.84%
     （10/10 胜，250.3→290.3 Mops）、800M +11.08%（5/5 胜，365.9→408.2 Mops）。
+  - 运行时与翻译再优化（2026-12-30 后续，基于 rdtsc 按时与 1ms RIP 采样发现的 C++/翻译瓶颈）：
+    * **eager 整段直译**：x86 native 后端在未命中块时一次扫描同页直线指令到首个控制转移（含）/非 JIT 指令之前/页边界/256 条上限，
+      用一个 emitter 一次性发射 header+prologue+全部指令体+exit stub，一次分配/拷贝/清零版本头/刷新，并建立全部
+      body 偏移与索引；后端拒绝某条后续指令时保留已成功的前缀（不再让整段 fallback）。`jit_diff`/console/生产默认
+      eager；单元测试目标用 `CVM_TEST_LAZY_TRANSLATION` 保持旧 lazy 默认并新增显式 eager 用例。实测 200M +6.59%
+      （10/10 胜）、800M +4.20%（5/5 胜），fallback 计数与基线完全一致，jit_entries 200M 1.69M→1.28M、800M 6.70M→3.69M。
+    * **rawview encoder/scratch 复用**：x86 encoder 内部改为原始增长缓冲 + 零拷贝 `std::span<const uint8_t>` 视图片段，
+      仅 `take()` 物化 vector；code_cache 复用 create/instr/stub 三个 scratch emitter（避免每次翻译堆分配/释放），
+      实测 200M +1.98%（8/10）、800M +0.44%（4/5）（此前“缓冲后再物化拷贝”的 rawbuf 原型因多一次整块拷贝回退）。
+    * **fastdispatch**：`jit_step_slow` 先查已有块 `find_fast` 再决定是否取指/解码；不再在 create/原地 append 后递增
+      全局 `code_epoch`（仅块搬迁 rx 变化时递增，避免每翻译一条指令就作废全部 pc_slot）；`resolve_code_page` 合并为
+      单次 VA 表探测。实测基本中性（200M -0.33% 均值/+0.90% 中位，800M -0.05%/+0.03%），保留。
 
 ## 四、步数/中断/退出
 

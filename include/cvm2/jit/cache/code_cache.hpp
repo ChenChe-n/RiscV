@@ -32,6 +32,10 @@ namespace cvm2::jit {
                 e.take_native_links();
             };
         static constexpr bool native_layout = native_capable && emitter_has_native_links;
+        static constexpr bool can_reuse_emitter = requires(typename Backend::emitter_type& e) {
+            e.clear();
+            e.reserve(std::size_t{1});
+        };
 
         /// One physical-page bucket. Every block on the page shares this
         /// bucket's generation word; `find_fast` slots keep a pointer to it.
@@ -117,26 +121,27 @@ namespace cvm2::jit {
             // body is emitted exactly once with its own guest offset baked in. The
             // shared prologue_dispatch reads ctx->entry_host and jumps to the body
             // offset selected by the caller, so machine code stays position independent.
-            typename Backend::emitter_type e;
-            if constexpr (requires { e.reserve(std::size_t{}); }) e.reserve(4096);
-            e.set_va_context(va_base_off);
-            if constexpr (native_layout) {
-                const std::uint64_t hdr[2]{new_link_version, 0};
-                e.append_bytes(hdr, sizeof(hdr));
-                e.set_native_link_ctx(make_native_link_ctx_offsets());
-            }
-            e.prologue_dispatch(offsetof(jit_run_context, x), offsetof(jit_run_context, tlb),
-                                offsetof(jit_run_context, entry_host));
-            const auto body0 = e.size();
-            e.set_guest_offset(guest_off);
-            if constexpr (native_layout)
-                e.set_native_link_src(pa_page, new_block_id);
-            if (!Backend::emit_instruction(e, d)) return nullptr;
-            const auto body_end = e.size();
-            e.exit_stub(va_base_off, pc_off, retired_off,
-                        std::uint64_t(guest_off) + d.length);
+            const auto build_block = [&](auto& e) -> block* {
+                if constexpr (requires { e.clear(); }) e.clear();
+                if constexpr (requires { e.reserve(std::size_t{}); }) e.reserve(4096);
+                e.set_va_context(va_base_off);
+                if constexpr (native_layout) {
+                    const std::uint64_t hdr[2]{new_link_version, 0};
+                    e.append_bytes(hdr, sizeof(hdr));
+                    e.set_native_link_ctx(make_native_link_ctx_offsets());
+                }
+                e.prologue_dispatch(offsetof(jit_run_context, x), offsetof(jit_run_context, tlb),
+                                    offsetof(jit_run_context, entry_host));
+                const auto body0 = e.size();
+                e.set_guest_offset(guest_off);
+                if constexpr (native_layout)
+                    e.set_native_link_src(pa_page, new_block_id);
+                if (!Backend::emit_instruction(e, d)) return nullptr;
+                const auto body_end = e.size();
+                e.exit_stub(va_base_off, pc_off, retired_off,
+                            std::uint64_t(guest_off) + d.length);
 
-            const auto& bytes = e.bytes();
+                const auto& bytes = e.bytes();
             auto slot = alloc_.allocate(bytes.size());
             if (!slot.valid()) return nullptr;
 
@@ -202,6 +207,115 @@ namespace cvm2::jit {
             ++instructions_translated_;
             index_upsert(pa_page + static_cast<std::uint64_t>(guest_off), result, body0);
             return result;
+            };
+            if constexpr (can_reuse_emitter) {
+                return build_block(scratch_);
+            } else {
+                typename Backend::emitter_type e;
+                return build_block(e);
+            }
+        }
+
+        /// Translate and publish a straight-line run prefix with one emitter.
+        /// If the backend declines a later frontend-approved instruction, the
+        /// already emitted prefix ends here and that instruction falls back on
+        /// its next guest entry.
+        block* create_run(std::uint64_t pa_page, const translated* run, std::size_t count,
+                          std::size_t va_base_off, std::size_t pc_off,
+                          std::size_t retired_off) {
+            if (run == nullptr || count == 0) return nullptr;
+            for (std::size_t i = 0; i < count; ++i) {
+                if (!valid_instruction(run[i].guest_offset, run[i].inst)) return nullptr;
+                if (i && run[i].guest_offset !=
+                    run[i - 1].guest_offset + run[i - 1].inst.length) return nullptr;
+            }
+            const auto ppn = static_cast<std::size_t>(pa_page >> 12);
+            ensure_page_capacity(ppn + 1);
+            const auto new_block_id = next_block_id_++;
+            if (next_block_id_ == 0) next_block_id_ = 1;
+            const auto new_link_version = native_layout ? alloc_link_version() : 0;
+            const auto build = [&](auto& e) -> block* {
+                if constexpr (requires { e.clear(); }) e.clear();
+                if constexpr (requires { e.reserve(std::size_t{}); }) e.reserve(16384);
+                e.set_va_context(va_base_off);
+                if constexpr (native_layout) {
+                    const std::uint64_t hdr[2]{new_link_version, 0};
+                    e.append_bytes(hdr, sizeof(hdr));
+                    e.set_native_link_ctx(make_native_link_ctx_offsets());
+                }
+                e.prologue_dispatch(offsetof(jit_run_context, x), offsetof(jit_run_context, tlb),
+                                    offsetof(jit_run_context, entry_host));
+                std::vector<std::size_t> body_offsets;
+                body_offsets.reserve(count);
+                std::size_t accepted_count = 0;
+                for (std::size_t i = 0; i < count; ++i) {
+                    const auto body_off = e.size();
+                    e.set_guest_offset(run[i].guest_offset);
+                    if constexpr (native_layout) e.set_native_link_src(pa_page, new_block_id);
+                    if (!Backend::emit_instruction(e, run[i].inst)) {
+                        // Some frontend-approved operations are unsupported by
+                        // this backend. Close the accepted prefix so only that
+                        // instruction falls back on the next guest entry.
+                        if (e.size() != body_off || accepted_count == 0) return nullptr;
+                        break;
+                    }
+                    body_offsets.push_back(body_off);
+                    ++accepted_count;
+                }
+                if (accepted_count == 0) return nullptr;
+                const auto body_end = e.size();
+                const auto& tail = run[accepted_count - 1];
+                const auto next = std::size_t(tail.guest_offset) + tail.inst.length;
+                e.exit_stub(va_base_off, pc_off, retired_off, next);
+                const auto& bytes = e.bytes();
+                auto slot = alloc_.allocate(bytes.size());
+                if (!slot.valid()) return nullptr;
+                auto owned = std::make_unique<block>();
+                owned->pa_page = pa_page;
+                owned->block_id = new_block_id;
+                owned->instructions.assign(run, run + accepted_count);
+                owned->body_offsets = std::move(body_offsets);
+                owned->body_end = body_end;
+                owned->trap_offset = body_end;
+                owned->next_guest_offset = static_cast<std::uint16_t>(next);
+                owned->tail_guest_offset = tail.guest_offset;
+                owned->tail_length = tail.inst.length;
+                if constexpr (native_layout) {
+                    owned->dispatch_off = block_header_bytes;
+                    owned->link_version = new_link_version;
+                    owned->native_links = e.take_native_links();
+                }
+                owned->code = slot;
+                owned->code_used = bytes.size();
+                std::memcpy(slot.rw, bytes.data(), bytes.size());
+                if constexpr (native_layout) {
+                    if (!zero_native_link_slots(slot.rw, bytes.size(), owned->native_links)) {
+                        alloc_.release(slot);
+                        return nullptr;
+                    }
+                    write_u64_le(slot.rw + block_version_header_off, new_link_version);
+                }
+                alloc_.flush(slot, bytes.size());
+                auto* result = owned.get();
+                auto it = pages_.find(pa_page);
+                page_bucket* bucket = nullptr;
+                if (it == pages_.end()) {
+                    auto created = std::make_unique<page_bucket>();
+                    bucket = created.get();
+                    pages_.emplace(pa_page, std::move(created));
+                } else bucket = it->second.get();
+                bucket->blocks.push_back(std::move(owned));
+                bump_generation(*bucket);
+                set_page_flag(ppn, 1);
+                ++resident_blocks_;
+                ++blocks_created_;
+                instructions_translated_ += accepted_count;
+                for (std::size_t i = 0; i < accepted_count; ++i)
+                    index_upsert(pa_page + run[i].guest_offset, result, result->body_offsets[i]);
+                return result;
+            };
+            if constexpr (can_reuse_emitter) return build(scratch_);
+            else { typename Backend::emitter_type e; return build(e); }
         }
 
         bool append(block& b, std::uint16_t guest_off,
@@ -216,7 +330,8 @@ namespace cvm2::jit {
 
             // Emit only the new instruction's body. The existing body prefix is
             // left in place; Backend::emit_instruction is never called for it again.
-            typename Backend::emitter_type ne;
+            const auto append_with = [&](auto& ne, auto& stub) {
+            if constexpr (requires { ne.clear(); }) ne.clear();
             if constexpr (requires { ne.reserve(std::size_t{}); }) ne.reserve(2048);
             ne.set_va_context(va_base_off);
             ne.set_guest_offset(guest_off);
@@ -246,7 +361,7 @@ namespace cvm2::jit {
 
             // Build only the replacement exit stub. The old body prefix remains
             // in place when the block's slot has enough capacity.
-            typename Backend::emitter_type stub;
+            if constexpr (requires { stub.clear(); }) stub.clear();
             if constexpr (requires { stub.reserve(std::size_t{}); }) stub.reserve(512);
             stub.set_va_context(va_base_off);
             const auto instr_len = ne.size();
@@ -305,6 +420,14 @@ namespace cvm2::jit {
             if (auto it = pages_.find(b.pa_page); it != pages_.end() && it->second)
                 bump_generation(*it->second);
             return true;
+            };
+            if constexpr (can_reuse_emitter) {
+                return append_with(scratch_, stub_scratch_);
+            } else {
+                typename Backend::emitter_type ne;
+                typename Backend::emitter_type stub;
+                return append_with(ne, stub);
+            }
         }
 
         /// Invalidate every block whose physical instruction range intersects
@@ -642,6 +765,8 @@ namespace cvm2::jit {
         }
 
         jit_code_allocator& alloc_;
+        typename Backend::emitter_type scratch_;
+        typename Backend::emitter_type stub_scratch_;
         std::vector<idx_entry> idx_slots_;
         std::size_t idx_used_ = 0;
         std::vector<std::unique_ptr<block>> graveyard_;

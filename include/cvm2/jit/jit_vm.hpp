@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -191,6 +192,16 @@ namespace cvm2::jit {
                 return fallback(pc0);
 
             const auto guest_off = static_cast<std::uint16_t>(pc0 & 0xfff);
+            std::size_t host_off = 0;
+            block_t* b = cache_.find_fast(pa_page, guest_off, host_off);
+            if (b != nullptr) {
+                const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
+                const auto t_off = b->tail_guest_offset;
+                const auto t_len = b->tail_length;
+                remember_block_entry(pc0, mem_version, rx, host_off);
+                return run_block_common(rx, host_off, pc0, pa_page, t_off, t_len, true);
+            }
+
             // Read the instruction from the resolved host page. This is the
             // instruction-fetch equivalent of the interpreter's TLB hit path: a
             // valid cached translation never re-walks.
@@ -243,45 +254,86 @@ namespace cvm2::jit {
             if (is_mem)
                 (void)refill_data_tlb(d);
 
-            std::size_t host_off = 0;
-            block_t* b = cache_.find_fast(pa_page, guest_off, host_off);
-            if (b == nullptr) {
-                block_t* found = nullptr;
-                const bool can_append = last_jit_valid_ &&
-                    last_retired_pc_ + last_retired_len_ == pc0 &&
-                    (last_retired_pc_ >> 12) == (pc0 >> 12) &&
-                    last_retired_pa_page_ == pa_page &&
-                    last_block_guest_end_ == last_retired_pa_offset_;
-                if (can_append) {
-                    std::size_t ignored_off = 0;
-                    found = cache_.find_fast(pa_page, last_block_guest_end_, ignored_off);
-                    if (found != nullptr &&
-                        found->last_guest_offset() == last_block_guest_end_) {
-                        if (!cache_.append(*found, guest_off, d,
-                            offsetof(jit_run_context,va_page_base), offsetof(jit_run_context,guest_pc),
-                            offsetof(jit_run_context,retired))) {
-                            found = nullptr;
-                        } else {
-                            bump_code_epoch();
+            if constexpr (native_branches && code_cache<Backend>::native_layout) {
+                if (eager_run_translation_) {
+                    std::array<translated_instruction, 256> run{};
+                    std::size_t count = 0;
+                    std::uint16_t off = guest_off;
+                    auto current = d;
+                    while (count < run.size()) {
+                        run[count++] = {off, current};
+                        if (is_native_control(current)) break;
+                        const auto next = std::size_t(off) + current.length;
+                        if (next > 4094 || count == run.size()) break;
+                        std::uint16_t next_low = 0;
+                        std::memcpy(&next_low, host_page + next, sizeof(next_low));
+                        std::uint32_t next_raw = next_low;
+                        if ((next_low & 3u) == 3u) {
+                            if (next > 4092) break;
+                            std::memcpy(&next_raw, host_page + next, sizeof(next_raw));
                         }
-                    } else {
-                        found = nullptr;
+                        const auto next_decoded = frontend::riscv::decode_for<Ext...>(next_raw);
+                        const bool next_mem = is_memory_instruction(next_decoded);
+                        if ((next_decoded.length != 2 && next_decoded.length != 4) ||
+                            (!next_decoded.jit_able && !next_mem &&
+                             !is_native_control(next_decoded)) ||
+                            next + next_decoded.length > 4096) break;
+                        off = static_cast<std::uint16_t>(next);
+                        current = next_decoded;
                     }
-                }
-                if (found == nullptr) {
-                    found = cache_.create(pa_page, guest_off, d,
-                        offsetof(jit_run_context,va_page_base), offsetof(jit_run_context,guest_pc),
-                        offsetof(jit_run_context,retired));
-                    if (found == nullptr)
+                    block_t* eager = cache_.create_run(pa_page, run.data(), count,
+                        offsetof(jit_run_context, va_page_base),
+                        offsetof(jit_run_context, guest_pc),
+                        offsetof(jit_run_context, retired));
+                    if (eager == nullptr) {
                         return fallback(pc0);
+                    }
+                    b = eager;
+                    const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
+                    if (cache_.find_fast(pa_page, guest_off, host_off) == nullptr) {
+                        return fallback(pc0);
+                    }
+                    remember_block_entry(pc0, mem_version, rx, host_off);
+                    return run_block_common(rx, host_off, pc0, pa_page,
+                        b->tail_guest_offset, b->tail_length, true);
                 }
-                // append/create bumped the page generation; re-resolve through
-                // find_fast to refresh the direct-mapped slot and pick up the
-                // (possibly relocated) code slot's entry offset.
-                b = cache_.find_fast(pa_page, guest_off, host_off);
-                if (b == nullptr)
+            }
+
+            block_t* found = nullptr;
+            const bool can_append = last_jit_valid_ &&
+                last_retired_pc_ + last_retired_len_ == pc0 &&
+                (last_retired_pc_ >> 12) == (pc0 >> 12) &&
+                last_retired_pa_page_ == pa_page &&
+                last_block_guest_end_ == last_retired_pa_offset_;
+            if (can_append) {
+                std::size_t ignored_off = 0;
+                found = cache_.find_fast(pa_page, last_block_guest_end_, ignored_off);
+                if (found != nullptr &&
+                    found->last_guest_offset() == last_block_guest_end_) {
+                    auto* const rx_before = found->code.rx;
+                    if (!cache_.append(*found, guest_off, d,
+                        offsetof(jit_run_context,va_page_base), offsetof(jit_run_context,guest_pc),
+                        offsetof(jit_run_context,retired))) {
+                        found = nullptr;
+                    } else if (found->code.rx != rx_before) {
+                        bump_code_epoch();
+                    }
+                } else {
+                    found = nullptr;
+                }
+            }
+            if (found == nullptr) {
+                found = cache_.create(pa_page, guest_off, d,
+                    offsetof(jit_run_context,va_page_base), offsetof(jit_run_context,guest_pc),
+                    offsetof(jit_run_context,retired));
+                if (found == nullptr)
                     return fallback(pc0);
             }
+            // Re-resolve to refresh the direct-mapped slot and pick up the
+            // (possibly relocated) code slot's entry offset.
+            b = cache_.find_fast(pa_page, guest_off, host_off);
+            if (b == nullptr)
+                return fallback(pc0);
             const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
             const auto t_off = b->tail_guest_offset;
             const auto t_len = b->tail_length;
@@ -335,6 +387,7 @@ namespace cvm2::jit {
             ctx_.jalr_align_mask = ::cvm2::isa::has<::cvm2::isa::c, Ext...>
                 ? std::uint64_t{1} : std::uint64_t{3};
         }
+        void set_eager_translation(bool enabled) noexcept { eager_run_translation_ = enabled; }
         static constexpr auto window_layout() noexcept requires requires { memory_t::window_layout(); } {
             return memory_t::window_layout();
         }
@@ -397,6 +450,11 @@ namespace cvm2::jit {
         std::uint64_t code_epoch_ = 1;
         std::size_t va_mask_ = 255;
         bool last_jit_valid_ = false;
+#if defined(CVM_TEST_LAZY_TRANSLATION)
+        bool eager_run_translation_ = false;
+#else
+        bool eager_run_translation_ = true;
+#endif
 
         static std::size_t pc_slot_index(std::uint64_t pc) noexcept {
             return static_cast<std::size_t>(
@@ -553,13 +611,14 @@ namespace cvm2::jit {
         /// the interpreter must run the instruction.
         bool resolve_code_page(std::uint64_t pc0, std::uint64_t mem_version,
                                std::uint64_t& pa_page, std::byte*& host_page) {
-            std::byte* cached_host = nullptr;
-            if (lookup_va(pc0, mem_version, 0, pa_page, cached_host)) {
-                if (!lookup_va(pc0, mem_version,
-                               static_cast<std::uint8_t>(va_table::execute),
-                               pa_page, cached_host))
+            const auto vpn = pc0 >> 12;
+            const auto& e = va_table_.data()[static_cast<std::size_t>(vpn) & va_mask_];
+            if (e.valid && e.vpn == vpn && e.version == mem_version &&
+                e.host_page != nullptr) {
+                if ((e.permissions & static_cast<std::uint8_t>(va_table::execute)) == 0)
                     return false;
-                host_page = cached_host;
+                pa_page = e.ppn << 12;
+                host_page = e.host_page;
                 return true;
             }
             typename memory_t::jit_page_info page{};

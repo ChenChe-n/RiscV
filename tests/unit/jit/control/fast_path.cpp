@@ -147,6 +147,77 @@ CVMT_CASE(fast_path_cached_block_reentry) {
           "second pass produced the expected ALU results");
 }
 
+/// Eager mode emits a complete straight-line run and includes its first native
+/// control terminator. The terminal branch executes in the same block entry.
+CVMT_CASE(fast_path_eager_run_translation) {
+    using vm_t = cvm2::vm<cvm2::isa::rv64i>;
+    using jit_t = cvm2::jit::jit_vm<cvm2::jit::x86_64::backend, cvm2::isa::rv64i>;
+    constexpr std::uint64_t start = 0x1000;
+    const std::vector<std::uint32_t> p = {addi(1, 0, 7), addi(2, 1, 9), 0x00000063};
+    vm_t ref(0x40000);
+    jit_t jit(0x40000);
+    jit.set_eager_translation(true);
+    load_program(ref, start, p);
+    load_program(jit, start, p);
+    ref.regs().pc = jit.regs().pc = start;
+    for (unsigned i = 0; i < p.size(); ++i) check(!ref.step(), "reference run step");
+    check(!jit.step(), "eager block entry");
+    same_state(ref, jit);
+    check(jit.last_steps() == p.size(), "one eager entry retires the whole run");
+    check(jit.blocks_created() == 1, "one complete run creates one block");
+    check(jit.instructions_translated() == p.size(), "run bodies are all translated");
+}
+
+CVMT_CASE(fast_path_eager_nonjit_page_and_cap_boundaries) {
+    using vm_t = cvm2::vm<cvm2::isa::rv64i>;
+    using jit_t = cvm2::jit::jit_vm<cvm2::jit::x86_64::backend, cvm2::isa::rv64i>;
+    constexpr std::uint64_t start = 0x1000;
+    {
+        const std::vector<std::uint32_t> p = {addi(1, 0, 3), addi(2, 1, 4), 0xffffffff};
+        vm_t ref(0x50000);
+        jit_t jit(0x50000);
+        jit.set_eager_translation(true);
+        load_program(ref, start, p);
+        load_program(jit, start, p);
+        ref.regs().pc = jit.regs().pc = start;
+        check(!ref.step() && !ref.step(), "reference non-JIT boundary prefix");
+        check(!jit.step(), "eager non-JIT boundary prefix");
+        same_state(ref, jit);
+        check(jit.last_steps() == 2 && jit.instructions_translated() == 2,
+              "eager run ends before non-JIT instruction and executes its exit stub");
+    }
+    {
+        constexpr std::size_t cap = 256;
+        std::vector<std::uint32_t> p(cap + 1, addi(1, 1, 1));
+        vm_t ref(0x50000);
+        jit_t jit(0x50000);
+        jit.set_eager_translation(true);
+        load_program(ref, start, p);
+        load_program(jit, start, p);
+        ref.regs().pc = jit.regs().pc = start;
+        for (std::size_t i = 0; i < cap; ++i) check(!ref.step(), "reference capped run step");
+        check(!jit.step(), "eager capped run entry");
+        same_state(ref, jit);
+        check(jit.last_steps() == cap && jit.instructions_translated() == cap,
+              "eager run stops at the instruction cap and executes the exit stub");
+    }
+    {
+        constexpr std::uint64_t edge = 0x1ffc;
+        const std::vector<std::uint32_t> p = {addi(1, 0, 11), addi(2, 0, 12)};
+        vm_t ref(0x50000);
+        jit_t jit(0x50000);
+        jit.set_eager_translation(true);
+        load_program(ref, edge, p);
+        load_program(jit, edge, p);
+        ref.regs().pc = jit.regs().pc = edge;
+        check(!ref.step(), "reference page-edge instruction");
+        check(!jit.step(), "eager page-edge instruction");
+        same_state(ref, jit);
+        check(jit.last_steps() == 1 && jit.instructions_translated() == 1,
+              "eager run stops before crossing the guest page boundary");
+    }
+}
+
 /// After a memory-version bump (mapping unchanged), cached code and data TLB
 /// entries are rebuilt by re-walking. Plan 12A's refill-and-continue option
 /// retries the cold direct-RAM store and executes the cached suffix in one entry.

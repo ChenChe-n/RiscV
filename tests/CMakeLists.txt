@@ -40,6 +40,7 @@ endif()
 function(cvm_test name dir level module)
     add_executable(${name} ${dir}/${name}.cpp)
     target_link_libraries(${name} PRIVATE cvm cvm_flags)
+    target_compile_definitions(${name} PRIVATE CVM_TEST_LAZY_TRANSLATION=1)
     add_test(NAME ${level}.${module}.${name} COMMAND ${name})
     set_tests_properties(${level}.${module}.${name} PROPERTIES
         LABELS "${level}"
@@ -106,6 +107,7 @@ endforeach()
 function(cvm_jit_test case_name source)
     add_executable(jit_${case_name} ${source})
     target_link_libraries(jit_${case_name} PRIVATE cvm cvm_flags cvm_jit_platform)
+    target_compile_definitions(jit_${case_name} PRIVATE CVM_TEST_LAZY_TRANSLATION=1)
     add_test(NAME unit.jit.${case_name} COMMAND jit_${case_name})
     set_tests_properties(unit.jit.${case_name} PROPERTIES
         LABELS "unit"
@@ -115,11 +117,13 @@ endfunction()
 
 add_executable(jit_allocator unit/jit/cache/allocator.cpp)
 target_link_libraries(jit_allocator PRIVATE cvm cvm_flags cvm_jit_platform)
+target_compile_definitions(jit_allocator PRIVATE CVM_TEST_LAZY_TRANSLATION=1)
 add_test(NAME unit.jit.allocator COMMAND jit_allocator)
 set_tests_properties(unit.jit.allocator PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} SKIP_RETURN_CODE 77)
 
 add_executable(jit_vm unit/jit/control/jit_vm.cpp)
 target_link_libraries(jit_vm PRIVATE cvm cvm_flags cvm_jit_platform)
+target_compile_definitions(jit_vm PRIVATE CVM_TEST_LAZY_TRANSLATION=1)
 add_test(NAME unit.jit.vm COMMAND jit_vm)
 set_tests_properties(unit.jit.vm PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} SKIP_RETURN_CODE 77)
 

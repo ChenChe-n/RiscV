@@ -129,4 +129,51 @@ CVMT_CASE(jit_cache_native_link_patch_and_versions) {
           "invalidation clears old live version and rejects stale relink");
 }
 
+CVMT_CASE(jit_cache_run_matches_single_create_image) {
+    using namespace cvm2::jit;
+    jit_code_allocator allocator_a;
+    jit_code_allocator allocator_b;
+    cache_t cache_a{allocator_a};
+    cache_t cache_b{allocator_b};
+    constexpr std::uint64_t pa = 0x50000;
+    const auto instruction = addi();
+    const translated_instruction run[]{{0x20, instruction}};
+    auto* single = cache_a.create(pa, 0x20, instruction, offsetof(jit_run_context, va_page_base),
+                                  offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired));
+    auto* eager = cache_b.create_run(pa, run, 1, offsetof(jit_run_context, va_page_base),
+                                     offsetof(jit_run_context, guest_pc),
+                                     offsetof(jit_run_context, retired));
+    check(single && eager, "create both equivalent native block images");
+    check(single->code_used == eager->code_used &&
+          std::memcmp(single->code.rw, eager->code.rw, single->code_used) == 0,
+          "one-instruction eager image matches create byte-for-byte");
+    check(single->body_offsets == eager->body_offsets && single->body_end == eager->body_end &&
+          single->trap_offset == eager->trap_offset &&
+          single->next_guest_offset == eager->next_guest_offset &&
+          single->tail_guest_offset == eager->tail_guest_offset &&
+          single->tail_length == eager->tail_length &&
+          single->instructions.size() == eager->instructions.size() &&
+          single->dispatch_off == eager->dispatch_off &&
+          single->link_version != 0 && eager->link_version != 0 &&
+          single->native_links.size() == eager->native_links.size(),
+          "single and eager block metadata match");
+}
+
+CVMT_CASE(jit_cache_run_keeps_prefix_before_backend_rejection) {
+    using namespace cvm2::jit;
+    jit_code_allocator allocator;
+    cache_t cache{allocator};
+    auto unsupported = addi();
+    unsupported.op = frontend::riscv::guest_op::system;
+    unsupported.jit_able = true;
+    const translated_instruction run[]{{0, addi()}, {4, unsupported}};
+    auto* prefix = cache.create_run(0x60000, run, 2, offsetof(jit_run_context, va_page_base),
+                                    offsetof(jit_run_context, guest_pc),
+                                    offsetof(jit_run_context, retired));
+    check(prefix && prefix->instructions.size() == 1 && prefix->last_guest_offset() == 0 &&
+          prefix->next_guest_offset == 4 && cache.find(0x60000, 0) == prefix &&
+          cache.find(0x60000, 4) == nullptr,
+          "backend rejection keeps the translated prefix and leaves rejected pc uncached");
+}
+
 int main(int argc, char** argv) { return cvm2test::main_all(argc, argv); }

@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -16,24 +18,42 @@ namespace cvm2::jit::x86_64 {
     public:
         using byte_buffer = std::vector<std::uint8_t>;
 
-        const byte_buffer& bytes() const noexcept { return code_; }
-        byte_buffer        take() noexcept { return std::move(code_); }
-        std::size_t        size() const noexcept { return code_.size(); }
-        void               reserve(std::size_t n) { code_.reserve(n); }
-        void               clear() noexcept { code_.clear(); }
+        using byte_view = std::span<const std::uint8_t>;
+
+        encoder() = default;
+        encoder(const encoder& other) { reserve(other.size_); append_bytes(other.buf_.get(), other.size_); }
+        encoder& operator=(const encoder& other) {
+            if (this != &other) { clear(); reserve(other.size_); append_bytes(other.buf_.get(), other.size_); }
+            return *this;
+        }
+        encoder(encoder&&) noexcept = default;
+        encoder& operator=(encoder&&) noexcept = default;
+
+        byte_view bytes() const noexcept { return {buf_.get(), size_}; }
+        byte_buffer take() noexcept {
+            byte_buffer out;
+            if (size_ != 0) out.assign(buf_.get(), buf_.get() + size_);
+            size_ = 0;
+            return out;
+        }
+        std::size_t size() const noexcept { return size_; }
+        void reserve(std::size_t n) { ensure_capacity(n); }
+        void clear() noexcept { size_ = 0; }
         void append_bytes(const void* src, std::size_t n) {
-            const auto* p = static_cast<const std::uint8_t*>(src);
-            code_.insert(code_.end(), p, p + n);
+            if (n == 0) return;
+            ensure_capacity(size_ + n);
+            std::memcpy(buf_.get() + size_, src, n);
+            size_ += n;
         }
         /// Emit REX.W + B8+r + imm64 regardless of the value's encoding size.
         /// Returns the first immediate byte so native links can patch in place.
         std::size_t movabs_imm64(unsigned r, std::uint64_t v) {
-            [[maybe_unused]] const auto before = code_.size();
+            [[maybe_unused]] const auto before = size_;
             rex(true, 0, r);
             b(std::uint8_t(0xb8 + (r & 7u)));
-            const auto imm_off = code_.size();
+            const auto imm_off = size_;
             d64(v);
-            assert(code_.size() == before + 10);
+            assert(size_ == before + 10);
             return imm_off;
         }
         /// JMP r/m64 register, never a call.
@@ -46,7 +66,7 @@ namespace cvm2::jit::x86_64 {
         /// measured from the start of the block buffer.
         void jmp_rel32_to(std::size_t target_off) {
             b(0xe9);
-            const auto next = static_cast<std::int64_t>(code_.size()) + 4;
+            const auto next = static_cast<std::int64_t>(size_) + 4;
             const auto rel  = static_cast<std::int64_t>(target_off) - next;
             d32(static_cast<std::uint32_t>(rel));
         }
@@ -55,7 +75,7 @@ namespace cvm2::jit::x86_64 {
             rex(true, dst, 0);
             b(0x8d);
             b(std::uint8_t(((dst & 7u) << 3) | 5u));
-            const std::size_t pos = code_.size();
+            const std::size_t pos = size_;
             d32(0);
             return pos;
         }
@@ -64,11 +84,11 @@ namespace cvm2::jit::x86_64 {
                              static_cast<std::int64_t>(disp_pos + 4);
             const auto u = static_cast<std::uint32_t>(rel);
             for (unsigned i = 0; i < 4; ++i)
-                code_[disp_pos + i] = std::uint8_t(u >> (i * 8));
+                buf_[disp_pos + i] = std::uint8_t(u >> (i * 8));
         }
 
     protected:
-        void b(std::uint8_t v) { code_.push_back(v); }
+        void b(std::uint8_t v) { ensure_capacity(size_ + 1); buf_[size_++] = v; }
         void d32(std::uint32_t v) {
             for (unsigned i = 0; i < 4; ++i)
                 b(std::uint8_t(v >> (i * 8)));
@@ -394,31 +414,31 @@ namespace cvm2::jit::x86_64 {
         /// displacement position relative to the block start.
         std::size_t jmp_rel8_placeholder() {
             b(0xeb);
-            const std::size_t disp = code_.size();
+            const std::size_t disp = size_;
             b(0);
             return disp;
         }
         /// Emit a short Jcc (cc is the second byte of the corresponding 0F cc form).
         std::size_t jcc_rel8_placeholder(std::uint8_t cc) {
             b(std::uint8_t(0x70 | (cc & 0x0f)));
-            const std::size_t disp = code_.size();
+            const std::size_t disp = size_;
             b(0);
             return disp;
         }
         /// Patch a rel8 displacement and assert that the target is in range.
         void patch_rel8(std::size_t disp_pos, std::size_t target_off) {
-            assert(disp_pos + 1 <= code_.size());
+            assert(disp_pos + 1 <= size_);
             const auto rel = static_cast<std::int64_t>(target_off) -
                              static_cast<std::int64_t>(disp_pos + 1);
             assert(rel >= -128 && rel <= 127);
-            code_[disp_pos] = static_cast<std::uint8_t>(static_cast<std::int8_t>(rel));
+            buf_[disp_pos] = static_cast<std::uint8_t>(static_cast<std::int8_t>(rel));
         }
         /// Emit a rel32 jump with a zero displacement. The returned value is the
         /// position of the 4-byte displacement relative to the block start, for
         /// patch_rel32. Both ends move with the block, so no relocation is needed.
         std::size_t jmp_rel32_placeholder() {
             b(0xe9);
-            const std::size_t disp = code_.size();
+            const std::size_t disp = size_;
             d32(0);
             return disp;
         }
@@ -427,24 +447,36 @@ namespace cvm2::jit::x86_64 {
         std::size_t jcc_rel32_placeholder(std::uint8_t cc) {
             b(0x0f);
             b(cc);
-            const std::size_t disp = code_.size();
+            const std::size_t disp = size_;
             d32(0);
             return disp;
         }
         /// Patch a rel32 displacement previously emitted at disp_pos to target_off;
         /// both positions are byte offsets relative to the start of the block.
         void patch_rel32(std::size_t disp_pos, std::size_t target_off) {
-            if (disp_pos + 4 > code_.size())
+            if (disp_pos + 4 > size_)
                 return;
             const auto rel = static_cast<std::int64_t>(target_off) -
                              static_cast<std::int64_t>(disp_pos + 4);
             const auto u = static_cast<std::uint32_t>(rel);
             for (unsigned i = 0; i < 4; ++i)
-                code_[disp_pos + i] = std::uint8_t(u >> (i * 8));
+                buf_[disp_pos + i] = std::uint8_t(u >> (i * 8));
         }
 
     private:
-        byte_buffer code_;
+        void ensure_capacity(std::size_t needed) {
+            if (needed <= cap_) return;
+            std::size_t next = cap_ ? cap_ : 256;
+            while (next < needed) next *= 2;
+            auto grown = std::make_unique<std::uint8_t[]>(next);
+            if (size_ != 0) std::memcpy(grown.get(), buf_.get(), size_);
+            buf_ = std::move(grown);
+            cap_ = next;
+        }
+
+        std::unique_ptr<std::uint8_t[]> buf_;
+        std::size_t cap_ = 0;
+        std::size_t size_ = 0;
     };
 
 } // namespace cvm2::jit::x86_64
