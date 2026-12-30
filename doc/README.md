@@ -1,50 +1,43 @@
 # 项目文档
 
-这套文档按模块划分，一个模块一篇。每篇只讲三件事：这个模块远期要做成什么、
-眼下已经具备什么、用它的时侯有哪些独立的注意事项。凡是读代码就能知道的
-（接口、类型、字段位置、内部步骤、数值常量）一律不写，避免文档与代码各说一套。
+这里的文档说明项目边界、稳定约定和各模块用途。易变的实现状态、测试数量、性能数据与开发记录以代码、构建配置和版本历史为准。
 
-## 篇目
+## 文档索引
 
-| 文件 | 覆盖范围 |
-| --- | --- |
-| overview.md | 项目定位、模块边界、总体不变量 |
-| tools.md | 位操作原语 |
-| elfload.md | 镜像装载接口与模块边界 |
-| debug.md | 运行与观测工具：单步循环、停点、内存比对 |
-| sbi.md | 机器模式固件骨架与监督级负载，Linux 启动的第一级 |
-| dt.md | 设备树生成：从清单与布局序列化出 DTB，Linux 适配器 |
-| encoding.md | 指令编码层 |
-| dispatch.md | 指令注册、分派表与路由 |
-| isa-extensions.md | 扩展清单与各扩展的实现状态 |
-| registers.md | 寄存器组、控制状态寄存器、计数器 |
-| time.md | 平台时基、真实时钟与时基来源的选择 |
-| memory.md | 稀疏存储、三种地址模式、保留集 |
-| traps.md | 失败与陷入的契约 |
-| machine.md | 虚拟机与设备总线 |
-| virtio.md | 设备窗口与 virtio 设备（块、熵源、网卡） |
-| net.md | 用户态 NAT：平台绑定、地址计划、能力边界 |
-| disk.md | 引导盘适配：服务裁减、登录路径与启动参数 |
-| windows.md | Windows 原生编译、平台分流与发布目录 |
-| testing.md | 验证体系与验收标准 |
-| performance.md | 性能基线与取舍原则 |
-| roadmap.md | 路线图与下一阶段 |
-| conventions.md | 工程约定与铁律 |
+| 文件 | 内容 |
+|---|---|
+| [overview.md](overview.md) | 项目定位与总体约定 |
+| [v2-architecture.md](v2-architecture.md) | v2 模块边界与依赖方向 |
+| [conventions.md](conventions.md) | 命名和工程约定 |
+| [tools.md](tools.md) | 位操作工具的用途 |
+| [encoding.md](encoding.md) | 指令编码与解码的职责 |
+| [dispatch.md](dispatch.md) | 指令分派的职责 |
+| [isa-extensions.md](isa-extensions.md) | ISA 扩展与配置概念 |
+| [registers.md](registers.md) | 架构寄存器状态 |
+| [memory.md](memory.md) | 物理存储、翻译与保护 |
+| [machine.md](machine.md) | 虚拟机组合与设备总线 |
+| [traps.md](traps.md) | 失败与陷入的边界 |
+| [time.md](time.md) | 客户机时基的概念 |
+| [virtio.md](virtio.md) | 设备与 virtio 的范围 |
+| [net.md](net.md) | 用户态网络的范围 |
+| [disk.md](disk.md) | 引导盘适配的范围 |
+| [elfload.md](elfload.md) | ELF 镜像装载的范围 |
+| [dt.md](dt.md) | 设备树生成的范围 |
+| [sbi.md](sbi.md) | SBI 固件与负载的范围 |
+| [debug.md](debug.md) | 运行观测工具的范围 |
+| [testing.md](testing.md) | 构建与测试入口 |
+| [performance.md](performance.md) | 性能测量原则 |
+| [performance-plan.md](performance-plan.md) | 解释器性能改进的稳定原则 |
+| [roadmap.md](roadmap.md) | 长期项目方向 |
+| [windows.md](windows.md) | Windows 构建与运行概览 |
+| [jit-modules.md](jit-modules.md) | JIT 子系统概览 |
+| [jit-plan.md](jit-plan.md) | JIT 设计边界 |
+| [rva23u64-handoff.md](rva23u64-handoff.md) | RVA23U64 目标与核验入口 |
+| [rva23u64-platform-contracts.md](rva23u64-platform-contracts.md) | 平台契约的阅读边界 |
+| [rva23u64-tasks.md](rva23u64-tasks.md) | RVA23U64 验收方法 |
+| [zkt-audit.md](zkt-audit.md) | Zkt DIEL 评估原则 |
+| [zvkt-audit.md](zvkt-audit.md) | Zvkt DIEL 评估原则 |
 
-## 维护要求
+## 维护原则
 
-改代码必须同批改文档：改了哪个模块的行为、边界或前提，就改对应的那一篇；
-新增模块就新增一篇并登记到上表。文档与代码不一致时，先判断哪个是对的，
-再把另一个改过来，不允许两边长期并存。
-
-文档里不写历史。不写「以前怎么做」「已废弃的路径」「哪次提交改了什么」，
-只描述此刻的现状与要求。历史属于版本库，不属于文档。
-
-文档里不写代码风。不出现标识符、签名、位段表、宏名、目录树、伪代码，
-也不出现「某函数负责某事」这种句子。用自然语言描述职责与约束；
-真正的结构交给代码本身表达。
-
-## 读者
-
-主要是本项目的维护者，也包括接手的人。默认读者会读代码，
-所以文档的价值在「为什么」与「什么地方会踩坑」，不在「是什么」。
+文档只保留稳定的目的、边界和约定。需要知道当前目标、测试或实现状态时，直接检查对应源码、`CMakeLists.txt`、`CMakePresets.json` 和版本历史；不要在文档复制易变清单或计数。新增文档时更新本索引，删除文档时同步移除失效链接。
