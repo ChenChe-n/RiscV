@@ -129,6 +129,44 @@ CVMT_CASE(jit_cache_native_link_patch_and_versions) {
           "invalidation clears old live version and rejects stale relink");
 }
 
+CVMT_CASE(jit_cache_incoming_link_rejects_reused_target_slot) {
+    using namespace cvm2::jit;
+    jit_code_allocator allocator;
+    cache_t cache{allocator};
+    constexpr std::uint64_t source_pa = 0x41000;
+    constexpr std::uint64_t target_pa = 0x42000;
+    constexpr std::uint64_t target_va = 0x500024;
+    auto* source = cache.create(source_pa, 0, jal(), offsetof(jit_run_context, va_page_base),
+                                offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired));
+    auto* target = cache.create(target_pa, 0x24, addi(), offsetof(jit_run_context, va_page_base),
+                                offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired));
+    check(source && target && cache.relink_native_link(source_pa, source->block_id, 0,
+                                                       target_va, target_pa),
+          "source link is patched to the live target");
+    const auto site = source->native_links[0];
+    const auto old_target_version = target->link_version;
+    auto* const old_target_rw = target->code.rw;
+    const auto old_target_rx = target->code.rx;
+
+    check(cache.invalidate_write(target_pa + 0x24, 4), "target write invalidates linked block");
+    check(read64(old_target_rw) == 0, "invalidation clears target header before code reuse");
+    auto* replacement = cache.create(target_pa, 0x24, addi(), offsetof(jit_run_context, va_page_base),
+                                     offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired));
+    check(replacement && replacement->code.rx == old_target_rx,
+          "released target code slot is reused by the replacement");
+    check(replacement->link_version != old_target_version &&
+          read64(old_target_rw) == replacement->link_version,
+          "reused address publishes a fresh target version");
+    check(read64(source->code.rw + site.patch_target_base_off) ==
+              reinterpret_cast<std::uint64_t>(old_target_rx) &&
+          read64(source->code.rw + site.patch_version_off) == old_target_version &&
+          read64(old_target_rw + block_version_header_off) != old_target_version,
+          "incoming native link's old expected version fails before its host jump");
+    check(cache.relink_native_link(source_pa, source->block_id, 0, target_va, target_pa) &&
+          read64(source->code.rw + site.patch_version_off) == replacement->link_version,
+          "explicit relink refreshes the source to the replacement version");
+}
+
 CVMT_CASE(jit_cache_run_matches_single_create_image) {
     using namespace cvm2::jit;
     jit_code_allocator allocator_a;

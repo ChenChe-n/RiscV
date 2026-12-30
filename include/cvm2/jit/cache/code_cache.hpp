@@ -37,13 +37,8 @@ namespace cvm2::jit {
             e.reserve(std::size_t{1});
         };
 
-        /// One physical-page bucket. Every block on the page shares this
-        /// bucket's generation word; `find_fast` slots keep a pointer to it.
-        /// Buckets are heap-allocated through `pages_` and an emptied bucket is
-        /// kept in place (with no blocks and page flag 0) rather than destroyed:
-        /// a direct-mapped slot may still reference `gen`, and keeping the word
-        /// alive makes the generation check fail safely forever without any
-        /// lookup in `pages_` on the fast path.
+        /// One physical-page bucket. Keep empty buckets in `pages_` so the
+        /// physical-page generation state survives invalidation and recreation.
         struct page_bucket {
             std::vector<std::unique_ptr<block>> blocks;
             std::uint64_t gen = 1;
@@ -57,7 +52,7 @@ namespace cvm2::jit {
         struct idx_entry {
             std::uint64_t key = 0;   // pa + 1; 0 means empty slot
             block* b = nullptr;
-            std::uint64_t id = 0;    // block_id cached at insert (b lifetime guarded by graveyard)
+            std::uint64_t id = 0;    // block_id cached at insert; entry erased before owner destruction
             std::uint32_t host_off = 0;
             std::uint32_t pad = 0;
         };
@@ -69,7 +64,6 @@ namespace cvm2::jit {
 
         explicit code_cache(jit_code_allocator& alloc)
             : alloc_(alloc), idx_slots_(std::size_t{1} << idx_init_bits) {
-            graveyard_.reserve(1024);
             ensure_page_capacity(default_page_flag_capacity);
         }
         code_cache(const code_cache&) = delete;
@@ -80,11 +74,17 @@ namespace cvm2::jit {
                     alloc_.release(b->code);
         }
 
+        /// Returned block pointers are borrowed from this cache and remain valid
+        /// only until the next cache mutation. Cache mutation and lookup must be
+        /// serialized by the owner; this type is not thread-safe.
         block* find(std::uint64_t pa_page, std::uint16_t guest_off) noexcept {
             std::size_t off = 0;
             return find_fast(pa_page, guest_off, off);
         }
 
+        /// `host_off` is copied out, but the returned raw pointer is borrowed and
+        /// expires on the next cache mutation. Callers must not retain it across
+        /// mutation or use this cache concurrently with mutation.
         block* find_fast(std::uint64_t pa_page, std::uint16_t guest_off,
                          std::size_t& host_off) noexcept {
             const std::uint64_t key = (pa_page | guest_off) + 1; // nonzero
@@ -103,6 +103,7 @@ namespace cvm2::jit {
             }
         }
 
+        /// The returned pointer is cache-owned and expires on the next mutation.
         block* create(std::uint64_t pa_page, std::uint16_t guest_off,
                       const frontend::riscv::decoded_instruction& d,
                       std::size_t va_base_off, std::size_t pc_off, std::size_t retired_off) {
@@ -475,17 +476,13 @@ namespace cvm2::jit {
                             blk.block_id = 0;
                             index_erase_block(blk);
                             alloc_.release(blk.code);
-                            auto ptr = std::move(*b);
-                            ptr->code = {};
-                            try {
-                                graveyard_.push_back(std::move(ptr));
-                            } catch (...) {
-                                // ptr destroyed safely here; all fast slots hold
-                                // block_id 0 mismatch check or stale pointer? If ptr
-                                // were destroyed here a slot would dangle -> leak ptr
-                                // instead (bounded tiny OOM fallback) to stay safe.
-                                if (ptr) (void)ptr.release();
-                            }
+                            blk.code = {};
+                            // index_erase_block removed every idx_slots_ entry
+                            // that could name blk. The cache is owner-serialized,
+                            // find_fast callers may not retain borrowed pointers
+                            // across invalidation, and PC/native-link caches retain
+                            // only code addresses or IDs. Destroy metadata now so
+                            // rewrite churn is bounded by currently resident blocks.
                             b = blocks.erase(b);
                             --resident_blocks_;
                             removed_any = true;
@@ -499,11 +496,8 @@ namespace cvm2::jit {
                         // still-registered block on this page.
                         if (ppn < page_flag_count_)
                             set_page_flag(static_cast<std::size_t>(ppn), 0);
-                        // Keep the empty bucket (and its generation word) alive:
-                        // stale fast slots still point at `gen` and must keep
-                        // failing the generation check. `find`/`find_fast` on an
-                        // empty bucket simply miss. The bucket is reused by the
-                        // next `create` on this page.
+                        // Keep the empty bucket (and its generation word) alive;
+                        // the bucket is reused by the next create on this page.
                     }
                 }
                 if (ppn == last_ppn) break;
@@ -769,7 +763,6 @@ namespace cvm2::jit {
         typename Backend::emitter_type stub_scratch_;
         std::vector<idx_entry> idx_slots_;
         std::size_t idx_used_ = 0;
-        std::vector<std::unique_ptr<block>> graveyard_;
         std::uint64_t next_block_id_ = 1;
         std::unordered_map<std::uint64_t,std::unique_ptr<page_bucket>> pages_;
         std::unique_ptr<std::uint8_t[]> page_flags_;
