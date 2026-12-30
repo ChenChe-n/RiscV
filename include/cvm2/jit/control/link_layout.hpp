@@ -107,6 +107,7 @@ namespace cvm2::jit {
     // code_cache<Backend>::relink_native_link exact contract for jit_vm:
     //   bool relink_native_link(std::uint64_t src_pa_page, std::uint64_t src_block_id,
     //                           std::uint64_t slot_id, std::uint64_t target_va,
-    //                           std::uint64_t target_pa_page);
+    //                           std::uint64_t target_pa_page, std::uint64_t mapping_token);
+    //   // mapping_token is the snapshot of memory::jit_version() used to resolve target_va.
     // Also code_cache must expose block's dispatch offset via block.dispatch_off.
 }
