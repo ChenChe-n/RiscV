@@ -259,28 +259,38 @@ namespace cvm2::detail::memory {
             if constexpr (windowed) {
                 // 用静态窗口布局检查，与设备是否已 attach 无关；避免 CMO
                 // 在设备窗口未装配时把 MMIO 地址误当作普通 RAM。
-                for (std::uint64_t i = 0; i < len; ++i) {
-                    const std::uint64_t cur = pa + i;
-                    for (const auto& region : Window::layout)
-                        if (cur >= region.base && cur - region.base < region.size) [[unlikely]]
-                            return store_fault();
+                for (const auto& region : Window::layout) {
+                    const bool starts_in_window = len != 0 && pa >= region.base &&
+                        pa - region.base < region.size;
+                    const bool window_starts_in_range = len != 0 && pa < region.base &&
+                        region.base - pa < len;
+                    if (starts_in_window || window_starts_in_range) [[unlikely]]
+                        return store_fault();
                 }
             }
 
-            for (std::uint64_t i = 0; i < len; ++i) {
-                const std::uint64_t cur = pa + i;
-                if constexpr (guarded) {
-                    const bool allowed = require_write
-                        ? prot_.allows(cur, pmp_access::write, false)
-                        : (prot_.allows(cur, pmp_access::read, false) ||
-                           prot_.allows(cur, pmp_access::write, false));
-                    if (!allowed) [[unlikely]]
-                        return store_fault();
-                }
-                if (check_readonly) {
+            if constexpr (guarded) {
+                const bool allowed = require_write
+                    ? prot_.allows_range(pa, len, pmp_access::write, false)
+                    : prot_.allows_read_or_write_range(pa, len, false);
+                if (!allowed) [[unlikely]]
+                    return store_fault();
+            }
+
+            if (check_readonly) {
+                std::uint64_t cur = pa;
+                std::uint64_t remaining = len;
+                while (remaining != 0) {
                     const page_ref* r = find_raw(cur);
                     if (r != nullptr && r->readonly) [[unlikely]]
                         return store_fault();
+                    const std::uint64_t page_remaining =
+                        page_size - (cur & (page_size - 1));
+                    const std::uint64_t step = remaining < page_remaining
+                        ? remaining : page_remaining;
+                    remaining -= step;
+                    if (remaining != 0)
+                        cur += step;
                 }
             }
             return nullptr;
