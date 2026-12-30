@@ -114,6 +114,39 @@ CVMT_CASE(control_native_jal_jalr_link_register_edges) {
           jit.regs().x.x[4] == 99, "jal/jalr links preserve return and stop semantics");
 }
 
+CVMT_CASE(control_native_jal_immediate_bits_are_not_funct3) {
+    constexpr std::uint64_t start = 0x5000;
+    constexpr std::uint64_t routine = start + 0x1000;
+    constexpr std::uint64_t stop_pc = start + 20;
+    const std::vector<std::uint32_t> program = {
+        jal(1, 0x1000),            // imm[14:12] != 0; must still be JIT-translated
+        addi(2, 0, 99),            // return continuation
+        jal(0, 12),                // jump to stop label
+        addi(7, 0, 0),             // padding
+        addi(7, 0, 0),             // padding
+        addi(3, 0, 55),            // stop label; must not execute
+        0x00000063
+    };
+    vm_t ref(0x40000);
+    jit_t jit(0x40000);
+    load_program(ref, start, program);
+    load_program(jit, start, program);
+    load_program(ref, routine, {addi(4, 0, 7), jalr(0, 1, 0)});
+    load_program(jit, routine, {addi(4, 0, 7), jalr(0, 1, 0)});
+    ref.regs().pc = jit.regs().pc = start;
+    auto expected = cvm2::debug::run_until(ref, stop_pc, 1000);
+    auto actual = cvm2::debug::run_until(jit, stop_pc, 1000);
+    check(actual.steps < 1000, "jal with far immediate did not exhaust budget");
+    check(jit.pc() == stop_pc, "jal with far immediate leaves PC at stop");
+    check(expected.how == cvm2::debug::stop::reached &&
+          actual.how == cvm2::debug::stop::reached,
+          "jal with far immediate reaches stop PC");
+    same_state(ref, jit);
+    check(jit.regs().x.x[1] == start + 4 && jit.regs().x.x[2] == 99 &&
+          jit.regs().x.x[3] == 0 && jit.regs().x.x[4] == 7,
+          "jal with nonzero funct3-position immediate executes correctly");
+}
+
 CVMT_CASE(control_native_branch_misaligned_target_traps_like_interpreter) {
     using no_c_vm = cvm2::vm<cvm2::isa::rv64i>;
     using no_c_jit = cvm2::jit::jit_vm<cvm2::jit::x86_64::backend, cvm2::isa::rv64i>;

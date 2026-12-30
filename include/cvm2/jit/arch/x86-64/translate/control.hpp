@@ -23,7 +23,9 @@ namespace cvm2::jit::x86_64::translate {
         if (in.op == guest_op::branch && in.length == 2 &&
             (in.funct3 > 1 || in.rs2 != 0))
             return false;
-        if ((in.op == guest_op::jal || in.op == guest_op::jalr) && in.funct3 != 0)
+        // Bits 14:12 of JAL are immediate[14:12], not a function selector.
+        // Only JALR has a mandatory funct3 field (must be zero).
+        if (in.op == guest_op::jalr && in.funct3 != 0)
             return false;
 
         const auto& c = e.native_link_ctx();

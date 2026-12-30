@@ -123,6 +123,19 @@ CVMT_CASE(jit_x64_native_jal_and_jalr_link_register) {
 
     std::memset(x, 0, sizeof(x));
     ctx = {};
+    decoded_instruction wide_jal{};
+    wide_jal.op = guest_op::jal;
+    wide_jal.rd = 1;
+    wide_jal.funct3 = 7; // inst[14:12] are immediate bits for JAL, not funct3.
+    wide_jal.imm = 0x1000;
+    wide_jal.length = 4;
+    check(run(wide_jal, 0, 0, 0x6200, ctx, x),
+          "jal with nonzero immediate bits [14:12] still emits");
+    check(x[1] == 0x6204 && ctx.indirect_target_va == 0x7200 && ctx.retired == 1,
+          "wide jal writes return VA and target");
+
+    std::memset(x, 0, sizeof(x));
+    ctx = {};
     decoded_instruction jalr{};
     jalr.op = guest_op::jalr;
     jalr.rd = 1;

@@ -250,13 +250,21 @@ namespace cvm2 {
         }
 
         /// CBO.ZERO：先翻译原始 VA，再按翻译后的 PA 向下对齐到 64B。
-        /// 全块预检成功后经统一物理写入口清零，保留集与翻译缓存同步失效。
+        /// 写权限与普通 store 相同，因此复用解释器翻译缓存；清零只通知
+        /// 保留集与代码写钩子，不改变 VA→PA 映射代数。
         trap_ptr cmo_zero(std::uint64_t va) {
             phys_result p;
-            if constexpr (has_sv39)
-                p = cmo_translate_sv39(va, true);
-            else
+            if constexpr (has_sv39 || has_sv32) {
+                p = this->jit_phys_of(va, page_fault::access::store);
+                // Keep CMO's established access-fault details on failed checks;
+                // successful cached translations are identical to store checks.
+                if constexpr (has_sv39) {
+                    if (p.err)
+                        p = cmo_translate_sv39(va, true);
+                }
+            } else {
                 p = this->phys_of(va, page_fault::access::store);
+            }
             if (!p.err) {
                 if (auto err = base_t::validate_cmo_range(p.pa, 1, true, va, false))
                     return err;
@@ -268,7 +276,7 @@ namespace cvm2 {
             if (auto err = base_t::validate_cmo_range(block_pa, block_size, true, va))
                 return err;
             constexpr std::array<std::byte, block_size> zeros{};
-            return write(block_pa, zeros.data(), zeros.size());
+            return write_cmo_zero(block_pa, zeros.data(), zeros.size());
         }
 
         /// 客户机写：先按物理地址通知保留集，再交给翻译层
@@ -314,6 +322,19 @@ namespace cvm2 {
             base_t::jit_bump_generation();
             trap_ptr err = base_t::write(pa, buf, len);
             // 成功才通知：只读页中途失败的部分写不触发失效
+            if (!err && len != 0 && cvm2::jit::active_write_hooks() != 0) [[unlikely]]
+                cvm2::jit::notify_write_from(this->jit_source_id(), pa, len);
+            return err;
+        }
+
+        /// CBO.ZERO has guest-store semantics: keep LR/SC and code-write
+        /// notifications, but page-table updates still require an explicit fence.
+        trap_ptr write_cmo_zero(std::uint64_t pa, const void* buf, std::uint64_t len) {
+            if constexpr (has_a) {
+                if (len != 0)
+                    resv_.note_store(pa, len);
+            }
+            trap_ptr err = base_t::write(pa, buf, len);
             if (!err && len != 0 && cvm2::jit::active_write_hooks() != 0) [[unlikely]]
                 cvm2::jit::notify_write_from(this->jit_source_id(), pa, len);
             return err;

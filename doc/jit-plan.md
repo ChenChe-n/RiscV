@@ -120,6 +120,23 @@
       `e->pa | offset`，未命中才走完整页表遍历填充；`memory::jit_query_page` 的三个查询改走该路径（原实现每次
       JIT TLB 重填做三次完整页表遍历）。实测 Linux 200M 配对中位 +2.51%（9/10 胜，321.0→329.3 Mops）、
       800M +1.61%（4/5 胜，439.1→446.2 Mops）。
+    * **JAL funct3 修复**：x86-64 后端原先把 32 位 JAL 的 `inst[14:12]`（属于立即数）误当作 funct3 并要求为 0，
+      导致大量 JAL 被后端拒绝：timebreak3 显示 800M 下 70,012 次、200M 下 64,392 次 `create_run` 失败的
+      100% 是 JAL（每次失败约 588/626 ticks，外加解释器回退与重新翻译）。现在只对 JALR 要求 funct3=0，
+      并新增带非零立即数位 [14:12] 的后端发射与端到端 JAL 回归测试。单独实测：200M 配对 +4.68%（10/10 胜）、
+      800M +3.04%（5/5 胜）。
+    * **CBO.ZERO 快路径**：CBO.ZERO 写权限与普通 store 相同，改用 `jit_phys_of(va, store)` 复用翻译缓存
+      （失败时回退旧 `cmo_translate_sv39` 保留原有 fault 细节）；新增 `write_cmo_zero` 保留 LR/SC 保留集通知与
+      JIT 代码写钩子，但不再因普通数据清零而递增翻译/JIT 代数（guest store 语义；页表修改仍要求显式
+      SFENCE.VMA）。CMO CLEAN/FLUSH/INVAL 与宿主/设备 `write` 路径不变。单独实测：200M +2.75%（10/10 胜）、
+      800M +1.24%（4/5 胜）。
+    * **instruction-body cache 未保留**：曾实现 create_run 的 32K 槽直接映射 + 8MiB arena 指令体缓存
+      （load/store/AUIPC 按 guest offset 分开键，控制指令排除）；功能测试正确，但配对实测 200M -2.07%
+      （3/10 胜）、800M -1.31%（0/5 胜），已回退。
+    * **组合收益**（JAL 修复 + CBO.ZERO 快路径，相比 `baa940f` 运行时）：200M 中位 328.08→354.91 Mops
+      （配对均值 +7.95%，10/10 胜）；800M 447.64→468.03 Mops（+5.69%，5/5 胜）。全门禁：OFF/ON 单元各
+      104（99 pass + 5 配置性 skip）、QEMU 差分 308/308（jit_share 99.95%）、MSVC 10 对象 /W4 /WX 零告警、
+      RISC-V 交叉（123/123、31,501/0、143/0）、Release 2 次干净启动到 root shell（103.0s / 99.6s），0 段错误。
 
 ## 四、步数/中断/退出
 
