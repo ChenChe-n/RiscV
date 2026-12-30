@@ -1,7 +1,7 @@
 #pragma once
 
 #include <cstdint>
-#include <vector>
+#include <array>
 
 #include "cvm2/jit/arch/x86-64/emitter.hpp"
 #include "cvm2/jit/control/context.hpp"
@@ -30,8 +30,10 @@ namespace cvm2::jit::x86_64::translate {
         constexpr unsigned rax = 0, rcx = 1, rdx = 2, r10 = 10, r11 = 11;
         e.load_mem64(r10, 13, c.va_page_base);
         e.add_imm(r10, static_cast<std::int32_t>(e.current_guest_offset()));
-        std::vector<std::size_t> slot_jumps;
-        std::vector<std::size_t> misaligned_jumps;
+        std::array<std::size_t, 2> slot_jumps{};
+        std::size_t slot_jump_count = 0;
+        std::array<std::size_t, 2> misaligned_jumps{};
+        std::size_t misaligned_jump_count = 0;
 
         auto emit_target = [&](std::int64_t imm, unsigned dst) {
             e.mov_rr(dst, r10);
@@ -45,7 +47,7 @@ namespace cvm2::jit::x86_64::translate {
         auto emit_alignment_check = [&](unsigned target) {
             e.load_mem64(rdx, 13, c.jalr_align_mask);
             e.test_rr(target, rdx);
-            misaligned_jumps.push_back(e.jcc_placeholder(0x85));
+            misaligned_jumps[misaligned_jump_count++] = e.jcc_placeholder(0x85);
         };
 
         if (in.op == guest_op::branch) {
@@ -62,14 +64,14 @@ namespace cvm2::jit::x86_64::translate {
             e.mov_rr(r11, r10);
             e.add_imm(r11, in.length);
             e.retire();
-            slot_jumps.push_back(e.jmp_placeholder());
+            slot_jumps[slot_jump_count++] = e.jmp_placeholder();
 
             const auto taken_label = e.offset();
             e.patch_rel32(taken, taken_label);
             emit_target(in.imm, r11);
             emit_alignment_check(r11);
             e.retire();
-            slot_jumps.push_back(e.jmp_placeholder());
+            slot_jumps[slot_jump_count++] = e.jmp_placeholder();
             // Paths were emitted fall-through then taken; reorder their fixup mapping.
             // slot_jumps[0] -> slot 1, slot_jumps[1] -> slot 0.
         } else if (in.op == guest_op::jal) {
@@ -79,7 +81,7 @@ namespace cvm2::jit::x86_64::translate {
             e.add_imm(rax, in.length);
             e.store_guest(in.rd, rax);
             e.retire();
-            slot_jumps.push_back(e.jmp_placeholder());
+            slot_jumps[slot_jump_count++] = e.jmp_placeholder();
         } else {
             // Read rs1 before writing rd; rd may alias rs1.
             e.load_guest(r11, in.rs1);
@@ -97,7 +99,7 @@ namespace cvm2::jit::x86_64::translate {
             e.add_imm(rax, in.length);
             e.store_guest(in.rd, rax);
             e.retire();
-            slot_jumps.push_back(e.jmp_placeholder());
+            slot_jumps[slot_jump_count++] = e.jmp_placeholder();
         }
 
         const unsigned slot_count = in.op == guest_op::branch ? 2u : 1u;
@@ -109,20 +111,21 @@ namespace cvm2::jit::x86_64::translate {
             site.seq_off = e.offset();
             site.patch_target_va_off = e.movabs_imm64(rax, 0);
             e.cmp_rr(rax, r11);
-            std::vector<std::size_t> fail_jumps;
+            std::array<std::size_t, 4> fail_jumps{};
+            std::size_t fail_jump_count = 0;
             std::size_t va_mismatch = 0;
             if (cache_enabled)
                 va_mismatch = e.jcc_placeholder(0x85); // rel32: probe lies past the tail
             else
-                fail_jumps.push_back(e.jcc8_placeholder(0x85));
+                fail_jumps[fail_jump_count++] = e.jcc8_placeholder(0x85);
             site.patch_target_base_off = e.movabs_imm64(rax, 0);
             e.test_rr(rax, rax);
-            fail_jumps.push_back(cache_enabled ? e.jcc_placeholder(0x84)
-                                                : e.jcc8_placeholder(0x84));
+            fail_jumps[fail_jump_count++] = cache_enabled ? e.jcc_placeholder(0x84)
+                                                           : e.jcc8_placeholder(0x84);
             site.patch_version_off = e.movabs_imm64(rcx, 0);
             e.cmp_mem64_reg(rax, cvm2::jit::block_version_header_off, rcx);
-            fail_jumps.push_back(cache_enabled ? e.jcc_placeholder(0x85)
-                                                : e.jcc8_placeholder(0x85));
+            fail_jumps[fail_jump_count++] = cache_enabled ? e.jcc_placeholder(0x85)
+                                                           : e.jcc8_placeholder(0x85);
 
             site.patch_target_host_off = e.movabs_imm64(r10, 0);
             const auto tail_at = e.offset();
@@ -130,12 +133,13 @@ namespace cvm2::jit::x86_64::translate {
             e.and_imm(rdx, -4096);
             e.store_mem(13, c.va_page_base, rdx, 8);
             e.cmp_mem64_reg(13, c.stop_pc, r11);
-            std::vector<std::size_t> budget_jumps;
-            budget_jumps.push_back(cache_enabled ? e.jcc_placeholder(0x84)
-                                                  : e.jcc8_placeholder(0x84));
+            std::array<std::size_t, 2> budget_jumps{};
+            std::size_t budget_jump_count = 0;
+            budget_jumps[budget_jump_count++] = cache_enabled ? e.jcc_placeholder(0x84)
+                                                               : e.jcc8_placeholder(0x84);
             e.cmp_imm(15, static_cast<std::int32_t>(cvm2::jit::chain_budget_instructions));
-            budget_jumps.push_back(cache_enabled ? e.jcc_placeholder(0x83)
-                                                  : e.jcc8_placeholder(0x83));
+            budget_jumps[budget_jump_count++] = cache_enabled ? e.jcc_placeholder(0x83)
+                                                               : e.jcc8_placeholder(0x83);
             e.jmp_reg(r10);
 
             std::size_t probe_fail = 0;
@@ -181,7 +185,8 @@ namespace cvm2::jit::x86_64::translate {
             e.store_mem(13, c.retired, 15, 8);
             const auto budget_to_epilogue = e.jmp_placeholder();
             const auto fail = e.offset();
-            for (auto p : fail_jumps) {
+            for (std::size_t i = 0; i < fail_jump_count; ++i) {
+                const auto p = fail_jumps[i];
                 if (cache_enabled) e.patch_rel32(p, fail);
                 else e.patch_rel8(p, fail);
             }
@@ -197,7 +202,8 @@ namespace cvm2::jit::x86_64::translate {
             e.store_mem(13, c.indirect_target_va, r11, 8);
             const auto fail_to_epilogue = e.jmp_placeholder();
             const auto epilogue = e.offset();
-            for (auto p : budget_jumps) {
+            for (std::size_t i = 0; i < budget_jump_count; ++i) {
+                const auto p = budget_jumps[i];
                 if (cache_enabled) e.patch_rel32(p, budget);
                 else e.patch_rel8(p, budget);
             }
@@ -213,13 +219,14 @@ namespace cvm2::jit::x86_64::translate {
         } else {
             e.patch_rel32(slot_jumps[0], slot_offsets[0]);
         }
-        if (!misaligned_jumps.empty()) {
+        if (misaligned_jump_count != 0) {
             const auto bail = e.offset();
             e.set_exit_reason(c.exit_reason, cvm2::jit::exit_access_boundary);
             e.store_mem(13, c.retired, 15, 8);
             e.store_mem(13, c.guest_pc, r10, 8);
             e.exit_epilogue();
-            for (auto p : misaligned_jumps) e.patch_rel32(p, bail);
+            for (std::size_t i = 0; i < misaligned_jump_count; ++i)
+                e.patch_rel32(misaligned_jumps[i], bail);
         }
         return true;
     }

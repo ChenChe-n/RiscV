@@ -24,6 +24,7 @@ namespace cvm2::jit::x86_64 {
         using encoder::clear;
         using encoder::size;
         using encoder::take;
+        using encoder::reserve;
         // Block-building primitives from the encoder: append an already emitted
         // prefix verbatim, and jump to an absolute offset within this buffer.
         using encoder::append_bytes;
@@ -67,6 +68,7 @@ namespace cvm2::jit::x86_64 {
         void set_native_link_ctx(const cvm2::jit::native_link_ctx_offsets& c) {
             native_link_ctx_ = c;
             native_links_.clear();
+            native_links_.reserve(4);
         }
         void set_native_link_src(std::uint64_t pa_page, std::uint64_t block_id) noexcept {
             native_link_src_pa_ = pa_page;

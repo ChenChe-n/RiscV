@@ -19,6 +19,7 @@ namespace cvm2::jit::x86_64 {
         const byte_buffer& bytes() const noexcept { return code_; }
         byte_buffer        take() noexcept { return std::move(code_); }
         std::size_t        size() const noexcept { return code_.size(); }
+        void               reserve(std::size_t n) { code_.reserve(n); }
         void               clear() noexcept { code_.clear(); }
         void append_bytes(const void* src, std::size_t n) {
             const auto* p = static_cast<const std::uint8_t*>(src);

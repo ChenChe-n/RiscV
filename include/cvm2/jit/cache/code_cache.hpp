@@ -118,6 +118,7 @@ namespace cvm2::jit {
             // shared prologue_dispatch reads ctx->entry_host and jumps to the body
             // offset selected by the caller, so machine code stays position independent.
             typename Backend::emitter_type e;
+            if constexpr (requires { e.reserve(std::size_t{}); }) e.reserve(4096);
             e.set_va_context(va_base_off);
             if constexpr (native_layout) {
                 const std::uint64_t hdr[2]{new_link_version, 0};
@@ -213,9 +214,10 @@ namespace cvm2::jit {
                 b.body_end > b.code_used)
                 return false;
 
-            // Emit only the new instruction's body. Old bodies are copied as bytes;
-            // Backend::emit_instruction is never called for them again.
+            // Emit only the new instruction's body. The existing body prefix is
+            // left in place; Backend::emit_instruction is never called for it again.
             typename Backend::emitter_type ne;
+            if constexpr (requires { ne.reserve(std::size_t{}); }) ne.reserve(2048);
             ne.set_va_context(va_base_off);
             ne.set_guest_offset(guest_off);
             if constexpr (native_layout) {
@@ -242,23 +244,19 @@ namespace cvm2::jit {
             std::vector<std::size_t> new_body_offsets = b.body_offsets;
             new_body_offsets.push_back(old_body_end);
 
-            // Rebuild the image from the old prefix (its old exit stub is dropped),
-            // the new body, and one new exit stub. No entry stubs exist.
-            typename Backend::emitter_type full;
-            full.set_va_context(va_base_off);
-            if constexpr (native_layout) {
-                const std::uint64_t hdr[2]{alloc_link_version(), 0};
-                full.append_bytes(hdr, sizeof(hdr));
-            }
-            if (old_body_end != 0)
-                full.append_bytes(b.code.rw + (native_layout ? block_header_bytes : 0),
-                                  old_body_end - (native_layout ? block_header_bytes : 0));
-            if (ne.size() != 0)
-                full.append_bytes(ne.bytes().data(), ne.size());
-            const auto new_body_end = full.size();
-            full.exit_stub(va_base_off, pc_off, retired_off,
+            // Build only the replacement exit stub. The old body prefix remains
+            // in place when the block's slot has enough capacity.
+            typename Backend::emitter_type stub;
+            if constexpr (requires { stub.reserve(std::size_t{}); }) stub.reserve(512);
+            stub.set_va_context(va_base_off);
+            const auto instr_len = ne.size();
+            const auto new_body_end = old_body_end + instr_len;
+            stub.exit_stub(va_base_off, pc_off, retired_off,
                            std::uint64_t(guest_off) + d.length);
-            const auto new_size = full.size();
+            const auto stub_len = stub.size();
+            const auto new_size = new_body_end + stub_len;
+            std::uint64_t new_version = b.link_version;
+            if constexpr (native_layout) new_version = alloc_link_version();
 
             if (new_size > b.code.capacity) {
                 if constexpr (native_layout) {
@@ -273,17 +271,21 @@ namespace cvm2::jit {
                 }
                 b.code = grown;
             }
-            std::memcpy(b.code.rw, full.bytes().data(), new_size);
+            if (instr_len != 0)
+                std::memcpy(b.code.rw + old_body_end, ne.bytes().data(), instr_len);
+            if (stub_len != 0)
+                std::memcpy(b.code.rw + new_body_end, stub.bytes().data(), stub_len);
             b.code_used = new_size;
             if constexpr (native_layout) {
-                b.link_version = read_u64_le(b.code.rw + block_version_header_off);
                 std::vector<native_link_site> shifted_new;
                 shifted_new.reserve(emitted_sites.size());
                 for (auto site : emitted_sites)
                     shifted_new.push_back(shift_native_link_site(site, old_body_end));
                 if (!zero_native_link_slots(b.code.rw, b.code_used, shifted_new))
                     return false;
+                b.link_version = new_version;
                 write_u64_le(b.code.rw + block_version_header_off, b.link_version);
+                write_u64_le(b.code.rw + block_version_header_off + sizeof(std::uint64_t), 0);
                 b.native_links = std::move(new_native_links);
             }
             alloc_.flush(b.code, b.code_used);
