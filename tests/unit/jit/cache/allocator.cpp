@@ -93,6 +93,22 @@ CVMT_CASE(jit_allocator_free_list_and_relocate) {
     a.release(recycled);
 }
 
+CVMT_CASE(jit_allocator_double_release_keeps_reuse_accounting) {
+    jit_code_allocator a;
+    auto first = a.allocate(64);
+    check(first.valid() && a.allocated_slots() == 1, "allocation increments live-slot count");
+    const auto first_rw = first.rw;
+    a.release(first);
+    check(a.allocated_slots() == 0, "first release decrements live-slot count");
+    a.release(first);
+    check(a.allocated_slots() == 0, "duplicate release is ignored");
+    auto reused = a.allocate(64);
+    check(reused.rw == first_rw, "released slot remains reusable after duplicate release");
+    check(a.allocated_slots() == 1, "reuse restores live-slot count exactly once");
+    a.release(reused);
+    check(a.allocated_slots() == 0, "reused slot can be released normally");
+}
+
 CVMT_CASE(jit_allocator_growth_across_multiple_classes) {
     jit_code_allocator a;
     auto s = a.allocate(100);

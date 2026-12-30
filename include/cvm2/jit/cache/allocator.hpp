@@ -76,10 +76,18 @@ namespace cvm2::jit {
                 if (addr >= base && addr - base <= a.bytes &&
                     s.capacity <= a.bytes - static_cast<std::size_t>(addr - base)) {
                     const auto off = static_cast<std::size_t>(addr - base);
-                    for (const auto& free : st.free_slots)
-                        if (free.first == ai && free.second == off)
-                            return;
+                    const auto cap = capacity_of(cls);
+                    if (s.capacity != cap || off % cap != 0 || off >= a.bump ||
+                        s.rx != a.rx + off)
+                        return;
+                    const auto slot_index = off / cap;
+                    const auto word_index = slot_index / 64;
+                    const auto bit = std::uint64_t{1} << (slot_index % 64);
+                    if (word_index >= a.live_slots.size() ||
+                        (a.live_slots[word_index] & bit) == 0)
+                        return;
                     st.free_slots.emplace_back(ai, off);
+                    a.live_slots[slot_index / 64] &= ~bit;
                     if (st.allocated != 0)
                         --st.allocated;
                     return;
@@ -114,6 +122,9 @@ namespace cvm2::jit {
             std::byte* rx    = nullptr;
             std::size_t bytes = 0;
             std::size_t bump  = 0;
+            // One bit per slot allocated from this arena. This makes repeated
+            // release detection O(1), independent of the free-list length.
+            std::vector<std::uint64_t> live_slots;
         };
         struct class_state {
             std::vector<arena>                         arenas;
@@ -145,6 +156,8 @@ namespace cvm2::jit {
                 auto [ai, off] = st.free_slots.back();
                 st.free_slots.pop_back();
                 auto& a = st.arenas[ai];
+                const auto slot_index = off / cap;
+                a.live_slots[slot_index / 64] |= std::uint64_t{1} << (slot_index % 64);
                 ++st.allocated;
                 return {a.rw + off, a.rx + off, cap};
             }
@@ -152,6 +165,10 @@ namespace cvm2::jit {
                 auto& a = st.arenas.back();
                 if (a.bump + cap <= a.bytes) {
                     const std::size_t off = a.bump;
+                    const auto slot_index = off / cap;
+                    if (a.live_slots.size() <= slot_index / 64)
+                        a.live_slots.resize(slot_index / 64 + 1);
+                    a.live_slots[slot_index / 64] |= std::uint64_t{1} << (slot_index % 64);
                     a.bump += cap;
                     ++st.allocated;
                     return {a.rw + off, a.rx + off, cap};
@@ -163,8 +180,15 @@ namespace cvm2::jit {
             void* rx = nullptr;
             if (!mem_.reserve(mem_.self, arena_bytes_, &rw, &rx))
                 return {};
-            st.arenas.push_back({static_cast<std::byte*>(rw), static_cast<std::byte*>(rx),
-                                 arena_bytes_, cap});
+            arena next{static_cast<std::byte*>(rw), static_cast<std::byte*>(rx),
+                       arena_bytes_, cap, {1}};
+            next.live_slots[0] = 1;
+            try {
+                st.arenas.push_back(std::move(next));
+            } catch (...) {
+                mem_.release(mem_.self, rw, rx, arena_bytes_);
+                throw;
+            }
             ++st.allocated;
             return {static_cast<std::byte*>(rw), static_cast<std::byte*>(rx), cap};
         }
