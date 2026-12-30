@@ -147,7 +147,7 @@ namespace cvm2::detail::exec {
             if (auto e = require_aligned<U>(addr, false)) [[unlikely]]
                 return e;
 
-            phys_result p = mem.phys_of(addr, page_fault::access::load);
+            phys_result p = mem.cached_phys_of(addr, page_fault::access::load);
             if (p.err) [[unlikely]]
                 return std::move(p.err);
             load_result<U> r = mem.template load_phys<U>(p.pa);

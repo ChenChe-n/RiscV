@@ -153,6 +153,16 @@ namespace cvm2 {
             return this->limit();
         }
 
+        /// Resolve an access through the interpreter translation cache when
+        /// the selected memory model provides the JIT-aware permission recheck.
+        /// Bare and non-paged memory models retain their ordinary translation.
+        phys_result cached_phys_of(std::uint64_t va, page_fault::access acc) const {
+            if constexpr (requires { this->jit_phys_of(va, acc); })
+                return this->jit_phys_of(va, acc);
+            else
+                return this->phys_of(va, acc);
+        }
+
         /// Resolve one VA page for JIT use through each authoritative access path.
         /// This preserves current U/S, SUM, MXR and PMP semantics and rejects
         /// pages that cannot safely be addressed as resident ordinary RAM.
@@ -241,7 +251,7 @@ namespace cvm2 {
         /// AMO 预检：先按 store 语义完成地址翻译，再拒绝设备窗口，保证不会
         /// 把一次非原子的设备读写伪装成 AMO。普通 RAM 随后走既有读写保护路径。
         phys_result atomic_phys_of(std::uint64_t va, std::uint64_t len) const {
-            phys_result p = this->phys_of(va, page_fault::access::store);
+            phys_result p = this->cached_phys_of(va, page_fault::access::store);
             if (p.err)
                 return p;
             if (auto err = base_t::validate_atomic_range(p.pa, len, va))
@@ -451,7 +461,7 @@ namespace cvm2 {
         /// 单独 noinline——启用分页时会把整段翻译带进来，内联进 store 会毁掉
         /// 每条普通写指令的叶子资格
         CVM_NOINLINE void note_store(std::uint64_t va, std::uint64_t len) {
-            phys_result first = this->phys_of(va, page_fault::access::store);
+            phys_result first = this->cached_phys_of(va, page_fault::access::store);
             if (first.err) [[unlikely]]
                 return;
             if constexpr (base_t::has_ctx) {
@@ -459,7 +469,7 @@ namespace cvm2 {
                 if (detail::memory::page_cross(va, len)) {
                     const std::uint64_t room = base_t::page_size - (va & (base_t::page_size - 1));
                     resv_.note_store(first.pa, room);
-                    phys_result tail = this->phys_of(va + room, page_fault::access::store);
+                    phys_result tail = this->cached_phys_of(va + room, page_fault::access::store);
                     if (!tail.err)
                         resv_.note_store(tail.pa, len - room);
                     return;
@@ -479,7 +489,7 @@ namespace cvm2 {
         /// 分页下跨页的两段物理地址可能不相邻，分别通知；裸模式下物理连续。
         /// 只有 base_t::store 已成功返回才会走到这里。
         CVM_NOINLINE void jit_after_store_slow(std::uint64_t va, std::uint64_t len) noexcept {
-            phys_result first = this->phys_of(va, page_fault::access::store);
+            phys_result first = this->cached_phys_of(va, page_fault::access::store);
             if (first.err) [[unlikely]]
                 return;
             const void* const source = this->jit_source_id();
@@ -488,7 +498,7 @@ namespace cvm2 {
                     const std::uint64_t room =
                         base_t::page_size - (va & (base_t::page_size - 1));
                     cvm2::jit::notify_write_from(source, first.pa, room);
-                    phys_result tail = this->phys_of(va + room, page_fault::access::store);
+                    phys_result tail = this->cached_phys_of(va + room, page_fault::access::store);
                     if (!tail.err)
                         cvm2::jit::notify_write_from(source, tail.pa, len - room);
                     return;

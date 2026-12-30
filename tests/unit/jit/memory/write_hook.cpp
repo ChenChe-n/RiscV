@@ -431,18 +431,19 @@ namespace {
         }
 
         /// root=0x1000, L1=0x2000, L0=0x3000；VA 0x0000、0x1000、0x2000、0x3000 各有叶子
-        void install_sv39_tables(cvm2::memory<isa::rv64i, isa::sv39>& mem) {
-            mem.store_phys<std::uint64_t>(0x1000 + 0 * 8, table_pte(0x2000));
-            mem.store_phys<std::uint64_t>(0x2000 + 0 * 8, table_pte(0x3000));
+        template <class Mem>
+        void install_sv39_tables(Mem& mem) {
+            mem.template store_phys<std::uint64_t>(0x1000 + 0 * 8, table_pte(0x2000));
+            mem.template store_phys<std::uint64_t>(0x2000 + 0 * 8, table_pte(0x3000));
             // VA 0x0000 -> PA 0x7000（可写），VA 0x1000 -> PA 0x5000（可写）
             // VA 0x2000 -> PA 0x6000（只读），VA 0x3000 -> PA 0x5000（可写别名）
-            mem.store_phys<std::uint64_t>(0x3000 + 0 * 8,
+            mem.template store_phys<std::uint64_t>(0x3000 + 0 * 8,
                                           leaf_pte(0x7000, pte_v | pte_r | pte_w | pte_a | pte_d));
-            mem.store_phys<std::uint64_t>(0x3000 + 1 * 8,
+            mem.template store_phys<std::uint64_t>(0x3000 + 1 * 8,
                                           leaf_pte(0x5000, pte_v | pte_r | pte_w | pte_a | pte_d));
-            mem.store_phys<std::uint64_t>(0x3000 + 2 * 8,
+            mem.template store_phys<std::uint64_t>(0x3000 + 2 * 8,
                                           leaf_pte(0x6000, pte_v | pte_r | pte_a | pte_d));
-            mem.store_phys<std::uint64_t>(0x3000 + 3 * 8,
+            mem.template store_phys<std::uint64_t>(0x3000 + 3 * 8,
                                           leaf_pte(0x5000, pte_v | pte_r | pte_w | pte_a | pte_d));
         }
     } // namespace
@@ -536,6 +537,92 @@ namespace {
             check(mem.jit_version() != before_ctx, "set_ctx 改进 jit_version");
         }
         check_eq(cvm2::jit::active_write_hooks(), std::size_t{0}, "RAII 注销后回到基线");
+    }
+
+    CVMT_CASE(jit_write_hook_store_translation_uses_cached_phys) {
+        using cpu_t = cvm2::vcpu<isa::rv64i, isa::a, isa::sv39, isa::dbg_translate>;
+        using mem_t = cpu_t::memory_t;
+        using debug_t = cvm2::detail::debug::state<isa::rv64i, isa::a, isa::sv39,
+                                                   isa::dbg_translate>;
+        mem_t mem{0x20000};
+        debug_t debug{};
+        mem.set_debug(&debug);
+        install_sv39_tables(mem);
+        cvm2::detail::memory::mmu_ctx ctx{};
+        ctx.satp = (std::uint64_t{8} << 60) | 1;
+        ctx.set_level(cvm2::mode_s, cvm2::mode_s);
+        mem.set_ctx(ctx);
+
+        check(!mem.store<std::uint32_t>(0x1010, 0), "warm first cached writable translation");
+        check(mem.load<std::uint32_t>(0x1010).value == 0,
+              "populate the interpreter translation cache for the atomic precheck");
+        debug.translate.value = {};
+        auto atomic = mem.atomic_phys_of(0x1010, sizeof(std::uint32_t));
+        check(!atomic.err && atomic.pa == 0x5010,
+              "cached atomic translation returns the permission-checked PA");
+        check_eq(debug.translate.value.page_walks, std::uint64_t{0},
+                 "atomic store precheck reuses the interpreter translation cache");
+
+        cpu_t::regs_t regs{};
+        cpu_t::vio_t io{};
+        regs.x.st(5, 0x1010);
+        // LR.D x6,(x5): rd=6, rs1=5, funct3=011, funct5=00010.
+        constexpr std::uint32_t lr_d = (0x02u << 27) | (5u << 15) | (3u << 12) |
+                                       (6u << 7) | 0x2Fu;
+        debug.translate.value = {};
+        check(!cvm2::detail::exec::execute(cpu_t::inst_map, regs, mem, io, lr_d),
+              "LR.D executes through cached_phys_of");
+        check(mem.resv().valid() && mem.resv().block() == 0x5010,
+              "LR.D arms the reservation at the cached translated PA");
+        check_eq(debug.translate.value.page_walks, std::uint64_t{0},
+                 "LR.D uses the warmed interpreter translation entry");
+        regs.x.st(7, 0x8877'6655'4433'2211ull);
+        constexpr std::uint32_t sc_d = (0x03u << 27) | (7u << 20) | (5u << 15) |
+                                       (3u << 12) | (8u << 7) | 0x2Fu;
+        debug.translate.value = {};
+        check(!cvm2::detail::exec::execute(cpu_t::inst_map, regs, mem, io, sc_d),
+              "SC.D succeeds after cached LR.D");
+        check(regs.x.ld(8) == 0 && mem.resv().idle(), "SC.D commits and clears the reservation");
+        check_eq(debug.translate.value.page_walks, std::uint64_t{0},
+                 "SC.D store-side permission precheck reuses the translation entry");
+
+        recorder rec;
+        {
+            scoped_hook hook{&rec, &recorder::hook};
+            debug.translate.value = {};
+            mem.resv().arm(0x5010);
+            check(!mem.store<std::uint32_t>(0x1010, 0xAABB'CCDD),
+                  "active-hook store with an armed reservation succeeds");
+            check(mem.resv().idle(), "active-hook store clears the reservation");
+            check_single(rec, 0x5010, sizeof(std::uint32_t),
+                         "active-hook store notifies its translated physical range");
+            check_eq(debug.translate.value.page_walks, std::uint64_t{0},
+                     "reservation and post-store JIT notifications add no page walks");
+        }
+
+        check(!mem.store<std::uint32_t>(0x0FFE, 0), "warm first page of a cross-page store");
+        check(mem.load<std::uint16_t>(0x0FFE).value == 0,
+              "populate the first cross-page translation");
+        check(mem.load<std::uint16_t>(0x1000).value == 0,
+              "populate the tail cross-page translation");
+        debug.translate.value = {};
+        check(!mem.store<std::uint32_t>(0x0FFE, 0x1122'3344),
+              "cross-page store without hooks establishes the baseline walks");
+        const auto baseline_walks = debug.translate.value.page_walks;
+        rec.clear();
+        debug.translate.value = {};
+        {
+            scoped_hook hook{&rec, &recorder::hook};
+            check(!mem.store<std::uint32_t>(0x0FFE, 0x5566'7788),
+                  "cross-page active-hook store succeeds");
+            check(rec.events.size() == 2, "cross-page active-hook store sends two notifications");
+            check_eq(rec.events[0].pa, std::uint64_t{0x7FFE}, "cross-page first PA preserved");
+            check_eq(rec.events[0].len, std::uint64_t{2}, "cross-page first length preserved");
+            check_eq(rec.events[1].pa, std::uint64_t{0x5000}, "cross-page tail PA preserved");
+            check_eq(rec.events[1].len, std::uint64_t{2}, "cross-page tail length preserved");
+            check_eq(debug.translate.value.page_walks, baseline_walks,
+                     "write-hook translation adds no cross-page page walks");
+        }
     }
 
     // ---------------------------------------------------------------- 版本号语义
