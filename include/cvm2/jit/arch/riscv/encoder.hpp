@@ -85,6 +85,24 @@ namespace cvm2::jit::riscv {
         void srl(unsigned rd, unsigned a, unsigned b) { emit32(r_type(0x33, rd, 5, a, b, 0)); }
         void sra(unsigned rd, unsigned a, unsigned b) { emit32(r_type(0x33, rd, 5, a, b, 0x20)); }
         void mul(unsigned rd, unsigned a, unsigned b) { emit32(r_type(0x33, rd, 0, a, b, 1)); }
+        // RV64 word operations compute on the low 32 bits and sign-extend the
+        // result to XLEN, matching the guest *W semantics directly.
+        void addw(unsigned rd, unsigned a, unsigned b) { emit32(r_type(0x3b, rd, 0, a, b, 0)); }
+        void subw(unsigned rd, unsigned a, unsigned b) { emit32(r_type(0x3b, rd, 0, a, b, 0x20)); }
+        void sllw(unsigned rd, unsigned a, unsigned b) { emit32(r_type(0x3b, rd, 1, a, b, 0)); }
+        void srlw(unsigned rd, unsigned a, unsigned b) { emit32(r_type(0x3b, rd, 5, a, b, 0)); }
+        void sraw(unsigned rd, unsigned a, unsigned b) { emit32(r_type(0x3b, rd, 5, a, b, 0x20)); }
+        void addiw(unsigned rd, unsigned a, std::int32_t imm) { emit32(i_type(0x1b, rd, 0, a, imm)); }
+        void slliw(unsigned rd, unsigned a, unsigned shamt) {
+            emit32(i_type(0x1b, rd, 1, a, static_cast<std::int32_t>(shamt & 31)));
+        }
+        void srliw(unsigned rd, unsigned a, unsigned shamt) {
+            emit32(i_type(0x1b, rd, 5, a, static_cast<std::int32_t>(shamt & 31)));
+        }
+        void sraiw(unsigned rd, unsigned a, unsigned shamt) {
+            emit32(i_type(0x1b, rd, 5, a,
+                          static_cast<std::int32_t>(0x400 | (shamt & 31))));
+        }
         void shift_imm(unsigned rd, unsigned a, unsigned shamt, unsigned f3, unsigned f6) {
             emit32((f6 << 26) | ((shamt & 63) << 20) | ((a & 31) << 15) |
                    ((f3 & 7) << 12) | ((rd & 31) << 7) | 0x13);

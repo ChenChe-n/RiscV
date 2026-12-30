@@ -46,6 +46,15 @@ namespace cvm2::jit::riscv {
         void xor_rr(unsigned d, unsigned s) { bit_xor(d, d, s); }
         void slt_rr(unsigned d, unsigned s) { slt(d, d, s); }
         void sltu_rr(unsigned d, unsigned s) { sltu(d, d, s); }
+        void addw_rr3(unsigned d, unsigned a, unsigned b) { addw(d, a, b); }
+        void subw_rr3(unsigned d, unsigned a, unsigned b) { subw(d, a, b); }
+        void sllw_rr3(unsigned d, unsigned a, unsigned b) { sllw(d, a, b); }
+        void srlw_rr3(unsigned d, unsigned a, unsigned b) { srlw(d, a, b); }
+        void sraw_rr3(unsigned d, unsigned a, unsigned b) { sraw(d, a, b); }
+        void addiw_imm(unsigned d, unsigned a, std::int32_t imm) { addiw(d, a, imm); }
+        void slliw_imm(unsigned d, unsigned a, unsigned shamt) { slliw(d, a, shamt); }
+        void srliw_imm(unsigned d, unsigned a, unsigned shamt) { srliw(d, a, shamt); }
+        void sraiw_imm(unsigned d, unsigned a, unsigned shamt) { sraiw(d, a, shamt); }
         void shift_left(unsigned d) { sll(d, d, abi_traits::tmp1); }
         void shift_right(unsigned d) { srl(d, d, abi_traits::tmp1); }
         void shift_arithmetic(unsigned d) { sra(d, d, abi_traits::tmp1); }

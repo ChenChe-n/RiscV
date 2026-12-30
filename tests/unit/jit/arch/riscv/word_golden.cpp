@@ -44,61 +44,76 @@ namespace {
 } // namespace
 
 CVMT_CASE(jit_riscv_word_golden_encodings) {
-    // ADDIW x3, x1, -7: load, addi -7, add, sign-extend, store, retire.
+    // ADDIW x3, x1, -7 uses the native word-immediate operation.
     {
         emitter e;
         check(cvm2::jit::riscv::backend::emit_instruction(e, insn(guest_op::addiw, 3, 1, 0, -7)),
               "ADDIW is routed to the word translator");
-        check(equals_words(e, {0x00893283, 0xff900313, 0x006282b3, 0x02029293,
-                               0x02000313, 0x4062d2b3, 0x00593c23, 0x001a8a93}),
-              "ADDIW emits load/add/sign-extend/store/retire sequence");
+        check(equals_words(e, {0x00893283, 0xff92829b, 0x00593c23, 0x001a8a93}),
+              "ADDIW emits load/native-word-add/store/retire sequence");
     }
     // ADDW x3, x1, x2.
     {
         emitter e;
         check(cvm2::jit::riscv::backend::emit_instruction(e, insn(guest_op::addw, 3, 1, 2)),
               "ADDW is routed to the word translator");
-        check(equals_words(e, {0x00893283, 0x01093303, 0x006282b3, 0x02029293,
-                               0x02000313, 0x4062d2b3, 0x00593c23, 0x001a8a93}),
-              "ADDW emits load/add/sign-extend/store/retire sequence");
+        check(equals_words(e, {0x00893283, 0x01093303, 0x006282bb, 0x00593c23, 0x001a8a93}),
+              "ADDW emits native word-add with one sign-extending operation");
     }
     // SUBW x3, x1, x2.
     {
         emitter e;
         check(cvm2::jit::riscv::backend::emit_instruction(e, insn(guest_op::subw, 3, 1, 2)),
               "SUBW is routed to the word translator");
-        check(equals_words(e, {0x00893283, 0x01093303, 0x406282b3, 0x02029293,
-                               0x02000313, 0x4062d2b3, 0x00593c23, 0x001a8a93}),
-              "SUBW emits load/sub/sign-extend/store/retire sequence");
+        check(equals_words(e, {0x00893283, 0x01093303, 0x406282bb, 0x00593c23, 0x001a8a93}),
+              "SUBW emits native word-sub with one sign-extending operation");
     }
-    // SLLIW x3, x1, 31: the immediate count is loaded into tmp1 (x6).
+    // SLLIW x3, x1, 31 uses its native immediate word-shift encoding.
     {
         emitter e;
         check(cvm2::jit::riscv::backend::emit_instruction(e, insn(guest_op::slliw, 3, 1, 0, 31)),
               "SLLIW is routed to the word translator");
-        check(equals_words(e, {0x00893283, 0x01f00313, 0x006292b3, 0x02029293,
-                               0x02000313, 0x4062d2b3, 0x00593c23, 0x001a8a93}),
-              "SLLIW emits load/load-count/sll/sign-extend/store/retire sequence");
+        check(equals_words(e, {0x00893283, 0x01f2929b, 0x00593c23, 0x001a8a93}),
+              "SLLIW emits native word-shift with one sign-extending operation");
     }
-    // SRLW x3, x1, x2: zero-extend input, mask count to five bits, srli, sext32.
+    // SRLW x3, x1, x2 uses the native register-form word shift.
     {
         emitter e;
         check(cvm2::jit::riscv::backend::emit_instruction(e, insn(guest_op::srlw, 3, 1, 2)),
               "SRLW is routed to the word translator");
-        check(equals_words(e, {0x00893283, 0x02029293, 0x0202d293, 0x01093303,
-                               0x01f37313, 0x0062d2b3, 0x02029293, 0x02000313,
-                               0x4062d2b3, 0x00593c23, 0x001a8a93}),
-              "SRLW emits zero-extend/mask-count/srl/sign-extend/store/retire sequence");
+        check(equals_words(e, {0x00893283, 0x01093303, 0x0062d2bb, 0x00593c23, 0x001a8a93}),
+              "SRLW emits native word-shift with one sign-extending operation");
     }
-    // SRAIW x3, x1, 31: sign-extend input, load count, sra, sign-extend result.
+    // SLLW and SRAW use their register-form host word instructions directly.
+    {
+        emitter e;
+        check(cvm2::jit::riscv::backend::emit_instruction(e, insn(guest_op::sllw, 3, 1, 2)),
+              "SLLW is routed to the word translator");
+        check(equals_words(e, {0x00893283, 0x01093303, 0x006292bb, 0x00593c23, 0x001a8a93}),
+              "SLLW emits a native register word-shift");
+    }
+    {
+        emitter e;
+        check(cvm2::jit::riscv::backend::emit_instruction(e, insn(guest_op::sraw, 3, 1, 2)),
+              "SRAW is routed to the word translator");
+        check(equals_words(e, {0x00893283, 0x01093303, 0x4062d2bb, 0x00593c23, 0x001a8a93}),
+              "SRAW emits a native register word-shift");
+    }
+    // SRLIW x3, x1, 31 uses the logical immediate word-shift encoding.
+    {
+        emitter e;
+        check(cvm2::jit::riscv::backend::emit_instruction(e, insn(guest_op::srliw, 3, 1, 0, 31)),
+              "SRLIW is routed to the word translator");
+        check(equals_words(e, {0x00893283, 0x01f2d29b, 0x00593c23, 0x001a8a93}),
+              "SRLIW emits native logical word-shift with sign-extended result");
+    }
+    // SRAIW x3, x1, 31 uses its native immediate word-shift encoding.
     {
         emitter e;
         check(cvm2::jit::riscv::backend::emit_instruction(e, insn(guest_op::sraiw, 3, 1, 0, 31)),
               "SRAIW is routed to the word translator");
-        check(equals_words(e, {0x00893283, 0x02029293, 0x02000313, 0x4062d2b3,
-                               0x01f00313, 0x4062d2b3, 0x02029293, 0x02000313,
-                               0x4062d2b3, 0x00593c23, 0x001a8a93}),
-              "SRAIW emits sign-extend-input/sra/sign-extend/store/retire sequence");
+        check(equals_words(e, {0x00893283, 0x41f2d29b, 0x00593c23, 0x001a8a93}),
+              "SRAIW emits native word-shift with one sign-extending operation");
     }
 }
 
