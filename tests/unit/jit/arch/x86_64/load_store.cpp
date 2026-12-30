@@ -750,6 +750,25 @@ CVMT_CASE(jit_x64_decoded_load_store_fields) {
     }
 }
 
+CVMT_CASE(jit_x64_load_store_immediate_boundaries) {
+    {
+        env e;
+        fill_pattern(e.page);
+        e.x[1] = kVa + 0x800;
+        run_scenario(e, load_inst(0, 3, -2048), 4);
+        check_eq(e.x[3], expected_load(e.page, 0, 1, true),
+                 "minimum signed load immediate is sign-extended into EA");
+    }
+    {
+        env e;
+        fill_pattern(e.page);
+        e.x[1] = kVa + 0x800;
+        run_scenario(e, load_inst(0, 3, 2047), 4);
+        check_eq(e.x[3], expected_load(e.page, 0xfff, 1, true),
+                 "maximum positive load immediate is added to EA");
+    }
+}
+
 CVMT_CASE(jit_x64_prologue_dispatch_jumps_to_entry_host) {
     env e;
     emitter code;

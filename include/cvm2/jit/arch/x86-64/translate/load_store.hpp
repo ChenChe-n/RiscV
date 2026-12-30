@@ -107,10 +107,8 @@ namespace cvm2::jit::x86_64::translate {
 
         // EA = x[rs1] + imm (64-bit wrap; imm is already sign-extended).
         e.load_guest(r_ea, in.rs1);
-        if (in.imm != 0) {
-            e.load_imm(r_tmp, static_cast<std::uint64_t>(in.imm));
-            e.add_rr(r_ea, r_tmp);
-        }
+        if (in.imm != 0)
+            e.add_imm(r_ea, static_cast<std::int32_t>(in.imm));
 
         // (a) Natural alignment: (EA & (width - 1)) != 0.
         if (width > 1) {
@@ -243,10 +241,8 @@ namespace cvm2::jit::x86_64::translate {
                       arg1 != arg2 && arg1 != arg3 && arg2 != arg3);
         static_assert(arg0 != fn_reg && arg1 != fn_reg && arg2 != fn_reg && arg3 != fn_reg);
         e.load_guest(arg2, in.rs1);
-        if (in.imm != 0) {
-            e.load_imm(arg3, static_cast<std::uint64_t>(in.imm));
-            e.add_rr(arg2, arg3);
-        }
+        if (in.imm != 0)
+            e.add_imm(arg2, static_cast<std::int32_t>(in.imm));
         e.load_imm(arg3, is_store ? 1 : 0);
         e.mov_rr(arg1, ctx);
         constexpr std::size_t off_retry_mem = offsetof(jit_run_context, tlb_retry_mem);
