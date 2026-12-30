@@ -1,7 +1,5 @@
 # CVM v2 工程结构与依赖约定
 
-状态：v2 工程结构迁移完成。GCC/Clang 全量构建与各 55 项 CTest 均通过；86 个公开头分别通过两编译器独立包含检查，项目头 include 图无环。三个 guest integration 因本机缺少交叉工具链按 77 跳过。
-
 ## 目标
 
 v2 是破坏兼容的主版本。公开 include 根目录为 `cvm2/`，公开 namespace 为 `cvm2`，内部实现统一放在 `cvm2::detail` 下的一个模块 namespace。v1 的头文件路径、namespace 与构建入口在迁移结束后完全删除；不提供转发头或别名。

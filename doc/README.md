@@ -30,6 +30,15 @@
 | performance.md | 性能基线与取舍原则 |
 | roadmap.md | 路线图与下一阶段 |
 | conventions.md | 工程约定与铁律 |
+| jit-modules.md | JIT 目录与并行编写约定 |
+| jit-plan.md | JIT 设计规格 |
+| performance-plan.md | 性能改进任务 |
+| rva23u64-handoff.md | RVA23U64 工作交接 |
+| rva23u64-platform-contracts.md | RVA23U64 平台契约 |
+| rva23u64-tasks.md | RVA23U64 实施与验收任务 |
+| v2-architecture.md | v2 工程结构与依赖约定 |
+| zkt-audit.md | Zkt 实现与源码审计 |
+| zvkt-audit.md | Zvkt DIEL 审计 |
 
 ## 维护要求
 
