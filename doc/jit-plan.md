@@ -116,6 +116,10 @@
     * **fastdispatch**：`jit_step_slow` 先查已有块 `find_fast` 再决定是否取指/解码；不再在 create/原地 append 后递增
       全局 `code_epoch`（仅块搬迁 rx 变化时递增，避免每翻译一条指令就作废全部 pc_slot）；`resolve_code_page` 合并为
       单次 VA 表探测。实测基本中性（200M -0.33% 均值/+0.90% 中位，800M -0.05%/+0.03%），保留。
+    * **tlbquery**：Sv39/Sv32 新增 `jit_phys_of(va, acc)`：命中解释器 `translation_cache` 时直接复核权限并返回
+      `e->pa | offset`，未命中才走完整页表遍历填充；`memory::jit_query_page` 的三个查询改走该路径（原实现每次
+      JIT TLB 重填做三次完整页表遍历）。实测 Linux 200M 配对中位 +2.51%（9/10 胜，321.0→329.3 Mops）、
+      800M +1.61%（4/5 胜，439.1→446.2 Mops）。
 
 ## 四、步数/中断/退出
 

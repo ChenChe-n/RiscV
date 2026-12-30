@@ -157,10 +157,25 @@ namespace cvm2 {
         /// This preserves current U/S, SUM, MXR and PMP semantics and rejects
         /// pages that cannot safely be addressed as resident ordinary RAM.
         bool jit_query_page(std::uint64_t va, jit_page_info& out) const {
-            const auto px = this->phys_of(va, page_fault::access::instruction);
+            const auto px = [&] {
+                if constexpr (requires { this->jit_phys_of(va, page_fault::access::instruction); })
+                    return this->jit_phys_of(va, page_fault::access::instruction);
+                else
+                    return this->phys_of(va, page_fault::access::instruction);
+            }();
             std::uint8_t permissions = 0;
-            const auto pr = this->phys_of(va, page_fault::access::load);
-            const auto pw = this->phys_of(va, page_fault::access::store);
+            const auto pr = [&] {
+                if constexpr (requires { this->jit_phys_of(va, page_fault::access::load); })
+                    return this->jit_phys_of(va, page_fault::access::load);
+                else
+                    return this->phys_of(va, page_fault::access::load);
+            }();
+            const auto pw = [&] {
+                if constexpr (requires { this->jit_phys_of(va, page_fault::access::store); })
+                    return this->jit_phys_of(va, page_fault::access::store);
+                else
+                    return this->phys_of(va, page_fault::access::store);
+            }();
             const auto page_of = [](const phys_result& p) {
                 return p.pa & ~(base_t::page_size - 1);
             };
