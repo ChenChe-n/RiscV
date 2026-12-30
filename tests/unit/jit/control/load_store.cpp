@@ -351,6 +351,20 @@ CVMT_CASE(load_store_host_write_invalidation) {
     check(!jit.jit_step(), "block still executes after the data write");
     check(jit.last_steps() == straight, "block was kept (no retranslation)");
     check(jit.pc() == branch_pc, "kept block exits at the branch");
+
+    // A device DMA overwrite must use the same precise code-page notification,
+    // while leaving the global translation generation alone.
+    const auto version_before_dma = jit.mem().jit_version();
+    const std::uint32_t dma_instruction = addi(1, 0, 91);
+    check(!jit.mem().write_dma(start, &dma_instruction, sizeof(dma_instruction)),
+          "DMA overwrites translated instruction bytes");
+    check(jit.mem().jit_version() == version_before_dma,
+          "DMA code write does not advance global JIT generation");
+    jit.regs().pc = start;
+    check(!jit.jit_step(), "DMA-invalidated block translates again");
+    check(jit.regs().x.x[1] == 91, "JIT observes instruction written by DMA");
+    check(jit.blocks_created() > blocks_before_data_write,
+          "DMA code write invalidated the intersecting block");
 }
 
 /// The write-hook registration is filtered by memory-instance source id: writes

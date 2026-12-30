@@ -500,6 +500,13 @@ CVMT_CASE(host_physical_store_invalidates_lr_sc_reservation) {
     exec1<cpu32>(regs, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
     const auto failed = mem.store_phys<std::uint32_t>(mem_size + 4, 0xFFFFFFFFu);
     check(failed && mem.resv().valid(), "failed physical store preserves reservation state");
+
+    exec1<cpu32>(regs, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
+    const std::uint32_t dma_value = 0xAABBCCDD;
+    check(!mem.write_dma(base, &dma_value, sizeof(dma_value)), "DMA physical write succeeds");
+    check(!mem.resv().valid(), "DMA write invalidates an overlapping LR reservation");
+    exec1<cpu32>(regs, mem, io, amo_encode(f5_sc, w, 8, 5, 6));
+    check(regs.x.ld(8) == 1, "SC fails after DMA physical write");
 }
 
 CVMT_CASE(za64rs_reservation_bound_and_lr_sc_d) {

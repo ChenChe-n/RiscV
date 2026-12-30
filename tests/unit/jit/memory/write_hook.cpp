@@ -351,8 +351,25 @@ namespace {
             // 宿主块写：成功按一个物理范围通知
             const std::uint8_t bytes[5] = {1, 2, 3, 4, 5};
             rec.clear();
+            const std::uint64_t before_public_write = mem.jit_version();
             check(!mem.write(0x3000, bytes, sizeof(bytes)), "write 成功");
             check_single(rec, 0x3000, sizeof(bytes), "write 通知整段物理范围");
+            check(mem.jit_version() != before_public_write,
+                  "public write 仍然推进 JIT 代数");
+            std::uint8_t readback[5]{};
+            check(!mem.read(0x3000, readback, sizeof(readback)), "write 后读回成功");
+            check(std::memcmp(readback, bytes, sizeof(bytes)) == 0, "write 数据可见");
+
+            // DMA 也通知代码写入监听者、保留数据可见性，但不推进全局代数。
+            rec.clear();
+            const std::uint64_t before_dma_write = mem.jit_version();
+            check(!mem.write_dma(0x3100, bytes, sizeof(bytes)), "write_dma 成功");
+            check_single(rec, 0x3100, sizeof(bytes), "write_dma 通知整段物理范围");
+            check_eq(mem.jit_version(), before_dma_write, "write_dma 不推进 JIT 代数");
+            std::memset(readback, 0, sizeof(readback));
+            check(!mem.read(0x3100, readback, sizeof(readback)), "write_dma 后读回成功");
+            check(std::memcmp(readback, bytes, sizeof(bytes)) == 0, "write_dma 数据可见");
+
             rec.clear();
             check(mem.write(0x1FFFC, bytes, 8) != nullptr, "越过上界的 write 报错");
             check(rec.events.empty(), "越界 write 不通知");

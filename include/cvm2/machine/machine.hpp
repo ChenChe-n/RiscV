@@ -439,7 +439,7 @@ namespace cvm2 {
                                 return static_cast<memory_t*>(s)->read(pa, dst, len);
                             },
                             [](void* s, std::uint64_t pa, const void* src, std::uint64_t len) {
-                                return static_cast<memory_t*>(s)->write(pa, src, len);
+                                return static_cast<memory_t*>(s)->write_dma(pa, src, len);
                             });
                     }
                 });

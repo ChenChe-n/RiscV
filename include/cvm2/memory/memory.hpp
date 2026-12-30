@@ -340,6 +340,22 @@ namespace cvm2 {
             return err;
         }
 
+        /// Device DMA write to physical RAM. As with CBO.ZERO, it invalidates
+        /// overlapping LR/SC reservations and notifies JIT code-page watchers
+        /// after a successful write. DMA page-table updates follow the guest's
+        /// software-TLB rules and require an explicit sfence.vma; DMA must not
+        /// advance the translation version or global JIT generation here.
+        trap_ptr write_dma(std::uint64_t pa, const void* buf, std::uint64_t len) {
+            if constexpr (has_a) {
+                if (len != 0)
+                    resv_.note_store(pa, len);
+            }
+            trap_ptr err = base_t::write(pa, buf, len);
+            if (!err && len != 0 && cvm2::jit::active_write_hooks() != 0) [[unlikely]]
+                cvm2::jit::notify_write_from(this->jit_source_id(), pa, len);
+            return err;
+        }
+
         /// 栅栏指令的失效出口；没有翻译缓存的机器不存在这个成员
         void bump_version() noexcept
             requires requires { std::declval<base_t&>().bump_version(); }
