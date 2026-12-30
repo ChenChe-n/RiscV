@@ -39,9 +39,24 @@ namespace cvm2::jit::x86_64 {
         std::size_t size() const noexcept { return size_; }
         void reserve(std::size_t n) { ensure_capacity(n); }
         void clear() noexcept { size_ = 0; }
+        /// Reserve a generous fixed budget before a decoded instruction is
+        /// emitted. Bytes written within the reservation skip per-byte growth
+        /// checks; the assertion keeps this internal bound visible in debug.
+        void begin_instruction_emission(std::size_t max_bytes) {
+            assert(!instruction_emission_);
+            instruction_limit_ = size_ + max_bytes;
+            ensure_capacity(instruction_limit_);
+            instruction_emission_ = true;
+        }
+        void end_instruction_emission() noexcept {
+            assert(instruction_emission_);
+            assert(size_ <= instruction_limit_);
+            instruction_emission_ = false;
+            instruction_limit_ = 0;
+        }
         void append_bytes(const void* src, std::size_t n) {
             if (n == 0) return;
-            ensure_capacity(size_ + n);
+            prepare_write(n);
             std::memcpy(buf_.get() + size_, src, n);
             size_ += n;
         }
@@ -88,14 +103,25 @@ namespace cvm2::jit::x86_64 {
         }
 
     protected:
-        void b(std::uint8_t v) { ensure_capacity(size_ + 1); buf_[size_++] = v; }
+        void b(std::uint8_t v) {
+            prepare_write(1);
+            buf_[size_++] = v;
+        }
         void d32(std::uint32_t v) {
-            for (unsigned i = 0; i < 4; ++i)
-                b(std::uint8_t(v >> (i * 8)));
+            prepare_write(4);
+            auto* out = buf_.get() + size_;
+            out[0] = std::uint8_t(v);
+            out[1] = std::uint8_t(v >> 8);
+            out[2] = std::uint8_t(v >> 16);
+            out[3] = std::uint8_t(v >> 24);
+            size_ += 4;
         }
         void d64(std::uint64_t v) {
+            prepare_write(8);
+            auto* out = buf_.get() + size_;
             for (unsigned i = 0; i < 8; ++i)
-                b(std::uint8_t(v >> (i * 8)));
+                out[i] = std::uint8_t(v >> (i * 8));
+            size_ += 8;
         }
         void rex(bool w, unsigned reg, unsigned rm) {
             b(std::uint8_t(0x40 | (w ? 8 : 0) | (((reg >> 3) & 1) << 2) |
@@ -166,33 +192,21 @@ namespace cvm2::jit::x86_64 {
             }
         }
         void mem_disp(unsigned reg, unsigned base, std::size_t off, std::uint8_t opcode) {
-            rex(true, reg, base);
-            b(opcode);
-            const unsigned rm = base & 7;
-            const bool short_disp = off <= 127;
-            b(std::uint8_t((short_disp ? 0x40 : 0x80) | ((reg & 7) << 3) |
-                           (rm == 4 ? 4 : rm)));
-            if (rm == 4)
-                b(0x24); // SIB: no index, base R12
-            if (short_disp)
-                b(static_cast<std::uint8_t>(off));
-            else
-                d32(static_cast<std::uint32_t>(off));
+            emit_mem_op(reg, base, off, opcode, true, true);
         }
         /// Store a sign-extended imm32 as a full 64-bit value at [base+off].
         void store_imm32(unsigned base, std::size_t off, std::int32_t imm) {
-            rex(true, 0, base);
-            b(0xc7);
-            const unsigned rm = base & 7;
-            const bool short_disp = off <= 127;
-            b(std::uint8_t((short_disp ? 0x40 : 0x80) | (rm == 4 ? 4 : rm)));
-            if (rm == 4)
-                b(0x24);
-            if (short_disp)
-                b(static_cast<std::uint8_t>(off));
-            else
-                d32(static_cast<std::uint32_t>(off));
-            d32(static_cast<std::uint32_t>(imm));
+            std::uint8_t encoded[12];
+            std::size_t n = 0;
+            encoded[n++] = rex_byte(true, 0, base);
+            encoded[n++] = 0xc7;
+            n += encode_mem_modrm(encoded + n, 0, base, off);
+            const auto value = static_cast<std::uint32_t>(imm);
+            encoded[n++] = std::uint8_t(value);
+            encoded[n++] = std::uint8_t(value >> 8);
+            encoded[n++] = std::uint8_t(value >> 16);
+            encoded[n++] = std::uint8_t(value >> 24);
+            append_bytes(encoded, n);
         }
         void mov_load(unsigned dst, unsigned base, std::size_t off) {
             mem_disp(dst, base, off, 0x8b);
@@ -202,9 +216,7 @@ namespace cvm2::jit::x86_64 {
         }
         /// JMP qword ptr [base+off] (absolute indirect target, no scratch reg).
         void jmp_mem(unsigned base, std::size_t off) {
-            rex(true, 4, base);
-            b(0xff);
-            mem_modrm(4, base, off);
+            mem_disp(4, base, off, 0xff);
         }
         void binary_rr(std::uint8_t opcode, unsigned dst, unsigned src) {
             rex(true, src, dst);
@@ -304,26 +316,55 @@ namespace cvm2::jit::x86_64 {
             d32(static_cast<std::uint32_t>(imm));
         }
 
-        /// ModRM/SIB for [base + disp32] (mod=10; handles RSP/R12 bases).
-        void mem_modrm(unsigned reg, unsigned base, std::size_t off) {
+        static std::uint8_t rex_byte(bool w, unsigned reg, unsigned rm) noexcept {
+            return std::uint8_t(0x40 | (w ? 8 : 0) | (((reg >> 3) & 1) << 2) |
+                                ((rm >> 3) & 1));
+        }
+        static std::size_t encode_mem_modrm(std::uint8_t* out, unsigned reg,
+                                            unsigned base, std::size_t off) noexcept {
             const unsigned rm = base & 7;
             const bool short_disp = off <= 127;
-            b(std::uint8_t((short_disp ? 0x40 : 0x80) | ((reg & 7) << 3) |
-                           (rm == 4 ? 4 : rm)));
+            std::size_t n = 0;
+            out[n++] = std::uint8_t((short_disp ? 0x40 : 0x80) | ((reg & 7) << 3) |
+                                    (rm == 4 ? 4 : rm));
             if (rm == 4)
-                b(0x24); // SIB: no index, base=RSP/R12
-            if (short_disp)
-                b(static_cast<std::uint8_t>(off));
-            else
-                d32(static_cast<std::uint32_t>(off));
+                out[n++] = 0x24;
+            if (short_disp) {
+                out[n++] = static_cast<std::uint8_t>(off);
+            } else {
+                const auto disp = static_cast<std::uint32_t>(off);
+                out[n++] = std::uint8_t(disp);
+                out[n++] = std::uint8_t(disp >> 8);
+                out[n++] = std::uint8_t(disp >> 16);
+                out[n++] = std::uint8_t(disp >> 24);
+            }
+            return n;
+        }
+        void emit_mem_op(unsigned reg, unsigned base, std::size_t off,
+                         std::uint8_t opcode, bool w, bool force_rex,
+                         bool two_byte = false, bool operand16 = false) {
+            std::uint8_t encoded[10];
+            std::size_t n = 0;
+            if (operand16)
+                encoded[n++] = 0x66;
+            if (force_rex || reg >= 8 || base >= 8)
+                encoded[n++] = rex_byte(w, reg, base);
+            if (two_byte)
+                encoded[n++] = 0x0f;
+            encoded[n++] = opcode;
+            n += encode_mem_modrm(encoded + n, reg, base, off);
+            append_bytes(encoded, n);
+        }
+
+        /// ModRM/SIB for [base + disp32] (mod=10; handles RSP/R12 bases).
+        void mem_modrm(unsigned reg, unsigned base, std::size_t off) {
+            std::uint8_t encoded[6];
+            const std::size_t n = encode_mem_modrm(encoded, reg, base, off);
+            append_bytes(encoded, n);
         }
         /// movzx dst, byte [base+off] / word [base+off]; zero-extends to 64 bits.
         void load8zx(unsigned dst, unsigned base, std::size_t off) {
-            if (dst >= 8 || base >= 8)
-                rex(false, dst, base);
-            b(0x0f);
-            b(0xb6);
-            mem_modrm(dst, base, off);
+            emit_mem_op(dst, base, off, 0xb6, false, false, true);
         }
         /// movzx dst, byte [base + index*scale]; scale must be 1/2/4/8.
         /// index must not be RSP/R12 (x86-64 cannot encode them as an index).
@@ -331,83 +372,61 @@ namespace cvm2::jit::x86_64 {
                              unsigned scale = 1) {
             const unsigned ss = scale == 8 ? 3u : scale == 4 ? 2u
                               : scale == 2 ? 1u : 0u;
-            b(std::uint8_t(0x40 | (((dst >> 3) & 1) << 2) |
-                           (((index >> 3) & 1) << 1) | ((base >> 3) & 1)));
-            b(0x0f);
-            b(0xb6);
             // RBP/R13 and RSP/R12 bases cannot use mod=00 without a displacement.
             const unsigned bl = base & 7;
             const unsigned mod = (bl == 4 || bl == 5) ? 1u : 0u;
-            b(std::uint8_t((mod << 6) | ((dst & 7) << 3) | 4)); // SIB follows
-            b(std::uint8_t((ss << 6) | ((index & 7) << 3) | bl));
+            std::uint8_t encoded[6];
+            std::size_t n = 0;
+            encoded[n++] = std::uint8_t(rex_byte(false, dst, base) |
+                                        (((index >> 3) & 1) << 1));
+            encoded[n++] = 0x0f;
+            encoded[n++] = 0xb6;
+            encoded[n++] = std::uint8_t((mod << 6) | ((dst & 7) << 3) | 4); // SIB follows
+            encoded[n++] = std::uint8_t((ss << 6) | ((index & 7) << 3) | bl);
             if (mod == 1)
-                b(0);
+                encoded[n++] = 0;
+            append_bytes(encoded, n);
         }
         void load16zx(unsigned dst, unsigned base, std::size_t off) {
-            if (dst >= 8 || base >= 8)
-                rex(false, dst, base);
-            b(0x0f);
-            b(0xb7);
-            mem_modrm(dst, base, off);
+            emit_mem_op(dst, base, off, 0xb7, false, false, true);
         }
         /// mov dst32, dword [base+off]; the 32-bit write zero-extends into 64 bits.
         void load32(unsigned dst, unsigned base, std::size_t off) {
-            if (dst >= 8 || base >= 8)
-                rex(false, dst, base);
-            b(0x8b);
-            mem_modrm(dst, base, off);
+            emit_mem_op(dst, base, off, 0x8b, false, false);
         }
         /// movsx/movsxd dst, [base+off] with the source width selected by the name.
         void load8sx(unsigned dst, unsigned base, std::size_t off) {
-            rex(true, dst, base);
-            b(0x0f);
-            b(0xbe);
-            mem_modrm(dst, base, off);
+            emit_mem_op(dst, base, off, 0xbe, true, true, true);
         }
         void load16sx(unsigned dst, unsigned base, std::size_t off) {
-            rex(true, dst, base);
-            b(0x0f);
-            b(0xbf);
-            mem_modrm(dst, base, off);
+            emit_mem_op(dst, base, off, 0xbf, true, true, true);
         }
         void load32sx(unsigned dst, unsigned base, std::size_t off) {
-            rex(true, dst, base);
-            b(0x63); // MOVSXD
-            mem_modrm(dst, base, off);
+            emit_mem_op(dst, base, off, 0x63, true, true);
         }
         void load64(unsigned dst, unsigned base, std::size_t off) {
-            rex(true, dst, base);
-            b(0x8b);
-            mem_modrm(dst, base, off);
+            emit_mem_op(dst, base, off, 0x8b, true, true);
         }
         /// mov [base+off], src with width 1/2/4/8. For width 1, src 4..7 are
         /// encoded as SPL/BPL/SIL/DIL via a REX prefix.
         void store_width(unsigned base, std::size_t off, unsigned src, unsigned width) {
             switch (width) {
             case 1:
-                if (src >= 4 || base >= 8)
-                    rex(false, src, base);
-                b(0x88);
+                emit_mem_op(src, base, off, 0x88, false, src >= 4 || base >= 8);
                 break;
             case 2:
-                b(0x66);
-                if (src >= 8 || base >= 8)
-                    rex(false, src, base);
-                b(0x89);
+                emit_mem_op(src, base, off, 0x89, false, src >= 8 || base >= 8,
+                            false, true);
                 break;
             case 4:
-                if (src >= 8 || base >= 8)
-                    rex(false, src, base);
-                b(0x89);
+                emit_mem_op(src, base, off, 0x89, false, src >= 8 || base >= 8);
                 break;
             case 8:
-                rex(true, src, base);
-                b(0x89);
+                emit_mem_op(src, base, off, 0x89, true, true);
                 break;
             default:
                 return;
             }
-            mem_modrm(src, base, off);
         }
 
         /// Emit a rel8 jump with a zero displacement. The returned value is the
@@ -464,6 +483,19 @@ namespace cvm2::jit::x86_64 {
         }
 
     private:
+        bool instruction_emission_ = false;
+        std::size_t instruction_limit_ = 0;
+        void prepare_write(std::size_t n) {
+            if (!instruction_emission_) {
+                ensure_capacity(size_ + n);
+            } else if (size_ <= instruction_limit_ &&
+                       n <= instruction_limit_ - size_) {
+                assert(n <= cap_ - size_);
+            } else {
+                assert(false && "instruction emission exceeded reserved byte budget");
+                ensure_capacity(size_ + n);
+            }
+        }
         void ensure_capacity(std::size_t needed) {
             if (needed <= cap_) return;
             std::size_t next = cap_ ? cap_ : 256;

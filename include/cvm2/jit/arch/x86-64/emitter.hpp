@@ -25,6 +25,8 @@ namespace cvm2::jit::x86_64 {
         using encoder::size;
         using encoder::take;
         using encoder::reserve;
+        using encoder::begin_instruction_emission;
+        using encoder::end_instruction_emission;
         // Block-building primitives from the encoder: append an already emitted
         // prefix verbatim, and jump to an absolute offset within this buffer.
         using encoder::append_bytes;

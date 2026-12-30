@@ -14,6 +14,11 @@ namespace cvm2::jit::x86_64 {
 
         static bool emit_instruction(emitter_type& e,
                                      const frontend::riscv::decoded_instruction& in) {
+            e.begin_instruction_emission(1024);
+            struct finish_emission {
+                emitter_type& out;
+                ~finish_emission() { out.end_instruction_emission(); }
+            } finish{e};
             return translate::emit(e, in);
         }
     };
