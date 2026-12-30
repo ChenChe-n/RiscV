@@ -300,7 +300,8 @@ namespace cvm2 {
                 if (regs_.csr.waiting())
                     return;
                 sample_irqs(regs_);
-                detail::deliver::take_interrupt(regs_, mem_);
+                if (regs_.csr.pending() != 0)
+                    detail::deliver::take_interrupt(regs_, mem_);
             }
         }
 
