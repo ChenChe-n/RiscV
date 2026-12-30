@@ -22,6 +22,7 @@
 #include "cvm2/cpu/reg/counters.hpp"
 #include "cvm2/devices/devices.hpp"
 #include "cvm2/memory/memory.hpp"
+#include "cvm2/platform/timer_precision.hpp"
 
 namespace cvm2 {
 
@@ -454,6 +455,7 @@ namespace cvm2 {
         memory_t mem_;
         vio_t  io_{};
         CVM_NO_UNIQUE_ADDRESS debug_t debug_{};
+        ::cvm2::platform::timer_precision_scope timer_precision_{};
 
         /// 定时器判定的步数倒计时；复位时置 1，让第一拍就采一次
         static constexpr unsigned timer_period = 128;

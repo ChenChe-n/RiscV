@@ -15,6 +15,10 @@ add_subdirectory(third_party/berkeley-softfloat-3)
 add_library(cvm INTERFACE)
 target_include_directories(cvm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(cvm INTERFACE BerkeleySoftFloat::softfloat)
+if(WIN32)
+    # timerBeginPeriod/timeEndPeriod are provided by the Windows multimedia API.
+    target_link_libraries(cvm INTERFACE winmm)
+endif()
 
 # JIT 代码双映射平台绑定（主库零 OS 头，宿主侧编译进平台库）
 if(WIN32)
