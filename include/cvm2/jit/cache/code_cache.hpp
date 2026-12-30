@@ -687,8 +687,8 @@ namespace cvm2::jit {
         }
 
         void index_upsert(std::uint64_t pa, block* b, std::size_t off) {
-            // Keep load factor <= ~0.5; grow before insert if needed.
-            if ((idx_used_ + 1) * 2 >= idx_slots_.size())
+            // Keep load factor below 0.75; grow before insert if needed.
+            if ((idx_used_ + 1) * 4 >= idx_slots_.size() * 3)
                 index_grow(idx_slots_.size() * 2);
             const std::size_t mask = idx_slots_.size() - 1;
             std::size_t i = idx_hash(pa + 1) & mask;
@@ -761,7 +761,7 @@ namespace cvm2::jit {
             idx_used_ = 0;
             for (const auto& s : old)
                 if (s.key != 0)
-                    index_upsert(s.key - 1, s.b, s.host_off);
+                    index_insert_raw(s.key, s.b, s.id, s.host_off);
         }
 
         jit_code_allocator& alloc_;

@@ -96,6 +96,16 @@ namespace cvm2::jit::x86_64 {
                 mov_load(dst, abi_traits::guest_x, std::size_t(guest) * 8);
             }
         }
+        // Load the low word of a guest register. A 32-bit host-register write
+        // zero-extends, which gives the word translator the exact input bits.
+        void load_guest32(unsigned dst, unsigned guest) {
+            const int cached = cached_host(guest);
+            if (cached >= 0) {
+                if (dst != static_cast<unsigned>(cached)) mov32_reg_reg(dst, static_cast<unsigned>(cached));
+            } else {
+                load32(dst, abi_traits::guest_x, std::size_t(guest) * 8);
+            }
+        }
         void store_guest(unsigned guest, unsigned src) {
             if (guest == 0) return;
             const int cached = cached_host(guest);
@@ -175,6 +185,60 @@ namespace cvm2::jit::x86_64 {
 
         void add_rr(unsigned dst, unsigned src) { binary_rr(0x01, dst, src); }
         void sub_rr(unsigned dst, unsigned src) { binary_rr(0x29, dst, src); }
+        void add_guest_mem32(unsigned dst, unsigned guest) {
+            const int cached = cached_host(guest);
+            if (cached >= 0) {
+                if (dst >= 8 || static_cast<unsigned>(cached) >= 8)
+                    rex(false, dst, static_cast<unsigned>(cached));
+                b(0x01);
+                b(std::uint8_t(0xc0 | ((static_cast<unsigned>(cached) & 7) << 3) | (dst & 7)));
+            } else {
+                if (dst >= 8 || abi_traits::guest_x >= 8) rex(false, dst, abi_traits::guest_x);
+                b(0x03);
+                mem_modrm(dst, abi_traits::guest_x, std::size_t(guest) * 8);
+            }
+        }
+        void sub_guest_mem32(unsigned dst, unsigned guest) {
+            const int cached = cached_host(guest);
+            if (cached >= 0) {
+                if (dst >= 8 || static_cast<unsigned>(cached) >= 8)
+                    rex(false, dst, static_cast<unsigned>(cached));
+                b(0x29);
+                b(std::uint8_t(0xc0 | ((static_cast<unsigned>(cached) & 7) << 3) | (dst & 7)));
+            } else {
+                if (dst >= 8 || abi_traits::guest_x >= 8) rex(false, dst, abi_traits::guest_x);
+                b(0x2b);
+                mem_modrm(dst, abi_traits::guest_x, std::size_t(guest) * 8);
+            }
+        }
+        void add_imm32(unsigned dst, std::int32_t imm) {
+            if (dst >= 8) rex(false, 0, dst);
+            if (imm >= -128 && imm <= 127) {
+                b(0x83);
+                b(std::uint8_t(0xc0 | (dst & 7)));
+                b(static_cast<std::uint8_t>(imm));
+            } else {
+                b(0x81);
+                b(std::uint8_t(0xc0 | (dst & 7)));
+                d32(static_cast<std::uint32_t>(imm));
+            }
+        }
+        void shift32_cl(unsigned ext, unsigned reg) {
+            if (reg >= 8) rex(false, ext, reg);
+            b(0xd3);
+            b(std::uint8_t(0xc0 | ((ext & 7) << 3) | (reg & 7)));
+        }
+        void shift32_imm(unsigned ext, unsigned reg, std::uint8_t count) {
+            if (reg >= 8) rex(false, ext, reg);
+            b(0xc1);
+            b(std::uint8_t(0xc0 | ((ext & 7) << 3) | (reg & 7)));
+            b(count);
+        }
+        void movsxd64(unsigned dst, unsigned src) {
+            rex(true, dst, src);
+            b(0x63);
+            b(std::uint8_t(0xc0 | ((dst & 7) << 3) | (src & 7)));
+        }
         void and_rr(unsigned dst, unsigned src) { binary_rr(0x21, dst, src); }
         void or_rr(unsigned dst, unsigned src) { binary_rr(0x09, dst, src); }
         void xor_rr(unsigned dst, unsigned src) { binary_rr(0x31, dst, src); }

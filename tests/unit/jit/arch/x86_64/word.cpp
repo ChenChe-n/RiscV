@@ -65,6 +65,10 @@ CVMT_CASE(jit_x86_64_word_operations_match_interpreter) {
         wop(13, 10, 11, 0, 0x20),          // subw
         addiw(14, 10, -1),                 // addiw
         addiw(15, 11, 0),                  // addiw clears upper 32 bits
+        wop(14, 14, 15, 0),                // cached x14/x15 sources and x14 destination
+        wop(15, 14, 14, 0),                // cached x14 source, x15 destination
+        addiw(14, 14, 1),                  // rd aliases rs1 in cached x14
+        wop(15, 15, 15, 0),                // rd aliases both cached sources x15
 
         wop(16, 10, 5, 1),                 // sllw by 1
         wop(17, 10, 7, 1),                 // sllw by 32 -> 0
@@ -130,8 +134,8 @@ CVMT_CASE(jit_x86_64_word_operations_match_interpreter) {
 
     check(jit.regs().x.x[12] == 0x12345677ULL, "ADDW truncates to 32 bits");
     check(jit.regs().x.x[13] == 0xffffffff92345679ULL, "SUBW sign-extends bit 31");
-    check(jit.regs().x.x[14] == 0x12345677ULL, "ADDIW sign-extends negative immediate");
-    check(jit.regs().x.x[15] == 0x000000007fffffffULL, "ADDIW clears upper garbage");
+    check(jit.regs().x.x[14] == 0xffffffff92345677ULL, "cached ADDIW aliases rs1 and sign-extends");
+    check(jit.regs().x.x[15] == 0x48d159d8ULL, "cached ADDW aliases both sources");
     check(jit.regs().x.x[16] == 0x2468acf0ULL, "SLLW shifts low 32 bits");
     check(jit.regs().x.x[17] == 0x12345678ULL, "SLLW masks count 32 to zero");
     check(jit.regs().x.x[18] == 0xffffffff80000000ULL, "SLLW sign-extends bit 31");
