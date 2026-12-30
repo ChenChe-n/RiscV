@@ -507,10 +507,11 @@ namespace cvm2::jit {
 
         bool relink_native_link(std::uint64_t src_pa_page, std::uint64_t src_block_id,
                                 std::uint64_t slot_id, std::uint64_t target_va,
-                                std::uint64_t target_pa_page) noexcept {
+                                std::uint64_t target_pa_page,
+                                std::uint64_t mapping_token) noexcept {
             if constexpr (!native_layout) {
                 (void)src_pa_page; (void)src_block_id; (void)slot_id;
-                (void)target_va; (void)target_pa_page;
+                (void)target_va; (void)target_pa_page; (void)mapping_token;
                 return false;
             } else {
                 const auto it = pages_.find(src_pa_page);
@@ -537,27 +538,32 @@ namespace cvm2::jit {
                 if (!patch_field_in_bounds(site.patch_target_va_off, src->code_used) ||
                     !patch_field_in_bounds(site.patch_target_base_off, src->code_used) ||
                     !patch_field_in_bounds(site.patch_version_off, src->code_used) ||
-                    !patch_field_in_bounds(site.patch_target_host_off, src->code_used))
+                    !patch_field_in_bounds(site.patch_target_host_off, src->code_used) ||
+                    !patch_field_in_bounds(site.patch_mapping_token_off, src->code_used))
                     return false;
-                const std::size_t table_bytes = std::size_t(site.cache_entries) * 32;
+                const std::size_t table_bytes =
+                    std::size_t(site.cache_entries) * native_link_cache_entry_bytes;
                 if (site.cache_entries != 0 &&
                     (site.cache_table_off > src->code_used ||
                      table_bytes > src->code_used - site.cache_table_off))
                     return false;
-                const std::uint64_t old[4] = {
+                const std::uint64_t old[5] = {
                     read_u64_le(src->code.rw + site.patch_target_va_off),
                     read_u64_le(src->code.rw + site.patch_target_base_off),
                     read_u64_le(src->code.rw + site.patch_version_off),
-                    read_u64_le(src->code.rw + site.patch_target_host_off)};
+                    read_u64_le(src->code.rw + site.patch_target_host_off),
+                    read_u64_le(src->code.rw + site.patch_mapping_token_off)};
                 if (site.cache_entries != 0) {
                     for (std::size_t i = site.cache_entries; i-- > 1;) {
-                        const auto* from = src->code.rw + site.cache_table_off + (i - 1) * 32;
-                        auto* to = src->code.rw + site.cache_table_off + i * 32;
-                        for (std::size_t field = 0; field < 4; ++field)
+                        const auto* from = src->code.rw + site.cache_table_off +
+                            (i - 1) * native_link_cache_entry_bytes;
+                        auto* to = src->code.rw + site.cache_table_off +
+                            i * native_link_cache_entry_bytes;
+                        for (std::size_t field = 0; field < 5; ++field)
                             write_u64_le(to + field * 8, read_u64_le(from + field * 8));
                     }
                     auto* first = src->code.rw + site.cache_table_off;
-                    for (std::size_t field = 0; field < 4; ++field)
+                    for (std::size_t field = 0; field < 5; ++field)
                         write_u64_le(first + field * 8, old[field]);
                 }
                 write_u64_le(src->code.rw + site.patch_target_va_off, target_va);
@@ -566,6 +572,7 @@ namespace cvm2::jit {
                 write_u64_le(src->code.rw + site.patch_version_off, target->link_version);
                 write_u64_le(src->code.rw + site.patch_target_host_off,
                              reinterpret_cast<std::uint64_t>(target->code.rx) + body_off);
+                write_u64_le(src->code.rw + site.patch_mapping_token_off, mapping_token);
                 // Relinking changes only imm64 fields; source body offsets and its incoming version stay valid.
                 alloc_.flush(src->code, src->code_used);
                 return true;
@@ -626,7 +633,8 @@ namespace cvm2::jit {
                     offsetof(jit_run_context, retired), offsetof(jit_run_context, exit_reason),
                     offsetof(jit_run_context, indirect_target_va), offsetof(jit_run_context, link_src_pa),
                     offsetof(jit_run_context, link_block_id), offsetof(jit_run_context, link_slot_id),
-                    offsetof(jit_run_context, stop_pc), offsetof(jit_run_context, jalr_align_mask)};
+                    offsetof(jit_run_context, stop_pc), offsetof(jit_run_context, jalr_align_mask),
+                    offsetof(jit_run_context, tlb_version)};
         }
 
         std::uint64_t alloc_link_version() noexcept {
@@ -642,7 +650,8 @@ namespace cvm2::jit {
                                            const std::vector<native_link_site>& links) noexcept {
             for (const auto& site : links) {
                 const std::size_t fields[] = {site.patch_target_va_off, site.patch_target_base_off,
-                                              site.patch_version_off, site.patch_target_host_off};
+                                              site.patch_version_off, site.patch_target_host_off,
+                                              site.patch_mapping_token_off};
                 for (const auto off : fields) {
                     if (!patch_field_in_bounds(off, used)) {
                         assert(false && "native link patch field outside code image");

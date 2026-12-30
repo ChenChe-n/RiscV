@@ -22,7 +22,8 @@ namespace {
                 offsetof(jit_run_context, retired), offsetof(jit_run_context, exit_reason),
                 offsetof(jit_run_context, indirect_target_va), offsetof(jit_run_context, link_src_pa),
                 offsetof(jit_run_context, link_block_id), offsetof(jit_run_context, link_slot_id),
-                offsetof(jit_run_context, stop_pc), offsetof(jit_run_context, jalr_align_mask)};
+                offsetof(jit_run_context, stop_pc), offsetof(jit_run_context, jalr_align_mask),
+                offsetof(jit_run_context, tlb_version)};
     }
 
     bool run(decoded_instruction in, std::uint64_t lhs, std::uint64_t rhs,
@@ -173,6 +174,7 @@ CVMT_CASE(jit_x64_native_link_patches_fixed_imm64_slots_and_jumps) {
     jit_run_context ctx{};
     ctx.x = x;
     ctx.va_page_base = 0x9000;
+    ctx.tlb_version = 0xaabbccddeeff0011ull;
     emitter e;
     e.prologue(offsetof(jit_run_context, x), offsetof(jit_run_context, tlb));
     e.set_va_context(offsetof(jit_run_context, va_page_base));
@@ -210,6 +212,7 @@ CVMT_CASE(jit_x64_native_link_patches_fixed_imm64_slots_and_jumps) {
     cvm2::jit::write_u64_le(source.rw + site.patch_version_off, target_version);
     cvm2::jit::write_u64_le(source.rw + site.patch_target_host_off,
                             reinterpret_cast<std::uintptr_t>(target.rx + cvm2::jit::block_header_bytes));
+    cvm2::jit::write_u64_le(source.rw + site.patch_mapping_token_off, ctx.tlb_version);
     check(e.size() == before_target_copy, "patching imm64 values leaves source layout fixed");
     allocator.flush(source, e.size());
     using entry = void(*)(jit_run_context*);
@@ -217,6 +220,13 @@ CVMT_CASE(jit_x64_native_link_patches_fixed_imm64_slots_and_jumps) {
     check(ctx.retired == 1 && ctx.guest_pc == 0xa014 && ctx.va_page_base == 0xa000 &&
               ctx.exit_reason == cvm2::jit::exit_block_end,
           "version-checked native link jumps directly to target body");
+    ctx = {};
+    ctx.x = x;
+    ctx.va_page_base = 0x9000;
+    ctx.tlb_version = 0xaabbccddeeff0012ull;
+    reinterpret_cast<entry>(source.rx)(&ctx);
+    check(ctx.exit_reason == cvm2::jit::exit_link_miss && ctx.guest_pc == 0xa010,
+          "mapping-token mismatch exits before executing the stale direct target");
     allocator.release(target);
     allocator.release(source);
 }
@@ -232,6 +242,7 @@ CVMT_CASE(jit_x64_jalr_secondary_cache_probe_jumps_to_target) {
     jit_run_context ctx{};
     ctx.x = x;
     ctx.va_page_base = 0x9000;
+    ctx.tlb_version = 0x1122334455667788ull;
     x[5] = 0xa000;
     constexpr std::uint64_t target_version = 0x8877665544332211ull;
     cvm2::jit::write_u64_le(target.rw, target_version);
@@ -270,12 +281,21 @@ CVMT_CASE(jit_x64_jalr_secondary_cache_probe_jumps_to_target) {
     cvm2::jit::write_u64_le(entry_bytes + 16, target_version);
     cvm2::jit::write_u64_le(entry_bytes + 24,
                             reinterpret_cast<std::uintptr_t>(target.rx + cvm2::jit::block_header_bytes));
+    cvm2::jit::write_u64_le(entry_bytes + 32, ctx.tlb_version);
     allocator.flush(source, e.size());
     using entry = void(*)(jit_run_context*);
     reinterpret_cast<entry>(source.rx)(&ctx);
     check(ctx.retired == 1 && ctx.guest_pc == 0xa020 && ctx.va_page_base == 0xa000 &&
               ctx.exit_reason == cvm2::jit::exit_block_end,
           "secondary jalr cache hit jumps to the versioned target");
+    ctx = {};
+    ctx.x = x;
+    ctx.va_page_base = 0x9000;
+    ctx.tlb_version = 0x1122334455667789ull;
+    x[5] = 0xa000;
+    reinterpret_cast<entry>(source.rx)(&ctx);
+    check(ctx.exit_reason == cvm2::jit::exit_link_miss && ctx.guest_pc == 0xa000,
+          "mapping-token mismatch rejects a stale JALR cache candidate");
     allocator.release(target);
     allocator.release(source);
 }

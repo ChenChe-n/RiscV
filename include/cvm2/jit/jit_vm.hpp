@@ -888,16 +888,17 @@ namespace cvm2::jit {
             const std::uint64_t src_pa = ctx_.link_src_pa;
             const std::uint64_t src_block_id = ctx_.link_block_id;
             const std::uint64_t slot_id = ctx_.link_slot_id;
+            const std::uint64_t mapping_token = vm_.mem().jit_version();
             std::uint64_t target_pa_page = 0;
             std::byte* target_host_page = nullptr;
-            if (resolve_code_page(target_va, vm_.mem().jit_version(),
+            if (resolve_code_page(target_va, mapping_token,
                                   target_pa_page, target_host_page)) {
                 if constexpr (requires(code_cache<Backend>& c) {
                     c.relink_native_link(std::uint64_t{}, std::uint64_t{}, std::uint64_t{},
-                                         std::uint64_t{}, std::uint64_t{});
+                                         std::uint64_t{}, std::uint64_t{}, std::uint64_t{});
                 }) {
                     (void)cache_.relink_native_link(src_pa, src_block_id, slot_id,
-                                                    target_va, target_pa_page);
+                                                    target_va, target_pa_page, mapping_token);
                 }
             }
             return nullptr;

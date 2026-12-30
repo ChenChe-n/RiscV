@@ -124,6 +124,10 @@ namespace cvm2::jit::x86_64::translate {
             e.test_rr(rax, rax);
             fail_jumps[fail_jump_count++] = cache_enabled ? e.jcc_placeholder(0x84)
                                                            : e.jcc8_placeholder(0x84);
+            site.patch_mapping_token_off = e.movabs_imm64(rcx, 0);
+            e.cmp_mem64_reg(13, c.tlb_version, rcx);
+            fail_jumps[fail_jump_count++] = cache_enabled ? e.jcc_placeholder(0x85)
+                                                           : e.jcc8_placeholder(0x85);
             site.patch_version_off = e.movabs_imm64(rcx, 0);
             e.cmp_mem64_reg(rax, cvm2::jit::block_version_header_off, rcx);
             fail_jumps[fail_jump_count++] = cache_enabled ? e.jcc_placeholder(0x85)
@@ -160,13 +164,17 @@ namespace cvm2::jit::x86_64::translate {
                 e.load_mem64(rcx, 8, 16);
                 e.cmp_mem64_reg(rax, cvm2::jit::block_version_header_off, rcx);
                 const auto s3 = e.jcc_placeholder(0x85);
+                e.load_mem64(rcx, 8, 32);
+                e.cmp_mem64_reg(13, c.tlb_version, rcx);
+                const auto s4 = e.jcc_placeholder(0x85);
                 e.load_mem64(r10, 8, 24);
                 e.jmp_rel32_to(tail_at);
                 const auto next_at = e.offset();
                 e.patch_rel32(s1, next_at);
                 e.patch_rel32(s2, next_at);
                 e.patch_rel32(s3, next_at);
-                e.add_imm(8, 32);
+                e.patch_rel32(s4, next_at);
+                e.add_imm(8, static_cast<std::int32_t>(cvm2::jit::native_link_cache_entry_bytes));
                 e.dec64(9);
                 const auto loop_back = e.jcc_placeholder(0x85);
                 e.patch_rel32(loop_back, loop_at);
@@ -174,7 +182,8 @@ namespace cvm2::jit::x86_64::translate {
                 const std::uint8_t padding[8]{};
                 const auto aligned = (e.offset() + 7u) & ~std::size_t{7u};
                 e.append_bytes(padding, aligned - e.offset());
-                const std::uint8_t table[jalr_cache_entries * 32]{};
+                const std::uint8_t table[
+                    jalr_cache_entries * cvm2::jit::native_link_cache_entry_bytes]{};
                 site.cache_table_off = e.offset();
                 site.cache_entries = jalr_cache_entries;
                 e.append_bytes(table, sizeof(table));
