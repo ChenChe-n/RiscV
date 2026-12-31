@@ -14,7 +14,7 @@ Current deterministic coverage is split across these unit executables:
   PTE edit followed by global SFENCE; physical code-write invalidation.
 - `unit.jit.memory.context_token`: exact context/permission tokens, SFENCE and
   PMP invalidation, mapping generation changes, and 700 token issues to prove
-  eviction beyond the eight-entry registry does not reuse tokens.
+  eviction beyond the 256-entry registry does not reuse tokens.
 - `unit.jit.control.native_branch`: PTE remap, SFENCE, cross-page links,
   unmapped target faults, and borrowed executable-page replacement.
 - `unit.jit.memory.write_hook`: code-write hook ranges and notification
@@ -24,13 +24,14 @@ Current deterministic coverage is split across these unit executables:
   context-specific PAs; PTE replacement plus SFENCE and borrowed backing-page
   replacement are checked by executed JIT loads.
 - `unit.jit.control.context_diag` (owned by T0): counter correctness for the
-  optional diagnostic extension. Counter names and assertions stay in that
-  test; other tests should prefer functional assertions and may consume the
-  read-only snapshot API after it is merged.
+  optional diagnostic extension. The snapshot is available at
+  `vm.debug().context_diag.value` when `isa::dbg_context_diag` is in the
+  extension list. T4 page-table counters are available from
+  `vm.mem().page_table_tracking_counters()`.
 
-The test suite intentionally does not encode not-yet-merged API semantics as
-expected failures. When T1-T4 add more granular invalidation, extend the storm
-test only after the new behavior is part of the integrated implementation.
+The test suite does not encode unmerged API semantics as expected failures.
+T1-T4 are integrated on the current main base; keep deterministic tests aligned
+with those public semantics as later changes land.
 
 ## Routine gates
 
@@ -77,8 +78,8 @@ ticks/count.
 
 Build the explicit diagnostic pair from integrated main with the exact targets
 below. Both generated console copies include `isa::dbg_context_diag` and print
-`write_context_diag(std::cerr, m.debug())` plus T4 page-table counters every
-stats interval and at exit. `context_storm_console_t4_off` leaves tracking at
+`write_context_diag(std::cerr, m.debug())` plus complete `CTXPT` page-table
+counter snapshots every stats interval and at exit. `context_storm_console_t4_off` leaves tracking at
 its default-off state. `context_storm_console_t4_on` calls
 `m.enable_page_table_write_tracking(true)` immediately after JIT VM construction,
 before firmware loading or any guest step/page walk; it exits before loading
@@ -90,14 +91,16 @@ cmake --preset gcc
 cmake --build out/build/gcc --target context_storm_console_t4_off context_storm_console_t4_on --parallel 2
 ```
 
-Use `out/build/gcc/tests/bin/context_storm_console_t4_off.exe` for T4-off and
-`out/build/gcc/tests/bin/context_storm_console_t4_on.exe` for T4-on. The runner
+Use `out/build/gcc/bin/context_storm_console_t4_off.exe` for T4-off and
+`out/build/gcc/bin/context_storm_console_t4_on.exe` for T4-on. The runner
 records the selected executable's SHA-256 and size in `console-build.txt`.
 CTXDIAG is compile-time instrumentation: the generated pair includes
 `isa::dbg_context_diag`, and snapshots are read-only at
-`m.debug().context_diag.value`; the emitted `[ctxdiag]` lines come from
-`write_context_diag`. T4 counters are emitted in `[pttrack]` and
-`[pttrack-final]` lines from `m.mem().page_table_tracking_counters()`.
+`m.debug().context_diag.value`; emitted `CTXDIAG` lines come from
+`write_context_diag`. T4 counters are emitted in `CTXPT` lines from
+`m.mem().page_table_tracking_counters()`. These generated targets have
+diagnostic instrumentation overhead and are for mechanism/counter comparisons;
+use an unmodified integrated-main console for final throughput acceptance.
 
 Log in interactively; after the strong `root@localhost:~# ` marker appears in
 FILEOUT, the runner stages each guest script through small FILEIN commands and
@@ -110,8 +113,8 @@ copy is passed to the console. No SSH connection is used during the campaign:
 
 ```powershell
 python D:\temp\cvm-amophys\tests\benchmark\context_storm\console_host_runner.py `
-  --console D:\temp\cvm-amophys\out\build\gcc\tests\bin\context_storm_console_t4_off.exe `
-  --console-source-commit acaa0a4d27f639227a59cc5552a632e163545fb6 `
+  --console D:\temp\cvm-amophys\out\build\gcc\bin\context_storm_console_t4_off.exe `
+  --console-source-commit ff7719dd7a5cfb87e6251157bf1ace3471a8712d `
   --opensbi D:\mcmod\cvm\.disks\fw_dynamic.bin `
   --uboot D:\mcmod\cvm\.disks\u-boot.bin `
   --disk D:\mcmod\cvm\.disks\test-disk.raw `
@@ -127,8 +130,8 @@ After the pilot is reviewed, the full campaign uses a fresh empty output path,
 
 ```powershell
 python D:\temp\cvm-amophys\tests\benchmark\context_storm\console_host_runner.py `
-  --console D:\temp\cvm-amophys\out\build\gcc\tests\bin\context_storm_console_t4_on.exe `
-  --console-source-commit acaa0a4d27f639227a59cc5552a632e163545fb6 `
+  --console D:\temp\cvm-amophys\out\build\gcc\bin\context_storm_console_t4_on.exe `
+  --console-source-commit ff7719dd7a5cfb87e6251157bf1ace3471a8712d `
   --opensbi D:\mcmod\cvm\.disks\fw_dynamic.bin `
   --uboot D:\mcmod\cvm\.disks\u-boot.bin `
   --disk D:\mcmod\cvm\.disks\test-disk.raw `

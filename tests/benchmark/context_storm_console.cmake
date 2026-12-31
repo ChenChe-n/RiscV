@@ -23,17 +23,41 @@ _context_storm_replace(
     "#include <memory>"
     "#include <memory>\n#include <iostream>"
     "iostream include")
+set(_context_storm_pt_helper [=[
+static void write_context_storm_pt(std::ostream& out, const auto& mem) {
+    const auto& s = mem.page_table_tracking_counters();
+    out << "CTXPT sfence_total=" << s.sfence_total
+        << " clean_elided=" << s.clean_elided
+        << " dirty_forced_global=" << s.dirty_forced_global
+        << " unknown_forced_global=" << s.unknown_forced_global
+        << " scope_forced_global=" << s.scope_forced_global
+        << " global_bumps_avoided=" << s.global_bumps_avoided
+        << " global_bumps_forced=" << s.global_bumps_forced
+        << " pt_pages_marked=" << s.pt_pages_marked
+        << " observer_failures=" << s.observer_failures;
+    constexpr const char* source_names[] = {
+        "guest_va", "store_phys", "host_write", "mapping_write", "cmo",
+        "jit_inline", "borrowed", "unknown", "device_dma"};
+    for (std::size_t i = 0; i < s.writes_by_source.size(); ++i)
+        out << " writes_" << source_names[i] << '=' << s.writes_by_source[i];
+    out.put(char{10});
+}
+]=])
 _context_storm_replace(
-    "auto&       m       = *m_owner;"
-    "auto&       m       = *m_owner;\n#ifdef CVM_CONTEXT_STORM_T4_ON\n    if (!m.enable_page_table_write_tracking(true)) {\n        std::fprintf(stderr, \"[ctx-config] T4 tracking enable failed before firmware load\\n\");\n        return 2;\n    }\n    std::fprintf(stderr, \"[ctx-config] T4 tracking=on enabled_after_vm_construction_before_firmware_or_guest_step=1\\n\");\n#else\n    std::fprintf(stderr, \"[ctx-config] T4 tracking=off default\\n\");\n#endif"
+    "} // namespace\n\nint main(int argc, char** argv) {"
+    "} // namespace\n\n${_context_storm_pt_helper}\nint main(int argc, char** argv) {"
+    "T4 counter writer")
+_context_storm_replace(
+    "auto& m       = *m_owner;"
+    "auto& m       = *m_owner;\n#ifdef CVM_CONTEXT_STORM_T4_ON\n    if (!m.enable_page_table_write_tracking(true)) {\n        std::fputs(\"[ctx-config] T4 tracking enable failed before firmware load\", stderr);\n        std::fputc(10, stderr);\n        return 2;\n    }\n    std::fputs(\"[ctx-config] T4 tracking=on enabled_after_vm_construction_before_firmware_or_guest_step=1\", stderr);\n#else\n    std::fputs(\"[ctx-config] T4 tracking=off default\", stderr);\n#endif\n    std::fputc(10, stderr);"
     "early T4 opt-in immediately after JIT VM construction")
 _context_storm_replace(
     "#ifdef CVM_CONSOLE_DEBUG_STATS\n                {\n                    const auto& s = m.debug().steps.value;"
-    "cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n                {\n                    const auto& p = m.mem().page_table_tracking_counters();\n                    std::fprintf(stderr, \"[pttrack] sfence=%llu clean_elided=%llu dirty_global=%llu unknown_global=%llu scope_global=%llu avoided=%llu forced=%llu pt_pages=%llu observer_failures=%llu\\n\",\n                        static_cast<unsigned long long>(p.sfence_total),\n                        static_cast<unsigned long long>(p.clean_elided),\n                        static_cast<unsigned long long>(p.dirty_forced_global),\n                        static_cast<unsigned long long>(p.unknown_forced_global),\n                        static_cast<unsigned long long>(p.scope_forced_global),\n                        static_cast<unsigned long long>(p.global_bumps_avoided),\n                        static_cast<unsigned long long>(p.global_bumps_forced),\n                        static_cast<unsigned long long>(p.pt_pages_marked),\n                        static_cast<unsigned long long>(p.observer_failures));\n                }\n#ifdef CVM_CONSOLE_DEBUG_STATS\n                {\n                    const auto& s = m.debug().steps.value;"
+    "cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n                write_context_storm_pt(std::cerr, m.mem());\n#ifdef CVM_CONSOLE_DEBUG_STATS\n                {\n                    const auto& s = m.debug().steps.value;"
     "periodic CTXDIAG and T4 counters")
 _context_storm_replace(
     "#endif\n    return 0;\n}"
-    "#endif\n    cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n    {\n        const auto& p = m.mem().page_table_tracking_counters();\n        std::fprintf(stderr, \"[pttrack-final] sfence=%llu clean_elided=%llu dirty_global=%llu unknown_global=%llu scope_global=%llu avoided=%llu forced=%llu pt_pages=%llu observer_failures=%llu\\n\",\n            static_cast<unsigned long long>(p.sfence_total),\n            static_cast<unsigned long long>(p.clean_elided),\n            static_cast<unsigned long long>(p.dirty_forced_global),\n            static_cast<unsigned long long>(p.unknown_forced_global),\n            static_cast<unsigned long long>(p.scope_forced_global),\n            static_cast<unsigned long long>(p.global_bumps_avoided),\n            static_cast<unsigned long long>(p.global_bumps_forced),\n            static_cast<unsigned long long>(p.pt_pages_marked),\n            static_cast<unsigned long long>(p.observer_failures));\n    }\n    return 0;\n}"
+    "#endif\n    cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n    write_context_storm_pt(std::cerr, m.mem());\n    return 0;\n}"
     "final CTXDIAG and T4 counters")
 file(WRITE "${_context_storm_console_src}" "${_context_storm_console_text}")
 
