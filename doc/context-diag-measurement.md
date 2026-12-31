@@ -1,0 +1,157 @@
+# Context diagnostic console
+
+`context_diag_linux_console` is an explicit measurement target. CMake generates
+an instrumented copy of `examples/linux-console/console.cpp` under the build
+tree, adds `isa::dbg_context_diag` to that copy's VM extension list, and inserts
+`write_context_diag()` calls every five seconds and at normal exit. The normal
+console and TTY sources and targets are unchanged. The target is
+`EXCLUDE_FROM_ALL` and is not registered with CTest.
+
+Build it from the repository root with the same MinGW Release tree used for the
+unit suites:
+
+```powershell
+cmake --build out/session/stubcache/build-on --target context_diag_linux_console -j 2
+```
+
+It writes cumulative snapshots to stderr as one line per sample:
+
+```text
+CTXDIAG sfence_vma=... sfence_all_va=... ... system_csr_fallbacks=...
+```
+
+The complete field list and definitions are in `context_diag_stats`. A runner
+can subtract successive lines and divide by elapsed sample time to get event
+rates. `CVM_CONSOLE_STATS=1` also writes guest retired-step Mops to the same
+stderr log. The existing file channels keep guest UART output and inbound
+commands separate from counter data.
+
+## Per-run artifacts
+
+Use one directory per condition, for example:
+
+```text
+out/session/context-diag/baseline-68/
+out/session/context-diag/select100-iv1.0/
+out/session/context-diag/select100-iv0.2/
+```
+
+Each directory should retain:
+
+| File | Contents |
+| --- | --- |
+| `console.stderr.log` | `[host]` Mops and cumulative `CTXDIAG` samples |
+| `serial.log` | Guest UART transcript via `CVM_CONSOLE_FILEOUT` |
+| `control.in` | `CVM_CONSOLE_FILEIN` command handoff file |
+| `guest-proc.csv` | Timestamp, process count, cumulative `/proc/stat` ctxt and CPU fields |
+| `worker-loops.csv` | Timestamp and aggregate loop completions from the Perl workers |
+
+Run the console against the authorized disposable boot artifacts, passing the
+U-Boot image and disposable disk explicitly. The caller owns the run directory
+and console lifetime:
+
+```powershell
+$run = 'out/session/context-diag/baseline-68'
+New-Item -ItemType Directory -Force $run | Out-Null
+$env:CVM_CONSOLE_STATS = '1'
+$env:CVM_CONSOLE_FILEIN = "$run/control.in"
+$env:CVM_CONSOLE_FILEOUT = "$run/serial.log"
+& 'out/session/stubcache/build-on/bin/context_diag_linux_console.exe' `
+    'PATH_TO_AUTHORIZED/u-boot.bin' 'PATH_TO_DISPOSABLE/disk.raw' `
+    2> "$run/console.stderr.log"
+```
+
+Use a separate console invocation and artifact directory for each condition.
+The baseline is the idle 68-process guest. For each active case, send the
+following shell script through `control.in`, replacing `IV` with `1.0` and
+`0.2` respectively. Every worker blocks in the requested `select` timeout and
+does no extra idle sleep; the sampler is separate from the 100 worker loops.
+The guest prints `CTXGUEST` lines to UART, which the console stores in
+`serial.log`.
+
+```sh
+rm -f /tmp/context-diag-worker-*.count /tmp/context-diag-worker-*.tmp
+iv=IV
+for id in $(seq 1 100); do
+    perl -MTime::HiRes=time -e '
+        my ($id, $iv) = @ARGV;
+        $0 = "ctxdiag-worker-$id";
+        my $loops = 0;
+        my $next = time + 5;
+        while (1) {
+            select(undef, undef, undef, $iv);
+            ++$loops;
+            if (time >= $next) {
+                my $tmp = "/tmp/context-diag-worker-$id.tmp";
+                if (open my $fh, ">", $tmp) {
+                    print {$fh} "$loops\n";
+                    close $fh;
+                    rename $tmp, "/tmp/context-diag-worker-$id.count";
+                }
+                $next = time + 5;
+            }
+        }
+    ' "$id" "$iv" >/dev/null 2>&1 &
+done
+perl -MTime::HiRes=time -e '
+    $| = 1;
+    $0 = "ctxdiag-sampler";
+    my ($prev_loops, $prev_total, $prev_idle, $prev_ctxt, $prev_t) = (0, 0, 0, 0, time);
+    while (1) {
+        select(undef, undef, undef, 5);
+        my ($total, $idle, $ctxt) = (0, 0, 0);
+        open my $stat, "<", "/proc/stat" or next;
+        while (<$stat>) {
+            if (/^cpu\s+(.*)/) {
+                my @v = split /\s+/, $1;
+                $total += $_ for @v;
+                $idle = ($v[3] // 0) + ($v[4] // 0);
+            } elsif (/^ctxt\s+(\d+)/) {
+                $ctxt = $1;
+            }
+        }
+        close $stat;
+        opendir my $proc, "/proc" or next;
+        my $procs = scalar grep { /^\d+$/ } readdir $proc;
+        closedir $proc;
+        my $loops = 0;
+        for my $path (glob "/tmp/context-diag-worker-*.count") {
+            if (open my $count, "<", $path) {
+                my $line = <$count> // 0;
+                close $count;
+                $loops += $line;
+            }
+        }
+        my $now = time;
+        my $dt = $now - $prev_t;
+        my $dtotal = $total - $prev_total;
+        my $didle = $idle - $prev_idle;
+        my $dloops = $loops - $prev_loops;
+        printf "CTXGUEST t=%.1f procs=%d ctxt=%d ctxt_per_s=%.2f cpu_total=%d cpu_idle=%d cpu_busy_pct=%.2f loops=%d loops_per_s=%.2f\n",
+            $now, $procs, $ctxt, ($ctxt - $prev_ctxt) / $dt,
+            $total, $idle, ($dtotal ? 100 * ($dtotal - $didle) / $dtotal : 0),
+            $loops, $dloops / $dt;
+        ($prev_loops, $prev_total, $prev_idle, $prev_ctxt, $prev_t) =
+            ($loops, $total, $idle, $ctxt, $now);
+    }
+' &
+```
+
+Stop the workers from the guest with `pkill -f '^ctxdiag-worker-'`; then use
+the console exit key or command protocol to end the console cleanly. The final
+`CTXDIAG` line is emitted on normal exit. Parse `CTXGUEST` records from
+`serial.log` into `guest-proc.csv` and `worker-loops.csv` while retaining the
+original log.
+
+For each interval calculate/check:
+
+* context switches per second from `CTXGUEST ctxt_per_s`;
+* guest CPU busy percent from `CTXGUEST cpu_busy_pct`;
+* target loops per second from `CTXGUEST loops_per_s`;
+* console Mops from the interval values in `[host]` lines in `console.stderr.log`;
+* each counter rate from adjacent `CTXDIAG` snapshots divided by elapsed time.
+
+The shell command workers do not print their counts to the UART, so serial
+throughput remains separately measurable. Keep the raw files above with the
+result table. Do not run these commands until the lead assigns the exclusive
+guest benchmark slot and confirms the disposable disk and console boundaries.

@@ -175,6 +175,7 @@ set_tests_properties(unit.jit.vm PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CM
 # Explicit-only opt-in counter snapshot console; not part of ALL or CTest.
 add_executable(context_diag_dump benchmark/context_diag_dump.cpp)
 target_link_libraries(context_diag_dump PRIVATE cvm cvm_test_flags cvm_jit_platform)
+include(benchmark/context_diag_console.cmake)
 
 cvm_jit_test(alu unit/jit/arch/x86_64/alu.cpp)
 cvm_jit_test(shift unit/jit/arch/x86_64/shift.cpp)
