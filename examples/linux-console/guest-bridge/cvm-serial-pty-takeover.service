@@ -1,0 +1,8 @@
+[Unit]
+Description=Delay and start the CVM serial PTY takeover
+After=systemd-user-sessions.service
+
+[Service]
+Type=simple
+ExecStartPre=/bin/sleep 2
+ExecStart=/usr/local/sbin/cvm-serial-pty-start-worker

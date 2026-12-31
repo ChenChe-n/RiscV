@@ -1,0 +1,17 @@
+[Unit]
+Description=CVM interactive serial-to-PTY bridge
+After=systemd-user-sessions.service
+Before=getty.target
+Conflicts=tty-shell.service serial-getty@ttyS0.service
+ConditionPathExists=/dev/ttyS0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/cvm-serial-pty /dev/ttyS0
+Restart=always
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -103,6 +103,34 @@ foreach(t nat timer_precision)
     cvm_test(${t} unit/host unit host)
 endforeach()
 target_link_libraries(timer_precision PRIVATE cvm_jit_platform)
+cvm_test(terminal unit/host unit host)
+target_sources(terminal PRIVATE ${CMAKE_SOURCE_DIR}/examples/linux-console/terminal.cpp)
+target_include_directories(terminal PRIVATE ${CMAKE_SOURCE_DIR}/examples/linux-console)
+if(UNIX)
+    add_executable(terminal_pty_probe integration/terminal/pty_probe.cpp
+        ${CMAKE_SOURCE_DIR}/examples/linux-console/terminal.cpp)
+    target_include_directories(terminal_pty_probe PRIVATE ${CMAKE_SOURCE_DIR}/examples/linux-console)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME integration.host.terminal_pty
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal/pty_test.py
+                    $<TARGET_FILE:terminal_pty_probe>)
+        set_tests_properties(integration.host.terminal_pty PROPERTIES LABELS "integration;host")
+    endif()
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND Python3_Interpreter_FOUND)
+    add_executable(terminal_guest_bridge_probe
+        ${CMAKE_SOURCE_DIR}/examples/linux-console/guest-bridge/cvm-serial-pty.c)
+    target_compile_options(terminal_guest_bridge_probe PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME integration.host.terminal_guest_bridge
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal/bridge_test.py
+                $<TARGET_FILE:terminal_guest_bridge_probe>)
+    add_test(NAME integration.host.terminal_guest_bridge_python
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal/bridge_test.py
+                ${CMAKE_SOURCE_DIR}/examples/linux-console/guest-bridge/cvm-serial-pty.py)
+    set_tests_properties(integration.host.terminal_guest_bridge PROPERTIES LABELS "integration;host")
+    set_tests_properties(integration.host.terminal_guest_bridge_python PROPERTIES LABELS "integration;host")
+endif()
 # ---- 部件级：需要交叉工具链编译裸机客户机 ----
 cvm_test(virtio integration/guest integration guest)
 cvm_test(sbi integration/guest integration guest)
