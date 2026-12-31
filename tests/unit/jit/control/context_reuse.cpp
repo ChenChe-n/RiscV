@@ -30,6 +30,10 @@ namespace cvm2::jit {
         }
         template <class VM>
         static std::uint64_t code_epoch(const VM& vm) { return vm.code_epoch_; }
+        template <class VM>
+        static std::uint8_t page_flags(const VM& vm, std::size_t ppn) {
+            return vm.cache_.page_code_flags()[ppn];
+        }
     };
 }
 
@@ -58,6 +62,15 @@ namespace {
     }
     constexpr std::uint32_t ld(unsigned rd, unsigned rs1) {
         return (rs1 << 15) | (3u << 12) | (rd << 7) | 0x03u;
+    }
+    constexpr std::uint32_t addi(unsigned rd, unsigned rs1, int imm) {
+        return ((static_cast<std::uint32_t>(imm) & 0xfff) << 20) |
+               (rs1 << 15) | (rd << 7) | 0x13u;
+    }
+    constexpr std::uint32_t sb(unsigned rs2, unsigned rs1, int imm) {
+        const auto value = static_cast<std::uint32_t>(imm) & 0xfff;
+        return ((value >> 5) << 25) | (rs2 << 20) | (rs1 << 15) |
+               ((value & 0x1f) << 7) | 0x23u;
     }
 
     void set_ctx(jit_t& jit, std::uint64_t root_ppn) {
@@ -186,6 +199,67 @@ CVMT_CASE(jit_context_switch_aba_reuses_physical_code_and_native_link) {
     run_to_source(jit, source_va);
     check_eq(jit.blocks_created(), after_code_write,
              "reset drops VA/PC metadata but preserves valid PA-keyed code blocks");
+}
+
+CVMT_CASE(jit_pt_observer_mirror_survives_move_and_reset_fails_closed) {
+    jit_t source{0x20000};
+    auto& mem = source.mem();
+    check(mem.set_page_table_tracking_enabled(true), "enable PT tracking for JIT observer");
+    check(mem.mark_page_table_page(0x1000), "memory bitmap marks a root page");
+    const auto source_flags = cvm2::jit::jit_vm_test_access::page_flags(source, 1);
+    check((source_flags & cvm2::jit::code_cache<cvm2::jit::x86_64::backend>::page_flag_pt) != 0,
+          "memory PT mark reaches the live JIT cache mirror");
+
+    jit_t moved{std::move(source)};
+    const auto moved_flags = cvm2::jit::jit_vm_test_access::page_flags(moved, 1);
+    check((moved_flags & cvm2::jit::code_cache<cvm2::jit::x86_64::backend>::page_flag_pt) != 0,
+          "moved JIT observer is seeded into its fresh cache");
+    check(moved.mem().page_table_tracking_unknown(),
+          "JIT move keeps the shared memory fail-closed during observer rebinding");
+    moved.reset();
+    check(moved.mem().page_table_tracking_unknown(),
+          "JIT reset remains fail-closed for every observer on shared memory");
+}
+
+CVMT_CASE(jit_inline_store_to_pt_page_reports_once_and_forces_fence) {
+    constexpr std::uint64_t root_pa = 0x1000;
+    constexpr std::uint64_t middle_pa = 0x2000;
+    constexpr std::uint64_t leaf_pa = 0x3000;
+    constexpr std::uint64_t code_pa = 0x7000;
+    constexpr std::uint64_t code_va = 0x1000;
+    jit_t jit{0x20000};
+    auto& mem = jit.mem();
+    check(!mem.store_phys<std::uint64_t>(root_pa, pte_table(middle_pa)), "root table");
+    check(!mem.store_phys<std::uint64_t>(middle_pa, pte_table(leaf_pa)), "middle table");
+    check(!mem.store_phys<std::uint64_t>(leaf_pa + 8, pte_leaf(code_pa)), "code leaf");
+    check(!mem.store_phys<std::uint64_t>(leaf_pa + 16, pte_leaf(root_pa)), "PT data alias leaf");
+    const std::array<std::uint32_t, 6> program{
+        0x000020b7u,                         // lui x1, 2 => data_va
+        ld(3, 1),                            // prime the JIT data translation
+        addi(1, 1, 0x100),                   // address an unused root PTE slot
+        addi(2, 0, 42),
+        sb(2, 1, 0),
+        0x00000063u                          // stop after the store
+    };
+    for (std::size_t i = 0; i < program.size(); ++i)
+        check(!mem.store_phys<std::uint32_t>(code_pa + i * 4, program[i]),
+              "write test program into physical code page");
+    set_ctx(jit, 1);
+    check(mem.set_page_table_tracking_enabled(true), "enable PT tracking before JIT walk");
+    jit.regs().pc = code_va;
+
+    for (unsigned i = 0; i < 8 && jit.pc() < code_va + 20; ++i)
+        check(!jit.jit_step(), "JIT resolves and executes the store block");
+    check_eq(jit.pc(), code_va + 20, "store retires once and exits at the next guest PC");
+    check_eq(mem.load_phys<std::uint8_t>(root_pa + 0x100).value, std::uint8_t{42},
+             "inline store changed exactly the requested PT-page byte");
+    check(mem.page_table_tracking_dirty(), "inline store completion marks PT tracker dirty");
+    check_eq(mem.page_table_tracking_counters().writes_by_source[
+                 static_cast<std::size_t>(cvm2::detail::memory::pt_write_source::jit_inline)],
+             std::uint64_t{1}, "inline store is reported exactly once by the JIT path");
+    const auto before_fence = mem.jit_version();
+    mem.invalidate_translation({});
+    check(mem.jit_version() != before_fence, "inline PT write forces a global fence");
 }
 
 CVMT_CASE(jit_sfence_invalidates_all_context_va_records_after_pte_change) {

@@ -60,6 +60,10 @@ namespace cvm2::detail::memory {
         /// 栅栏指令要能作废旧翻译；缓存的失效出口只有加版本号这一个
         using cache_t::bump_version;
 
+        void set_pt_page_observer(void* owner, typename cache_t::pt_page_observer callback) noexcept {
+            cache_t::set_pt_page_observer(owner, callback);
+        }
+
         void set_debug(Debug* debug) noexcept {
             debug_ = debug;
         }
@@ -267,7 +271,9 @@ namespace cvm2::detail::memory {
             bool global = false;
             for (unsigned i = levels; i-- > 0;) {
                 const std::uint64_t              vpn = (va >> (page_bits + 9 * i)) & 0x1FF;
-                load_result<std::uint64_t> raw = this->template load_phys<std::uint64_t>(a + vpn * pte_size);
+                const std::uint64_t pte_pa = a + vpn * pte_size;
+                this->observe_pt_page(pte_pa);
+                load_result<std::uint64_t> raw = this->template load_phys<std::uint64_t>(pte_pa);
                 if (raw.err) [[unlikely]]
                     return {0, std::move(raw.err)};
                 const std::uint64_t pte = raw.value;

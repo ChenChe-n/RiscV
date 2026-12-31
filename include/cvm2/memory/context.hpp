@@ -39,6 +39,13 @@ namespace cvm2::detail::memory {
     /// 每次取指都重走页表，而内核的线性映射正落在这里。
     class translation_cache {
     public:
+        using pt_page_observer = void (*)(void*, std::uint64_t) noexcept;
+
+        void set_pt_page_observer(void* owner, pt_page_observer callback) noexcept {
+            pt_observer_owner_ = owner;
+            pt_observer_ = callback;
+        }
+
         /// 旧翻译全部作废。栅栏指令、换根页表、宿主改写内存都走这里
         void bump_version() noexcept {
             ++version_;
@@ -46,6 +53,11 @@ namespace cvm2::detail::memory {
 
     protected:
         translation_cache() : entries_(kSets * kWays) {}
+
+        void observe_pt_page(std::uint64_t pa) const noexcept {
+            if (pt_observer_ != nullptr)
+                pt_observer_(pt_observer_owner_, pa & ~(page_size - 1));
+        }
 
         /// 最低位是只读页的拦截标记，不属于页表项本身
         static constexpr std::uint32_t kRoFlag = 1u << 10;
@@ -125,6 +137,8 @@ namespace cvm2::detail::memory {
 
         mutable std::vector<entry> entries_;
         mutable std::uint64_t      version_ = 1;
+        void* pt_observer_owner_ = nullptr;
+        pt_page_observer pt_observer_ = nullptr;
     };
 
     struct mmu_ctx {

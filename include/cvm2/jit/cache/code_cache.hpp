@@ -618,6 +618,16 @@ namespace cvm2::jit {
         /// stays correct for C++ callers.
         const std::uint8_t* page_code_flags() const noexcept { return page_flags_.get(); }
 
+        static constexpr std::uint8_t page_flag_code = 0x01;
+        static constexpr std::uint8_t page_flag_pt = 0x02;
+
+        bool mark_pt_page(std::size_t ppn) noexcept {
+            if (ppn >= page_flag_count_) return false;
+            std::atomic_ref<std::uint8_t>(page_flags_[ppn])
+                .fetch_or(page_flag_pt, std::memory_order_relaxed);
+            return true;
+        }
+
         /// Number of physical page entries currently addressable through
         /// page_code_flags() (always a power of two, >= requested sizes).
         std::size_t page_code_flag_count() const noexcept { return page_flag_count_; }
@@ -703,8 +713,12 @@ namespace cvm2::jit {
                       "page code flags require lock-free byte atomics");
 
         void set_page_flag(std::size_t ppn, std::uint8_t value) noexcept {
-            std::atomic_ref<std::uint8_t>(page_flags_[ppn])
-                .store(value, std::memory_order_relaxed);
+            auto flag = std::atomic_ref<std::uint8_t>(page_flags_[ppn]);
+            if (value != 0)
+                flag.fetch_or(page_flag_code, std::memory_order_relaxed);
+            else
+                flag.fetch_and(static_cast<std::uint8_t>(~page_flag_code),
+                               std::memory_order_relaxed);
         }
 
         static void bump_generation(page_bucket& bucket) noexcept {

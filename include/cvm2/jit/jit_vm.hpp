@@ -76,9 +76,12 @@ namespace cvm2::jit {
                 this, &jit_vm::write_hook_thunk, vm_.mem().jit_source_id());
             sfence_observer_ = vm_.mem().register_sfence_observer(
                 this, &jit_vm::sfence_observer_thunk);
+            pt_observer_ = vm_.mem().register_pt_observer(
+                this, &jit_vm::pt_observer_thunk);
             init_ctx();
         }
         ~jit_vm() {
+            pt_observer_.reset();
             sfence_observer_.reset();
             if (hook_slot_ >= 0)
                 unregister_write_hook(hook_slot_);
@@ -110,6 +113,12 @@ namespace cvm2::jit {
             other.sfence_observer_.reset();
             sfence_observer_ = vm_.mem().register_sfence_observer(
                 this, &jit_vm::sfence_observer_thunk);
+            other.pt_observer_.reset();
+            if constexpr (::cvm2::isa::has<::cvm2::isa::sv32, Ext...> ||
+                          ::cvm2::isa::has<::cvm2::isa::sv39, Ext...>)
+                vm_.mem().mark_page_table_tracking_unknown();
+            pt_observer_ = vm_.mem().register_pt_observer(
+                this, &jit_vm::pt_observer_thunk);
             // vm_ and the VA table just moved: refresh every pointer/size that
             // generated code reads from the run context.
             init_ctx();
@@ -381,6 +390,11 @@ namespace cvm2::jit {
         cpu_t& cpu() noexcept { return vm_.cpu(); }
         const cpu_t& cpu() const noexcept { return vm_.cpu(); }
         void reset() noexcept {
+            if constexpr (::cvm2::isa::has<::cvm2::isa::sv32, Ext...> ||
+                          ::cvm2::isa::has<::cvm2::isa::sv39, Ext...>) {
+                vm_.mem().mark_page_table_tracking_unknown();
+                vm_.mem().invalidate_translation(typename memory_t::jit_sfence_scope{});
+            }
             vm_.reset();
             last_jit_valid_ = false;
             last_steps_ = 0;
@@ -424,14 +438,21 @@ namespace cvm2::jit {
         std::uint64_t jit_entries() const noexcept { return jit_entries_; }
         std::uint64_t jit_fallbacks() const noexcept { return jit_fallbacks_; }
         void set_jit_stop_pc(std::uint64_t pc) noexcept { ctx_.stop_pc = pc; }
-        void invalidate_write(std::uint64_t pa, std::uint64_t len) {
+        void invalidate_write(std::uint64_t pa, std::uint64_t len, bool report_pt = true) {
+            if constexpr (::cvm2::isa::has<::cvm2::isa::sv32, Ext...> ||
+                          ::cvm2::isa::has<::cvm2::isa::sv39, Ext...>) {
+                if (report_pt)
+                    (void)vm_.mem().note_page_table_write(
+                        pa, len, ::cvm2::detail::memory::pt_write_source::jit_inline);
+            }
             // The PC dispatch cache holds raw block pointers, so it must be
             // invalidated whenever a block can actually have been removed.
             const bool removed = cache_.invalidate_write(pa, len);
             const auto flags = cache_.page_code_flags();
             const std::size_t ppn = static_cast<std::size_t>(pa >> 12);
             const bool code_page = len != 0 && flags != nullptr &&
-                ppn < cache_.page_code_flag_count() && flags[ppn] != 0;
+                ppn < cache_.page_code_flag_count() &&
+                (flags[ppn] & code_cache<Backend>::page_flag_code) != 0;
             if (removed || code_page)
                 bump_code_epoch();
             last_jit_valid_ = false;
@@ -468,6 +489,7 @@ namespace cvm2::jit {
 
         vm_t vm_;
         ::cvm2::detail::memory::sfence_observer_handle sfence_observer_{};
+        ::cvm2::detail::memory::pt_observer_handle pt_observer_{};
         std::unique_ptr<std::uint8_t[]> force_code_flags_;  // all-ones flags: force conservative store exits while an LR/SC reservation is armed
         va_table va_table_{512};
         jit_code_allocator allocator_;
@@ -498,6 +520,11 @@ namespace cvm2::jit {
         static bool sfence_observer_thunk(void* owner,
                                           const typename memory_t::jit_sfence_scope& scope) noexcept {
             return static_cast<jit_vm*>(owner)->invalidate_sfence_cache(scope);
+        }
+
+        static bool pt_observer_thunk(void* owner, std::uint64_t ppn) noexcept {
+            return static_cast<jit_vm*>(owner)->cache_.mark_pt_page(
+                static_cast<std::size_t>(ppn));
         }
 
         bool invalidate_sfence_cache(const typename memory_t::jit_sfence_scope& scope) noexcept {
@@ -581,7 +608,8 @@ namespace cvm2::jit {
                               std::uint64_t pa_page, std::uint32_t raw) noexcept {
             const std::size_t ppn = static_cast<std::size_t>(pa_page >> 12);
             const auto flags = cache_.page_code_flags();
-            if (flags != nullptr && ppn < cache_.page_code_flag_count() && flags[ppn] == 0)
+            if (flags == nullptr || ppn >= cache_.page_code_flag_count() ||
+                (flags[ppn] & code_cache<Backend>::page_flag_code) == 0)
                 return; // only cache raw words on pages that hold translated blocks
             const auto index = pc_slot_index(pc0, context_id);
             pc_slot& slot = pc_slots_[index];
@@ -883,7 +911,7 @@ namespace cvm2::jit {
         }
 
         static void write_hook_thunk(void* p, std::uint64_t pa, std::uint64_t len) noexcept {
-            static_cast<jit_vm*>(p)->invalidate_write(pa, len);
+            static_cast<jit_vm*>(p)->invalidate_write(pa, len, false);
         }
 
         static std::uint64_t system_thunk_static(void* self, std::uint32_t raw,

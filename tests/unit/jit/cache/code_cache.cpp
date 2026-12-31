@@ -184,6 +184,22 @@ CVMT_CASE(jit_cache_invalidation_uses_physical_instruction_ranges) {
     check(f.allocator.allocated_slots() == 2, "reused slot is allocated again");
 }
 
+CVMT_CASE(jit_page_flags_preserve_pt_when_code_blocks_are_removed) {
+    fixture f;
+    f.cache.ensure_page_capacity(16);
+    check(f.cache.mark_pt_page(4), "PT mirror mark succeeds for reserved page");
+    auto* block = f.cache.create(0x4000, 0x20, inst(2, 1), 0, 8, 16);
+    check(block != nullptr, "create code block on a PT page");
+    const auto* flags = f.cache.page_code_flags();
+    check((flags[4] & cache_t::page_flag_pt) != 0 &&
+          (flags[4] & cache_t::page_flag_code) != 0,
+          "CODE and PT bits coexist");
+    f.cache.invalidate_write(0x4020, 1);
+    check((flags[4] & cache_t::page_flag_pt) != 0 &&
+          (flags[4] & cache_t::page_flag_code) == 0,
+          "last code removal clears CODE without clearing PT");
+}
+
 CVMT_CASE(jit_cache_linear_growth_and_single_emission_per_append) {
     fixture f;
     auto* b = f.cache.create(0x8000, 0, inst(4, 1), 0, 8, 16);
