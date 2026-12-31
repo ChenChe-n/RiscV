@@ -69,14 +69,14 @@ namespace cvm2::detail::debug {
         std::uint64_t sfence_all_va = 0;
         std::uint64_t sfence_all_asid = 0;
         std::uint64_t satp_changes = 0;
-        // Actual global translation-cache bumps caused by x0,x0 SFENCE or by a
-        // scoped SFENCE with no registered observer. Scoped SFENCEs with an
-        // observer do not advance the global mapping_epoch.
+        // Calls to the global translation-version bump facade: global x0,x0
+        // SFENCE, observer callback failure/table overflow fallback, and any
+        // direct host bump_version() call. An empty observer list is success.
         std::uint64_t translation_version_bump_sfence = 0;
         // Legal non-global SFENCE invalidation requests, including observer fallback.
         std::uint64_t sfence_scoped_invalidations = 0;
-        // Scoped requests that had no observer and therefore conservatively bumped
-        // the global translation version.
+        // Scoped requests for which an observer callback failed (including
+        // observer-table overflow) and therefore conservatively bumped globally.
         std::uint64_t sfence_observer_fallbacks = 0;
         // Scoped SFENCE observer callbacks completed by this JIT instance.
         std::uint64_t sfence_observer_callbacks = 0;

@@ -26,6 +26,20 @@ rates. `CVM_CONSOLE_STATS=1` also writes guest retired-step Mops to the same
 stderr log. The existing file channels keep guest UART output and inbound
 commands separate from counter data.
 
+For T3 scoped SFENCE semantics, `sfence_vma` counts every legal instruction
+after privilege/encoding checks, including the architectural no-op for a
+noncanonical Sv39 VA. `sfence_all_va` and `sfence_all_asid` count x0 source
+register encodings. `translation_version_bump_sfence` counts actual global
+translation-version bumps (global x0,x0 fences and conservative fallback).
+`sfence_scoped_invalidations` counts legal selective invalidation requests;
+`sfence_observer_callbacks` counts JIT observer callbacks that selectively
+invalidate VA and PC records; `sfence_observer_fallbacks` counts callback
+failures or observer-table overflow, which conservatively bump the global
+translation version. An empty observer list is not a fallback: no JIT observer
+means there are no JIT-side VA/PC records to notify.
+Thus an observed scoped SFENCE leaves `mapping_epoch` unchanged, while a global
+fence or observer fallback advances it.
+
 ## Per-run artifacts
 
 Use one directory per condition, for example:

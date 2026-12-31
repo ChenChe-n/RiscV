@@ -14,8 +14,10 @@ namespace {
 
     struct test_csr {
         cvm2::mode current = cvm2::mode_m;
+        std::uint64_t satp = 0;
         cvm2::mode level() const noexcept { return current; }
         bool tvm() const noexcept { return false; }
+        std::uint64_t satp_value() const noexcept { return satp; }
     };
     struct test_xreg {
         std::array<std::uint64_t, 32> values{};
@@ -91,6 +93,8 @@ CVMT_CASE(jit_context_diag_registry_and_fence_counters) {
 
     test_regs regs{};
     test_io io{};
+    regs.csr.current = cvm2::mode_s;
+    regs.csr.satp = std::uint64_t{8} << 60;
     const auto context_before_fence = mem.jit_context_id();
     const auto epoch_before_fence = mem.jit_version();
     const auto fence_all = sfence(0, 0);
@@ -108,16 +112,23 @@ CVMT_CASE(jit_context_diag_registry_and_fence_counters) {
           "VA wildcard is selected by rs1=x0");
     check(cvm2::detail::exec::deliver::sfence_vma::exec(regs, mem, io, sfence(3, 0)) == nullptr,
           "ASID wildcard is selected by rs2=x0");
+    regs.x.values[3] = std::uint64_t{1} << 39;
+    check(cvm2::detail::exec::deliver::sfence_vma::exec(regs, mem, io, sfence(3, 0)) == nullptr,
+          "legal noncanonical Sv39 SFENCE is a spec no-op");
     check(cvm2::detail::exec::deliver::sfence_vma::exec(regs, mem, io, sfence(0, 0, 1)) != nullptr,
           "invalid SFENCE.VMA traps");
-    check(s.sfence_vma == 5 && s.sfence_all_va == 2 && s.sfence_all_asid == 2 &&
-               s.translation_version_bump_sfence == 5,
-          "only valid SFENCE instructions count and bump once");
+    check(s.sfence_vma == 6, "legal fence count includes one noncanonical no-op");
+    check(s.sfence_all_va == 2 && s.sfence_all_asid == 3,
+          "wildcard counters use source register indices");
+    check(s.translation_version_bump_sfence == 1,
+          "only the global fence bumps epoch when no JIT observer is registered");
+    check(s.sfence_scoped_invalidations == 4 && s.sfence_observer_fallbacks == 0,
+          "scoped TLB invalidations succeed without a JIT observer or global bump");
     (void)mem.jit_version();
     check(mem.jit_context_id() == context_before_fence &&
-              mem.jit_version() == epoch_before_fence + 1 &&
+               mem.jit_version() == epoch_before_fence + 1 &&
               s.context_ids_issued == 10,
-          "SFENCE advances mapping epoch without clearing context registry");
+          "global SFENCE advances epoch without clearing context registry");
 
     const auto walk = mem.fetch<std::uint16_t>(0x4000);
     check(walk.err != nullptr && s.va_tlb_misses != 0 && s.va_page_walks != 0,
@@ -182,24 +193,36 @@ CVMT_CASE(jit_context_diag_vm_fallback_and_dispatch_counters) {
 CVMT_CASE(jit_context_diag_shared_system_semantics_count_once) {
     diag_vm jit(0x20000);
     auto& mem = jit.mem();
-    check(mem.store_phys<std::uint32_t>(0, sfence(0, 0)) == nullptr,
-          "write legal SFENCE for JIT fast path");
-    check(mem.store_phys<std::uint32_t>(4, sfence(0, 0, 1)) == nullptr,
+    check(mem.store_phys<std::uint32_t>(0, sfence(1, 0)) == nullptr,
+          "write scoped SFENCE for JIT observer path");
+    check(mem.store_phys<std::uint32_t>(4, sfence(0, 0)) == nullptr,
+          "write global SFENCE for JIT fast path");
+    check(mem.store_phys<std::uint32_t>(8, sfence(0, 0, 1)) == nullptr,
           "write trapping SFENCE for SYSTEM replay");
+    jit.regs().x.x[1] = 0x1234;
+    const auto epoch_before = mem.jit_version();
 
     jit.regs().pc = 0;
-    check(jit.jit_step() == nullptr, "legal SFENCE executes through shared JIT semantics");
+    check(jit.jit_step() == nullptr, "scoped SFENCE executes through shared JIT semantics");
     auto& s = jit.debug().context_diag.value;
-    check(s.sfence_vma == 1 && s.sfence_all_va == 1 && s.sfence_all_asid == 1,
-          "valid shared SFENCE increments diagnostic counters exactly once");
-    check(jit.jit_fallbacks() == 0, "valid fast-path SFENCE does not fall back");
+    check(s.sfence_vma == 1 && s.sfence_all_va == 0 && s.sfence_all_asid == 1 &&
+              s.sfence_scoped_invalidations == 1 && s.sfence_observer_callbacks == 1 &&
+              s.sfence_observer_fallbacks == 0 && mem.jit_version() == epoch_before,
+          "scoped SFENCE notifies observer once without global epoch bump");
+    check(jit.jit_fallbacks() == 0, "scoped fast-path SFENCE does not fall back");
 
     jit.regs().pc = 4;
+    check(jit.jit_step() == nullptr, "global SFENCE executes through shared semantics");
+    check(s.sfence_vma == 2 && s.sfence_all_va == 1 && s.sfence_all_asid == 2 &&
+              s.translation_version_bump_sfence == 1 && mem.jit_version() == epoch_before + 1,
+          "global SFENCE advances epoch once and counts x0 wildcards");
+
+    jit.regs().pc = 8;
     (void)jit.jit_step();
     std::uint64_t cause = 0;
     check(jit.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, cause) && cause == 2,
           "illegal SFENCE traps through SYSTEM replay");
-    check(s.sfence_vma == 1,
+    check(s.sfence_vma == 2,
           "trapping shared SFENCE does not increment valid-execution counters");
     check(s.system_csr_fallbacks == 1 && jit.jit_fallbacks() == 1,
           "direct trap replay is counted once as a SYSTEM fallback");
