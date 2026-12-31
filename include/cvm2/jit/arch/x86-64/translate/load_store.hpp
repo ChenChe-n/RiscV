@@ -121,8 +121,11 @@ namespace cvm2::jit::x86_64::translate {
         e.and32_imm(r_idx, 0xfff); // page offset, retained through loads/stores
         e.shr_imm(r_ea, 12);       // VPN, retained for the exact-entry check
 
-        // TLB lookup: entry = ctx->tlb_entries[(vpn) & ctx->tlb_mask].
+        // Token-mixed direct mapping keeps same-VPN entries from resident
+        // address-space contexts in separate slots. The full VPN and token are
+        // still checked below, so an index collision can only cause a miss.
         e.mov_rr(r_tmp, r_ea);
+        e.xor_rr(r_tmp, 5); // cached ctx->tlb_version token
         e.and_rr(r_tmp, 14);
         e.imul_imm(r_tmp, r_tmp, entry_stride); // byte offset of the entry
         e.lea_base_index(r_entry, 3, r_tmp);

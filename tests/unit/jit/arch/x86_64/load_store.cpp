@@ -73,7 +73,7 @@ namespace {
             ctx.page_code_flag_count = page_flags.size();
         }
         std::size_t slot_index() const noexcept {
-            return static_cast<std::size_t>((kVa >> 12) & (vt.size() - 1));
+            return static_cast<std::size_t>(((kVa >> 12) ^ kVersion) & vt.mask());
         }
         va_table::entry& slot() noexcept { return vt.data()[slot_index()]; }
     };
@@ -274,7 +274,7 @@ CVMT_CASE(jit_x64_load_store_classification) {
 CVMT_CASE(jit_x64_load_tlb_miss_exits_at_instruction) {
     { // version mismatch
         env e;
-        e.vt.insert(kVa, kPpn << 12, kVersion + 1, kRwx, e.page.data());
+        e.slot().version = kVersion + 1;
         e.x[1] = kVa + 0x40;
         run_scenario(e, load_inst(3, 3, 0), 4);
         check_load_bailed(e, exit_tlb_miss);
@@ -459,7 +459,7 @@ CVMT_CASE(jit_x64_store_tlb_miss_is_atomic) {
         env e;
         prepare(e);
         const auto before = snapshot(e.page);
-        e.vt.insert(kVa, kPpn << 12, kVersion + 1, kRwx, e.page.data());
+        e.slot().version = kVersion + 1;
         run_scenario(e, store_inst(3, 2, 0), 4);
         check_store_bailed(e, exit_tlb_miss, before);
     }

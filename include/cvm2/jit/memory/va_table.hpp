@@ -7,8 +7,9 @@
 
 namespace cvm2::jit {
 
-    // Small independent direct-mapped VA-page -> PA-page cache. Entries carry
-    // the translation generation, resolved permissions, and resident host page.
+    // Small independent direct-mapped VA-page -> PA-page cache. The context
+    // token is mixed into the slot index so resident spaces can keep the same
+    // VPN simultaneously; entries still validate the full VPN and token.
     class va_table {
     public:
         enum permission : std::uint8_t { read = 1, write = 2, execute = 4 };
@@ -25,8 +26,8 @@ namespace cvm2::jit {
 
         explicit va_table(std::size_t entries = 256) : entries_(round_pow2(entries)) {}
         std::size_t mask() const noexcept { return entries_.size() - 1; }
-        // entries_ is sized to a power of two by default so host code can mask;
-        // callers must use (vpn & (size()-1)) only when power-of-two, otherwise modulo.
+        // entries_ is always rounded to a power of two; token-mixed indexing uses
+        // the same mask in C++ and generated code.
         entry* data() noexcept { return entries_.data(); }
         const entry* data() const noexcept { return entries_.data(); }
         std::size_t size() const noexcept { return entries_.size(); }
@@ -45,7 +46,7 @@ namespace cvm2::jit {
                          std::uint64_t& pa_page, std::byte** host_page,
                          bool require_host) const noexcept {
             const auto vpn = va >> 12;
-            const auto& e = entries_[vpn % entries_.size()];
+            const auto& e = entries_[(vpn ^ version) & (entries_.size() - 1)];
             if (!e.valid || e.vpn != vpn || e.version != version ||
                 (e.permissions & required) != required || (require_host && e.host_page == nullptr))
                 return false;
@@ -62,10 +63,10 @@ namespace cvm2::jit {
         void insert(std::uint64_t va, std::uint64_t pa_page, std::uint64_t version,
                     std::uint8_t permissions, std::byte* host_page) noexcept {
             const auto vpn = va >> 12;
-            entries_[vpn % entries_.size()] = {vpn, pa_page >> 12, version,
-                                               host_page, permissions, true,
-                                               static_cast<std::uint8_t>((permissions & read) != 0),
-                                               static_cast<std::uint8_t>((permissions & write) != 0)};
+            entries_[(vpn ^ version) & (entries_.size() - 1)] = {
+                vpn, pa_page >> 12, version, host_page, permissions, true,
+                static_cast<std::uint8_t>((permissions & read) != 0),
+                static_cast<std::uint8_t>((permissions & write) != 0)};
         }
 
         void clear() noexcept {

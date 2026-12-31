@@ -282,6 +282,14 @@ CVMT_CASE(jit_x64_jalr_secondary_cache_probe_jumps_to_target) {
     cvm2::jit::write_u64_le(entry_bytes + 24,
                             reinterpret_cast<std::uintptr_t>(target.rx + cvm2::jit::block_header_bytes));
     cvm2::jit::write_u64_le(entry_bytes + 32, ctx.tlb_version);
+    constexpr std::uint64_t token_a = 0x1122334455667787ull;
+    cvm2::jit::write_u64_le(source.rw + site.patch_target_va_off, 0xa000);
+    cvm2::jit::write_u64_le(source.rw + site.patch_target_base_off,
+                            reinterpret_cast<std::uintptr_t>(target.rx));
+    cvm2::jit::write_u64_le(source.rw + site.patch_version_off, target_version);
+    cvm2::jit::write_u64_le(source.rw + site.patch_target_host_off,
+                            reinterpret_cast<std::uintptr_t>(target.rx + cvm2::jit::block_header_bytes));
+    cvm2::jit::write_u64_le(source.rw + site.patch_mapping_token_off, token_a);
     allocator.flush(source, e.size());
     using entry = void(*)(jit_run_context*);
     reinterpret_cast<entry>(source.rx)(&ctx);
@@ -291,11 +299,148 @@ CVMT_CASE(jit_x64_jalr_secondary_cache_probe_jumps_to_target) {
     ctx = {};
     ctx.x = x;
     ctx.va_page_base = 0x9000;
+    ctx.tlb_version = token_a;
+    x[5] = 0xa000;
+    reinterpret_cast<entry>(source.rx)(&ctx);
+    check(ctx.retired == 1 && ctx.guest_pc == 0xa020,
+          "returning to JALR context A hits the primary record");
+    ctx = {};
+    ctx.x = x;
+    ctx.va_page_base = 0x9000;
     ctx.tlb_version = 0x1122334455667789ull;
     x[5] = 0xa000;
     reinterpret_cast<entry>(source.rx)(&ctx);
     check(ctx.exit_reason == cvm2::jit::exit_link_miss && ctx.guest_pc == 0xa000,
           "mapping-token mismatch rejects a stale JALR cache candidate");
+    allocator.release(target);
+    allocator.release(source);
+}
+
+CVMT_CASE(jit_x64_direct_link_secondary_cache_retains_context_target) {
+    jit_code_allocator allocator;
+    auto source = allocator.allocate(2048);
+    auto target = allocator.allocate(128);
+    check(source.valid() && target.valid(), "direct secondary source and target allocate");
+    if (!source.valid() || !target.valid()) return;
+
+    std::uint64_t x[32]{};
+    constexpr std::uint64_t token_a = 0x101;
+    constexpr std::uint64_t token_b = 0x102;
+    constexpr std::uint64_t target_va = 0xa010;
+    constexpr std::uint64_t target_version = 0x778899aabbccddeeull;
+    jit_run_context ctx{};
+    ctx.x = x;
+    ctx.va_page_base = 0x9000;
+    ctx.tlb_version = token_b;
+    cvm2::jit::write_u64_le(target.rw, target_version);
+    emitter target_body;
+    target_body.load_mem64(0, 13, offsetof(jit_run_context, va_page_base));
+    target_body.add_imm(0, 0x14);
+    target_body.store_mem(13, offsetof(jit_run_context, guest_pc), 0, 8);
+    target_body.store_mem(13, offsetof(jit_run_context, retired), 15, 8);
+    target_body.exit_epilogue();
+    std::memcpy(target.rw + cvm2::jit::block_header_bytes,
+                target_body.bytes().data(), target_body.size());
+    allocator.flush(target, cvm2::jit::block_header_bytes + target_body.size());
+
+    emitter e;
+    e.prologue(offsetof(jit_run_context, x), offsetof(jit_run_context, tlb));
+    e.set_va_context(offsetof(jit_run_context, va_page_base));
+    e.set_guest_offset(0);
+    e.set_native_link_ctx(offsets());
+    e.set_native_link_src(0x4567000, 90);
+    decoded_instruction in{};
+    in.op = guest_op::jal;
+    in.rd = 0;
+    in.imm = 0x1010;
+    in.length = 4;
+    check(backend::emit_instruction(e, in), "direct jal cache body emits");
+    const auto links = e.take_native_links();
+    check(links.size() == 1 && links.front().cache_entries == 1,
+          "direct site has exactly one 40-byte secondary record");
+    if (links.size() != 1) return;
+    const auto& site = links.front();
+    std::memcpy(source.rw, e.bytes().data(), e.size());
+    // Relocate this test's table into unused allocation tail space. This lets
+    // the bytes immediately after the single record be poisoned without
+    // overwriting the direct site's executable fallback path.
+    std::size_t lea_disp_off = e.size();
+    for (std::size_t i = 0; i + 7 <= e.size(); ++i) {
+        if (std::to_integer<unsigned char>(source.rw[i]) != 0x4c ||
+            std::to_integer<unsigned char>(source.rw[i + 1]) != 0x8d ||
+            std::to_integer<unsigned char>(source.rw[i + 2]) != 0x05)
+            continue;
+        std::int32_t rel = 0;
+        std::memcpy(&rel, source.rw + i + 3, sizeof(rel));
+        if (static_cast<std::int64_t>(i + 7) + rel ==
+            static_cast<std::int64_t>(site.cache_table_off)) {
+            lea_disp_off = i + 3;
+            break;
+        }
+    }
+    check(lea_disp_off != e.size(), "direct probe table RIP reference is present");
+    if (lea_disp_off == e.size()) return;
+    const auto safe_table_off = e.size() + 16;
+    const auto safe_rel = static_cast<std::int32_t>(
+        static_cast<std::int64_t>(safe_table_off) - static_cast<std::int64_t>(lea_disp_off + 4));
+    std::memcpy(source.rw + lea_disp_off, &safe_rel, sizeof(safe_rel));
+    const auto target_base = reinterpret_cast<std::uintptr_t>(target.rx);
+    const auto target_host = target_base + cvm2::jit::block_header_bytes;
+    cvm2::jit::write_u64_le(source.rw + site.patch_target_va_off, target_va);
+    cvm2::jit::write_u64_le(source.rw + site.patch_target_base_off, target_base);
+    cvm2::jit::write_u64_le(source.rw + site.patch_version_off, target_version);
+    cvm2::jit::write_u64_le(source.rw + site.patch_target_host_off, target_host);
+    cvm2::jit::write_u64_le(source.rw + site.patch_mapping_token_off, token_a);
+    auto* record = source.rw + safe_table_off;
+    cvm2::jit::write_u64_le(record, target_va);
+    cvm2::jit::write_u64_le(record + 8, target_base);
+    cvm2::jit::write_u64_le(record + 16, target_version);
+    cvm2::jit::write_u64_le(record + 24, target_host);
+    cvm2::jit::write_u64_le(record + 32, token_b);
+    allocator.flush(source, safe_table_off + 3 * cvm2::jit::native_link_cache_entry_bytes);
+    using entry = void(*)(jit_run_context*);
+
+    reinterpret_cast<entry>(source.rx)(&ctx);
+    check(ctx.retired == 1 && ctx.guest_pc == 0xa014 &&
+              ctx.exit_reason == cvm2::jit::exit_block_end,
+          "B context probes and hits the direct secondary record");
+    ctx = {};
+    ctx.x = x;
+    ctx.va_page_base = 0x9000;
+    ctx.tlb_version = token_a;
+    reinterpret_cast<entry>(source.rx)(&ctx);
+    check(ctx.retired == 1 && ctx.guest_pc == 0xa014,
+          "returning to A still hits the primary record");
+
+    // Make both the primary and the sole allocated secondary entry miss.
+    constexpr std::uint64_t token_c = 0x103;
+    cvm2::jit::write_u64_le(source.rw + site.patch_mapping_token_off, token_a);
+    cvm2::jit::write_u64_le(record + 32, token_b);
+    auto* poisoned = record + cvm2::jit::native_link_cache_entry_bytes;
+    cvm2::jit::write_u64_le(poisoned, target_va);
+    cvm2::jit::write_u64_le(poisoned + 8, target_base);
+    cvm2::jit::write_u64_le(poisoned + 16, target_version);
+    cvm2::jit::write_u64_le(poisoned + 24, target_host);
+    cvm2::jit::write_u64_le(poisoned + 32, token_c);
+    allocator.flush(source, safe_table_off + 3 * cvm2::jit::native_link_cache_entry_bytes);
+    allocator.flush(source, e.size());
+    ctx = {};
+    ctx.x = x;
+    ctx.va_page_base = 0x9000;
+    ctx.tlb_version = token_c;
+    reinterpret_cast<entry>(source.rx)(&ctx);
+    check(ctx.exit_reason == cvm2::jit::exit_link_miss && ctx.guest_pc == target_va,
+          "direct secondary miss does not probe poisoned following bytes");
+
+    cvm2::jit::write_u64_le(target.rw, target_version + 1);
+    allocator.flush(target, sizeof(std::uint64_t));
+    ctx = {};
+    ctx.x = x;
+    ctx.va_page_base = 0x9000;
+    ctx.tlb_version = token_b;
+    reinterpret_cast<entry>(source.rx)(&ctx);
+    check(ctx.exit_reason == cvm2::jit::exit_link_miss && ctx.guest_pc == target_va,
+          "secondary rejects a target whose live link_version changed");
     allocator.release(target);
     allocator.release(source);
 }

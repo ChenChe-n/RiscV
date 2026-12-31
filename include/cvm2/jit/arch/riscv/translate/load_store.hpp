@@ -78,14 +78,18 @@ namespace cvm2::jit::riscv::translate {
         e.load_imm(t1, 4096);
         boundary_branches[boundary_count++] = e.branch_ltu(t1, t0);
 
-        // Direct-mapped TLB lookup: index = vpn & (count - 1), entry pointer
-        // computed with the C++ struct size so layout stays authoritative.
+        // Token-mixed direct mapping keeps same-VPN entries from resident
+        // address-space contexts in separate slots. Full VPN/token checks below
+        // make any index collision a miss, never a wrong translation.
         std::size_t tlb_branches[5];
         unsigned tlb_count = 0;
         e.shift_right_imm(a0, a5, 12);                      // vpn
         e.load_context(t0, tlb_count_off);
         e.add_imm(t0, t0, -1);
-        e.and_rr3(a1, a0, t0);                              // slot
+        e.load_context(t1, tlb_version_off);                // current context token
+        e.add_imm(a1, a0, 0);
+        e.xor_rr(a1, t1);
+        e.and_rr3(a1, a1, t0);                              // slot
         e.load_imm(t0, sizeof(va_table::entry));
         e.mul_rr3(a1, a1, t0);                              // slot * sizeof(entry)
         e.load_context(a2, tlb_entries_off);
@@ -96,7 +100,6 @@ namespace cvm2::jit::riscv::translate {
         e.load_host(t0, a2, offsetof(va_table::entry, vpn), 3);        // ld
         tlb_branches[tlb_count++] = e.branch_ne(t0, a0);
         e.load_host(t0, a2, offsetof(va_table::entry, version), 3);    // ld
-        e.load_context(t1, tlb_version_off);
         tlb_branches[tlb_count++] = e.branch_ne(t0, t1);
         e.load_host(t0, a2, offsetof(va_table::entry, permissions), 4); // lbu
         e.and_imm(t0, t0, static_cast<std::int32_t>(required));

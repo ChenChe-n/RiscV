@@ -10,6 +10,8 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <limits>
 #include <type_traits>
 
 #include "cvm2/core/port.hpp"
@@ -31,6 +33,116 @@ namespace cvm2 {
     namespace detail::memory {
         /// 不启用 A 时占零空间的占位
         struct no_reservation {};
+
+        /// Bounded exact-key token registry for JIT-visible translation contexts.
+        /// One address-space identity (canonical SATP) can retain several exact
+        /// permission variants. Tokens are monotonic and never reused after an
+        /// LRU eviction or global mapping/PMP invalidation.
+        class jit_context_registry {
+        public:
+            static constexpr std::size_t capacity = 8;
+
+            std::uint64_t select(std::uint64_t epoch, std::uint64_t pmp,
+                                 std::uint64_t satp, std::uint16_t variant) noexcept {
+                if (!scope_valid_ || epoch_ != epoch || pmp_ != pmp) {
+                    clear_entries();
+                    epoch_ = epoch;
+                    pmp_ = pmp;
+                    scope_valid_ = true;
+                }
+                if (active_valid_ && active_satp_ == satp && active_variant_ == variant)
+                    return active_token_;
+                active_satp_ = satp;
+                active_variant_ = variant;
+                for (auto& e : entries_) {
+                    if (e.valid && e.satp == satp && e.variant == variant) {
+                        touch(e);
+                        active_token_ = e.token;
+                        active_valid_ = true;
+                        return active_token_;
+                    }
+                }
+                entry* victim = nullptr;
+                for (auto& e : entries_) {
+                    if (!e.valid) {
+                        victim = &e;
+                        break;
+                    }
+                    if (victim == nullptr || e.rank > victim->rank)
+                        victim = &e;
+                }
+                const std::uint64_t token = issue_token();
+                for (auto& e : entries_)
+                    if (e.valid)
+                        ++e.rank;
+                *victim = entry{satp, token, variant, 0, true};
+                active_token_ = token;
+                active_valid_ = true;
+                return token;
+            }
+
+            std::uint64_t active(std::uint64_t epoch, std::uint64_t pmp) noexcept {
+                if (active_valid_ && scope_valid_ && epoch_ == epoch && pmp_ == pmp)
+                    return active_token_;
+                // An epoch or PMP change invalidates every address-space and
+                // permission variant. Reissue only the currently active key.
+                return select(epoch, pmp, active_satp_, active_variant_);
+            }
+
+            static constexpr std::size_t storage_bytes() noexcept {
+                return sizeof(jit_context_registry);
+            }
+
+        private:
+            struct entry {
+                std::uint64_t satp = 0;
+                std::uint64_t token = 0;
+                std::uint16_t variant = 0;
+                std::uint8_t rank = 0;
+                bool valid = false;
+            };
+            static_assert(sizeof(entry) == 24);
+
+            void touch(entry& selected) noexcept {
+                const std::uint8_t old_rank = selected.rank;
+                for (auto& e : entries_)
+                    if (e.valid && &e != &selected && e.rank < old_rank)
+                        ++e.rank;
+                selected.rank = 0;
+            }
+
+            void clear_entries() noexcept {
+                for (auto& e : entries_)
+                    e.valid = false;
+                active_valid_ = false;
+            }
+
+            std::uint64_t issue_token() noexcept {
+                constexpr std::uint64_t index_mask = (std::uint64_t{1} << 14) - 1;
+                for (;;) {
+                    if (next_token_ == (std::numeric_limits<std::uint64_t>::max)())
+                        std::terminate();
+                    const std::uint64_t candidate = next_token_++;
+                    bool collides = false;
+                    for (const auto& e : entries_)
+                        collides |= e.valid && ((e.token ^ candidate) & index_mask) == 0;
+                    if (!collides)
+                        return candidate;
+                }
+            }
+
+            std::array<entry, capacity> entries_{};
+            std::uint64_t epoch_ = 0;
+            std::uint64_t pmp_ = 0;
+            std::uint64_t next_token_ = 1;
+            std::uint64_t active_satp_ = 0;
+            std::uint64_t active_token_ = 0;
+            std::uint16_t active_variant_ = 0;
+            bool scope_valid_ = false;
+            bool active_valid_ = false;
+        };
+
+        struct no_jit_context_registry {};
 
         /// 策略选择是门面内部的事，不进公开命名空间：
         /// 宿主只按扩展清单写 vm<...>，从不直接点名策略类型
@@ -72,10 +184,20 @@ namespace cvm2 {
     } // namespace detail::memory
 
     template <class... Ext>
-    class memory : public detail::memory::memory_model<Ext...> {
+    class memory : public detail::memory::memory_model<Ext...>,
+                   private std::conditional_t<
+                       isa::has<isa::sv32, Ext...> || isa::has<isa::sv39, Ext...> ||
+                           detail::memory::protect_of<Ext...>::present,
+                       detail::memory::jit_context_registry,
+                       detail::memory::no_jit_context_registry> {
         using base_t    = detail::memory::memory_model<Ext...>;
         using window_t  = detail::memory::window_of<Ext...>;
         using machine_t = detail::vio_of<Ext...>;
+        static constexpr bool has_context_tokens =
+            isa::has<isa::sv32, Ext...> || isa::has<isa::sv39, Ext...> ||
+            detail::memory::protect_of<Ext...>::present;
+        using context_state_t = std::conditional_t<has_context_tokens,
+            detail::memory::jit_context_registry, detail::memory::no_jit_context_registry>;
 
         static constexpr bool has_sv32 = cvm2::isa::has<cvm2::isa::sv32, Ext...>;
         static constexpr bool has_sv39 = cvm2::isa::has<cvm2::isa::sv39, Ext...>;
@@ -146,7 +268,10 @@ namespace cvm2 {
         }
 
         explicit memory(std::uint64_t limit)
-            : base_t(limit) {}
+            : base_t(limit) {
+            if constexpr (has_context_tokens)
+                select_jit_context(0, mode_m, mode_m, false, false);
+        }
 
         /// 物理地址上界
         std::uint64_t size() const noexcept {
@@ -217,9 +342,14 @@ namespace cvm2 {
         }
 
         std::uint64_t jit_version() const noexcept {
-            // 特权级/上下文/映射变化走存储基类的代数，PMP 条目另有一个代数
-            return base_t::jit_generation() ^
-                   (base_t::pmp_generation() * 0x9E37'79B9'7F4A'7C15ull);
+            if constexpr (has_context_tokens) {
+                auto& state = const_cast<context_state_t&>(
+                    static_cast<const context_state_t&>(*this));
+                return state.active(base_t::jit_generation(), base_t::pmp_generation());
+            } else {
+                return base_t::jit_generation() ^
+                       (base_t::pmp_generation() * 0x9E37'79B9'7F4A'7C15ull);
+            }
         }
 
         /// 特权级变化会翻转 PMP 判定，JIT 条目因此作废；分页配置的
@@ -228,7 +358,8 @@ namespace cvm2 {
             requires requires(base_t& b) { b.set_priv(code, data); }
         {
             base_t::set_priv(code, data);
-            base_t::jit_bump_generation();
+            if constexpr (has_context_tokens)
+                select_jit_context(0, code, data, false, false);
         }
 
         /// CMO management 地址翻译。Sv39 使用 store-side A/D 与特权级检查，
@@ -385,22 +516,9 @@ namespace cvm2 {
         void set_ctx(const detail::memory::mmu_ctx& ctx) noexcept
             requires requires(base_t& b) { b.set_ctx(ctx); }
         {
-            // Only invalidate JIT TLB/PC generations when a translation- or
-            // permission-relevant input actually changes. Repeated sync() calls
-            // (e.g. traps/returns within the same privilege/context) leave every
-            // cached translation exact; SATP fences still use bump_version().
-            bool unchanged = false;
-            if constexpr (requires(const base_t& b) { b.ctx(); }) {
-                const auto& old = base_t::ctx();
-                unchanged = (old.satp == ctx.satp) &&
-                            (old.level == ctx.level) &&
-                            (old.data == ctx.data) &&
-                            (old.sum == ctx.sum) &&
-                            (old.mxr == ctx.mxr);
-            }
             base_t::set_ctx(ctx);
-            if (!unchanged)
-                base_t::jit_bump_generation();
+            if constexpr (has_context_tokens)
+                select_jit_context(ctx.satp, ctx.current(), ctx.accessor(), ctx.sum, ctx.mxr);
         }
 
         /// 保留集；未启用 A 时不存在
@@ -411,6 +529,27 @@ namespace cvm2 {
         }
 
     private:
+        static constexpr std::uint16_t mode_variant(mode value) noexcept {
+            switch (value) {
+            case mode_u: return 0;
+            case mode_s: return 1;
+            case mode_m: return 2;
+            }
+            return 2;
+        }
+
+        void select_jit_context(std::uint64_t satp, mode code, mode data,
+                                bool sum, bool mxr) noexcept
+            requires has_context_tokens
+        {
+            const auto variant = static_cast<std::uint16_t>(
+                (((mode_variant(code) * 3u + mode_variant(data)) * 2u +
+                  static_cast<unsigned>(sum)) * 2u) + static_cast<unsigned>(mxr));
+            auto& state = static_cast<context_state_t&>(*this);
+            (void)state.select(base_t::jit_generation(), base_t::pmp_generation(),
+                               satp, variant);
+        }
+
         static constexpr std::uint64_t cbo_page_mask = (1ull << 44) - 1;
 
         trap_ptr cmo_page_fault(std::uint64_t va) const {

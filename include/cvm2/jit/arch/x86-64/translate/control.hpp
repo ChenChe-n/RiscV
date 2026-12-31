@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <array>
+#include <vector>
 
 #include "cvm2/jit/arch/x86-64/emitter.hpp"
 #include "cvm2/jit/control/context.hpp"
@@ -107,7 +108,9 @@ namespace cvm2::jit::x86_64::translate {
         const unsigned slot_count = in.op == guest_op::branch ? 2u : 1u;
         std::size_t slot_offsets[2]{};
         for (unsigned slot = 0; slot < slot_count; ++slot) {
-            const bool cache_enabled = in.op == guest_op::jalr && jalr_cache_entries > 0;
+            const unsigned cache_entries = in.op == guest_op::jalr
+                ? jalr_cache_entries : 1u;
+            const bool cache_enabled = cache_entries != 0;
             slot_offsets[slot] = e.offset();
             cvm2::jit::native_link_site site{};
             site.seq_off = e.offset();
@@ -116,6 +119,7 @@ namespace cvm2::jit::x86_64::translate {
             std::array<std::size_t, 4> fail_jumps{};
             std::size_t fail_jump_count = 0;
             std::size_t va_mismatch = 0;
+            std::size_t probe_at = 0;
             if (cache_enabled)
                 va_mismatch = e.jcc_placeholder(0x85); // rel32: probe lies past the tail
             else
@@ -150,10 +154,10 @@ namespace cvm2::jit::x86_64::translate {
 
             std::size_t probe_fail = 0;
             if (cache_enabled) {
-                const auto probe_at = e.offset();
+                probe_at = e.offset();
                 e.patch_rel32(va_mismatch, probe_at);
                 const auto lea_disp = e.lea_rip_placeholder(8);
-                e.load_imm(9, jalr_cache_entries);
+                e.load_imm(9, cache_entries);
                 const auto loop_at = e.offset();
                 e.load_mem64(rax, 8, 0);
                 e.cmp_rr(rax, r11);
@@ -182,11 +186,11 @@ namespace cvm2::jit::x86_64::translate {
                 const std::uint8_t padding[8]{};
                 const auto aligned = (e.offset() + 7u) & ~std::size_t{7u};
                 e.append_bytes(padding, aligned - e.offset());
-                const std::uint8_t table[
-                    jalr_cache_entries * cvm2::jit::native_link_cache_entry_bytes]{};
+                const std::vector<std::uint8_t> table(
+                    std::size_t(cache_entries) * cvm2::jit::native_link_cache_entry_bytes);
                 site.cache_table_off = e.offset();
-                site.cache_entries = jalr_cache_entries;
-                e.append_bytes(table, sizeof(table));
+                site.cache_entries = cache_entries;
+                e.append_bytes(table.data(), table.size());
                 e.patch_rip32(lea_disp, site.cache_table_off);
             }
 
@@ -198,7 +202,7 @@ namespace cvm2::jit::x86_64::translate {
             const auto fail = e.offset();
             for (std::size_t i = 0; i < fail_jump_count; ++i) {
                 const auto p = fail_jumps[i];
-                if (cache_enabled) e.patch_rel32(p, fail);
+                if (cache_enabled) e.patch_rel32(p, probe_at);
                 else e.patch_rel8(p, fail);
             }
             e.load_imm(rax, e.native_link_src_pa());

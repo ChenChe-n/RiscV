@@ -149,7 +149,7 @@ namespace cvm2::jit {
                 // 32-byte PC dispatch slot (two slots per 64B cache line).
                 // rx_tag: 0=empty, 1=negative non-JIT, else block code.rx base.
                 // ep_off: (epoch32 << 32) | (host_off for positive, raw word for negative).
-                pc_slot& cached = pc_slots_[pc_slot_index(pc0)];
+                pc_slot& cached = pc_slots_[pc_slot_index(pc0, mem_version)];
                 const std::uint32_t ep32 = static_cast<std::uint32_t>(cached.ep_off >> 32);
                 if (cached.rx_tag != 0 && cached.pc == pc0 &&
                     cached.version == mem_version && ep32 == static_cast<std::uint32_t>(code_epoch_)) {
@@ -415,6 +415,7 @@ namespace cvm2::jit {
         }
 
     private:
+        friend struct jit_vm_test_access;
         using guest_op = frontend::riscv::guest_op;
         using block_t = typename code_cache<Backend>::block;
 
@@ -423,7 +424,7 @@ namespace cvm2::jit {
         /// `fallback` is always semantically correct even if the code bytes later
         /// change, because the interpreter re-fetches and re-decodes the
         /// instruction. A positive entry is invalidated whenever a block is
-        /// removed (epoch) or the memory version changes.
+        /// removed (epoch) or the opaque mapping/permission context token changes.
         struct pc_slot {
             std::uint64_t pc = 0;
             std::uint64_t version = 0;
@@ -456,9 +457,10 @@ namespace cvm2::jit {
         bool eager_run_translation_ = true;
 #endif
 
-        static std::size_t pc_slot_index(std::uint64_t pc) noexcept {
-            return static_cast<std::size_t>(
+        static std::size_t pc_slot_index(std::uint64_t pc, std::uint64_t token) noexcept {
+            const auto hash = static_cast<std::size_t>(
                 (pc * 0x9E3779B97F4A7C15ull) >> (64 - pc_slot_bits));
+            return hash ^ static_cast<std::size_t>(token & (pc_slot_count - 1));
         }
         static_assert(pc_slot_count == (std::size_t{1} << pc_slot_bits));
 
@@ -481,7 +483,7 @@ namespace cvm2::jit {
 
         void remember_block_entry(std::uint64_t pc0, std::uint64_t mem_version,
                                   std::uint64_t rx, std::size_t host_off) noexcept {
-            pc_slot& slot = pc_slots_[pc_slot_index(pc0)];
+            pc_slot& slot = pc_slots_[pc_slot_index(pc0, mem_version)];
             slot.pc = pc0;
             slot.version = mem_version;
             slot.rx_tag = rx;
@@ -495,7 +497,7 @@ namespace cvm2::jit {
             const auto flags = cache_.page_code_flags();
             if (flags != nullptr && ppn < cache_.page_code_flag_count() && flags[ppn] == 0)
                 return; // only cache raw words on pages that hold translated blocks
-            pc_slot& slot = pc_slots_[pc_slot_index(pc0)];
+            pc_slot& slot = pc_slots_[pc_slot_index(pc0, mem_version)];
             slot.pc = pc0;
             slot.version = mem_version;
             slot.rx_tag = 1;
@@ -540,7 +542,8 @@ namespace cvm2::jit {
                                         std::uint8_t required, std::uint64_t& pa_page,
                                         std::byte*& host_page) const noexcept {
             const auto vpn = va >> 12;
-            const auto& e = va_table_.data()[static_cast<std::size_t>(vpn) & va_mask_];
+            const auto& e = va_table_.data()[
+                (static_cast<std::size_t>(vpn) ^ static_cast<std::size_t>(version)) & va_mask_];
             if (!e.valid || e.vpn != vpn || e.version != version ||
                 (e.permissions & required) != required || e.host_page == nullptr)
                 return false;
@@ -612,7 +615,8 @@ namespace cvm2::jit {
         bool resolve_code_page(std::uint64_t pc0, std::uint64_t mem_version,
                                std::uint64_t& pa_page, std::byte*& host_page) {
             const auto vpn = pc0 >> 12;
-            const auto& e = va_table_.data()[static_cast<std::size_t>(vpn) & va_mask_];
+            const auto& e = va_table_.data()[
+                (static_cast<std::size_t>(vpn) ^ static_cast<std::size_t>(mem_version)) & va_mask_];
             if (e.valid && e.vpn == vpn && e.version == mem_version &&
                 e.host_page != nullptr) {
                 if ((e.permissions & static_cast<std::uint8_t>(va_table::execute)) == 0)
