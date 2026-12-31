@@ -182,11 +182,13 @@ namespace {
         check(!mem.store_phys<std::uint32_t>(0xE000, 0x3333'3333), "让 PA 0xE000 驻留");
 
         const std::uint64_t before_ctx = mem.jit_version();
+        const auto initial_context = mem.jit_context_id();
         cvm2::detail::memory::mmu_ctx ctx{};
         ctx.satp = (std::uint64_t{8} << 60) | 1;
         ctx.set_level(cvm2::mode_s, cvm2::mode_s);
         mem.set_ctx(ctx);
-        check(mem.jit_version() != before_ctx, "set_ctx 改进 jit_version");
+        check(mem.jit_context_id() != initial_context, "set_ctx 选择不同 context ID");
+        check_eq(mem.jit_version(), before_ctx, "set_ctx does not change mapping epoch");
 
         mem_t::jit_page_info info{};
         // 无 X 的 R/W 页：查询成功、写可用，但不得凭空授予执行权限
@@ -223,9 +225,11 @@ namespace {
 
         // SUM 变化也必须改进版本（JIT TLB 需要失效重查）
         const std::uint64_t before_sum = mem.jit_version();
+        const auto context_before_sum = mem.jit_context_id();
         ctx.sum = !ctx.sum;
         mem.set_ctx(ctx);
-        check(mem.jit_version() != before_sum, "SUM 变化经 set_ctx 改进 jit_version");
+        check(mem.jit_context_id() != context_before_sum, "SUM changes context ID");
+        check_eq(mem.jit_version(), before_sum, "SUM change leaves mapping epoch unchanged");
 
         // PMP 条目变化经 pmp_generation 混合进版本
         const std::uint64_t before_pmp = mem.jit_version();

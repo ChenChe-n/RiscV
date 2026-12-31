@@ -43,7 +43,9 @@ namespace {
                 e.append_bytes(&zero, sizeof(zero));
                 site.patch_target_host_off = e.size();
                 e.append_bytes(&zero, sizeof(zero));
-                site.patch_mapping_token_off = e.size();
+                site.patch_context_id_off = e.size();
+                e.append_bytes(&zero, sizeof(zero));
+                site.patch_mapping_epoch_off = e.size();
                 e.append_bytes(&zero, sizeof(zero));
                 e.sites.push_back(site);
             }
@@ -69,7 +71,8 @@ CVMT_CASE(jit_cache_native_link_patch_and_versions) {
     constexpr std::uint64_t source_pa = 0x10000;
     constexpr std::uint64_t target_pa = 0x20000;
     constexpr std::uint64_t target_va = 0x400024;
-    constexpr std::uint64_t mapping_token = 0x123456789abcdef0ULL;
+    constexpr std::uint64_t context_id = 0x1020304050607080ULL;
+    constexpr std::uint64_t mapping_epoch = 0x123456789abcdef0ULL;
     auto* src = cache.create(source_pa, 0, jal(), offsetof(jit_run_context, va_page_base),
                              offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired));
     auto* target = cache.create(target_pa, 0x24, addi(), offsetof(jit_run_context, va_page_base),
@@ -84,16 +87,17 @@ CVMT_CASE(jit_cache_native_link_patch_and_versions) {
     const auto source_version = src->link_version;
     const auto source_used = src->code_used;
     const auto source_body_offsets = src->body_offsets;
-    check(cache.relink_native_link(source_pa, src->block_id, 0, target_va, target_pa,
-                                   mapping_token),
+     check(cache.relink_native_link(source_pa, src->block_id, 0, target_va, target_pa,
+                                    context_id, mapping_epoch),
           "relink resolves target instruction body");
     check(read64(src->code.rw + site.patch_target_va_off) == target_va &&
           read64(src->code.rw + site.patch_target_base_off) == reinterpret_cast<std::uint64_t>(target->code.rx) &&
            read64(src->code.rw + site.patch_version_off) == target->link_version &&
            read64(src->code.rw + site.patch_target_host_off) ==
                reinterpret_cast<std::uint64_t>(target->code.rx) + target->entry(0x24) &&
-           read64(src->code.rw + site.patch_mapping_token_off) == mapping_token,
-          "relink patches target address, block version, host entry and mapping token");
+            read64(src->code.rw + site.patch_context_id_off) == context_id &&
+            read64(src->code.rw + site.patch_mapping_epoch_off) == mapping_epoch,
+           "relink patches target address, stable identity and independent mapping epoch");
     check(src->link_version == source_version && src->code_used == source_used &&
           src->body_offsets == source_body_offsets, "relink leaves source layout and version unchanged");
     check(!cache.append(*src, 4, addi(), offsetof(jit_run_context, va_page_base),
@@ -130,8 +134,8 @@ CVMT_CASE(jit_cache_native_link_patch_and_versions) {
     auto* old_rw = src->code.rw;
     cache.invalidate_write(source_pa, 4);
     check(read64(old_rw) == 0 &&
-          !cache.relink_native_link(source_pa, retired_id, 0, target_va, target_pa,
-                                    mapping_token),
+           !cache.relink_native_link(source_pa, retired_id, 0, target_va, target_pa,
+                                     context_id, mapping_epoch),
           "invalidation clears old live version and rejects stale relink");
 }
 
@@ -142,13 +146,15 @@ CVMT_CASE(jit_cache_incoming_link_rejects_reused_target_slot) {
     constexpr std::uint64_t source_pa = 0x41000;
     constexpr std::uint64_t target_pa = 0x42000;
     constexpr std::uint64_t target_va = 0x500024;
-    constexpr std::uint64_t mapping_token = 0x55aa;
+    constexpr std::uint64_t context_id = 0x77;
+    constexpr std::uint64_t mapping_epoch = 0x55aa;
     auto* source = cache.create(source_pa, 0, jal(), offsetof(jit_run_context, va_page_base),
                                 offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired));
     auto* target = cache.create(target_pa, 0x24, addi(), offsetof(jit_run_context, va_page_base),
                                 offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired));
     check(source && target && cache.relink_native_link(source_pa, source->block_id, 0,
-                                                       target_va, target_pa, mapping_token),
+                                                       target_va, target_pa, context_id,
+                                                       mapping_epoch),
           "source link is patched to the live target");
     const auto site = source->native_links[0];
     const auto old_target_version = target->link_version;
@@ -170,9 +176,10 @@ CVMT_CASE(jit_cache_incoming_link_rejects_reused_target_slot) {
           read64(old_target_rw + block_version_header_off) != old_target_version,
           "incoming native link's old expected version fails before its host jump");
     check(cache.relink_native_link(source_pa, source->block_id, 0, target_va, target_pa,
-                                   mapping_token) &&
+                                   context_id, mapping_epoch) &&
           read64(source->code.rw + site.patch_version_off) == replacement->link_version &&
-          read64(source->code.rw + site.patch_mapping_token_off) == mapping_token,
+           read64(source->code.rw + site.patch_context_id_off) == context_id &&
+           read64(source->code.rw + site.patch_mapping_epoch_off) == mapping_epoch,
           "explicit relink refreshes the source to the replacement version");
 }
 

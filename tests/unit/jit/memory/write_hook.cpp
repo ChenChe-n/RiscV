@@ -541,14 +541,18 @@ namespace {
             check(mem.write(0x8000, bytes, sizeof(bytes)) != nullptr, "只读块页上的 write 报错");
             check(rec.events.empty(), "只读块页上失败的 write 不通知");
 
-            // 上下文与栅栏变化必须改进版本（TLB 失效）
+            // Fence changes the global epoch; context changes select identity.
             const std::uint64_t before_bump = mem.jit_version();
             mem.bump_version();
             check(mem.jit_version() != before_bump, "bump_version 改进 jit_version");
             const std::uint64_t before_ctx = mem.jit_version();
+            const auto context_before = mem.jit_context_id();
             ctx.mxr = !ctx.mxr;
             mem.set_ctx(ctx);
-            check(mem.jit_version() != before_ctx, "set_ctx 改进 jit_version");
+            check(mem.jit_context_id() != context_before,
+                  "set_ctx permission change selects a distinct context ID");
+            check_eq(mem.jit_version(), before_ctx,
+                     "set_ctx permission change leaves the mapping epoch unchanged");
         }
         check_eq(cvm2::jit::active_write_hooks(), std::size_t{0}, "RAII 注销后回到基线");
     }
@@ -674,8 +678,12 @@ namespace {
         guarded.pmp().set_cfg(0, static_cast<std::uint8_t>(pmp::r | pmp::w | pmp::x | pmp::a_napot));
         check(guarded.jit_version() != g1, "PMP 配置写改进 jit_version");
         const std::uint64_t g2 = guarded.jit_version();
+        const auto g2_context = guarded.jit_context_id();
         guarded.set_priv(cvm2::mode_s, cvm2::mode_s);
-        check(guarded.jit_version() != g2, "特权级变化改进 jit_version");
+        check(guarded.jit_context_id() != g2_context,
+              "特权级变化选择不同的 context ID");
+        check_eq(guarded.jit_version(), g2,
+                 "privilege identity changes do not conflate with mapping epoch");
 
         // 分页模式：上下文实际变化才改进版本（相同上下文 set_ctx 不重复失效）；bump_version 改进；普通写不改进
         cvm2::memory<isa::rv64i, isa::sv39> paged{0x20000};
@@ -685,11 +693,18 @@ namespace {
         check_eq(paged.jit_version(), p0, "相同上下文的 set_ctx 不重复改进 jit_version");
         ctx.satp = 1; // 分页根页表/模式改变（即使未映射到可用地址，代数学仍须作废）
         paged.set_ctx(ctx);
-        check(paged.jit_version() != p0, "satp 变化时 set_ctx 改进 jit_version");
+        check(paged.jit_context_id() != 1,
+              "satp change selects a distinct stable context ID");
+        check_eq(paged.jit_version(), p0,
+                 "satp context switch does not change global mapping epoch");
         const std::uint64_t p0s = paged.jit_version();
+        const auto p0s_context = paged.jit_context_id();
         ctx.sum = true; // SUM 权限位变化同样影响访问权限
         paged.set_ctx(ctx);
-        check(paged.jit_version() != p0s, "SUM 变化时 set_ctx 改进 jit_version");
+        check(paged.jit_context_id() != p0s_context,
+              "SUM change selects a distinct stable context ID");
+        check_eq(paged.jit_version(), p0s,
+                 "SUM context switch does not change global mapping epoch");
         const std::uint64_t p1 = paged.jit_version();
         paged.bump_version();
         check(paged.jit_version() != p1, "bump_version 改进 jit_version");

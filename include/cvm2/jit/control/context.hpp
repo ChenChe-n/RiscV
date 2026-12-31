@@ -18,7 +18,7 @@ namespace cvm2::jit {
         // JIT load/store fast-path contract (appended; existing offsets unchanged):
         void* tlb_entries = nullptr;        // va_table::entry* contiguous array
         std::uint64_t tlb_count = 0;        // number of entries
-        std::uint64_t tlb_version = 0;      // expected memory version (mem().jit_version())
+        std::uint64_t tlb_version = 0;      // expected global mapping epoch
         std::uint64_t store_pa = 0;         // last inline store physical address
         std::uint64_t store_len = 0;        // last inline store byte count (0 = none)
         std::uint64_t entry_host = 0;       // absolute host address of target instruction body
@@ -39,6 +39,9 @@ namespace cvm2::jit {
         std::uint64_t stop_pc = 0xffffffffffffffffull; // run_until stop PC guard (~0 = disabled)
         std::uint64_t jalr_align_mask = 1;               // branch/jal/jalr target align mask (1 with C, 3 without C)
         std::uint64_t tlb_mask = 0;
+        // Appended after all established fields. Context identity is independent
+        // from tlb_version (the global mapping epoch).
+        std::uint64_t context_id = 1;
     };
     enum exit_reason : std::uint64_t {
         exit_block_end       = 0,
@@ -64,5 +67,6 @@ namespace cvm2::jit {
     static_assert(offsetof(jit_run_context, page_code_flags) == 96);
     static_assert(offsetof(jit_run_context, page_code_flag_count) == 104);
     static_assert(offsetof(jit_run_context, tlb_mask) == 176);
+    static_assert(offsetof(jit_run_context, context_id) == 184);
 
 } // namespace cvm2::jit

@@ -11,21 +11,22 @@
 namespace cvm2::jit {
     struct jit_vm_test_access {
         template <class VM>
-        static std::size_t index(std::uint64_t pc, std::uint64_t token) {
-            return VM::pc_slot_index(pc, token);
+        static std::size_t index(std::uint64_t pc, std::uint64_t context_id) {
+            return VM::pc_slot_index(pc, context_id);
         }
         template <class VM>
-        static std::array<std::uint64_t, 4> slot(const VM& vm, std::uint64_t pc,
-                                                 std::uint64_t token) {
-            const auto& s = vm.pc_slots_[VM::pc_slot_index(pc, token)];
-            return {s.pc, s.version, s.rx_tag, s.ep_off};
+        static std::array<std::uint64_t, 6> slot(const VM& vm, std::uint64_t pc,
+                                                 std::uint64_t context_id) {
+            const auto& s = vm.pc_slots_[VM::pc_slot_index(pc, context_id)];
+            return {s.pc, s.context_id, s.mapping_epoch, s.code_epoch, s.rx_tag, s.payload};
         }
         template <class VM>
-        static void set_slot(VM& vm, std::uint64_t pc, std::uint64_t token,
-                             std::uint64_t slot_pc, std::uint64_t version,
-                             std::uint64_t rx_tag, std::uint64_t ep_off) {
-            auto& s = vm.pc_slots_[VM::pc_slot_index(pc, token)];
-            s = {slot_pc, version, rx_tag, ep_off};
+        static void set_slot(VM& vm, std::uint64_t pc, std::uint64_t context_id,
+                             std::uint64_t slot_pc, std::uint64_t slot_context,
+                             std::uint64_t epoch, std::uint64_t code_epoch,
+                             std::uint64_t rx_tag, std::uint64_t payload) {
+            auto& s = vm.pc_slots_[VM::pc_slot_index(pc, context_id)];
+            s = {slot_pc, slot_context, epoch, code_epoch, rx_tag, payload};
         }
         template <class VM>
         static std::uint64_t code_epoch(const VM& vm) { return vm.code_epoch_; }
@@ -105,26 +106,26 @@ CVMT_CASE(jit_context_switch_aba_reuses_physical_code_and_native_link) {
     set_ctx(jit, 1);
     run_to_source(jit, source_va);
     run_to_source(jit, source_va); // resolves the first target link
-    const auto token_a = mem.jit_version();
+    const auto token_a = mem.jit_context_id();
+    const auto epoch_a = mem.jit_version();
     const auto index_a = cvm2::jit::jit_vm_test_access::index<jit_t>(source_va, token_a);
     const auto source_a = cvm2::jit::jit_vm_test_access::slot(jit, source_va, token_a);
     const auto target_a_slot = cvm2::jit::jit_vm_test_access::slot(jit, 0x2000, token_a);
-    check(source_a[0] == source_va && source_a[1] == token_a && source_a[2] != 0,
-          "A PC slot stores the exact PC, context token, and code target");
-    check(static_cast<std::uint32_t>(source_a[3] >> 32) ==
-              static_cast<std::uint32_t>(cvm2::jit::jit_vm_test_access::code_epoch(jit)),
-          "A PC slot carries the current code epoch in ep_off high bits");
+    check(source_a[0] == source_va && source_a[1] == token_a &&
+              source_a[2] == epoch_a && source_a[4] != 0,
+          "A PC slot stores PC, stable context ID, mapping epoch, and code target");
+    check(source_a[3] == cvm2::jit::jit_vm_test_access::code_epoch(jit),
+          "A PC slot carries a full-width code epoch");
     const auto a_blocks = jit.blocks_created();
     const auto a_instructions = jit.instructions_translated();
     check_eq(a_blocks, std::uint64_t{2}, "A translates shared source and target A");
 
     set_ctx(jit, 4);
-    const auto token_b = mem.jit_version();
+    const auto token_b = mem.jit_context_id();
+    const auto epoch_b = mem.jit_version();
     const auto index_b = cvm2::jit::jit_vm_test_access::index<jit_t>(source_va, token_b);
-    constexpr std::uint64_t pc_slot_mask = (std::uint64_t{1} << 14) - 1;
-    check((token_a & pc_slot_mask) != (token_b & pc_slot_mask) &&
-              index_a != index_b,
-          "A and B context tokens select distinct PC slots for the same VA");
+    check(token_a != token_b && epoch_a == epoch_b && index_a != index_b,
+          "A and B keep distinct identity slots at the same mapping epoch");
     jit.regs().pc = source_va;
     run_to_source(jit, source_va);
     run_to_source(jit, source_va); // rotates A to the direct-site secondary record
@@ -138,9 +139,11 @@ CVMT_CASE(jit_context_switch_aba_reuses_physical_code_and_native_link) {
     run_to_source(jit, source_va);
     const auto retained_a = cvm2::jit::jit_vm_test_access::slot(jit, source_va, token_a);
     const auto retained_b = cvm2::jit::jit_vm_test_access::slot(jit, source_va, token_b);
-    check(retained_a[0] == source_va && retained_a[1] == token_a && retained_a[2] != 0 &&
-              retained_b[0] == source_va && retained_b[1] == token_b && retained_b[2] != 0,
-          "A/B/A retains both exact-token source PC slots");
+    check(retained_a[0] == source_va && retained_a[1] == token_a &&
+              retained_a[2] == epoch_a && retained_a[4] != 0 &&
+              retained_b[0] == source_va && retained_b[1] == token_b &&
+              retained_b[2] == epoch_b && retained_b[4] != 0,
+          "A/B/A retains both source PC slots at the shared mapping epoch");
     check_eq(jit.blocks_created(), b_blocks,
              "A return reuses resident physical blocks without retranslation");
     check_eq(jit.instructions_translated(), b_instructions,
@@ -150,11 +153,12 @@ CVMT_CASE(jit_context_switch_aba_reuses_physical_code_and_native_link) {
     // PC tag must reject it and execute the source JAL (to 0x2000), not the
     // target A JAL (back to 0x1000).
     std::uint64_t colliding_pc = source_va + 4;
-    while (cvm2::jit::jit_vm_test_access::index<jit_t>(colliding_pc, token_a) != index_a)
+        while (cvm2::jit::jit_vm_test_access::index<jit_t>(colliding_pc, token_a) != index_a)
         colliding_pc += 4;
     check(colliding_pc != source_va, "find a distinct PC with the same direct-map index");
     cvm2::jit::jit_vm_test_access::set_slot(
-        jit, source_va, token_a, colliding_pc, token_a, target_a_slot[2], target_a_slot[3]);
+        jit, source_va, token_a, colliding_pc, token_a, epoch_a, target_a_slot[3],
+        target_a_slot[4], target_a_slot[5]);
     jit.set_jit_stop_pc(0x2000);
     jit.regs().pc = source_va;
     check(!jit.jit_step(), "colliding PC slot is rejected and source executes");
@@ -234,7 +238,14 @@ CVMT_CASE(jit_sfence_invalidates_all_context_va_records_after_pte_change) {
     // Replace A's data leaf and execute a conservative global SFENCE.VMA.
     check(!mem.store_phys<std::uint64_t>(0x3000 + 16, pte_leaf(data_a_new_pa)),
           "modify A data PTE through physical memory");
+    const auto context_a_before_fence = mem.jit_context_id();
+    const auto epoch_before_fence = mem.jit_version();
     mem.bump_version();
+    const auto epoch_after_fence = mem.jit_version();
+    check_eq(mem.jit_context_id(), context_a_before_fence,
+             "global fence preserves the active stable context ID");
+    check(epoch_after_fence != epoch_before_fence,
+          "global fence advances the independent mapping epoch");
     jit.regs().pc = code_va;
     check(!jit.jit_step(), "A load executes after global SFENCE");
     check_eq(jit.regs().x.x[10], value_a_new,
@@ -250,12 +261,15 @@ CVMT_CASE(jit_vm_move_rebinds_context_token_and_runtime_pointers) {
     check(!source.mem().store_phys<std::uint64_t>(0x3000 + 8, pte_leaf(code_pa)), "move code leaf");
     check(!source.mem().store_phys<std::uint32_t>(code_pa, jal(0, 0)), "move loop instruction");
     set_ctx(source, 1);
-    const auto token = source.mem().jit_version();
+    const auto token = source.mem().jit_context_id();
+    const auto epoch = source.mem().jit_version();
     source.set_jit_stop_pc(code_va);
     source.regs().pc = code_va;
     jit_t moved{std::move(source)};
-    check_eq(moved.mem().jit_version(), token,
-             "jit_vm move preserves the active memory context token");
+    check_eq(moved.mem().jit_context_id(), token,
+             "jit_vm move preserves the active stable context ID");
+    check_eq(moved.mem().jit_version(), epoch,
+             "jit_vm move preserves the current mapping epoch");
     moved.set_jit_stop_pc(code_va);
     check(!moved.jit_step(), "moved JIT VM refreshes its new runtime context pointers");
     check(moved.blocks_created() != 0, "moved JIT VM safely creates its fresh PA code cache");

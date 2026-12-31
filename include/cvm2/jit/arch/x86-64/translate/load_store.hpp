@@ -87,6 +87,7 @@ namespace cvm2::jit::x86_64::translate {
         constexpr std::size_t off_valid = offsetof(va_table::entry, valid);
         constexpr std::size_t off_load_ok = offsetof(va_table::entry, load_ok);
         constexpr std::size_t off_store_ok = offsetof(va_table::entry, store_ok);
+        constexpr std::size_t off_context_id = offsetof(va_table::entry, context_id);
         static_assert(off_valid == off_permissions + 1 && off_load_ok == off_valid + 1 &&
                       off_store_ok == off_load_ok + 1,
                       "TLB fast-path bytes must be contiguous");
@@ -121,11 +122,11 @@ namespace cvm2::jit::x86_64::translate {
         e.and32_imm(r_idx, 0xfff); // page offset, retained through loads/stores
         e.shr_imm(r_ea, 12);       // VPN, retained for the exact-entry check
 
-        // Token-mixed direct mapping keeps same-VPN entries from resident
-        // address-space contexts in separate slots. The full VPN and token are
-        // still checked below, so an index collision can only cause a miss.
+        // Hash VPN and context identity into the slot. Full VPN/context/epoch
+        // tags are checked below; a collision can only cause a miss.
+        e.load_mem64(r_scratch, 13, offsetof(jit_run_context, context_id));
         e.mov_rr(r_tmp, r_ea);
-        e.xor_rr(r_tmp, 5); // cached ctx->tlb_version token
+        e.add_rr(r_tmp, r_scratch);
         e.and_rr(r_tmp, 14);
         e.imul_imm(r_tmp, r_tmp, entry_stride); // byte offset of the entry
         e.lea_base_index(r_entry, 3, r_tmp);
@@ -140,7 +141,12 @@ namespace cvm2::jit::x86_64::translate {
         tlb_patch[tlb_patches] = e.jcc_placeholder(0x85); // jne
         ++tlb_patches;
 
-        // e.version == ctx->tlb_version
+        // e.context_id == ctx->context_id (full-width identity check).
+        e.cmp_mem64_reg(r_entry, off_context_id, r_scratch);
+        tlb_patch[tlb_patches] = e.jcc_placeholder(0x85); // jne
+        ++tlb_patches;
+
+        // e.version == ctx->tlb_version (mapping epoch only).
         e.cmp_mem64_reg(r_entry, off_e_version, 5);
         tlb_patch[tlb_patches] = e.jcc_placeholder(0x85); // jne
         ++tlb_patches;

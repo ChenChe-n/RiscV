@@ -190,17 +190,15 @@ tests 按同样功能拆分：`tests/unit/jit/{cache,control,frontend,memory,arc
   **分支中断节流计数器修复**：外层不再前自减 `--timer_countdown_`，改在 `timer_countdown_ <= 1 || timer_dirty()` 时
   交给 `sample_irqs` 自身完成 `1→0` 自减并重置周期，消除无符号下溢回绕导致的 `refresh_timer` 永久停摆（旧 bug 在 Linux
   启动 `jiffies` 等待环卡死，新回归测试 `control_timer_irq_refresh` 在旧代码上验证必失败）。
-- **PC 分派缓存**：16K 槽（`pc_slot_bits=14`）×32B 直接映射 PC 表（正项存 `code.rx` 与 `body` 偏移，负项缓存 `raw` 指令字并靠
-  `code_epoch_` 在写代码页时失效）。PC 表容量/组相联实验实测收益微弱或负向（瓶颈主要为架构 `sfence.vma`/宿主写版本失效与
-  块代码缓存工作集），保持当前简单布局。
+- **PC 分派缓存**：16K 槽（`pc_slot_bits=14`）×48B 直接映射 PC 表，完整保存 context ID、mapping epoch、64-bit `code_epoch_` 与目标载荷。
+  相对旧 32B 槽增加 256 KiB；PA code cache 仍按物理地址键控。
 - **VA 表与 TLB**：`va_table` 类默认 256 项，`jit_vm` 实例化为 512 项（L1 友好）。x86-64 `translate/load_store.hpp` 实现计划 12A
   允许的 **refill 后继续块内**：对齐通过后 TLB miss 调 `ctx.tlb_retry_fn`（C++ `tlb_retry_refill`，走权威 `jit_query_page` 检查
   并要求 `info.version == ctx.tlb_version`、非空宿主直访页），成功则 `jmp rel32` 回指令起点重试（保证一次命中、不自旋），
   失败（MMIO/页故障/权限拒绝）才按 `exit_tlb_miss` 交解释器。对齐后因 4096 可被 1/2/4/8 整除不可能跨页，去掉了死代码跨页检查。
   RISC-V 宿主后端保持默认 12A TLB miss 退出（已用 qemu-riscv64 验证 123/123 与 31,501 检查全过）。
-- **上下文版本去重**：`cvm2::memory::set_ctx` 只在 `satp`/`level`/`data`/`sum`/`mxr` 实际变化时递增 `jit_generation`，消除无变化
-  同步（如同级陷入/返回或无关 CSR 写后的 `sync`）对整张 JIT TLB/PC 缓存的误作废；真实 SATP/SFENCE.VMA 和显式宿主 `write_mapping()` 仍递增翻译失效代数，
-  普通宿主数据写与 DMA 只按物理代码范围通知，不清空地址翻译缓存。
+- **上下文 identity 与 mapping epoch**：两者独立且均为完整 64-bit 标签。`set_ctx` 只选择包含 SATP mode/root/ASID placeholder、代码/数据特权级、SUM、MXR 的稳定 context ID；切换不推进 mapping epoch。256 项、24 B/项的精确 registry 为 6,192 B，LRU 淘汰后永不复用旧 ID。`bump_version()` 兼容地推进全局 mapping epoch；`invalidate_translation(jit_sfence_scope)` 是唯一 SFENCE 入口，T2 对所有范围保守全局递增。映射、PMP 与 SFENCE 让各上下文的 VA 记录统一过期；普通宿主数据写与 DMA 只按物理代码范围通知，不推进 mapping epoch。
+- **VA/native 布局**：`va_table::entry` 与 JALR 二级记录均为 48 B，分别比旧 40 B 多 8 B；默认 256 项表多 2 KiB，`jit_vm` 的 512 项表多 4 KiB。native direct link 也独立比较 context ID、mapping epoch。`jit_run_context` 在既有字段后追加 8 B context ID，不移动旧字段偏移。MinGW GNU 14.2 下，裸 `memory<rv32i>` 为 72 B、`memory<rv64i, sv39>` 为 7,000 B、受保护裸 `memory<rv64i, mode_s>` 为 6,688 B、Sv39+S+U 为 7,424 B。
 - **代码体积与编码**：x86-64 编码采用 disp8 偏移、短立即数形式与 `C7` 64 位立即数存储；访存序列共享单一弹栈 `ret` 尾并合并
   `permissions+valid` 一次 16 位读单分支检查。`prologue`/`prologue_dispatch` 精简为 22B/26B（自零化 `xor` 与直接内存间接跳）。
   访存指令机器码较初始版减少近一半。多次实验证明逐指令入口桩或跨指令写直达寄存器缓存会因代码膨胀在 Linux 负载净退步，已回退。

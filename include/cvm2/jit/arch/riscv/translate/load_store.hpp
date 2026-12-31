@@ -49,6 +49,7 @@ namespace cvm2::jit::riscv::translate {
         const std::size_t tlb_entries_off = offsetof(jit_run_context, tlb_entries);
         const std::size_t tlb_count_off = offsetof(jit_run_context, tlb_count);
         const std::size_t tlb_version_off = offsetof(jit_run_context, tlb_version);
+        const std::size_t context_id_off = offsetof(jit_run_context, context_id);
         const std::size_t store_pa_off = offsetof(jit_run_context, store_pa);
         const std::size_t store_len_off = offsetof(jit_run_context, store_len);
 
@@ -56,6 +57,7 @@ namespace cvm2::jit::riscv::translate {
         // a0-a5. Keep the effective address live in a5 across the lookup.
         constexpr unsigned t0 = abi_traits::tmp0;
         constexpr unsigned t1 = abi_traits::tmp1;
+        constexpr unsigned t2 = abi_traits::tmp2;
         constexpr unsigned a0 = 10, a1 = 11, a2 = 12, a3 = 13, a4 = 14, a5 = 15;
 
         // EA = x[rs1] + sign-extended immediate.
@@ -78,17 +80,16 @@ namespace cvm2::jit::riscv::translate {
         e.load_imm(t1, 4096);
         boundary_branches[boundary_count++] = e.branch_ltu(t1, t0);
 
-        // Token-mixed direct mapping keeps same-VPN entries from resident
-        // address-space contexts in separate slots. Full VPN/token checks below
-        // make any index collision a miss, never a wrong translation.
-        std::size_t tlb_branches[5];
+        // Hash VPN and context identity for slot selection; full tags below
+        // reject collisions and validate mapping_epoch independently.
+        std::size_t tlb_branches[6];
         unsigned tlb_count = 0;
         e.shift_right_imm(a0, a5, 12);                      // vpn
         e.load_context(t0, tlb_count_off);
         e.add_imm(t0, t0, -1);
-        e.load_context(t1, tlb_version_off);                // current context token
-        e.add_imm(a1, a0, 0);
-        e.xor_rr(a1, t1);
+        e.load_context(t1, tlb_version_off);                // global mapping epoch
+        e.load_context(t2, context_id_off);                 // stable context identity
+        e.add_rr3(a1, a0, t2);
         e.and_rr3(a1, a1, t0);                              // slot
         e.load_imm(t0, sizeof(va_table::entry));
         e.mul_rr3(a1, a1, t0);                              // slot * sizeof(entry)
@@ -99,6 +100,8 @@ namespace cvm2::jit::riscv::translate {
         tlb_branches[tlb_count++] = e.branch_eq(t0, 0);
         e.load_host(t0, a2, offsetof(va_table::entry, vpn), 3);        // ld
         tlb_branches[tlb_count++] = e.branch_ne(t0, a0);
+        e.load_host(t0, a2, offsetof(va_table::entry, context_id), 3); // ld
+        tlb_branches[tlb_count++] = e.branch_ne(t0, t2);
         e.load_host(t0, a2, offsetof(va_table::entry, version), 3);    // ld
         tlb_branches[tlb_count++] = e.branch_ne(t0, t1);
         e.load_host(t0, a2, offsetof(va_table::entry, permissions), 4); // lbu

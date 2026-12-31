@@ -116,7 +116,7 @@ namespace cvm2::jit::x86_64::translate {
             site.seq_off = e.offset();
             site.patch_target_va_off = e.movabs_imm64(rax, 0);
             e.cmp_rr(rax, r11);
-            std::array<std::size_t, 4> fail_jumps{};
+            std::array<std::size_t, 5> fail_jumps{};
             std::size_t fail_jump_count = 0;
             std::size_t va_mismatch = 0;
             std::size_t probe_at = 0;
@@ -128,7 +128,11 @@ namespace cvm2::jit::x86_64::translate {
             e.test_rr(rax, rax);
             fail_jumps[fail_jump_count++] = cache_enabled ? e.jcc_placeholder(0x84)
                                                            : e.jcc8_placeholder(0x84);
-            site.patch_mapping_token_off = e.movabs_imm64(rcx, 0);
+            site.patch_context_id_off = e.movabs_imm64(rcx, 0);
+            e.cmp_mem64_reg(13, c.context_id, rcx);
+            fail_jumps[fail_jump_count++] = cache_enabled ? e.jcc_placeholder(0x85)
+                                                           : e.jcc8_placeholder(0x85);
+            site.patch_mapping_epoch_off = e.movabs_imm64(rcx, 0);
             e.cmp_mem64_reg(13, c.tlb_version, rcx);
             fail_jumps[fail_jump_count++] = cache_enabled ? e.jcc_placeholder(0x85)
                                                            : e.jcc8_placeholder(0x85);
@@ -169,6 +173,9 @@ namespace cvm2::jit::x86_64::translate {
                 e.cmp_mem64_reg(rax, cvm2::jit::block_version_header_off, rcx);
                 const auto s3 = e.jcc_placeholder(0x85);
                 e.load_mem64(rcx, 8, 32);
+                e.cmp_mem64_reg(13, c.context_id, rcx);
+                const auto s_ctx = e.jcc_placeholder(0x85);
+                e.load_mem64(rcx, 8, 40);
                 e.cmp_mem64_reg(13, c.tlb_version, rcx);
                 const auto s4 = e.jcc_placeholder(0x85);
                 e.load_mem64(r10, 8, 24);
@@ -177,6 +184,7 @@ namespace cvm2::jit::x86_64::translate {
                 e.patch_rel32(s1, next_at);
                 e.patch_rel32(s2, next_at);
                 e.patch_rel32(s3, next_at);
+                e.patch_rel32(s_ctx, next_at);
                 e.patch_rel32(s4, next_at);
                 e.add_imm(8, static_cast<std::int32_t>(cvm2::jit::native_link_cache_entry_bytes));
                 e.dec64(9);

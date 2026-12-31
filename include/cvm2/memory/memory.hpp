@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <optional>
 #include <type_traits>
 
 #include "cvm2/core/port.hpp"
@@ -40,26 +41,23 @@ namespace cvm2 {
         /// LRU eviction or global mapping/PMP invalidation.
         class jit_context_registry {
         public:
-            static constexpr std::size_t capacity = 8;
+            static constexpr std::size_t capacity = 256;
 
-            std::uint64_t select(std::uint64_t epoch, std::uint64_t pmp,
-                                 std::uint64_t satp, std::uint16_t variant) noexcept {
-                if (!scope_valid_ || epoch_ != epoch || pmp_ != pmp) {
-                    clear_entries();
-                    epoch_ = epoch;
-                    pmp_ = pmp;
-                    scope_valid_ = true;
+            std::uint64_t select(std::uint64_t satp, std::uint16_t asid,
+                                 std::uint16_t variant) noexcept {
+                if (active_valid_) {
+                    const auto& active_entry = entries_[active_index_];
+                    if (active_entry.valid && active_entry.satp == satp &&
+                        active_entry.asid == asid && active_entry.variant == variant)
+                        return active_entry.token;
                 }
-                if (active_valid_ && active_satp_ == satp && active_variant_ == variant)
-                    return active_token_;
-                active_satp_ = satp;
-                active_variant_ = variant;
                 for (auto& e : entries_) {
-                    if (e.valid && e.satp == satp && e.variant == variant) {
+                    if (e.valid && e.satp == satp && e.asid == asid &&
+                        e.variant == variant) {
                         touch(e);
-                        active_token_ = e.token;
+                        active_index_ = static_cast<std::size_t>(&e - entries_.data());
                         active_valid_ = true;
-                        return active_token_;
+                        return e.token;
                     }
                 }
                 entry* victim = nullptr;
@@ -73,20 +71,32 @@ namespace cvm2 {
                 }
                 const std::uint64_t token = issue_token();
                 for (auto& e : entries_)
-                    if (e.valid)
+                    if (e.valid && &e != victim)
                         ++e.rank;
-                *victim = entry{satp, token, variant, 0, true};
-                active_token_ = token;
+                *victim = entry{satp, token, asid, variant, 0, true};
+                active_index_ = static_cast<std::size_t>(victim - entries_.data());
                 active_valid_ = true;
                 return token;
             }
 
-            std::uint64_t active(std::uint64_t epoch, std::uint64_t pmp) noexcept {
-                if (active_valid_ && scope_valid_ && epoch_ == epoch && pmp_ == pmp)
-                    return active_token_;
-                // An epoch or PMP change invalidates every address-space and
-                // permission variant. Reissue only the currently active key.
-                return select(epoch, pmp, active_satp_, active_variant_);
+            std::uint64_t active() const noexcept {
+                return active_valid_ ? entries_[active_index_].token : 0;
+            }
+
+            std::uint64_t mapping_epoch(std::uint64_t generation,
+                                        std::uint64_t pmp) noexcept {
+                if (!epoch_source_valid_) {
+                    epoch_generation_ = generation;
+                    epoch_pmp_ = pmp;
+                    epoch_source_valid_ = true;
+                } else if (epoch_generation_ != generation || epoch_pmp_ != pmp) {
+                    epoch_generation_ = generation;
+                    epoch_pmp_ = pmp;
+                    if (next_epoch_ == (std::numeric_limits<std::uint64_t>::max)())
+                        std::terminate();
+                    ++next_epoch_;
+                }
+                return next_epoch_;
             }
 
             static constexpr std::size_t storage_bytes() noexcept {
@@ -97,6 +107,7 @@ namespace cvm2 {
             struct entry {
                 std::uint64_t satp = 0;
                 std::uint64_t token = 0;
+                std::uint16_t asid = 0;
                 std::uint16_t variant = 0;
                 std::uint8_t rank = 0;
                 bool valid = false;
@@ -109,12 +120,6 @@ namespace cvm2 {
                     if (e.valid && &e != &selected && e.rank < old_rank)
                         ++e.rank;
                 selected.rank = 0;
-            }
-
-            void clear_entries() noexcept {
-                for (auto& e : entries_)
-                    e.valid = false;
-                active_valid_ = false;
             }
 
             std::uint64_t issue_token() noexcept {
@@ -132,13 +137,12 @@ namespace cvm2 {
             }
 
             std::array<entry, capacity> entries_{};
-            std::uint64_t epoch_ = 0;
-            std::uint64_t pmp_ = 0;
             std::uint64_t next_token_ = 1;
-            std::uint64_t active_satp_ = 0;
-            std::uint64_t active_token_ = 0;
-            std::uint16_t active_variant_ = 0;
-            bool scope_valid_ = false;
+            std::uint64_t epoch_generation_ = 0;
+            std::uint64_t epoch_pmp_ = 0;
+            std::uint64_t next_epoch_ = 1;
+            std::size_t active_index_ = 0;
+            bool epoch_source_valid_ = false;
             bool active_valid_ = false;
         };
 
@@ -217,8 +221,10 @@ namespace cvm2 {
         struct jit_page_info {
             std::uint64_t pa_page = 0;
             std::byte* host_page = nullptr;
-            std::uint64_t version = 0;
+            std::uint64_t version = 0; // global mapping epoch
+            std::uint64_t context_id = 0;
             std::uint8_t permissions = 0;
+            bool pte_global = false; // reserved for scoped TLB invalidation
         };
         using base_t::fetch;
         using base_t::load;
@@ -337,7 +343,7 @@ namespace cvm2 {
             auto* host = base_t::jit_host_ptr(page);
             if (host == nullptr)
                 return false;
-            out = {page, host, jit_version(), permissions};
+            out = {page, host, jit_version(), jit_context_id(), permissions, false};
             return true;
         }
 
@@ -345,11 +351,30 @@ namespace cvm2 {
             if constexpr (has_context_tokens) {
                 auto& state = const_cast<context_state_t&>(
                     static_cast<const context_state_t&>(*this));
-                return state.active(base_t::jit_generation(), base_t::pmp_generation());
+                return state.mapping_epoch(base_t::jit_generation(), base_t::pmp_generation());
             } else {
                 return base_t::jit_generation() ^
                        (base_t::pmp_generation() * 0x9E37'79B9'7F4A'7C15ull);
             }
+        }
+
+        std::uint64_t jit_context_id() const noexcept {
+            if constexpr (has_context_tokens) {
+                const auto token = static_cast<const context_state_t&>(*this).active();
+                return token != 0 ? token : 1;
+            } else {
+                return 1;
+            }
+        }
+
+        std::uint64_t jit_translation_stamp(std::uint64_t context_id, std::uint64_t va,
+                                            bool pte_global = false) const noexcept {
+            // T2 deliberately keeps SFENCE global. The parameters are the stable
+            // extension point for T3 scoped generations and PTE-global handling.
+            (void)context_id;
+            (void)va;
+            (void)pte_global;
+            return jit_version();
         }
 
         /// 特权级变化会翻转 PMP 判定，JIT 条目因此作废；分页配置的
@@ -513,6 +538,20 @@ namespace cvm2 {
             base_t::jit_bump_generation();
         }
 
+        struct jit_sfence_scope {
+            std::optional<std::uint64_t> va{};
+            std::optional<std::uint16_t> asid{};
+            bool include_global = true;
+        };
+
+        void invalidate_translation(const jit_sfence_scope& scope) noexcept
+            requires requires { std::declval<base_t&>().bump_version(); }
+        {
+            // T2 intentionally treats every scope as a global invalidation.
+            (void)scope;
+            bump_version();
+        }
+
         void set_ctx(const detail::memory::mmu_ctx& ctx) noexcept
             requires requires(base_t& b) { b.set_ctx(ctx); }
         {
@@ -546,8 +585,8 @@ namespace cvm2 {
                 (((mode_variant(code) * 3u + mode_variant(data)) * 2u +
                   static_cast<unsigned>(sum)) * 2u) + static_cast<unsigned>(mxr));
             auto& state = static_cast<context_state_t&>(*this);
-            (void)state.select(base_t::jit_generation(), base_t::pmp_generation(),
-                               satp, variant);
+            constexpr std::uint16_t asid = 0; // SATP ASID is not implemented in T2.
+            (void)state.select(satp, asid, variant);
         }
 
         static constexpr std::uint64_t cbo_page_mask = (1ull << 44) - 1;

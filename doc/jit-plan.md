@@ -70,9 +70,15 @@
   继续的优化选项。
 - TLB 条目校验：版本号、VPN、有效位、R/W/X、U/S/SUM/MXR、PMP、普通可直访 RAM
   （非 MMIO/设备）、宿主页指针非空；命中至少重查版本号与权限位。
-- SATP 写、SFENCE.VMA、特权/SUM/MXR/PMP 变化由解释器处理并统一递增 JIT TLB 版本；
-  JIT 私有 VA→PA 表每个条目携带解析时版本号，C++ 与机器码查找都强制比对当前版本，因此版本递增时
-  旧条目即刻全部逻辑失效、按需被新条目覆盖，**不在版本变更热路径做 O(N) 全表 `clear()` 循环**（CPU `reset()` 仍保留全表清空）。
+- JIT translation tags are two independent 64-bit values: a stable context ID
+  (SATP mode/root/ASID placeholder plus code/data privilege, SUM, and MXR) and a
+  global mapping epoch. Context switches retain resident IDs; a 256-entry exact
+  registry evicts by LRU and issues a fresh ID after eviction. `bump_version()`
+  remains the compatible global invalidation primitive, while
+  `invalidate_translation(jit_sfence_scope)` is the single SFENCE entry. T2
+  conservatively bumps the global mapping epoch for every scope. PMP generation,
+  mapping changes, and SFENCE therefore make old VA entries fail their full epoch
+  tag without an O(N) clear; `reset()` still clears the table.
 - helper 调用成功后是否继续块内：仅复杂纯计算 helper 可继续；任何可能修改
   PC/CSR/特权/中断使能/页表的指令按非 JIT 提前退出。故障指令由解释器重新执行交付
   精确陷阱，JIT 计数不含未退休的故障指令。
@@ -87,10 +93,21 @@
     页；有效 TLB 条目的 `host_page` 因而保证非空，load/store 命中路径不再单独做空指针分支。
   - x86-64 入口（prologue）把 `ctx.tlb_entries`/`ctx.tlb_version`/`ctx.tlb_mask` 分别常驻在
     callee-save 的 RBX/RBP/R14（每次 C++ 入口重新装载、退出恢复调用者值），load/store 快路径
-    直接用寄存器寻址 TLB 表并比较版本；`va_table::entry` 仍是 40 字节，在保留填充中派生
-    `load_ok`/`store_ok` 字节（`insert` 时按权限生成、`clear()` 清零），权限检查由 16 位掩码
+    直接用寄存器寻址 TLB 表并比较完整 context ID 与 mapping epoch；`va_table::entry` 是 48 字节，
+    新增 8 字节 context ID，并保留 `load_ok`/`store_ok` 字节（`insert` 时按权限生成、`clear()` 清零），权限检查由 16 位掩码
     4 条指令缩成单条 `cmp byte [entry+load_ok/store_ok], 0; je`。分支条件第二操作数直接用内存
     操作数比较，压缩分支（C.BEQZ/C.BNEZ）用 `test` 代替清零寄存器比较。
+  - Layout impact: the 512-entry VA table adds 4 KiB (40→48 B/entry); the 16K PC
+    dispatch slots grow by 256 KiB (32→48 B/slot); each native direct/JALR
+    snapshot grows by 8 B (40→48 B). `jit_run_context` appends one 8-byte ID at
+    offset 184, preserving earlier offsets. The resident context registry is
+    6,192 B (256×24 B plus metadata); plain bare/no-PMP `memory<rv32i>` remains
+    72 B. MinGW GNU 14.2 measured `sizeof(memory<rv64i, sv39>) == 7,000 B`,
+    `sizeof(memory<rv64i, mode_s>) == 6,688 B`, and the Sv39 S/U configuration
+    at 7,424 B. Generated load/store paths add context-ID load/check and hash work;
+    native links add two full-width tag comparisons. Code-size impact is therefore
+    per emitted load/store or native-link site, while the exact emitted byte delta
+    depends on backend encoding and link-cache mode.
   - 动态指令混合与宿主寄存器缓存（2026-12-30）：实测 200M Linux 负载中压缩指令约 40.7%，ALU/word 约 57%，
     x15/x14 为最热客户机寄存器（各占 rd/rs1 前列）。x86-64 入口把 guest x15→RSI、x14→RDI（Win64 均为
     callee-saved；SysV 在 math helper 与 TLB retry 调用前后显式保存/恢复 RSI/RDI），prologue 从 x[] 装载、

@@ -62,8 +62,8 @@ namespace {
         jit_run_context ctx{};
         env() {
             page_flags.fill(1);
-            vt.insert(kVa, kPpn << 12, kVersion, kRwx, page.data());
             ctx.x = x;
+            insert(kVa, kPpn << 12, kVersion, kRwx, page.data());
             ctx.tlb_entries = vt.data();
             ctx.tlb_count = vt.size();
             ctx.tlb_mask = vt.mask();
@@ -72,8 +72,12 @@ namespace {
             ctx.page_code_flags = page_flags.data();
             ctx.page_code_flag_count = page_flags.size();
         }
+        void insert(std::uint64_t va, std::uint64_t pa, std::uint64_t epoch,
+                    std::uint8_t permissions, std::byte* host) {
+            vt.insert(va, pa, ctx.context_id, epoch, permissions, host);
+        }
         std::size_t slot_index() const noexcept {
-            return static_cast<std::size_t>(((kVa >> 12) ^ kVersion) & vt.mask());
+            return static_cast<std::size_t>(((kVa >> 12) + ctx.context_id) & vt.mask());
         }
         va_table::entry& slot() noexcept { return vt.data()[slot_index()]; }
     };
@@ -81,7 +85,7 @@ namespace {
     // Remap the test VA to a small physical page number (kDataPpn) so that the
     // page_code_flags array only needs a handful of bytes.
     void map_small_data_page(env& e) {
-        e.vt.insert(kVa, kDataPpn << 12, kVersion, kRwx, e.page.data());
+        e.insert(kVa, kDataPpn << 12, kVersion, kRwx, e.page.data());
     }
 
     decoded_instruction load_inst(std::uint8_t funct3, unsigned rd, std::int64_t imm,
@@ -290,7 +294,7 @@ CVMT_CASE(jit_x64_load_tlb_miss_exits_at_instruction) {
     }
     { // read permission denied (write|execute only)
         env e;
-        e.vt.insert(kVa, kPpn << 12, kVersion,
+        e.insert(kVa, kPpn << 12, kVersion,
                     static_cast<std::uint8_t>(va_table::write | va_table::execute), e.page.data());
         e.x[1] = kVa + 0x40;
         run_scenario(e, load_inst(3, 3, 0), 4);
@@ -298,7 +302,7 @@ CVMT_CASE(jit_x64_load_tlb_miss_exits_at_instruction) {
     }
     { // read-only entry is accepted by load permission byte
         env e;
-        e.vt.insert(kVa, kPpn << 12, kVersion, va_table::read, e.page.data());
+        e.insert(kVa, kPpn << 12, kVersion, va_table::read, e.page.data());
         e.x[1] = kVa + 0x40;
         run_scenario(e, load_inst(3, 3, 0), 4);
         check_eq(e.x[3], expected_load(e.page, 0x40, 8, false),
@@ -307,7 +311,7 @@ CVMT_CASE(jit_x64_load_tlb_miss_exits_at_instruction) {
     }
     { // index collision with a different VPN in the same slot
         env e;
-        e.vt.insert(kVa + (std::uint64_t{64} << 12), kPpn << 12, kVersion, kRwx, e.page.data());
+        e.insert(kVa + (std::uint64_t{64} << 12), kPpn << 12, kVersion, kRwx, e.page.data());
         e.x[1] = kVa + 0x40;
         run_scenario(e, load_inst(3, 3, 0), 4);
         check_load_bailed(e, exit_tlb_miss);
@@ -467,7 +471,7 @@ CVMT_CASE(jit_x64_store_tlb_miss_is_atomic) {
         env e;
         prepare(e);
         const auto before = snapshot(e.page);
-        e.vt.insert(kVa, kPpn << 12, kVersion,
+        e.insert(kVa, kPpn << 12, kVersion,
                     static_cast<std::uint8_t>(va_table::read | va_table::execute), e.page.data());
         run_scenario(e, store_inst(3, 2, 0), 4);
         check_store_bailed(e, exit_tlb_miss, before);
@@ -666,7 +670,7 @@ CVMT_CASE(jit_x64_store_continue_then_load_and_alu) {
     map_small_data_page(e);
     aligned_page load_page;
     fill_pattern(load_page);
-    e.vt.insert(kLoadVa, kLoadPpn << 12, kVersion, kRwx, load_page.data());
+    e.insert(kLoadVa, kLoadPpn << 12, kVersion, kRwx, load_page.data());
     e.x[1] = kVa + 0x80;
     e.x[2] = data;
     e.x[4] = kLoadVa + 0x40;
