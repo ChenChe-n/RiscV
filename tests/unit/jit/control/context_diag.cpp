@@ -179,4 +179,30 @@ CVMT_CASE(jit_context_diag_vm_fallback_and_dispatch_counters) {
     check(empty_output.str().empty(), "disabled counter dump has no output");
 }
 
+CVMT_CASE(jit_context_diag_shared_system_semantics_count_once) {
+    diag_vm jit(0x20000);
+    auto& mem = jit.mem();
+    check(mem.store_phys<std::uint32_t>(0, sfence(0, 0)) == nullptr,
+          "write legal SFENCE for JIT fast path");
+    check(mem.store_phys<std::uint32_t>(4, sfence(0, 0, 1)) == nullptr,
+          "write trapping SFENCE for SYSTEM replay");
+
+    jit.regs().pc = 0;
+    check(jit.jit_step() == nullptr, "legal SFENCE executes through shared JIT semantics");
+    auto& s = jit.debug().context_diag.value;
+    check(s.sfence_vma == 1 && s.sfence_all_va == 1 && s.sfence_all_asid == 1,
+          "valid shared SFENCE increments diagnostic counters exactly once");
+    check(jit.jit_fallbacks() == 0, "valid fast-path SFENCE does not fall back");
+
+    jit.regs().pc = 4;
+    (void)jit.jit_step();
+    std::uint64_t cause = 0;
+    check(jit.regs().csr.read(cvm2::detail::reg::csr_addr::mcause, cause) && cause == 2,
+          "illegal SFENCE traps through SYSTEM replay");
+    check(s.sfence_vma == 1,
+          "trapping shared SFENCE does not increment valid-execution counters");
+    check(s.system_csr_fallbacks == 1 && jit.jit_fallbacks() == 1,
+          "direct trap replay is counted once as a SYSTEM fallback");
+}
+
 int main(int argc, char** argv) { return cvm2test::main_all(argc, argv); }
