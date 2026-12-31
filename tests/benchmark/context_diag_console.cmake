@@ -38,6 +38,62 @@ string(REPLACE
 if(_ctx_diag_console_text STREQUAL _ctx_diag_before)
     message(FATAL_ERROR "Could not add final CTXDIAG snapshot")
 endif()
+
+set(_ctx_diag_pt_helper [=[
+static void write_context_diag_pt(std::ostream& out, const auto& mem) {
+    const auto& s = mem.page_table_tracking_counters();
+    out << "CTXPT sfence_total=" << s.sfence_total
+        << " clean_elided=" << s.clean_elided
+        << " dirty_forced_global=" << s.dirty_forced_global
+        << " unknown_forced_global=" << s.unknown_forced_global
+        << " scope_forced_global=" << s.scope_forced_global
+        << " global_bumps_avoided=" << s.global_bumps_avoided
+        << " global_bumps_forced=" << s.global_bumps_forced
+        << " pt_pages_marked=" << s.pt_pages_marked
+        << " observer_failures=" << s.observer_failures;
+    constexpr const char* source_names[] = {
+        "guest_va", "store_phys", "host_write", "mapping_write", "cmo",
+        "jit_inline", "borrowed", "unknown", "device_dma"};
+    for (std::size_t i = 0; i < s.writes_by_source.size(); ++i)
+        out << " writes_" << source_names[i] << '=' << s.writes_by_source[i];
+    out << '\n';
+}
+]=])
+set(_ctx_diag_before "${_ctx_diag_console_text}")
+string(REPLACE
+    "} // namespace\n\nint main(int argc, char** argv) {"
+    "} // namespace\n\n${_ctx_diag_pt_helper}\nint main(int argc, char** argv) {"
+    _ctx_diag_console_text "${_ctx_diag_console_text}")
+if(_ctx_diag_console_text STREQUAL _ctx_diag_before)
+    message(FATAL_ERROR "Could not add optional T4 counter writer")
+endif()
+
+set(_ctx_diag_before "${_ctx_diag_console_text}")
+string(REPLACE
+    "auto& m       = *m_owner;"
+    "auto& m       = *m_owner;\n    const bool pt_tracking = std::getenv(\"CVM_CONSOLE_PT_TRACKING\") != nullptr;\n    if (pt_tracking && !m.enable_page_table_write_tracking()) {\n        std::fprintf(stderr, \"Could not enable page-table write tracking\\n\");\n        return 1;\n    }"
+    _ctx_diag_console_text "${_ctx_diag_console_text}")
+if(_ctx_diag_console_text STREQUAL _ctx_diag_before)
+    message(FATAL_ERROR "Could not add optional T4 tracking opt-in")
+endif()
+
+set(_ctx_diag_before "${_ctx_diag_console_text}")
+string(REPLACE
+    "cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n#ifdef CVM_CONSOLE_DEBUG_STATS"
+    "cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n                if (pt_tracking) write_context_diag_pt(std::cerr, m.mem());\n#ifdef CVM_CONSOLE_DEBUG_STATS"
+    _ctx_diag_console_text "${_ctx_diag_console_text}")
+if(_ctx_diag_console_text STREQUAL _ctx_diag_before)
+    message(FATAL_ERROR "Could not add optional periodic T4 counter snapshot")
+endif()
+
+set(_ctx_diag_before "${_ctx_diag_console_text}")
+string(REPLACE
+    "    cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n    return 0;"
+    "    cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n    if (pt_tracking) write_context_diag_pt(std::cerr, m.mem());\n    return 0;"
+    _ctx_diag_console_text "${_ctx_diag_console_text}")
+if(_ctx_diag_console_text STREQUAL _ctx_diag_before)
+    message(FATAL_ERROR "Could not add final optional T4 counter snapshot")
+endif()
 file(WRITE "${_ctx_diag_console_src}" "${_ctx_diag_console_text}")
 
 if(WIN32)

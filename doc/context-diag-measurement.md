@@ -61,6 +61,13 @@ global bumps. `sfence_observer_callbacks` counts only SFENCE callbacks; PT mirro
 callbacks are not included. Use both the CTXDIAG snapshot and T4 counter snapshot
 for a complete measurement.
 
+The generated console keeps page-table tracking disabled by default. To opt in
+for a T4-on run, set `CVM_CONSOLE_PT_TRACKING=1`; the console enables tracking
+before loading or stepping the guest and emits cumulative `CTXPT` lines beside
+the `CTXDIAG` samples and at normal exit. Each `CTXPT` line includes the complete
+counter snapshot, including writes by source. For T4-off runs, leave the variable
+unset; CTXDIAG output remains available and no CTXPT lines are emitted.
+
 The authoritative bitmap costs one byte per physical 4 KiB memory page, and
 each paged memory object adds a 16-byte walk-observer bridge. JIT page mirrors
 reuse the existing page-code flag bytes. Disabling tracking after activation
