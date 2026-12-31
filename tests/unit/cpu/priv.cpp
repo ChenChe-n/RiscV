@@ -28,6 +28,8 @@ namespace {
 
     using vm_t = cvm2::test_vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr, isa::zifencei,
                          isa::mode_s, isa::mode_u, isa::sv39>;
+    using csr_vm = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
+                            isa::zifencei, isa::mode_s, isa::mode_u, isa::sv39>;
 
 
 
@@ -57,6 +59,11 @@ namespace {
     }
     constexpr std::uint32_t csrrs(std::uint8_t rd, std::uint16_t csr, std::uint8_t rs1) {
         return i_type(0x73, rd, 2, rs1, csr);
+    }
+    constexpr std::uint32_t csrrwi(std::uint8_t rd, std::uint16_t csr, std::uint8_t zimm) {
+        return (static_cast<std::uint32_t>(csr) << 20) |
+               (static_cast<std::uint32_t>(zimm & 0x1F) << 15) | (5u << 12) |
+               (static_cast<std::uint32_t>(rd) << 7) | 0x73u;
     }
     constexpr std::uint32_t addi(std::uint8_t rd, std::uint8_t rs1, std::int32_t imm) {
         return i_type(0x13, rd, 0, rs1, imm);
@@ -1022,6 +1029,126 @@ CVMT_CASE(privileged_instructions) {
             m.regs().pc = static_cast<decltype(m.regs().pc)>(m_code);
             m.step();
             check(m.pc() == m_code + 0x100, "机器模式执行 MRET 应跳到 mepc");
+        }
+    }
+
+    CVMT_CASE(satp_instruction_warl_asid_and_readback) {
+        csr_vm m{mem_size};
+        allow_all(m);
+        constexpr std::uint64_t asid = 0xA55Au;
+        constexpr std::uint64_t root_ppn = root >> 12;
+        constexpr std::uint64_t sv39 = (std::uint64_t{8} << 60) | (asid << 44) | root_ppn;
+        constexpr std::uint64_t bare_asid = (std::uint64_t{0x1234} << 44) | 0x23456u;
+        constexpr std::uint64_t max_asid = (std::uint64_t{0xFFFF} << 44) | 0x34567u;
+        constexpr std::uint8_t unsupported_modes[] = {1, 2, 3, 4, 5, 6, 7,
+                                                       9, 10, 11, 12, 13, 14, 15};
+        constexpr unsigned unsupported_mode_count =
+            sizeof(unsupported_modes) / sizeof(unsupported_modes[0]);
+        std::uint64_t pc = m_code;
+
+        put_phys(m, pc, {csrrw(6, csr_satp, 1)});
+        pc += 4;
+        for (unsigned i = 0; i < unsupported_mode_count; ++i) {
+            put_phys(m, pc, {csrrw(6, csr_satp, 1)});
+            pc += 4;
+        }
+        put_phys(m, pc, {csrrs(7, csr_satp, 0)}); pc += 4;
+        put_phys(m, pc, {csrrw(6, csr_satp, 2)}); pc += 4;
+        put_phys(m, pc, {csrrs(7, csr_satp, 0)}); pc += 4;
+        put_phys(m, pc, {csrrw(6, csr_satp, 3)}); pc += 4;
+        put_phys(m, pc, {csrrs(7, csr_satp, 0)}); pc += 4;
+        put_phys(m, pc, {csrrwi(6, csr_satp, 0)}); pc += 4;
+        put_phys(m, pc, {csrrs(7, csr_satp, 0)});
+
+        m.regs().x.st(1, sv39);
+        m.regs().x.st(2, bare_asid);
+        m.regs().x.st(3, max_asid);
+        m.regs().pc = m_code;
+        check(!m.step(), "CSRRW writes supported Sv39 satp without trapping");
+        check(m.pc() == m_code + 4, "supported Sv39 CSRRW advances PC");
+        check(get_csr(m, csr_satp) == sv39, "supported Sv39 CSRRW preserves ASID and PPN");
+        check(m.mem().ctx().satp == sv39, "supported Sv39 CSRRW synchronizes memory context");
+
+        const auto generation = m.mem().jit_version();
+        for (unsigned i = 0; i < unsupported_mode_count; ++i) {
+            const std::uint64_t unsupported = (std::uint64_t{unsupported_modes[i]} << 60) |
+                                              (std::uint64_t{0x4321} << 44) | 0x54321u;
+            m.regs().x.st(1, unsupported);
+            const auto current_pc = m.pc();
+            check(!m.step(), "unsupported MODE CSRRW succeeds without trapping");
+            check(m.pc() == current_pc + 4, "unsupported MODE CSRRW advances PC");
+            check(m.regs().x.ld(6) == sv39, "unsupported MODE CSRRW returns old satp");
+            check(get_csr(m, csr_satp) == sv39, "unsupported MODE CSRRW leaves all satp fields unchanged");
+            check(m.mem().ctx().satp == sv39, "unsupported MODE CSRRW leaves memory context unchanged");
+            check(m.mem().jit_version() == generation,
+                  "unsupported MODE CSRRW leaves translation generation unchanged");
+        }
+
+        auto current_pc = m.pc();
+        check(!m.step(), "CSRRS reads back satp without trapping");
+        check(m.regs().x.ld(7) == sv39, "CSRRS reads back full Sv39 satp");
+
+        m.regs().x.st(2, bare_asid);
+        current_pc = m.pc();
+        check(!m.step(), "CSRRW writes Bare satp with nonzero ASID");
+        check(m.pc() == current_pc + 4, "Bare CSRRW advances PC");
+        check(get_csr(m, csr_satp) == bare_asid, "Bare mode retains implemented ASID and PPN");
+        current_pc = m.pc();
+        check(!m.step() && m.regs().x.ld(7) == bare_asid,
+              "CSRRS reads back Bare satp including ASID");
+
+        m.regs().x.st(3, max_asid);
+        current_pc = m.pc();
+        check(!m.step(), "CSRRW writes maximum RV64 ASID");
+        check(get_csr(m, csr_satp) == max_asid, "RV64 ASIDLEN=16 retains ASID 0xFFFF");
+
+        current_pc = m.pc();
+        check(!m.step() && m.regs().x.ld(7) == max_asid,
+              "CSRRS reads back maximum RV64 ASID");
+        current_pc = m.pc();
+        check(!m.step(), "CSRRWI writes Bare satp with zimm zero");
+        check(m.pc() == current_pc + 4, "CSRRWI advances PC");
+        check(m.regs().x.ld(6) == max_asid, "CSRRWI returns old satp value");
+        current_pc = m.pc();
+        check(!m.step() && m.regs().x.ld(7) == 0,
+              "CSRRS reads back the CSRRWI Bare satp value");
+    }
+
+    CVMT_CASE(satp_instruction_privilege_traps_preserve_value) {
+        // U mode cannot access satp; the CSRRWI traps and preserves the prior value.
+        {
+            csr_vm m{mem_size};
+            allow_all(m);
+            constexpr std::uint64_t original = (std::uint64_t{0x7777} << 44) | (root >> 12);
+            set_csr(m, csr_satp, original);
+            set_csr(m, csr_mtvec, m_trap);
+            put_phys(m, u_code, {csrrwi(0, csr_satp, 0)});
+            enter(m, mode_u, u_code, m_trap);
+            check(!m.step(), "U-mode CSRRWI trap is delivered");
+            check(get_csr(m, csr_mcause) == 2, "U-mode satp CSRRWI raises illegal instruction");
+            check(m.pc() == m_trap, "U-mode satp CSRRWI redirects to mtvec");
+            check(get_csr(m, csr_satp) == original, "U-mode satp trap preserves satp");
+        }
+
+        // TVM similarly blocks S-mode satp writes before the WARL MODE check.
+        {
+            csr_vm m{mem_size};
+            allow_all(m);
+            constexpr std::uint64_t original = (std::uint64_t{0x2222} << 44) | (root >> 12);
+            set_csr(m, csr_satp, original);
+            set_csr(m, csr_mtvec, m_trap);
+            put_phys(m, m_code, {mret_inst});
+            put_phys(m, u_code, {csrrw(0, csr_satp, 1)});
+            set_csr(m, csr_mepc, u_code);
+            set_csr(m, csr_mstatus, st_mpp_s | st_tvm);
+            m.regs().pc = m_code;
+            check(!m.step() && m.regs().csr.level() == mode_s,
+                  "MRET enters S mode with TVM set");
+            m.regs().x.st(1, std::uint64_t{0});
+            check(!m.step(), "S-mode TVM satp trap is delivered");
+            check(get_csr(m, csr_mcause) == 2, "S-mode TVM satp CSRRW raises illegal instruction");
+            check(m.pc() == m_trap, "S-mode TVM satp CSRRW redirects to mtvec");
+            check(get_csr(m, csr_satp) == original, "S-mode TVM trap preserves satp");
         }
     }
 

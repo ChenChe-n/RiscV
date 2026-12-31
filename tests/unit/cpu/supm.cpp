@@ -49,6 +49,45 @@ namespace {
     }
 }
 
+CVMT_CASE(satp_preserves_asid_and_unsupported_mode_write_is_ignored) {
+    paged_vm m{0x8000};
+    auto& csr = m.regs().csr;
+    constexpr std::uint64_t asid = 0xA55Au;
+    constexpr std::uint64_t root_ppn = 0x12345u;
+    constexpr std::uint64_t sv39 = (std::uint64_t{8} << 60) | (asid << 44) | root_ppn;
+
+    check(csr.write(reg::csr_addr::satp, sv39), "valid Sv39 satp write succeeds");
+    check(csr.satp_value() == sv39, "Sv39 satp retains all ASID and PPN bits");
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
+    const auto generation = m.mem().jit_version();
+
+    constexpr std::uint64_t unsupported = (std::uint64_t{9} << 60) |
+                                          (std::uint64_t{0x4321} << 44) | 0x54321u;
+    check(csr.write(reg::csr_addr::satp, unsupported),
+          "unsupported MODE satp write is accepted as WARL");
+    check(csr.satp_value() == sv39, "unsupported MODE leaves the entire satp unchanged");
+    cvm2::detail::deliver::sync(m.regs(), m.mem());
+    check(m.mem().ctx().satp == sv39, "unsupported MODE does not change memory context");
+    check(m.mem().jit_version() == generation,
+          "unsupported MODE does not invalidate translation context");
+
+    check(csr.write(reg::csr_addr::satp, root_ppn), "Bare satp write succeeds");
+    check(csr.satp_value() == root_ppn, "Bare satp retains PPN and clears ASID");
+}
+
+CVMT_CASE(rv32_satp_preserves_nine_bit_asid) {
+    regs32 c{};
+    constexpr std::uint64_t asid = 0x155u;
+    constexpr std::uint64_t ppn = 0x23456u;
+    constexpr std::uint64_t sv32 = (std::uint64_t{1} << 31) | (asid << 22) | ppn;
+    check(c.csr.write(reg::csr_addr::satp, sv32), "RV32 Sv32 satp write succeeds");
+    check(c.csr.satp_value() == sv32, "RV32 satp retains all nine ASID and PPN bits");
+
+    constexpr std::uint64_t bare = (std::uint64_t{0x1AB} << 22) | ppn;
+    check(c.csr.write(reg::csr_addr::satp, bare), "RV32 Bare satp write succeeds");
+    check(c.csr.satp_value() == bare, "RV32 Bare satp retains ASID and PPN fields");
+}
+
 CVMT_CASE(bare_user_masks_load_address) {
     bare_vm m{0x4000};
     m.regs().upm.set_pmlen(7);
