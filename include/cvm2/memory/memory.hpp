@@ -619,6 +619,8 @@ namespace cvm2 {
             std::uint8_t permissions = 0;
             bool pte_global = false;
             std::uint16_t asid = 0;
+            std::uint8_t leaf_shift = 0; // 0 means the originating leaf level is unknown
+            bool translated = false; // false means a known bare identity mapping
         };
         using base_t::fetch;
         using base_t::load;
@@ -766,9 +768,21 @@ namespace cvm2 {
                 else
                     return false;
             }();
+            const std::uint8_t leaf_shift = [&] {
+                if constexpr (requires { base_t::cached_leaf_shift(va); })
+                    return base_t::cached_leaf_shift(va);
+                else
+                    return std::uint8_t{0};
+            }();
+            const bool translated = [&] {
+                if constexpr (requires { base_t::paging(); })
+                    return base_t::paging();
+                else
+                    return false;
+            }();
             const auto context_id = jit_context_id();
             out = {page, host, jit_version(), context_id, permissions,
-                   pte_global, jit_active_asid()};
+                   pte_global, jit_active_asid(), leaf_shift, translated};
             return true;
         }
 
@@ -1104,9 +1118,22 @@ namespace cvm2 {
             if constexpr (requires(base_t& b) {
                               b.invalidate_scoped(scope.va, scope.asid, scope.include_global);
             }) {
-                base_t::invalidate_scoped(scope.va, scope.asid, scope.include_global);
                 if constexpr (has_debug_context_diag && has_context_tokens)
                     if (auto* stats = debug_diag()) ++stats->sfence_scoped_invalidations;
+                const bool exact = base_t::invalidate_scoped(
+                    scope.va, scope.asid, scope.include_global);
+                if (!exact) {
+                    if constexpr (has_debug_context_diag && has_context_tokens)
+                        if (auto* stats = debug_diag()) ++stats->sfence_leaf_metadata_fallbacks;
+                    if constexpr (has_sv32 || has_sv39) {
+                        if (sfence_observers_->pt_enabled()) {
+                            ++sfence_observers_->counters().scope_forced_global;
+                            ++sfence_observers_->counters().global_bumps_forced;
+                        }
+                    }
+                    bump_version();
+                    return;
+                }
                 if constexpr (has_sv32 || has_sv39) {
                     if (!sfence_observers_->notify(scope)) {
                         if constexpr (has_debug_context_diag && has_context_tokens)

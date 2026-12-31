@@ -78,6 +78,9 @@ namespace cvm2::detail::debug {
         // Scoped requests for which an observer callback failed (including
         // observer-table overflow) and therefore conservatively bumped globally.
         std::uint64_t sfence_observer_fallbacks = 0;
+        // Scoped requests that failed closed because a cached original leaf
+        // size was missing or inconsistent, and therefore bumped globally.
+        std::uint64_t sfence_leaf_metadata_fallbacks = 0;
         // Scoped SFENCE observer callbacks completed by this JIT instance.
         std::uint64_t sfence_observer_callbacks = 0;
         // Mapping invalidations through map_borrowed/unmap/write_mapping.
@@ -126,6 +129,7 @@ namespace cvm2::detail::debug {
                 << " translation_version_bump_sfence=" << s.translation_version_bump_sfence
                 << " sfence_scoped_invalidations=" << s.sfence_scoped_invalidations
                 << " sfence_observer_fallbacks=" << s.sfence_observer_fallbacks
+                << " sfence_leaf_metadata_fallbacks=" << s.sfence_leaf_metadata_fallbacks
                 << " sfence_observer_callbacks=" << s.sfence_observer_callbacks
                 << " version_bump_mapping=" << s.version_bump_mapping
                 << " translation_version_bump_satp=" << s.translation_version_bump_satp

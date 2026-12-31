@@ -471,12 +471,16 @@ CVMT_CASE(va_table_scoped_fence_preserves_unrelated_asid_va_and_global_entries) 
     std::byte* host_page = nullptr;
     constexpr std::uint64_t va = 0x2000;
     constexpr std::uint64_t outside_va = 0x4000'0000;
-    table.insert(va, 0x9000, 3, 1, cvm2::jit::va_table::read, &page, false, 3);
-    table.insert(va, 0xA000, 4, 1, cvm2::jit::va_table::read, &page, false, 4);
-    table.insert(outside_va, 0xB000, 3, 1, cvm2::jit::va_table::read, &page, false, 3);
-    table.insert(va, 0xC000, 5, 1, cvm2::jit::va_table::read, &page, true, 5);
+    constexpr std::uint64_t same_gigabyte_va = 0x5000;
+    table.insert(va, 0x9000, 3, 1, cvm2::jit::va_table::read, &page, false, 3, 12);
+    table.insert(va, 0xA000, 4, 1, cvm2::jit::va_table::read, &page, false, 4, 12);
+    table.insert(outside_va, 0xB000, 3, 1, cvm2::jit::va_table::read, &page, false, 3, 12);
+    table.insert(same_gigabyte_va, 0xD000, 3, 1, cvm2::jit::va_table::read, &page,
+                 false, 3, 12);
+    table.insert(va, 0xC000, 5, 1, cvm2::jit::va_table::read, &page, true, 5, 12);
 
-    table.invalidate_scoped(va, std::uint16_t{3}, false, 30);
+    check(table.invalidate_scoped(va, std::uint16_t{3}, false),
+          "known leaf metadata makes scoped invalidation exact");
     check(!table.lookup(va, 3, 1, cvm2::jit::va_table::read, pa_page, &host_page),
           "matching ASID and VA entry is invalidated");
     check(table.lookup(va, 4, 1, cvm2::jit::va_table::read, pa_page, &host_page) &&
@@ -484,10 +488,52 @@ CVMT_CASE(va_table_scoped_fence_preserves_unrelated_asid_va_and_global_entries) 
           "same VA in an unrelated ASID remains cached");
     check(table.lookup(outside_va, 3, 1, cvm2::jit::va_table::read, pa_page, &host_page) &&
               pa_page == 0xB000,
-          "same ASID outside the conservative superpage range remains cached");
+          "same ASID outside the selected leaf remains cached");
+    check(table.lookup(same_gigabyte_va, 3, 1, cvm2::jit::va_table::read, pa_page, &host_page) &&
+              pa_page == 0xD000,
+          "unrelated 4K leaf inside the same 1G region remains cached");
     check(table.lookup(va, 5, 1, cvm2::jit::va_table::read, pa_page, &host_page, true) &&
               pa_page == 0xC000,
           "ASID-specific fence preserves global entry");
+}
+
+CVMT_CASE(va_table_leaf_sidecar_stays_synchronized_with_entry_lifecycle) {
+    cvm2::jit::va_table table{1};
+    std::byte page{};
+    std::uint64_t pa_page = 0;
+    constexpr auto read = cvm2::jit::va_table::read;
+    table.insert(0x2000, 0x9000, 3, 1, read, &page, false, 3, 21);
+    check(table.size() == 1 && table.leaf_shift_count() == table.size() &&
+              table.identity_count() == table.size() &&
+              table.leaf_shift_at(0) == 21,
+          "leaf sidecar shares the generated table index");
+    table.insert(0x7000, 0xA000, 3, 1, read, &page, false, 3, 12);
+    check(table.leaf_shift_at(0) == 12,
+          "direct-map overwrite replaces the sidecar leaf size");
+    check(table.invalidate_scoped(0x7000, std::uint16_t{3}, false),
+          "known leaf can be invalidated precisely");
+    check(table.leaf_shift_at(0) == 0,
+          "invalidating an entry clears its sidecar metadata");
+    table.insert(0xA000, 0xB000, 3, 1, read, &page, false, 3, 30);
+    cvm2::jit::va_table moved{std::move(table)};
+    check(moved.size() == 1 && moved.leaf_shift_count() == moved.size() &&
+              moved.leaf_shift_at(0) == 30,
+          "moving a VA table moves its sidecar with the entries");
+    moved.clear();
+    check(moved.leaf_shift_at(0) == 0 &&
+              !moved.lookup(0xA000, 3, 1, read, pa_page),
+          "clear resets both entry and sidecar");
+    moved.insert(0xC000, 0xD000, 3, 1, read, &page, false, 3);
+    check(!moved.invalidate_scoped(0xC000, std::uint16_t{3}, false),
+          "unknown leaf metadata requests fail-closed fallback");
+    check(moved.invalidate_scoped(std::nullopt, std::uint16_t{3}, false),
+          "all-VA ASID scope does not require leaf-size metadata");
+    check(!moved.lookup(0xC000, 3, 1, read, pa_page),
+          "all-VA ASID scope invalidates the unknown-leaf entry");
+    moved.insert(0xE000, 0xF000, 3, 1, read, &page, false, 0, 0, true);
+    check(moved.invalidate_scoped(0xE000, std::uint16_t{3}, false) &&
+              moved.lookup(0xE000, 3, 1, read, pa_page),
+          "known bare identity mapping is unaffected by scoped SFENCE");
 }
 
 CVMT_CASE(jit_context_tokens_retain_256_and_evict_without_reuse) {
@@ -520,12 +566,12 @@ CVMT_CASE(jit_context_tokens_retain_256_and_evict_without_reuse) {
           "plain bare/no-PMP memory keeps its existing object size");
     check_eq(sizeof(cvm2::memory<isa::rv32i, isa::sv32>), std::size_t{6352},
              "Sv32 memory object size includes the T4 walk-observer bridge");
-    check_eq(sizeof(cvm2::memory<isa::rv64i, isa::sv39>), std::size_t{7032},
+    check_eq(sizeof(cvm2::memory<isa::rv64i, isa::sv39>), std::size_t{7160},
              "Sv39 memory object size includes the T4 walk-observer bridge");
     check(sizeof(cvm2::memory<isa::rv64i, isa::mode_s>) == 6688,
           "protected bare memory keeps its previous object size");
     check_eq(sizeof(cvm2::memory<isa::rv64i, isa::mode_s, isa::mode_u, isa::sv39>),
-             std::size_t{7456}, "Sv39 S/U memory object size includes the T4 walk-observer bridge");
+              std::size_t{7584}, "Sv39 S/U memory object size includes the T4 walk-observer bridge");
     check(sizeof(cvm2::detail::memory::jit_context_registry) == 6192,
           "256-entry exact-key context registry has the documented 6192-byte footprint");
 }

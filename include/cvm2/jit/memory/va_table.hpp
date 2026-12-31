@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -37,13 +38,23 @@ namespace cvm2::jit {
         static_assert(offsetof(entry, asid) == 46);
         static_assert(sizeof(entry) == 48);
 
-        explicit va_table(std::size_t entries = 256) : entries_(round_pow2(entries)) {}
+        explicit va_table(std::size_t entries = 256)
+            : entries_(round_pow2(entries)), leaf_shifts_(entries_.size(), 0),
+              identity_(entries_.size(), 0) {}
         std::size_t mask() const noexcept { return entries_.size() - 1; }
         // entries_ is always rounded to a power of two; VPN/context indexing uses
         // the same mask in C++ and generated code.
         entry* data() noexcept { return entries_.data(); }
         const entry* data() const noexcept { return entries_.data(); }
         std::size_t size() const noexcept { return entries_.size(); }
+        std::size_t leaf_shift_count() const noexcept { return leaf_shifts_.size(); }
+        std::size_t identity_count() const noexcept { return identity_.size(); }
+        std::uint8_t leaf_shift_at(std::size_t slot) const noexcept {
+            return slot < leaf_shifts_.size() ? leaf_shifts_[slot] : 0;
+        }
+        bool identity_at(std::size_t slot) const noexcept {
+            return slot < identity_.size() && identity_[slot] != 0;
+        }
 
         bool lookup(std::uint64_t va, std::uint64_t version,
                     std::uint64_t& pa_page) const noexcept {
@@ -78,24 +89,31 @@ namespace cvm2::jit {
             return true;
         }
 
-        void insert(std::uint64_t va, std::uint64_t pa_page, std::uint64_t version) noexcept {
-            insert(va, pa_page, 0, version, read | write | execute, nullptr, false);
+        void insert(std::uint64_t va, std::uint64_t pa_page, std::uint64_t version,
+                    std::uint8_t leaf_shift = 0) noexcept {
+            insert(va, pa_page, 0, version, read | write | execute, nullptr, false, 0,
+                   leaf_shift);
         }
 
         void insert(std::uint64_t va, std::uint64_t pa_page, std::uint64_t version,
-                    std::uint8_t permissions, std::byte* host_page) noexcept {
-            insert(va, pa_page, 0, version, permissions, host_page, false);
+                    std::uint8_t permissions, std::byte* host_page,
+                    std::uint8_t leaf_shift = 0) noexcept {
+            insert(va, pa_page, 0, version, permissions, host_page, false, 0, leaf_shift);
         }
 
         void insert(std::uint64_t va, std::uint64_t pa_page, std::uint64_t context_id,
                     std::uint64_t version, std::uint8_t permissions, std::byte* host_page,
-                    bool pte_global = false, std::uint16_t asid = 0) noexcept {
+                    bool pte_global = false, std::uint16_t asid = 0,
+                    std::uint8_t leaf_shift = 0, bool identity_mapping = false) noexcept {
             const auto vpn = va >> 12;
-            entries_[index(vpn, context_id)] = {
+            const auto slot = index(vpn, context_id);
+            entries_[slot] = {
                 vpn, pa_page >> 12, version, host_page, context_id, permissions, true,
                 static_cast<std::uint8_t>((permissions & read) != 0),
                 static_cast<std::uint8_t>((permissions & write) != 0), pte_global};
-            entries_[index(vpn, context_id)].asid = asid;
+            entries_[slot].asid = asid;
+            leaf_shifts_[slot] = leaf_shift;
+            identity_[slot] = static_cast<std::uint8_t>(identity_mapping);
         }
 
         void clear() noexcept {
@@ -104,33 +122,45 @@ namespace cvm2::jit {
                 e.load_ok = false;
                 e.store_ok = false;
             }
+            std::fill(leaf_shifts_.begin(), leaf_shifts_.end(), std::uint8_t{0});
+            std::fill(identity_.begin(), identity_.end(), std::uint8_t{0});
             ++version_;
         }
 
-        void invalidate_scoped(std::optional<std::uint64_t> va,
+        bool invalidate_scoped(std::optional<std::uint64_t> va,
                                std::optional<std::uint16_t> asid,
-                               bool include_global, unsigned leaf_shift) noexcept {
-            std::uint64_t first = 0;
-            std::uint64_t last = (std::numeric_limits<std::uint64_t>::max)();
-            if (va) {
-                const auto mask = (std::uint64_t{1} << leaf_shift) - 1;
-                first = *va & ~mask;
-                last = first | mask;
-            }
-            for (auto& e : entries_) {
+                               bool include_global) noexcept {
+            bool exact = true;
+            for (std::size_t i = 0; i < entries_.size(); ++i) {
+                auto& e = entries_[i];
                 if (!e.valid)
                     continue;
-                const auto entry_va = e.vpn << 12;
-                if (va && (entry_va < first || entry_va > last))
-                    continue;
+                if (identity_[i] != 0)
+                    continue; // bare identity mappings are unaffected by SFENCE.VMA
                 if (e.pte_global) {
                     if (!include_global)
                         continue;
                 } else if (asid && e.asid != *asid) {
                     continue;
                 }
+                if (va) {
+                    const auto leaf_shift = leaf_shifts_[i];
+                    if (leaf_shift < 12 || leaf_shift >= 63) {
+                        exact = false;
+                        continue;
+                    }
+                    const auto mask = (std::uint64_t{1} << leaf_shift) - 1;
+                    const auto entry_va = e.vpn << 12;
+                    if ((entry_va & ~mask) != (*va & ~mask))
+                        continue;
+                }
                 e.valid = false;
+                e.load_ok = false;
+                e.store_ok = false;
+                leaf_shifts_[i] = 0;
+                identity_[i] = 0;
             }
+            return exact;
         }
         std::uint64_t version() const noexcept { return version_; }
 
@@ -149,6 +179,9 @@ namespace cvm2::jit {
             return p;
         }
         std::vector<entry> entries_;
+        // Host-only metadata: generated code depends on the exact 48-byte entry ABI.
+        std::vector<std::uint8_t> leaf_shifts_;
+        std::vector<std::uint8_t> identity_;
         std::uint64_t version_ = 1;
     };
 

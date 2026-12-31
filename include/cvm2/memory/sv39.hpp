@@ -223,6 +223,9 @@ namespace cvm2::detail::memory {
                     fast_version_ = version_;
                     fast_mode_    = ctx_.current();
                     fast_pmp_     = this->pmp_generation();
+                    fast_asid_    = e->asid;
+                    fast_global_  = e->global;
+                    fast_leaf_shift_ = e->leaf_shift;
                     return {v, {}};
                 }
                 return this->template load_code<T>(e->pa | off);
@@ -299,8 +302,9 @@ namespace cvm2::detail::memory {
                     const std::uint64_t page_pa = pa & ~(page_size - 1);
                     const page_ref*     r       = this->find(page_pa);
                     fill(va, page_pa, r != nullptr ? r->ptr : nullptr,
-                         r != nullptr && r->readonly, static_cast<std::uint32_t>(pte & 0x3FFu),
-                         static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu), global);
+                          r != nullptr && r->readonly, static_cast<std::uint32_t>(pte & 0x3FFu),
+                          static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu), global,
+                          static_cast<std::uint8_t>(page_bits + 9 * i));
                     return ok_phys(pa);
                 }
 
@@ -332,17 +336,50 @@ namespace cvm2::detail::memory {
             return e != nullptr && e->global;
         }
 
-        void invalidate_scoped(std::optional<std::uint64_t> va,
+        std::uint8_t cached_leaf_shift(std::uint64_t va) const noexcept {
+            const auto* e = lookup(va, static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu));
+            return e == nullptr ? 0 : e->leaf_shift;
+        }
+
+        bool invalidate_scoped(std::optional<std::uint64_t> va,
                                std::optional<std::uint16_t> asid,
                                bool include_global) noexcept {
-            cache_t::invalidate_scoped(va, asid, include_global,
-                static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu), 30);
-            fast_vpn_ = ~std::uint64_t{0};
-            fast_page_ = nullptr;
-            for (auto& slot : load_slots_)
-                slot.vpn = ~std::uint64_t{0};
-            for (auto& slot : store_slots_)
-                slot.vpn = ~std::uint64_t{0};
+            bool exact = cache_t::invalidate_scoped(va, asid, include_global,
+                static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu));
+            const auto selected = [&](std::uint64_t entry_va, std::uint16_t entry_asid,
+                                      bool global, std::uint8_t leaf_shift) {
+                if (global) {
+                    if (!include_global) return false;
+                } else if (asid && entry_asid != *asid) {
+                    return false;
+                }
+                if (!va) return true;
+                if (leaf_shift < page_bits || leaf_shift >= 63) {
+                    exact = false;
+                    return true;
+                }
+                const auto mask = (std::uint64_t{1} << leaf_shift) - 1;
+                return (entry_va & ~mask) == (*va & ~mask);
+            };
+            if (fast_page_ != nullptr &&
+                selected(fast_vpn_ << page_bits, fast_asid_, fast_global_, fast_leaf_shift_)) {
+                fast_page_ = nullptr;
+                fast_vpn_ = ~std::uint64_t{0};
+                fast_leaf_shift_ = 0;
+            }
+            const auto clear_slots = [&](auto& slots) {
+                for (auto& slot : slots) {
+                    if (slot.page != nullptr && selected(slot.vpn << page_bits, slot.asid,
+                                                         slot.global, slot.leaf_shift)) {
+                        slot.page = nullptr;
+                        slot.vpn = ~std::uint64_t{0};
+                        slot.leaf_shift = 0;
+                    }
+                }
+            };
+            clear_slots(load_slots_);
+            clear_slots(store_slots_);
+            return exact;
         }
 
     private:
@@ -450,6 +487,9 @@ namespace cvm2::detail::memory {
             std::uint64_t pmp     = 0;
             std::uint32_t flags   = 0;
             std::byte*    page    = nullptr;
+            std::uint16_t asid = 0;
+            std::uint8_t leaf_shift = 0;
+            bool global = false;
         };
 
         static constexpr unsigned data_slots = 8;
@@ -482,6 +522,9 @@ namespace cvm2::detail::memory {
             s.version         = version_;
             s.flags           = data_flags();
             s.pmp             = this->pmp_generation();
+            s.asid            = e->asid;
+            s.leaf_shift      = e->leaf_shift;
+            s.global          = e->global;
         }
 
         /// 取指页快路径的槽位：只记最后一页，命中即省掉查表、权限复查与
@@ -492,6 +535,9 @@ namespace cvm2::detail::memory {
         mutable std::uint64_t fast_pmp_     = 0;
         mutable std::byte*    fast_page_    = nullptr;
         mutable mode          fast_mode_    = mode_m;
+        mutable std::uint16_t fast_asid_ = 0;
+        mutable std::uint8_t fast_leaf_shift_ = 0;
+        mutable bool fast_global_ = false;
 
         /// 数据侧读写各一组；取指与它们分开记，因为同一页的取指权
         /// 与读写权本来就可以不同

@@ -493,7 +493,9 @@ namespace cvm2::jit {
         static_assert(sizeof(pc_slot) == 48);
         struct pc_slot_scope {
             std::uint16_t asid = 0;
+            std::uint8_t leaf_shift = 0;
             bool pte_global = false;
+            bool translated = false;
             bool valid = false;
         };
         static constexpr unsigned pc_slot_bits = 14;
@@ -542,34 +544,53 @@ namespace cvm2::jit {
         bool invalidate_sfence_cache(const typename memory_t::jit_sfence_scope& scope) noexcept {
             if constexpr (debug_t::has_context_diag)
                 ++vm_.debug().context_diag.value.sfence_observer_callbacks;
-            const unsigned leaf_shift = is_rv64 ? 30u : 22u;
-            std::uint64_t first = 0;
-            std::uint64_t last = (std::numeric_limits<std::uint64_t>::max)();
-            if (scope.va) {
-                const auto mask = (std::uint64_t{1} << leaf_shift) - 1;
-                first = *scope.va & ~mask;
-                last = first | mask;
-            }
+            bool exact = true;
             for (std::size_t i = 0; i < pc_slots_.size(); ++i) {
                 auto& slot = pc_slots_[i];
-                if (slot.rx_tag == 0 || (scope.va && (slot.pc < first || slot.pc > last)))
+                if (slot.rx_tag == 0)
                     continue;
                 const auto& metadata = pc_slot_scopes_[i];
-                const bool matches = metadata.valid
-                    ? (metadata.pte_global ? scope.include_global
-                                           : (!scope.asid || metadata.asid == *scope.asid))
-                    : true; // Unknown scope metadata fails closed for this in-range slot.
-                if (matches) {
+                if (!metadata.valid) {
+                    if (scope.va || scope.asid)
+                        exact = false;
+                    else {
+                        slot.rx_tag = 0;
+                        pc_slot_scopes_[i] = {};
+                    }
+                    continue;
+                }
+                if (!metadata.translated)
+                    continue; // bare identity mappings have no SFENCE translation state
+                if (metadata.pte_global) {
+                    if (!scope.include_global) continue;
+                } else if (scope.asid && metadata.asid != *scope.asid) {
+                    continue;
+                }
+                if (scope.va) {
+                    if (metadata.leaf_shift < 12 || metadata.leaf_shift >= 63) {
+                        exact = false;
+                        continue;
+                    }
+                    const auto mask = (std::uint64_t{1} << metadata.leaf_shift) - 1;
+                    if ((slot.pc & ~mask) != (*scope.va & ~mask))
+                        continue;
+                }
+                {
                     slot.rx_tag = 0;
                     pc_slot_scopes_[i] = {};
                 }
             }
-            va_table_.invalidate_scoped(scope.va, scope.asid, scope.include_global, leaf_shift);
+            if (!va_table_.invalidate_scoped(scope.va, scope.asid, scope.include_global))
+                exact = false;
+            if (!exact) {
+                if constexpr (debug_t::has_context_diag)
+                    ++vm_.debug().context_diag.value.sfence_leaf_metadata_fallbacks;
+            }
             // Native link records omit target ASID/G. Preserve the existing
             // conservative version bump until a sidecar can track each direct
             // and secondary JALR target without changing generated layouts.
             cache_.invalidate_native_links();
-            return true;
+            return exact;
         }
 #if defined(CVM_TEST_LAZY_TRANSLATION)
         bool eager_run_translation_ = false;
@@ -638,7 +659,8 @@ namespace cvm2::jit {
                                std::uint64_t context_id) noexcept {
             typename memory_t::jit_page_info info{};
             if (vm_.mem().jit_query_page(pc0, info) && info.context_id == context_id)
-                pc_slot_scopes_[index] = {info.asid, info.pte_global, true};
+                pc_slot_scopes_[index] = {info.asid, info.leaf_shift, info.pte_global,
+                                          info.translated, true};
             else
                 pc_slot_scopes_[index] = {};
         }
@@ -791,7 +813,8 @@ namespace cvm2::jit {
             if (page.context_id != context_id || page.version != mem_version)
                 return false;
             va_table_.insert(pc0, page.pa_page, context_id, page.version,
-                             page.permissions, page.host_page, page.pte_global, page.asid);
+                             page.permissions, page.host_page, page.pte_global, page.asid,
+                             page.leaf_shift, !page.translated);
             pa_page = page.pa_page;
             host_page = page.host_page;
             return true;
@@ -830,7 +853,8 @@ namespace cvm2::jit {
             if (info.context_id != context_id || info.version != version)
                 return false;
             va_table_.insert(ea, info.pa_page, context_id, info.version, info.permissions,
-                             info.host_page, info.pte_global, info.asid);
+                             info.host_page, info.pte_global, info.asid, info.leaf_shift,
+                             !info.translated);
             return true;
         }
 
@@ -855,7 +879,8 @@ namespace cvm2::jit {
             if (info.context_id != context_id || info.version != version)
                 return false;
             va_table_.insert(ea, info.pa_page, context_id, info.version, info.permissions,
-                             info.host_page, info.pte_global, info.asid);
+                             info.host_page, info.pte_global, info.asid, info.leaf_shift,
+                             !info.translated);
             return true;
         }
 

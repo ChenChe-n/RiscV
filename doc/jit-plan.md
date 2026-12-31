@@ -103,10 +103,20 @@
     offset 184, preserving earlier offsets. The resident context registry is
     6,192 B (256×24 B plus metadata); plain bare/no-PMP `memory<rv32i>` remains
     72 B. The bounded SFENCE observer state adds one 16-byte shared pointer to
-    paged memory; T4's walk-observer bridge adds another 16 bytes. MinGW GNU
-    14.2 measures `sizeof(memory<rv32i, sv32>) == 6,352 B`,
-    `sizeof(memory<rv64i, sv39>) == 7,032 B`, and the Sv39 S/U configuration
-    at 7,456 B. The protected bare `memory<rv64i, mode_s>` remains 6,688 B.
+    paged memory; T4's walk-observer bridge adds another 16 bytes. T3 carries
+    the original leaf shift through interpreter TLB entries and Sv39 fast slots.
+    Generated `va_table::entry` remains 48 bytes; its leaf shifts live in a
+    parallel host-only sidecar synchronized on insert, overwrite, invalidation,
+    clear, and move. MinGW GNU 14.2 measures
+    `sizeof(memory<rv32i, sv32>) == 6,352 B`,
+    `sizeof(memory<rv64i, sv39>) == 7,160 B`, and the Sv39 S/U configuration
+    at 7,584 B. The protected bare `memory<rv64i, mode_s>` remains 6,688 B.
+    A VA-scoped fence matches each cached entry against the VA aligned to that
+    entry's original leaf size, invalidating every 4 KiB fragment of the selected
+    superpage while retaining other leaves inside the maximum-range window.
+    Missing or inconsistent leaf metadata fails closed to a global epoch bump;
+    `CTXDIAG sfence_leaf_metadata_fallbacks` counts this case. All-VA scopes do
+    not need leaf metadata.
     T4's authoritative PT bitmap uses one byte per physical 4 KiB page;
     per-JIT mirrors reuse the existing page-code flag byte. Tracking is default
     off and is enabled explicitly with `jit.enable_page_table_write_tracking()`

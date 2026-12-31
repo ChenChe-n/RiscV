@@ -30,6 +30,8 @@ namespace {
         check(!mem.store<std::uint32_t>(0x2000, 0x00000013), "populate resident executable RAM");
         check(mem.jit_query_page(0x2345, info), "query accepts resident RAM page");
         check(info.pa_page == 0x2000 && info.host_page != nullptr, "query returns physical and host page");
+        check(!info.translated && info.leaf_shift == 0,
+              "bare query identifies identity mapping without inventing a leaf size");
         check((info.permissions & (cvm2::jit::va_table::read | cvm2::jit::va_table::write |
                                    cvm2::jit::va_table::execute)) ==
                   (cvm2::jit::va_table::read | cvm2::jit::va_table::write |
@@ -78,6 +80,8 @@ namespace {
         mem.set_ctx(ctx);
         protected_paged_mem::jit_page_info info{};
         check(mem.jit_query_page(0x1000, info), "uncached user RX query succeeds");
+        check(info.translated && info.leaf_shift == 12,
+              "paged query reports a known 4K leaf");
         check(info.pa_page == 0x9000 && info.permissions == 5,
               "uncached query returns expected PA and permissions");
         const auto first_load = mem.load<std::uint32_t>(0x1000);

@@ -21,6 +21,36 @@ namespace cvm2::jit {
             return {s.pc, s.context_id, s.mapping_epoch, s.code_epoch, s.rx_tag, s.payload};
         }
         template <class VM>
+        static std::array<std::uint64_t, 4> scope(const VM& vm, std::uint64_t pc,
+                                                  std::uint64_t context_id) {
+            const auto& s = vm.pc_slots_[VM::pc_slot_index(pc, context_id)];
+            const auto& m = vm.pc_slot_scopes_[VM::pc_slot_index(pc, context_id)];
+            return {m.asid, m.leaf_shift, m.pte_global, m.valid && s.rx_tag != 0};
+        }
+        template <class VM>
+        static std::uint8_t va_leaf_shift(const VM& vm, std::uint64_t va,
+                                          std::uint64_t context_id) {
+            const auto vpn = va >> 12;
+            const auto index = static_cast<std::size_t>(vpn + context_id) & vm.va_table_.mask();
+            return vm.va_table_.leaf_shift_at(index);
+        }
+        template <class VM>
+        static bool va_lookup(const VM& vm, std::uint64_t va, std::uint64_t context_id) {
+            std::uint64_t pa = 0;
+            return vm.va_table_.lookup(va, context_id, vm.mem().jit_version(),
+                                       cvm2::jit::va_table::execute, pa);
+        }
+        template <class VM>
+        static void forget_leaf_metadata(VM& vm, std::uint64_t va,
+                                         std::uint64_t context_id) {
+            const auto vpn = va >> 12;
+            const auto index = static_cast<std::size_t>(vpn + context_id) & vm.va_table_.mask();
+            const auto old = vm.va_table_.data()[index];
+            vm.va_table_.insert(va, old.ppn << 12, old.context_id, old.version,
+                                old.permissions, old.host_page, old.pte_global, old.asid, 0);
+            vm.pc_slot_scopes_[VM::pc_slot_index(va, context_id)].leaf_shift = 0;
+        }
+        template <class VM>
         static void set_slot(VM& vm, std::uint64_t pc, std::uint64_t context_id,
                              std::uint64_t slot_pc, std::uint64_t slot_context,
                              std::uint64_t epoch, std::uint64_t code_epoch,
@@ -41,7 +71,8 @@ namespace {
     using cvm2test::check;
     using cvm2test::check_eq;
     using jit_t = cvm2::jit::jit_vm<cvm2::jit::x86_64::backend,
-                                    cvm2::isa::rv64i, cvm2::isa::sv39>;
+                                    cvm2::isa::rv64i, cvm2::isa::sv39,
+                                    cvm2::isa::dbg_context_diag>;
     constexpr std::uint64_t pte_v = 1;
     constexpr std::uint64_t pte_r = 2;
     constexpr std::uint64_t pte_w = 4;
@@ -324,6 +355,66 @@ CVMT_CASE(jit_sfence_invalidates_all_context_va_records_after_pte_change) {
     check(!jit.jit_step(), "A load executes after global SFENCE");
     check_eq(jit.regs().x.x[10], value_a_new,
              "SFENCE invalidates A and B cached VA records before reuse");
+}
+
+CVMT_CASE(jit_scoped_sfence_keeps_pc_and_va_sidecars_for_unrelated_4k_leaf) {
+    constexpr std::uint64_t selected_va = 0x1000, unrelated_va = 0x2000;
+    constexpr std::uint64_t old_selected_pa = 0x7000, new_selected_pa = 0x8000;
+    constexpr std::uint64_t old_unrelated_pa = 0x9000, new_unrelated_pa = 0xA000;
+    jit_t jit{0x20000};
+    auto& mem = jit.mem();
+    check(!mem.store_phys<std::uint64_t>(0x1000, pte_table(0x2000)), "precision root");
+    check(!mem.store_phys<std::uint64_t>(0x2000, pte_table(0x3000)), "precision middle");
+    check(!mem.store_phys<std::uint64_t>(0x3000 + 8, pte_leaf(old_selected_pa)),
+          "selected 4K leaf");
+    check(!mem.store_phys<std::uint64_t>(0x3000 + 16, pte_leaf(old_unrelated_pa)),
+          "unrelated 4K leaf in the same 1G region");
+    check(!mem.store_phys<std::uint32_t>(old_selected_pa, jal(0, 0)), "selected old code");
+    check(!mem.store_phys<std::uint32_t>(new_selected_pa, jal(0, 0)), "selected new code");
+    check(!mem.store_phys<std::uint32_t>(old_unrelated_pa, jal(0, 0)), "unrelated old code");
+    check(!mem.store_phys<std::uint32_t>(new_unrelated_pa, jal(0, 0)), "unrelated new code");
+    set_ctx(jit, 1);
+    jit.set_jit_stop_pc(selected_va);
+    jit.regs().pc = selected_va;
+    run_to_source(jit, selected_va);
+    jit.regs().pc = unrelated_va;
+    jit.set_jit_stop_pc(unrelated_va);
+    run_to_source(jit, unrelated_va);
+    const auto context = mem.jit_context_id();
+    const auto selected_scope = cvm2::jit::jit_vm_test_access::scope(jit, selected_va, context);
+    const auto unrelated_scope = cvm2::jit::jit_vm_test_access::scope(jit, unrelated_va, context);
+    check(selected_scope[3] != 0 && selected_scope[1] == 12 &&
+              unrelated_scope[3] != 0 && unrelated_scope[1] == 12,
+          "real JIT PC sidecar records 4K leaf metadata for both PCs");
+    check(cvm2::jit::jit_vm_test_access::va_leaf_shift(jit, selected_va, context) == 12 &&
+              cvm2::jit::jit_vm_test_access::va_leaf_shift(jit, unrelated_va, context) == 12,
+          "real JIT VA sidecar records 4K leaf metadata for both translations");
+
+    check(!mem.store_phys<std::uint64_t>(0x3000 + 8, pte_leaf(new_selected_pa)),
+          "remap selected 4K leaf");
+    check(!mem.store_phys<std::uint64_t>(0x3000 + 16, pte_leaf(new_unrelated_pa)),
+          "remap unrelated 4K leaf");
+    mem.invalidate_translation({selected_va, std::uint16_t{0}, false});
+    check(!cvm2::jit::jit_vm_test_access::va_lookup(jit, selected_va, context),
+          "matching VA-table entry is invalidated");
+    check(cvm2::jit::jit_vm_test_access::va_lookup(jit, unrelated_va, context),
+          "unrelated VA-table entry in the same 1G range remains valid");
+    check(cvm2::jit::jit_vm_test_access::scope(jit, selected_va, context)[3] == 0,
+          "matching PC slot is invalidated");
+    check(cvm2::jit::jit_vm_test_access::scope(jit, unrelated_va, context)[3] != 0,
+          "unrelated PC slot in the same 1G range remains valid");
+    cvm2::jit::jit_vm_test_access::forget_leaf_metadata(jit, unrelated_va, context);
+    const auto version_before_unknown = mem.jit_version();
+    const auto bumps_before_unknown = jit.debug().context_diag.value.translation_version_bump_sfence;
+    const auto fallback_before_unknown = jit.debug().context_diag.value.sfence_leaf_metadata_fallbacks;
+    mem.invalidate_translation({unrelated_va, std::uint16_t{0}, false});
+    check(mem.jit_version() != version_before_unknown,
+          "unknown JIT sidecar leaf metadata forces a memory-level global bump");
+    check(jit.debug().context_diag.value.translation_version_bump_sfence ==
+              bumps_before_unknown + 1 &&
+              jit.debug().context_diag.value.sfence_leaf_metadata_fallbacks ==
+                  fallback_before_unknown + 1,
+          "unknown PC/VA sidecars trigger exactly one counted global bump");
 }
 
 CVMT_CASE(jit_vm_move_rebinds_context_token_and_runtime_pointers) {

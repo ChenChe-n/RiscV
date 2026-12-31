@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 #include "cvm2/cvm2.hpp"
@@ -54,8 +55,41 @@ namespace {
         return t && std::holds_alternative<E>(*t);
     }
 
+    class exposed_translation_cache : public cvm2::detail::memory::translation_cache {
+    public:
+        exposed_translation_cache() = default;
+        using cvm2::detail::memory::translation_cache::fill;
+        using cvm2::detail::memory::translation_cache::lookup;
+        bool fence(std::optional<std::uint64_t> va,
+                   std::optional<std::uint16_t> asid, bool include_global,
+                   std::uint16_t active_asid) {
+            return invalidate_scoped(va, asid, include_global, active_asid);
+        }
+    };
+
     // 上界要覆盖客户机常用的代码段基址 0x8000'0000，页表本身只占几十 KiB
     constexpr std::uint64_t limit = 0x8000'0000ull + (4ull << 20);
+
+CVMT_CASE(translation_cache_exact_leaf_scope_and_unknown_fallback) {
+    exposed_translation_cache cache;
+    std::byte page_a{}, page_b{};
+    cache.fill(0x1000, 0x9000, &page_a, false, 0, 3, false, 12);
+    cache.fill(0x5000, 0xA000, &page_b, false, 0, 3, false, 12);
+    check(cache.fence(0x1000, std::uint16_t{3}, false, 3),
+          "known interpreter leaf metadata supports exact scope");
+    check(cache.lookup(0x1000, 3) == nullptr,
+          "selected interpreter TLB leaf is invalidated");
+    check(cache.lookup(0x5000, 3) != nullptr,
+          "unrelated interpreter TLB leaf in the same 1G range remains");
+
+    cache.fill(0x9000, 0xB000, &page_a, false, 0, 3, false, 0);
+    check(!cache.fence(0x9000, std::uint16_t{3}, false, 3),
+          "unknown interpreter leaf metadata requests memory-level global fallback");
+    check(cache.fence(std::nullopt, std::uint16_t{3}, false, 3),
+          "all-VA scope does not require leaf metadata");
+    check(cache.lookup(0x5000, 3) == nullptr,
+          "all-VA scope invalidates known entries regardless of leaf metadata");
+}
 
     // ---------------------------------------------------------------- 稀疏
 
@@ -333,8 +367,12 @@ CVMT_CASE(modes) {
         mem_sv32::jit_page_info page_info{};
         check(mem.jit_query_page(va_ancestor, page_info) && page_info.pte_global,
               "Sv32 JIT metadata carries non-leaf G");
+        check(page_info.leaf_shift == 12,
+              "Sv32 JIT metadata identifies the original 4K leaf");
         check(mem.jit_query_page(va_leaf, page_info) && page_info.pte_global,
               "Sv32 JIT metadata carries leaf G");
+        check(page_info.leaf_shift == 12,
+              "Sv32 leaf metadata remains 4K for a leaf-level PTE");
 
         mem.store_phys<std::uint32_t>(l0_ancestor,
             ((pa_ancestor_new >> 12) << 10) | leaf);
@@ -370,6 +408,9 @@ CVMT_CASE(modes) {
         ctx.satp = (std::uint64_t{1} << 31) | (std::uint64_t{5} << 22) | (root >> 12);
         ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
+        mem_sv32::jit_page_info info{};
+        check(mem.jit_query_page(va + 0x1000, info) && info.leaf_shift == 22,
+              "Sv32 4M walk reports its original leaf size");
         check(ld<std::uint32_t>(mem, va + 0x1000) == 0x1111 &&
               ld<std::uint32_t>(mem, va + 0x2000) == 0x2222,
               "warm two 4K fragments of an Sv32 4M leaf");
@@ -378,6 +419,41 @@ CVMT_CASE(modes) {
         check(ld<std::uint32_t>(mem, va + 0x1000) == 0xAAAA &&
               ld<std::uint32_t>(mem, va + 0x2000) == 0xBBBB,
               "scoped VA fence refreshes all warmed 4K fragments in an Sv32 4M leaf");
+    }
+
+    CVMT_CASE(sv32_scoped_fence_preserves_unrelated_4k_leaf_inside_same_4m_region) {
+        mem_sv32 mem{limit};
+        constexpr std::uint32_t root = 0x1000, leaves = 0x2000;
+        constexpr std::uint64_t va = 0x00C0'0000ull, unrelated = va + 0x1000;
+        constexpr std::uint32_t old_a = 0x1000'0000u, new_a = 0x1400'0000u;
+        constexpr std::uint32_t old_b = 0x1800'0000u, new_b = 0x1C00'0000u;
+        constexpr std::uint32_t pte_v = 1, pte_r = 2, pte_w = 4, pte_x = 8;
+        constexpr std::uint32_t pte_a = 64, pte_d = 128;
+        constexpr std::uint32_t leaf = pte_v | pte_r | pte_w | pte_x | pte_a | pte_d;
+        const auto l1 = root + ((va >> 22) & 0x3FF) * 4;
+        const auto leaf_a = leaves + ((va >> 12) & 0x3FF) * 4;
+        const auto leaf_b = leaves + ((unrelated >> 12) & 0x3FF) * 4;
+        mem.store_phys<std::uint32_t>(l1, ((leaves >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint32_t>(leaf_a, ((old_a >> 12) << 10) | leaf);
+        mem.store_phys<std::uint32_t>(leaf_b, ((old_b >> 12) << 10) | leaf);
+        mem.store_phys<std::uint32_t>(old_a, 0x1111);
+        mem.store_phys<std::uint32_t>(new_a, 0xAAAA);
+        mem.store_phys<std::uint32_t>(old_b, 0x2222);
+        mem.store_phys<std::uint32_t>(new_b, 0xBBBB);
+        cvm2::detail::memory::mmu_ctx ctx{};
+        ctx.satp = (std::uint64_t{1} << 31) | (std::uint64_t{5} << 22) | (root >> 12);
+        ctx.level = cvm2::mode_s;
+        mem.set_ctx(ctx);
+        check(ld<std::uint32_t>(mem, va) == 0x1111 &&
+              ld<std::uint32_t>(mem, unrelated) == 0x2222,
+              "warm neighboring 4K leaves in one Sv32 4M range");
+        mem.store_phys<std::uint32_t>(leaf_a, ((new_a >> 12) << 10) | leaf);
+        mem.store_phys<std::uint32_t>(leaf_b, ((new_b >> 12) << 10) | leaf);
+        mem.invalidate_translation({va, std::uint16_t{5}, false});
+        check(ld<std::uint32_t>(mem, va) == 0xAAAA,
+              "selected Sv32 4K leaf is refreshed");
+        check(ld<std::uint32_t>(mem, unrelated) == 0x2222,
+              "unrelated Sv32 4K leaf in the same max range remains cached");
     }
 
     // ---------------------------------------------------------------- Sv39
@@ -586,6 +662,10 @@ CVMT_CASE(sv39_fetch_cross_page) {
         ctx.satp = (8ull << 60) | (std::uint64_t{3} << 44) | (root >> 12);
         ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
+        mem_sv39::jit_page_info info{};
+        check(mem.jit_query_page(va, info), "Sv39 JIT query succeeds for 2M mapping");
+        cvm2test::check_eq(info.leaf_shift, std::uint8_t{21},
+                 "Sv39 2M walk reports its original leaf size");
         check(ld<std::uint64_t>(mem, va) == old0 &&
               ld<std::uint64_t>(mem, va + 0x1000) == old1 &&
               ld<std::uint64_t>(mem, outside_va) == old_out &&
@@ -595,8 +675,12 @@ CVMT_CASE(sv39_fetch_cross_page) {
         mem_sv39::jit_page_info page_info{};
         check(mem.jit_query_page(global_va, page_info) && page_info.pte_global,
               "Sv39 JIT metadata carries non-leaf G");
+        check(page_info.leaf_shift == 21,
+              "Sv39 JIT metadata identifies the original 2M leaf");
         check(mem.jit_query_page(global_leaf_va, page_info) && page_info.pte_global,
               "Sv39 JIT metadata carries leaf G");
+        check(page_info.leaf_shift == 21,
+              "Sv39 G leaf metadata identifies its original 2M leaf");
 
         mem.store_phys<std::uint64_t>(leaf_slot(lv1, va), ((pa_new >> 12) << 10) | leaf);
         mem.store_phys<std::uint64_t>(leaf_slot(lv1_out, outside_va),
@@ -619,8 +703,11 @@ CVMT_CASE(sv39_fetch_cross_page) {
         mem.invalidate_translation({global_va, std::nullopt, true});
         check(ld<std::uint64_t>(mem, global_va) == new_global,
               "VA-only fence includes and refreshes an ancestor-global translation");
+        check(ld<std::uint64_t>(mem, global_leaf_va) == old_global_leaf,
+              "VA-only fence preserves a different leaf-global mapping in the same 1G region");
+        mem.invalidate_translation({global_leaf_va, std::nullopt, true});
         check(ld<std::uint64_t>(mem, global_leaf_va) == new_global_leaf,
-              "VA-only fence includes and refreshes a leaf-global translation");
+              "a matching VA-only fence refreshes the leaf-global translation");
     }
 
     CVMT_CASE(sv39_scoped_fence_refreshes_fragments_in_one_gigabyte_leaf) {
@@ -642,6 +729,9 @@ CVMT_CASE(sv39_fetch_cross_page) {
         ctx.satp = (8ull << 60) | (std::uint64_t{3} << 44) | (root >> 12);
         ctx.level = cvm2::mode_s;
         mem.set_ctx(ctx);
+        mem_sv39::jit_page_info info{};
+        check(mem.jit_query_page(va + offset, info) && info.leaf_shift == 30,
+              "Sv39 1G walk reports its original leaf size");
         check(ld<std::uint64_t>(mem, va + offset) == 0x1111'2222'3333'4444ull &&
               ld<std::uint64_t>(mem, va + offset + 0x1000) == 0x5555'6666'7777'8888ull,
               "warm two 4K fragments of an Sv39 1G leaf");
@@ -650,6 +740,45 @@ CVMT_CASE(sv39_fetch_cross_page) {
         check(ld<std::uint64_t>(mem, va + offset) == 0xAAAA'BBBB'CCCC'DDDDull &&
               ld<std::uint64_t>(mem, va + offset + 0x1000) == 0xEEEE'FFFF'0000'1111ull,
               "scoped VA fence refreshes all warmed 4K fragments in an Sv39 1G leaf");
+    }
+
+    CVMT_CASE(sv39_scoped_fence_preserves_unrelated_4k_leaf_inside_same_1g_region) {
+        mem_sv39 mem{limit};
+        constexpr std::uint64_t root = 0x1000, lv1 = 0x2000, lv0 = 0x3000;
+        constexpr std::uint64_t va = 0x8000'0000ull, unrelated = va + 0x2000;
+        constexpr std::uint64_t old_a = 0x40'0000, new_a = 0x60'0000;
+        constexpr std::uint64_t old_b = 0x80'0000, new_b = 0xA0'0000;
+        constexpr std::uint64_t pte_v = 1, pte_r = 2, pte_w = 4, pte_x = 8;
+        constexpr std::uint64_t pte_a = 64, pte_d = 128;
+        constexpr std::uint64_t leaf = pte_v | pte_r | pte_w | pte_x | pte_a | pte_d;
+        mem.store_phys<std::uint64_t>(root + ((va >> 30) & 0x1FF) * 8,
+                                      ((lv1 >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint64_t>(lv1 + ((va >> 21) & 0x1FF) * 8,
+                                      ((lv0 >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint64_t>(lv0 + ((va >> 12) & 0x1FF) * 8,
+                                      ((old_a >> 12) << 10) | leaf);
+        mem.store_phys<std::uint64_t>(lv0 + ((unrelated >> 12) & 0x1FF) * 8,
+                                      ((old_b >> 12) << 10) | leaf);
+        mem.store_phys<std::uint64_t>(old_a, 0x1111);
+        mem.store_phys<std::uint64_t>(new_a, 0xAAAA);
+        mem.store_phys<std::uint64_t>(old_b, 0x2222);
+        mem.store_phys<std::uint64_t>(new_b, 0xBBBB);
+        cvm2::detail::memory::mmu_ctx ctx{};
+        ctx.satp = (8ull << 60) | (std::uint64_t{3} << 44) | (root >> 12);
+        ctx.level = cvm2::mode_s;
+        mem.set_ctx(ctx);
+        check(ld<std::uint64_t>(mem, va) == 0x1111 &&
+              ld<std::uint64_t>(mem, unrelated) == 0x2222,
+              "warm neighboring 4K leaves in one Sv39 1G range");
+        mem.store_phys<std::uint64_t>(lv0 + ((va >> 12) & 0x1FF) * 8,
+                                      ((new_a >> 12) << 10) | leaf);
+        mem.store_phys<std::uint64_t>(lv0 + ((unrelated >> 12) & 0x1FF) * 8,
+                                      ((new_b >> 12) << 10) | leaf);
+        mem.invalidate_translation({va, std::uint16_t{3}, false});
+        check(ld<std::uint64_t>(mem, va) == 0xAAAA,
+              "selected Sv39 4K leaf is refreshed");
+        check(ld<std::uint64_t>(mem, unrelated) == 0x2222,
+              "unrelated Sv39 4K leaf in the same max range remains cached");
     }
 
     // ------------------------------------------------------- 页槽失效与三档一致

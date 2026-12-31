@@ -17,7 +17,7 @@ cmake --build out/session/stubcache/build-on --target context_diag_linux_console
 It writes cumulative snapshots to stderr as one line per sample:
 
 ```text
-CTXDIAG sfence_vma=... sfence_all_va=... ... system_csr_fallbacks=...
+CTXDIAG sfence_vma=... sfence_all_va=... ... sfence_leaf_metadata_fallbacks=... ... system_csr_fallbacks=...
 ```
 
 The complete field list and definitions are in `context_diag_stats`. A runner
@@ -37,6 +37,11 @@ invalidate VA and PC records; `sfence_observer_fallbacks` counts callback
 failures or observer-table overflow, which conservatively bump the global
 translation version. An empty observer list is not a fallback: no JIT observer
 means there are no JIT-side VA/PC records to notify.
+`sfence_leaf_metadata_fallbacks` counts a scoped request whose interpreter TLB,
+JIT VA table, or PC sidecar had missing/inconsistent original leaf metadata;
+the request then fails closed through one global mapping-epoch bump. A VA-specific
+request needs each cached entry's leaf size to match precisely, while an all-VA
+request does not need leaf-size metadata.
 Thus an observed scoped SFENCE leaves `mapping_epoch` unchanged, while a global
 fence or observer fallback advances it.
 
@@ -55,6 +60,8 @@ does not count a clean elision. A dirty or unknown scoped fence takes the global
 fallback before T3 scoped invalidation or observer notification; T0's
 `sfence_scoped_invalidations`, `sfence_observer_callbacks`, and
 `sfence_observer_fallbacks` therefore do not describe that early fallback.
+Interpreter or JIT sidecar leaf-metadata fallback is counted separately by
+`sfence_leaf_metadata_fallbacks` and also advances the global mapping epoch once.
 T4's `memory.page_table_tracking_counters()` snapshot distinguishes clean
 elisions and dirty, unknown, and scoped causes, and reports avoided and forced
 global bumps. `sfence_observer_callbacks` counts only SFENCE callbacks; PT mirror

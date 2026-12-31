@@ -242,8 +242,9 @@ namespace cvm2::detail::memory {
                     const std::uint64_t page_pa = pa & ~(page_size - 1);
                     const page_ref*     r       = this->find(page_pa);
                     fill(va, page_pa, r != nullptr ? r->ptr : nullptr,
-                         r != nullptr && r->readonly, pte & 0x3FFu,
-                         static_cast<std::uint16_t>((ctx_.satp >> 22) & 0x1FFu), global);
+                          r != nullptr && r->readonly, pte & 0x3FFu,
+                          static_cast<std::uint16_t>((ctx_.satp >> 22) & 0x1FFu), global,
+                          static_cast<std::uint8_t>(page_bits + 10 * i));
                     return ok_phys(pa);
                 }
 
@@ -258,11 +259,16 @@ namespace cvm2::detail::memory {
             return e != nullptr && e->global;
         }
 
-        void invalidate_scoped(std::optional<std::uint64_t> va,
+        std::uint8_t cached_leaf_shift(std::uint64_t va) const noexcept {
+            const auto* e = lookup(va, static_cast<std::uint16_t>((ctx_.satp >> 22) & 0x1FFu));
+            return e == nullptr ? 0 : e->leaf_shift;
+        }
+
+        bool invalidate_scoped(std::optional<std::uint64_t> va,
                                std::optional<std::uint16_t> asid,
                                bool include_global) noexcept {
-            cache_t::invalidate_scoped(va, asid, include_global,
-                static_cast<std::uint16_t>((ctx_.satp >> 22) & 0x1FFu), 22);
+            return cache_t::invalidate_scoped(va, asid, include_global,
+                static_cast<std::uint16_t>((ctx_.satp >> 22) & 0x1FFu));
         }
 
     private:

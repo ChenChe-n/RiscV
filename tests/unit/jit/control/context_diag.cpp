@@ -123,7 +123,8 @@ CVMT_CASE(jit_context_diag_registry_and_fence_counters) {
           "wildcard counters use source register indices");
     check(s.translation_version_bump_sfence == 1,
           "only the global fence bumps epoch when no JIT observer is registered");
-    check(s.sfence_scoped_invalidations == 4 && s.sfence_observer_fallbacks == 0,
+    check(s.sfence_scoped_invalidations == 4 && s.sfence_observer_fallbacks == 0 &&
+              s.sfence_leaf_metadata_fallbacks == 0,
           "scoped TLB invalidations succeed without a JIT observer or global bump");
     (void)mem.jit_version();
     check(mem.jit_context_id() == context_before_fence &&
@@ -182,8 +183,9 @@ CVMT_CASE(jit_context_diag_vm_fallback_and_dispatch_counters) {
     std::ostringstream output;
     cvm2::detail::debug::write_context_diag(output, jit.debug());
     check(output.str().starts_with("CTXDIAG sfence_vma=") &&
+              output.str().find("sfence_leaf_metadata_fallbacks=") != std::string::npos &&
               output.str().find("code_cache_creations_after_version_change=0") != std::string::npos,
-          "opt-in measurement dump emits a labeled counter snapshot");
+          "opt-in dump emits labeled counters including leaf metadata fallback");
 
     cvm2::detail::debug::state<cvm2::isa::rv64i> no_diag{};
     std::ostringstream empty_output;

@@ -159,7 +159,7 @@ CVMT_CASE(jit_x64_four_register_prologue_preserves_host_abi) {
     cvm2::jit::va_table tlb{1};
     tlb.insert(0x4000, 0x9000, 1,
                cvm2::jit::va_table::read | cvm2::jit::va_table::write,
-               page);
+               page, 12);
     x[1] = 0x4040;
     x[2] = 0x1122334455667788ULL;
     jit_run_context ctx{};
