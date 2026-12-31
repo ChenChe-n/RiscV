@@ -60,7 +60,7 @@ namespace cvm2::jit {
 
         explicit jit_vm(std::uint64_t mem_size)
             : vm_(mem_size), allocator_(), cache_(allocator_),
-              pc_slots_(pc_slot_count) {
+              pc_slots_(pc_slot_count), pc_slot_scopes_(pc_slot_count) {
             // Generated stores consult this byte array to decide whether they
             // may continue in-block. Reserve entries for all guest RAM up front
             // so the pointer published into the run context stays valid.
@@ -93,7 +93,8 @@ namespace cvm2::jit {
         /// subobject's address, so it must be re-registered on the new owner.
         jit_vm(jit_vm&& other)
             : vm_(std::move(other.vm_)), va_table_(std::move(other.va_table_)),
-              allocator_(), cache_(allocator_), pc_slots_(pc_slot_count), hook_slot_(-1),
+              allocator_(), cache_(allocator_), pc_slots_(pc_slot_count),
+              pc_slot_scopes_(pc_slot_count), hook_slot_(-1),
               jit_entries_(other.jit_entries_), jit_fallbacks_(other.jit_fallbacks_),
               tlb_mem_version_(other.tlb_mem_version_) {
             cache_.ensure_page_capacity(static_cast<std::size_t>((vm_.mem().size() >> 12) + 16));
@@ -445,6 +446,11 @@ namespace cvm2::jit {
             std::uint64_t payload = 0;
         };
         static_assert(sizeof(pc_slot) == 48);
+        struct pc_slot_scope {
+            std::uint16_t asid = 0;
+            bool pte_global = false;
+            bool valid = false;
+        };
         static constexpr unsigned pc_slot_bits = 14;
         static constexpr std::size_t pc_slot_count = std::size_t{1} << pc_slot_bits;
 
@@ -456,6 +462,10 @@ namespace cvm2::jit {
         code_cache<Backend> cache_;
         jit_run_context ctx_{};
         std::vector<pc_slot> pc_slots_;
+        // Keep translation identity separate from the dispatch record consumed
+        // on the hot path. Entries are refreshed whenever their PC slot is
+        // written and start empty after a JIT VM move, like pc_slots_.
+        std::vector<pc_slot_scope> pc_slot_scopes_;
         int hook_slot_ = -1;
         std::uint64_t last_steps_ = 0, last_total_steps_ = 0, jit_entries_ = 0, jit_fallbacks_ = 0;
         std::uint64_t last_retired_pc_ = 0, last_retired_pa_page_ = 0;
@@ -472,12 +482,32 @@ namespace cvm2::jit {
         }
 
         bool invalidate_sfence_cache(const typename memory_t::jit_sfence_scope& scope) noexcept {
-            va_table_.invalidate_scoped(scope.va, scope.asid, scope.include_global,
-                                        is_rv64 ? 30u : 22u);
-            // PC dispatch entries and native links do not yet encode G/ASID on
-            // every edge, so evict those compact witnesses conservatively.
-            for (auto& slot : pc_slots_)
-                slot.rx_tag = 0;
+            const unsigned leaf_shift = is_rv64 ? 30u : 22u;
+            std::uint64_t first = 0;
+            std::uint64_t last = (std::numeric_limits<std::uint64_t>::max)();
+            if (scope.va) {
+                const auto mask = (std::uint64_t{1} << leaf_shift) - 1;
+                first = *scope.va & ~mask;
+                last = first | mask;
+            }
+            for (std::size_t i = 0; i < pc_slots_.size(); ++i) {
+                auto& slot = pc_slots_[i];
+                if (slot.rx_tag == 0 || (scope.va && (slot.pc < first || slot.pc > last)))
+                    continue;
+                const auto& metadata = pc_slot_scopes_[i];
+                const bool matches = metadata.valid
+                    ? (metadata.pte_global ? scope.include_global
+                                           : (!scope.asid || metadata.asid == *scope.asid))
+                    : true; // Unknown scope metadata fails closed for this in-range slot.
+                if (matches) {
+                    slot.rx_tag = 0;
+                    pc_slot_scopes_[i] = {};
+                }
+            }
+            va_table_.invalidate_scoped(scope.va, scope.asid, scope.include_global, leaf_shift);
+            // Native link records omit target ASID/G. Preserve the existing
+            // conservative version bump until a sidecar can track each direct
+            // and secondary JALR target without changing generated layouts.
             cache_.invalidate_native_links();
             return true;
         }
@@ -514,13 +544,15 @@ namespace cvm2::jit {
         void remember_block_entry(std::uint64_t pc0, std::uint64_t context_id,
                                   std::uint64_t mem_version,
                                   std::uint64_t rx, std::size_t host_off) noexcept {
-            pc_slot& slot = pc_slots_[pc_slot_index(pc0, context_id)];
+            const auto index = pc_slot_index(pc0, context_id);
+            pc_slot& slot = pc_slots_[index];
             slot.pc = pc0;
             slot.context_id = context_id;
             slot.mapping_epoch = mem_version;
             slot.code_epoch = code_epoch_;
             slot.rx_tag = rx;
             slot.payload = host_off;
+            remember_pc_scope(index, pc0, context_id);
         }
 
         void remember_non_jit(std::uint64_t pc0, std::uint64_t context_id,
@@ -530,13 +562,24 @@ namespace cvm2::jit {
             const auto flags = cache_.page_code_flags();
             if (flags != nullptr && ppn < cache_.page_code_flag_count() && flags[ppn] == 0)
                 return; // only cache raw words on pages that hold translated blocks
-            pc_slot& slot = pc_slots_[pc_slot_index(pc0, context_id)];
+            const auto index = pc_slot_index(pc0, context_id);
+            pc_slot& slot = pc_slots_[index];
             slot.pc = pc0;
             slot.context_id = context_id;
             slot.mapping_epoch = mem_version;
             slot.code_epoch = code_epoch_;
             slot.rx_tag = 1;
             slot.payload = raw;
+            remember_pc_scope(index, pc0, context_id);
+        }
+
+        void remember_pc_scope(std::size_t index, std::uint64_t pc0,
+                               std::uint64_t context_id) noexcept {
+            typename memory_t::jit_page_info info{};
+            if (vm_.mem().jit_query_page(pc0, info) && info.context_id == context_id)
+                pc_slot_scopes_[index] = {info.asid, info.pte_global, true};
+            else
+                pc_slot_scopes_[index] = {};
         }
 
         /// Publish the run-context fields that depend only on stable object

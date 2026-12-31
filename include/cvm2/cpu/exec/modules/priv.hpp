@@ -100,7 +100,8 @@ namespace cvm2::detail::exec {
             if (!detail::in_machine(c) && c.csr.tvm())
                 return make_trap(illegal_instruction{raw});
             const auto d = enc::R::decode(raw);
-            if constexpr (sizeof(xreg_t<Regs>) == 8) {
+            if constexpr (sizeof(xreg_t<Regs>) == 8 &&
+                          requires { c.csr.satp_value(); }) {
                 if (d.rs1 != 0 && ((c.csr.satp_value() >> 60) & 0xFu) == 8) {
                     const auto va = static_cast<std::uint64_t>(
                         static_cast<xreg_t<Regs>>(rs1_value));

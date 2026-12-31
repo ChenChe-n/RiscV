@@ -102,9 +102,11 @@
     snapshot grows by 8 B (40→48 B). `jit_run_context` appends one 8-byte ID at
     offset 184, preserving earlier offsets. The resident context registry is
     6,192 B (256×24 B plus metadata); plain bare/no-PMP `memory<rv32i>` remains
-    72 B. MinGW GNU 14.2 measured `sizeof(memory<rv64i, sv39>) == 7,000 B`,
-    `sizeof(memory<rv64i, mode_s>) == 6,688 B`, and the Sv39 S/U configuration
-    at 7,424 B. Generated load/store paths add context-ID load/check and hash work;
+    72 B. The bounded SFENCE observer state adds one 16-byte shared pointer to
+    paged memory: MinGW GNU 14.2 measures `sizeof(memory<rv32i, sv32>) == 6,336 B`,
+    `sizeof(memory<rv64i, sv39>) == 7,016 B`, and the Sv39 S/U configuration
+    at 7,440 B. The protected bare `memory<rv64i, mode_s>` remains 6,688 B.
+    Generated load/store paths add context-ID load/check and hash work;
     native links add two full-width tag comparisons. Code-size impact is therefore
     per emitted load/store or native-link site, while the exact emitted byte delta
     depends on backend encoding and link-cache mode.

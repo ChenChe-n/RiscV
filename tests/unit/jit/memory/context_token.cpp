@@ -1,9 +1,11 @@
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
 
 #include "cvm2/cvm2.hpp"
+#include "cvm2/jit/memory/va_table.hpp"
 #include "framework/framework.hpp"
 
 namespace {
@@ -158,6 +160,32 @@ CVMT_CASE(sfence_observers_are_multiple_raii_and_fail_closed) {
           "observer capacity exhaustion falls back to global epoch invalidation");
 }
 
+CVMT_CASE(va_table_scoped_fence_preserves_unrelated_asid_va_and_global_entries) {
+    cvm2::jit::va_table table{64};
+    std::byte page{};
+    std::uint64_t pa_page = 0;
+    std::byte* host_page = nullptr;
+    constexpr std::uint64_t va = 0x2000;
+    constexpr std::uint64_t outside_va = 0x4000'0000;
+    table.insert(va, 0x9000, 3, 1, cvm2::jit::va_table::read, &page, false, 3);
+    table.insert(va, 0xA000, 4, 1, cvm2::jit::va_table::read, &page, false, 4);
+    table.insert(outside_va, 0xB000, 3, 1, cvm2::jit::va_table::read, &page, false, 3);
+    table.insert(va, 0xC000, 5, 1, cvm2::jit::va_table::read, &page, true, 5);
+
+    table.invalidate_scoped(va, std::uint16_t{3}, false, 30);
+    check(!table.lookup(va, 3, 1, cvm2::jit::va_table::read, pa_page, &host_page),
+          "matching ASID and VA entry is invalidated");
+    check(table.lookup(va, 4, 1, cvm2::jit::va_table::read, pa_page, &host_page) &&
+              pa_page == 0xA000,
+          "same VA in an unrelated ASID remains cached");
+    check(table.lookup(outside_va, 3, 1, cvm2::jit::va_table::read, pa_page, &host_page) &&
+              pa_page == 0xB000,
+          "same ASID outside the conservative superpage range remains cached");
+    check(table.lookup(va, 5, 1, cvm2::jit::va_table::read, pa_page, &host_page, true) &&
+              pa_page == 0xC000,
+          "ASID-specific fence preserves global entry");
+}
+
 CVMT_CASE(jit_context_tokens_retain_256_and_evict_without_reuse) {
     cvm2::memory<isa::rv64i, isa::sv39> mem{0x20000};
     cvm2::detail::memory::mmu_ctx ctx{};
@@ -186,6 +214,14 @@ CVMT_CASE(jit_context_tokens_retain_256_and_evict_without_reuse) {
 
     check(sizeof(cvm2::memory<isa::rv32i>) == 72,
           "plain bare/no-PMP memory keeps its existing object size");
+    check(sizeof(cvm2::memory<isa::rv32i, isa::sv32>) == 6336,
+          "Sv32 memory includes its 16-byte SFENCE observer state");
+    check(sizeof(cvm2::memory<isa::rv64i, isa::sv39>) == 7016,
+          "Sv39 memory includes its 16-byte SFENCE observer state");
+    check(sizeof(cvm2::memory<isa::rv64i, isa::mode_s>) == 6688,
+          "protected bare memory keeps its previous object size");
+    check(sizeof(cvm2::memory<isa::rv64i, isa::mode_s, isa::mode_u, isa::sv39>) == 7440,
+          "Sv39 S/U memory includes its 16-byte SFENCE observer state");
     check(sizeof(cvm2::detail::memory::jit_context_registry) == 6192,
           "256-entry exact-key context registry has the documented 6192-byte footprint");
 }
