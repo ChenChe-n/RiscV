@@ -176,6 +176,7 @@ set_tests_properties(unit.jit.vm PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CM
 add_executable(context_diag_dump benchmark/context_diag_dump.cpp)
 target_link_libraries(context_diag_dump PRIVATE cvm cvm_test_flags cvm_jit_platform)
 include(benchmark/context_diag_console.cmake)
+include(benchmark/context_storm_console.cmake)
 
 cvm_jit_test(alu unit/jit/arch/x86_64/alu.cpp)
 cvm_jit_test(shift unit/jit/arch/x86_64/shift.cpp)

@@ -75,10 +75,30 @@ target CPU seconds, loops per target CPU second, guest context switches/s,
 process/fork deltas, guest CPU tick deltas, load average, and swarm task CPU
 ticks/count.
 
-Launch one current-main `console_rva23_jit.exe` from the Windows host; the old
-non-JIT `console.exe` is not suitable. The approved existing binary was built
-from `e7d4701413651c21ca3f15b04a851c879e8befdf`, is 6,787,807 bytes, and has
-SHA-256 `BA11B080E4803F933085CF36B84ECBBFB863B3B8AECCA33E3123053C91A31C4C`.
+Build the explicit diagnostic pair from integrated main with the exact targets
+below. Both generated console copies include `isa::dbg_context_diag` and print
+`write_context_diag(std::cerr, m.debug())` plus T4 page-table counters every
+stats interval and at exit. `context_storm_console_t4_off` leaves tracking at
+its default-off state. `context_storm_console_t4_on` calls
+`m.enable_page_table_write_tracking(true)` immediately after JIT VM construction,
+before firmware loading or any guest step/page walk; it exits before loading
+firmware if enablement fails and logs an activation marker. These are opt-in,
+`EXCLUDE_FROM_ALL` targets and are not registered with CTest:
+
+```powershell
+cmake --preset gcc
+cmake --build out/build/gcc --target context_storm_console_t4_off context_storm_console_t4_on --parallel 2
+```
+
+Use `out/build/gcc/tests/bin/context_storm_console_t4_off.exe` for T4-off and
+`out/build/gcc/tests/bin/context_storm_console_t4_on.exe` for T4-on. The runner
+records the selected executable's SHA-256 and size in `console-build.txt`.
+CTXDIAG is compile-time instrumentation: the generated pair includes
+`isa::dbg_context_diag`, and snapshots are read-only at
+`m.debug().context_diag.value`; the emitted `[ctxdiag]` lines come from
+`write_context_diag`. T4 counters are emitted in `[pttrack]` and
+`[pttrack-final]` lines from `m.mem().page_table_tracking_counters()`.
+
 Log in interactively; after the strong `root@localhost:~# ` marker appears in
 FILEOUT, the runner stages each guest script through small FILEIN commands and
 waits for a distinct acknowledgment before sending the next chunk. For each
@@ -90,9 +110,8 @@ copy is passed to the console. No SSH connection is used during the campaign:
 
 ```powershell
 python D:\temp\cvm-amophys\tests\benchmark\context_storm\console_host_runner.py `
-  --console D:\temp\cvm-amophys\out\context-storm-tools\console_rva23_jit.exe `
-  --console-source-commit e7d4701413651c21ca3f15b04a851c879e8befdf `
-  --console-sha256 BA11B080E4803F933085CF36B84ECBBFB863B3B8AECCA33E3123053C91A31C4C `
+  --console D:\temp\cvm-amophys\out\build\gcc\tests\bin\context_storm_console_t4_off.exe `
+  --console-source-commit acaa0a4d27f639227a59cc5552a632e163545fb6 `
   --opensbi D:\mcmod\cvm\.disks\fw_dynamic.bin `
   --uboot D:\mcmod\cvm\.disks\u-boot.bin `
   --disk D:\mcmod\cvm\.disks\test-disk.raw `
@@ -108,9 +127,8 @@ After the pilot is reviewed, the full campaign uses a fresh empty output path,
 
 ```powershell
 python D:\temp\cvm-amophys\tests\benchmark\context_storm\console_host_runner.py `
-  --console D:\temp\cvm-amophys\out\context-storm-tools\console_rva23_jit.exe `
-  --console-source-commit e7d4701413651c21ca3f15b04a851c879e8befdf `
-  --console-sha256 BA11B080E4803F933085CF36B84ECBBFB863B3B8AECCA33E3123053C91A31C4C `
+  --console D:\temp\cvm-amophys\out\build\gcc\tests\bin\context_storm_console_t4_on.exe `
+  --console-source-commit acaa0a4d27f639227a59cc5552a632e163545fb6 `
   --opensbi D:\mcmod\cvm\.disks\fw_dynamic.bin `
   --uboot D:\mcmod\cvm\.disks\u-boot.bin `
   --disk D:\mcmod\cvm\.disks\test-disk.raw `
