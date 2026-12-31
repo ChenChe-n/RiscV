@@ -172,6 +172,10 @@ set_property(GLOBAL APPEND PROPERTY CVM_UNIT_TEST_TARGETS jit_vm)
 set_property(GLOBAL APPEND PROPERTY CVM_UNIT_JIT_TARGETS jit_vm)
 set_tests_properties(unit.jit.vm PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} SKIP_RETURN_CODE 77)
 
+# Explicit-only opt-in counter snapshot console; not part of ALL or CTest.
+add_executable(context_diag_dump benchmark/context_diag_dump.cpp)
+target_link_libraries(context_diag_dump PRIVATE cvm cvm_test_flags cvm_jit_platform)
+
 cvm_jit_test(alu unit/jit/arch/x86_64/alu.cpp)
 cvm_jit_test(shift unit/jit/arch/x86_64/shift.cpp)
 cvm_jit_test(upper unit/jit/arch/x86_64/upper.cpp)
@@ -205,6 +209,7 @@ cvm_jit_test(riscv_vm_runtime unit/jit/arch/riscv/vm_runtime.cpp)
 cvm_jit_test(control_fast_path unit/jit/control/fast_path.cpp)
 cvm_jit_test(control_system unit/jit/control/system.cpp)
 cvm_jit_test(control_context_reuse unit/jit/control/context_reuse.cpp)
+cvm_jit_test(control_context_diag unit/jit/control/context_diag.cpp)
 cvm_jit_test(frontend_decode_cload unit/jit/frontend/decode_cload.cpp)
 cvm_jit_test(x64_cload_store unit/jit/arch/x86_64/cload_store.cpp)
 cvm_jit_test(riscv_cload_store unit/jit/arch/riscv/cload_store_test.cpp)

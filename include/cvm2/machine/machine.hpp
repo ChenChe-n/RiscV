@@ -445,7 +445,7 @@ namespace cvm2 {
                     }
                 });
             }
-            if constexpr (debug_t::has_translate || debug_t::has_memory)
+            if constexpr (debug_t::has_translate || debug_t::has_memory || debug_t::has_context_diag)
                 mem_.set_debug(&debug_);
             if constexpr (privileged)
                 detail::deliver::sync(regs_, mem_);

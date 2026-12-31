@@ -22,8 +22,8 @@ namespace cvm2::detail::memory {
     class sv32 : public storage<Protect, Window>, private translation_cache {
         using base_t  = storage<Protect, Window>;
         using cache_t = translation_cache;
-        using debug_ptr =
-            std::conditional_t<Debug::has_translate, Debug*, no_debug_pointer>;
+        using debug_ptr = std::conditional_t<Debug::has_translate || Debug::has_context_diag,
+                                             Debug*, no_debug_pointer>;
 
     public:
         static constexpr bool          has_ctx     = true;
@@ -205,6 +205,8 @@ namespace cvm2::detail::memory {
                 ++debug_->translate.value.page_walks;
                 debug_->translate.value.pte_reads += levels;
             }
+            if constexpr (Debug::has_context_diag)
+                ++debug_->context_diag.value.va_page_walks;
             std::uint64_t a = (ctx_.satp & satp_ppn_mask) << page_bits;
 
             bool global = false;
@@ -371,6 +373,8 @@ namespace cvm2::detail::memory {
                 else
                     ++debug_->translate.value.tlb_misses;
             }
+            if constexpr (Debug::has_context_diag)
+                if (e == nullptr) ++debug_->context_diag.value.va_tlb_misses;
             return e;
         }
     };

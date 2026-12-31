@@ -100,6 +100,11 @@ namespace cvm2::detail::exec {
             if (!detail::in_machine(c) && c.csr.tvm())
                 return make_trap(illegal_instruction{raw});
             const auto d = enc::R::decode(raw);
+            if constexpr (requires { mem.note_sfence_vma(true, true); }) {
+                // A legal no-op (such as a noncanonical Sv39 VA) still counts
+                // as an executed instruction. Traps above never reach this note.
+                mem.note_sfence_vma(d.rs1 == 0, d.rs2 == 0);
+            }
             if constexpr (sizeof(xreg_t<Regs>) == 8 &&
                           requires { c.csr.satp_value(); }) {
                 if (d.rs1 != 0 && ((c.csr.satp_value() >> 60) & 0xFu) == 8) {

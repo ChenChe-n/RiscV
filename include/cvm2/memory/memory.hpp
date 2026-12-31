@@ -116,7 +116,10 @@ namespace cvm2 {
         /// One address-space identity (canonical SATP) can retain several exact
         /// permission variants. Tokens are monotonic and never reused after an
         /// LRU eviction or global mapping/PMP invalidation.
-        class jit_context_registry {
+        struct no_context_diag_pointer {};
+
+        template <bool TrackStats>
+        class jit_context_registry_impl {
         public:
             static constexpr std::size_t capacity = 256;
 
@@ -125,8 +128,11 @@ namespace cvm2 {
                 if (active_valid_) {
                     const auto& active_entry = entries_[active_index_];
                     if (active_entry.valid && active_entry.satp == satp &&
-                        active_entry.asid == asid && active_entry.variant == variant)
+                        active_entry.asid == asid && active_entry.variant == variant) {
+                        if constexpr (TrackStats)
+                            if (stats_) ++stats_->registry_active_hits;
                         return active_entry.token;
+                    }
                 }
                 for (auto& e : entries_) {
                     if (e.valid && e.satp == satp && e.asid == asid &&
@@ -134,6 +140,8 @@ namespace cvm2 {
                         touch(e);
                         active_index_ = static_cast<std::size_t>(&e - entries_.data());
                         active_valid_ = true;
+                        if constexpr (TrackStats)
+                            if (stats_) ++stats_->registry_key_hits;
                         return e.token;
                     }
                 }
@@ -147,6 +155,12 @@ namespace cvm2 {
                         victim = &e;
                 }
                 const std::uint64_t token = issue_token();
+                if constexpr (TrackStats) {
+                    if (stats_) {
+                        ++stats_->registry_misses;
+                        if (victim->valid) ++stats_->registry_evictions;
+                    }
+                }
                 for (auto& e : entries_)
                     if (e.valid && &e != victim)
                         ++e.rank;
@@ -167,6 +181,13 @@ namespace cvm2 {
                     epoch_pmp_ = pmp;
                     epoch_source_valid_ = true;
                 } else if (epoch_generation_ != generation || epoch_pmp_ != pmp) {
+                    if constexpr (TrackStats) {
+                        if (stats_) {
+                            ++stats_->mapping_epoch_changes;
+                            if (epoch_pmp_ != pmp)
+                                ++stats_->pmp_generation_changes;
+                        }
+                    }
                     epoch_generation_ = generation;
                     epoch_pmp_ = pmp;
                     if (next_epoch_ == (std::numeric_limits<std::uint64_t>::max)())
@@ -176,8 +197,20 @@ namespace cvm2 {
                 return next_epoch_;
             }
 
+            void set_stats(::cvm2::detail::debug::context_diag_stats* stats) noexcept
+                requires TrackStats
+            {
+                stats_ = stats;
+            }
+
+            ::cvm2::detail::debug::context_diag_stats* stats() noexcept
+                requires TrackStats
+            {
+                return stats_;
+            }
+
             static constexpr std::size_t storage_bytes() noexcept {
-                return sizeof(jit_context_registry);
+                return sizeof(jit_context_registry_impl);
             }
 
         private:
@@ -208,8 +241,11 @@ namespace cvm2 {
                     bool collides = false;
                     for (const auto& e : entries_)
                         collides |= e.valid && ((e.token ^ candidate) & index_mask) == 0;
-                    if (!collides)
+                    if (!collides) {
+                        if constexpr (TrackStats)
+                            if (stats_) ++stats_->context_ids_issued;
                         return candidate;
+                    }
                 }
             }
 
@@ -221,7 +257,11 @@ namespace cvm2 {
             std::size_t active_index_ = 0;
             bool epoch_source_valid_ = false;
             bool active_valid_ = false;
+            CVM_NO_UNIQUE_ADDRESS std::conditional_t<TrackStats,
+                ::cvm2::detail::debug::context_diag_stats*, no_context_diag_pointer> stats_{};
         };
+
+        using jit_context_registry = jit_context_registry_impl<false>;
 
         struct no_jit_context_registry {};
 
@@ -269,7 +309,8 @@ namespace cvm2 {
                    private std::conditional_t<
                        isa::has<isa::sv32, Ext...> || isa::has<isa::sv39, Ext...> ||
                            detail::memory::protect_of<Ext...>::present,
-                       detail::memory::jit_context_registry,
+                        detail::memory::jit_context_registry_impl<
+                            isa::has<isa::dbg_context_diag, Ext...>>,
                        detail::memory::no_jit_context_registry> {
         using base_t    = detail::memory::memory_model<Ext...>;
         using window_t  = detail::memory::window_of<Ext...>;
@@ -278,7 +319,9 @@ namespace cvm2 {
             isa::has<isa::sv32, Ext...> || isa::has<isa::sv39, Ext...> ||
             detail::memory::protect_of<Ext...>::present;
         using context_state_t = std::conditional_t<has_context_tokens,
-            detail::memory::jit_context_registry, detail::memory::no_jit_context_registry>;
+            detail::memory::jit_context_registry_impl<
+                isa::has<isa::dbg_context_diag, Ext...>>,
+            detail::memory::no_jit_context_registry>;
 
         static constexpr bool has_sv32 = cvm2::isa::has<cvm2::isa::sv32, Ext...>;
         static constexpr bool has_sv39 = cvm2::isa::has<cvm2::isa::sv39, Ext...>;
@@ -290,6 +333,8 @@ namespace cvm2 {
             cvm2::isa::has<cvm2::isa::dbg_translate, Ext...>;
         static constexpr bool has_debug_memory =
             cvm2::isa::has<cvm2::isa::dbg_memory, Ext...>;
+        static constexpr bool has_debug_context_diag =
+            cvm2::isa::has<cvm2::isa::dbg_context_diag, Ext...>;
 
         static_assert(!(has_sv32 && has_sv39), "memory: sv32 与 sv39 不能共存");
         static_assert(!(has_sv32 && cvm2::isa::has<cvm2::isa::rv64i, Ext...>),
@@ -322,10 +367,13 @@ namespace cvm2 {
         }
 
         void set_debug(detail::debug::state<Ext...>* debug) noexcept
-            requires (has_debug_translate || has_debug_memory)
+            requires (has_debug_translate || has_debug_memory || has_debug_context_diag)
         {
-            if constexpr (has_debug_translate || has_debug_memory)
+            if constexpr (has_debug_translate || has_debug_memory ||
+                          ((has_sv32 || has_sv39) && has_debug_context_diag))
                 base_t::set_debug(debug);
+            if constexpr (has_context_tokens && has_debug_context_diag)
+                static_cast<context_state_t&>(*this).set_stats(&debug->context_diag.value);
         }
 
         /// 编译期布局表：宿主据此拼设备树的 MMIO 节点。
@@ -338,6 +386,7 @@ namespace cvm2 {
 
         /// 块映射的挂载与解除会换掉页指针，已缓存条目因此一并作废
         trap_ptr map_borrowed(std::uint64_t pa, std::byte* host, std::uint64_t len, bool readonly) {
+            note_mapping_version_bump();
             if constexpr (requires { std::declval<base_t&>().bump_version(); })
                 base_t::bump_version();
             base_t::jit_bump_generation();
@@ -348,6 +397,7 @@ namespace cvm2 {
             return err;
         }
         trap_ptr unmap(std::uint64_t pa, std::uint64_t len) {
+            note_mapping_version_bump();
             if constexpr (requires { std::declval<base_t&>().bump_version(); })
                 base_t::bump_version();
             base_t::jit_bump_generation();
@@ -595,6 +645,7 @@ namespace cvm2 {
                 if (len != 0)
                     resv_.note_store(pa, len);
             }
+            note_mapping_version_bump();
             if constexpr (requires { std::declval<base_t&>().bump_version(); })
                 base_t::bump_version();
             base_t::jit_bump_generation();
@@ -630,6 +681,10 @@ namespace cvm2 {
         void bump_version() noexcept
             requires requires { std::declval<base_t&>().bump_version(); }
         {
+            if constexpr (has_debug_context_diag && has_context_tokens) {
+                if (auto* stats = debug_diag())
+                    ++stats->translation_version_bump_sfence;
+            }
             base_t::bump_version();
             base_t::jit_bump_generation();
         }
@@ -658,20 +713,44 @@ namespace cvm2 {
             }
             if constexpr (requires(base_t& b) {
                               b.invalidate_scoped(scope.va, scope.asid, scope.include_global);
-                          }) {
+            }) {
                 base_t::invalidate_scoped(scope.va, scope.asid, scope.include_global);
+                if constexpr (has_debug_context_diag && has_context_tokens)
+                    if (auto* stats = debug_diag()) ++stats->sfence_scoped_invalidations;
                 if constexpr (has_sv32 || has_sv39) {
-                    if (!sfence_observers_->notify(scope))
+                    if (!sfence_observers_->notify(scope)) {
+                        if constexpr (has_debug_context_diag && has_context_tokens)
+                            if (auto* stats = debug_diag()) ++stats->sfence_observer_fallbacks;
                         bump_version();
+                    }
                 }
             } else {
                 bump_version();
             }
         }
 
+        void note_sfence_vma(bool all_va, bool all_asid) noexcept
+            requires has_debug_context_diag && has_context_tokens
+        {
+            if (auto* stats = debug_diag()) {
+                ++stats->sfence_vma;
+                if (all_va) ++stats->sfence_all_va;
+                if (all_asid) ++stats->sfence_all_asid;
+            }
+        }
+
         void set_ctx(const detail::memory::mmu_ctx& ctx) noexcept
             requires requires(base_t& b) { b.set_ctx(ctx); }
         {
+            if constexpr (has_debug_context_diag && has_context_tokens &&
+                          requires { base_t::ctx(); }) {
+                if (base_t::ctx().satp != ctx.satp) {
+                    if (auto* stats = debug_diag()) {
+                        ++stats->satp_changes;
+                        ++stats->translation_version_bump_satp;
+                    }
+                }
+            }
             base_t::set_ctx(ctx);
             if constexpr (has_context_tokens)
                 select_jit_context(ctx.satp, ctx.current(), ctx.accessor(), ctx.sum, ctx.mxr);
@@ -690,6 +769,18 @@ namespace cvm2 {
                 return std::make_shared<detail::memory::sfence_observer_state>();
             else
                 return {};
+        }
+
+        ::cvm2::detail::debug::context_diag_stats* debug_diag() noexcept
+            requires has_debug_context_diag && has_context_tokens
+        {
+            return static_cast<context_state_t&>(*this).stats();
+        }
+
+        void note_mapping_version_bump() noexcept {
+            if constexpr (has_debug_context_diag && has_context_tokens) {
+                if (auto* stats = debug_diag()) ++stats->version_bump_mapping;
+            }
         }
 
         static constexpr std::uint16_t mode_variant(mode value) noexcept {

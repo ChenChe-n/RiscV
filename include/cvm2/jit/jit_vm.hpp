@@ -168,6 +168,8 @@ namespace cvm2::jit {
                                                 pc0, 0, 0, 0, false);
                     return fallback_fetched(pc0, static_cast<std::uint32_t>(low32));
                 }
+                if constexpr (debug_t::has_context_diag)
+                    ++vm_.debug().context_diag.value.pc_slot_misses;
 
                 const auto guest_off = static_cast<std::uint16_t>(pc0 & 0xfff);
                 std::uint64_t pa_page = 0;
@@ -178,6 +180,8 @@ namespace cvm2::jit {
                               static_cast<std::uint8_t>(va_table::execute),
                               pa_page, host_page) &&
                     (b = cache_.find_fast(pa_page, guest_off, host_off)) != nullptr) {
+                    if constexpr (debug_t::has_context_diag)
+                        ++vm_.debug().context_diag.value.code_cache_hits;
                     const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
                     const auto t_off = b->tail_guest_offset;
                     const auto t_len = b->tail_length;
@@ -206,6 +210,8 @@ namespace cvm2::jit {
             std::size_t host_off = 0;
             block_t* b = cache_.find_fast(pa_page, guest_off, host_off);
             if (b != nullptr) {
+                if constexpr (debug_t::has_context_diag)
+                    ++vm_.debug().context_diag.value.code_cache_hits;
                 const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
                 const auto t_off = b->tail_guest_offset;
                 const auto t_len = b->tail_length;
@@ -299,6 +305,7 @@ namespace cvm2::jit {
                     if (eager == nullptr) {
                         return fallback(pc0);
                     }
+                    note_code_cache_create(mem_version);
                     b = eager;
                     const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
                     if (cache_.find_fast(pa_page, guest_off, host_off) == nullptr) {
@@ -334,17 +341,22 @@ namespace cvm2::jit {
                 }
             }
             if (found == nullptr) {
+                const auto before = cache_.blocks_created();
                 found = cache_.create(pa_page, guest_off, d,
                     offsetof(jit_run_context,va_page_base), offsetof(jit_run_context,guest_pc),
                     offsetof(jit_run_context,retired));
                 if (found == nullptr)
                     return fallback(pc0);
+                if (cache_.blocks_created() != before)
+                    note_code_cache_create(mem_version);
             }
             // Re-resolve to refresh the direct-mapped slot and pick up the
             // (possibly relocated) code slot's entry offset.
             b = cache_.find_fast(pa_page, guest_off, host_off);
             if (b == nullptr)
                 return fallback(pc0);
+            if constexpr (debug_t::has_context_diag)
+                ++vm_.debug().context_diag.value.code_cache_hits;
             const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
             const auto t_off = b->tail_guest_offset;
             const auto t_len = b->tail_length;
@@ -473,6 +485,13 @@ namespace cvm2::jit {
         std::uint8_t last_retired_len_ = 0;
         std::uint64_t tlb_mem_version_ = 0;
         std::uint64_t code_epoch_ = 1;
+        struct diag_create_tracker {
+            std::uint64_t last_version = 0;
+            bool seen = false;
+        };
+        struct no_diag_create_tracker {};
+        CVM_NO_UNIQUE_ADDRESS std::conditional_t<debug_t::has_context_diag,
+            diag_create_tracker, no_diag_create_tracker> diag_create_{};
         std::size_t va_mask_ = 255;
         bool last_jit_valid_ = false;
 
@@ -482,6 +501,8 @@ namespace cvm2::jit {
         }
 
         bool invalidate_sfence_cache(const typename memory_t::jit_sfence_scope& scope) noexcept {
+            if constexpr (debug_t::has_context_diag)
+                ++vm_.debug().context_diag.value.sfence_observer_callbacks;
             const unsigned leaf_shift = is_rv64 ? 30u : 22u;
             std::uint64_t first = 0;
             std::uint64_t last = (std::numeric_limits<std::uint64_t>::max)();
@@ -623,14 +644,17 @@ namespace cvm2::jit {
         CVM_FORCE_INLINE bool lookup_va(std::uint64_t va, std::uint64_t context_id,
                                         std::uint64_t version,
                                         std::uint8_t required, std::uint64_t& pa_page,
-                                        std::byte*& host_page) const noexcept {
+                                        std::byte*& host_page) noexcept {
             const auto vpn = va >> 12;
             const auto& e = va_table_.data()[
                 static_cast<std::size_t>(vpn + context_id) & va_mask_];
             if (!e.valid || e.vpn != vpn || e.context_id != context_id ||
                 e.version != version ||
-                (e.permissions & required) != required || e.host_page == nullptr)
+                (e.permissions & required) != required || e.host_page == nullptr) {
+                if constexpr (debug_t::has_context_diag)
+                    ++vm_.debug().context_diag.value.jit_va_table_misses;
                 return false;
+            }
             pa_page = e.ppn << 12;
             host_page = e.host_page;
             return true;
@@ -983,6 +1007,8 @@ namespace cvm2::jit {
             if (ctx_.exit_reason == exit_system_trap &&
                 static_cast<std::uint64_t>(vm_.pc()) == ctx_.guest_pc) [[unlikely]] {
                 ++jit_fallbacks_;
+                if constexpr (debug_t::has_context_diag)
+                    ++vm_.debug().context_diag.value.system_csr_fallbacks;
                 last_jit_valid_ = false;
                 const auto before = interpreter_retired();
                 auto t = vm_.jit_step_fetched(ctx_.system_raw);
@@ -1015,6 +1041,8 @@ namespace cvm2::jit {
         }
 
         CVM_NOINLINE trap_ptr resolve_native_link_miss() {
+            if constexpr (debug_t::has_context_diag)
+                ++vm_.debug().context_diag.value.native_link_resolver_entries;
             // The branch/jump already retired inside JIT machine code. Per exact
             // instruction semantics, never execute target instructions (or deliver
             // target fetch page faults) inside this same m.step() call: patch the
@@ -1040,9 +1068,13 @@ namespace cvm2::jit {
                                          std::uint64_t{}, std::uint64_t{}, std::uint64_t{},
                                          std::uint64_t{});
                 }) {
-                    (void)cache_.relink_native_link(src_pa, src_block_id, slot_id,
-                                                    target_va, target_pa_page, context_id,
-                                                    mapping_epoch);
+                    const bool relinked = cache_.relink_native_link(
+                        src_pa, src_block_id, slot_id, target_va, target_pa_page,
+                        context_id, mapping_epoch);
+                    if constexpr (debug_t::has_context_diag) {
+                        if (relinked) ++vm_.debug().context_diag.value.native_link_relinks;
+                        else ++vm_.debug().context_diag.value.native_link_relink_failures;
+                    }
                 }
             }
             return nullptr;
@@ -1060,6 +1092,9 @@ namespace cvm2::jit {
 
         CVM_FORCE_INLINE trap_ptr fallback_fetched(std::uint64_t, std::uint32_t raw) {
             ++jit_fallbacks_;
+            if constexpr (debug_t::has_context_diag)
+                if ((raw & 0x7fu) == 0x73u)
+                    ++vm_.debug().context_diag.value.system_csr_fallbacks;
             last_jit_valid_ = false;
             last_steps_ = 0;
             const std::uint64_t before = interpreter_retired();
@@ -1070,6 +1105,17 @@ namespace cvm2::jit {
             }
             last_total_steps_ = interpreter_step_count(before, t);
             return t;
+        }
+
+        void note_code_cache_create(std::uint64_t version) noexcept {
+            if constexpr (debug_t::has_context_diag) {
+                auto& s = vm_.debug().context_diag.value;
+                ++s.code_cache_creates;
+                if (diag_create_.seen && diag_create_.last_version != version)
+                    ++s.code_cache_creations_after_version_change;
+                diag_create_.seen = true;
+                diag_create_.last_version = version;
+            }
         }
     };
 
