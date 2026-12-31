@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <type_traits>
 #include <vector>
 
@@ -22,6 +24,7 @@ namespace cvm2::jit {
             std::uint8_t load_ok = false;
             std::uint8_t store_ok = false;
             bool pte_global = false;
+            std::uint16_t asid = 0;
         };
         static_assert(std::is_standard_layout_v<entry>);
         static_assert(offsetof(entry, vpn) == 0);
@@ -31,6 +34,7 @@ namespace cvm2::jit {
         static_assert(offsetof(entry, context_id) == 32);
         static_assert(offsetof(entry, permissions) == 40);
         static_assert(offsetof(entry, pte_global) == 44);
+        static_assert(offsetof(entry, asid) == 46);
         static_assert(sizeof(entry) == 48);
 
         explicit va_table(std::size_t entries = 256) : entries_(round_pow2(entries)) {}
@@ -85,12 +89,13 @@ namespace cvm2::jit {
 
         void insert(std::uint64_t va, std::uint64_t pa_page, std::uint64_t context_id,
                     std::uint64_t version, std::uint8_t permissions, std::byte* host_page,
-                    bool pte_global = false) noexcept {
+                    bool pte_global = false, std::uint16_t asid = 0) noexcept {
             const auto vpn = va >> 12;
             entries_[index(vpn, context_id)] = {
                 vpn, pa_page >> 12, version, host_page, context_id, permissions, true,
                 static_cast<std::uint8_t>((permissions & read) != 0),
                 static_cast<std::uint8_t>((permissions & write) != 0), pte_global};
+            entries_[index(vpn, context_id)].asid = asid;
         }
 
         void clear() noexcept {
@@ -100,6 +105,32 @@ namespace cvm2::jit {
                 e.store_ok = false;
             }
             ++version_;
+        }
+
+        void invalidate_scoped(std::optional<std::uint64_t> va,
+                               std::optional<std::uint16_t> asid,
+                               bool include_global, unsigned leaf_shift) noexcept {
+            std::uint64_t first = 0;
+            std::uint64_t last = (std::numeric_limits<std::uint64_t>::max)();
+            if (va) {
+                const auto mask = (std::uint64_t{1} << leaf_shift) - 1;
+                first = *va & ~mask;
+                last = first | mask;
+            }
+            for (auto& e : entries_) {
+                if (!e.valid)
+                    continue;
+                const auto entry_va = e.vpn << 12;
+                if (va && (entry_va < first || entry_va > last))
+                    continue;
+                if (e.pte_global) {
+                    if (!include_global)
+                        continue;
+                } else if (asid && e.asid != *asid) {
+                    continue;
+                }
+                e.valid = false;
+            }
         }
         std::uint64_t version() const noexcept { return version_; }
 

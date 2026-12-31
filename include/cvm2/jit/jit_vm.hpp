@@ -74,9 +74,12 @@ namespace cvm2::jit {
             // subobjects and must not trigger spurious invalidations.
             hook_slot_ = register_write_hook_filtered(
                 this, &jit_vm::write_hook_thunk, vm_.mem().jit_source_id());
+            sfence_observer_ = vm_.mem().register_sfence_observer(
+                this, &jit_vm::sfence_observer_thunk);
             init_ctx();
         }
         ~jit_vm() {
+            sfence_observer_.reset();
             if (hook_slot_ >= 0)
                 unregister_write_hook(hook_slot_);
         }
@@ -103,6 +106,9 @@ namespace cvm2::jit {
             }
             hook_slot_ = register_write_hook_filtered(
                 this, &jit_vm::write_hook_thunk, vm_.mem().jit_source_id());
+            other.sfence_observer_.reset();
+            sfence_observer_ = vm_.mem().register_sfence_observer(
+                this, &jit_vm::sfence_observer_thunk);
             // vm_ and the VA table just moved: refresh every pointer/size that
             // generated code reads from the run context.
             init_ctx();
@@ -443,6 +449,7 @@ namespace cvm2::jit {
         static constexpr std::size_t pc_slot_count = std::size_t{1} << pc_slot_bits;
 
         vm_t vm_;
+        ::cvm2::detail::memory::sfence_observer_handle sfence_observer_{};
         std::unique_ptr<std::uint8_t[]> force_code_flags_;  // all-ones flags: force conservative store exits while an LR/SC reservation is armed
         va_table va_table_{512};
         jit_code_allocator allocator_;
@@ -458,6 +465,22 @@ namespace cvm2::jit {
         std::uint64_t code_epoch_ = 1;
         std::size_t va_mask_ = 255;
         bool last_jit_valid_ = false;
+
+        static bool sfence_observer_thunk(void* owner,
+                                          const typename memory_t::jit_sfence_scope& scope) noexcept {
+            return static_cast<jit_vm*>(owner)->invalidate_sfence_cache(scope);
+        }
+
+        bool invalidate_sfence_cache(const typename memory_t::jit_sfence_scope& scope) noexcept {
+            va_table_.invalidate_scoped(scope.va, scope.asid, scope.include_global,
+                                        is_rv64 ? 30u : 22u);
+            // PC dispatch entries and native links do not yet encode G/ASID on
+            // every edge, so evict those compact witnesses conservatively.
+            for (auto& slot : pc_slots_)
+                slot.rx_tag = 0;
+            cache_.invalidate_native_links();
+            return true;
+        }
 #if defined(CVM_TEST_LAZY_TRANSLATION)
         bool eager_run_translation_ = false;
 #else
@@ -661,7 +684,7 @@ namespace cvm2::jit {
             if (page.context_id != context_id || page.version != mem_version)
                 return false;
             va_table_.insert(pc0, page.pa_page, context_id, page.version,
-                             page.permissions, page.host_page, page.pte_global);
+                             page.permissions, page.host_page, page.pte_global, page.asid);
             pa_page = page.pa_page;
             host_page = page.host_page;
             return true;
@@ -700,7 +723,7 @@ namespace cvm2::jit {
             if (info.context_id != context_id || info.version != version)
                 return false;
             va_table_.insert(ea, info.pa_page, context_id, info.version, info.permissions,
-                             info.host_page, info.pte_global);
+                             info.host_page, info.pte_global, info.asid);
             return true;
         }
 
@@ -725,7 +748,7 @@ namespace cvm2::jit {
             if (info.context_id != context_id || info.version != version)
                 return false;
             va_table_.insert(ea, info.pa_page, context_id, info.version, info.permissions,
-                             info.host_page, info.pte_global);
+                             info.host_page, info.pte_global, info.asid);
             return true;
         }
 

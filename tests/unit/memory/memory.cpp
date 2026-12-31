@@ -252,7 +252,7 @@ CVMT_CASE(modes) {
     // ---------------------------------------------------------------- Sv32
 
     /// 手工搭两级页表：VA 0x8000'0000 → PA 0x3000
-CVMT_CASE(sv32_translate) {
+    CVMT_CASE(sv32_translate) {
         mem_sv32 mem{limit};
         constexpr std::uint32_t va = 0x8000'0000;
 
@@ -298,6 +298,86 @@ CVMT_CASE(sv32_translate) {
         mem.set_ctx(ctx);
         check(!mem.paging(), "satp.MODE = 0 回到裸模式");
         check(ld<std::uint32_t>(mem, va) == 0, "裸模式下 VA 就是物理地址");
+    }
+
+    CVMT_CASE(sv32_scoped_asid_fence_preserves_ancestor_and_leaf_global) {
+        mem_sv32 mem{limit};
+        constexpr std::uint32_t root = 0x1000, l0_ancestor = 0x2000, l0_leaf = 0x3000;
+        constexpr std::uint64_t va_ancestor = 0x0040'0000ull, va_leaf = 0x0080'0000ull;
+        constexpr std::uint32_t pte_v = 1, pte_r = 2, pte_w = 4, pte_g = 32;
+        constexpr std::uint32_t pte_a = 64, pte_d = 128;
+        constexpr std::uint32_t leaf = pte_v | pte_r | pte_w | pte_a | pte_d;
+        constexpr std::uint32_t pa_ancestor_old = 0x4000, pa_ancestor_new = 0x5000;
+        constexpr std::uint32_t pa_leaf_old = 0x6000, pa_leaf_new = 0x7000;
+
+        mem.store_phys<std::uint32_t>(root + ((va_ancestor >> 22) & 0x3FF) * 4,
+            ((l0_ancestor >> 12) << 10) | pte_v | pte_g);
+        mem.store_phys<std::uint32_t>(root + ((va_leaf >> 22) & 0x3FF) * 4,
+            ((l0_leaf >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint32_t>(l0_ancestor,
+            ((pa_ancestor_old >> 12) << 10) | leaf);
+        mem.store_phys<std::uint32_t>(l0_leaf,
+            ((pa_leaf_old >> 12) << 10) | leaf | pte_g);
+        mem.store_phys<std::uint32_t>(pa_ancestor_old, 0x1111);
+        mem.store_phys<std::uint32_t>(pa_ancestor_new, 0xAAAA);
+        mem.store_phys<std::uint32_t>(pa_leaf_old, 0x2222);
+        mem.store_phys<std::uint32_t>(pa_leaf_new, 0xBBBB);
+
+        cvm2::detail::memory::mmu_ctx ctx{};
+        ctx.satp = (std::uint64_t{1} << 31) | (std::uint64_t{7} << 22) | (root >> 12);
+        ctx.level = cvm2::mode_s;
+        mem.set_ctx(ctx);
+        check(ld<std::uint32_t>(mem, va_ancestor) == 0x1111 &&
+              ld<std::uint32_t>(mem, va_leaf) == 0x2222,
+              "warm Sv32 ancestor-global and leaf-global entries");
+        mem_sv32::jit_page_info page_info{};
+        check(mem.jit_query_page(va_ancestor, page_info) && page_info.pte_global,
+              "Sv32 JIT metadata carries non-leaf G");
+        check(mem.jit_query_page(va_leaf, page_info) && page_info.pte_global,
+              "Sv32 JIT metadata carries leaf G");
+
+        mem.store_phys<std::uint32_t>(l0_ancestor,
+            ((pa_ancestor_new >> 12) << 10) | leaf);
+        mem.store_phys<std::uint32_t>(l0_leaf,
+            ((pa_leaf_new >> 12) << 10) | leaf | pte_g);
+        mem.invalidate_translation({std::nullopt, std::uint16_t{7}, false});
+        check(ld<std::uint32_t>(mem, va_ancestor) == 0x1111 &&
+              ld<std::uint32_t>(mem, va_leaf) == 0x2222,
+              "RV32 ASID-specific fence preserves ancestor and leaf G entries");
+        mem.invalidate_translation({va_ancestor, std::nullopt, true});
+        mem.invalidate_translation({va_leaf, std::nullopt, true});
+        check(ld<std::uint32_t>(mem, va_ancestor) == 0xAAAA &&
+              ld<std::uint32_t>(mem, va_leaf) == 0xBBBB,
+              "RV32 VA-only fences include global entries");
+    }
+
+    CVMT_CASE(sv32_scoped_fence_refreshes_fragments_in_four_megabyte_leaf) {
+        mem_sv32 mem{limit};
+        constexpr std::uint32_t root = 0x1000;
+        constexpr std::uint64_t va = 0x00C0'0000ull;
+        constexpr std::uint32_t pa_old = 0x1000'0000u, pa_new = 0x1400'0000u;
+        constexpr std::uint32_t pte_v = 1, pte_r = 2, pte_w = 4, pte_x = 8;
+        constexpr std::uint32_t pte_a = 64, pte_d = 128;
+        constexpr std::uint32_t leaf = pte_v | pte_r | pte_w | pte_x | pte_a | pte_d;
+        const auto root_slot = root + ((va >> 22) & 0x3FF) * 4;
+        mem.store_phys<std::uint32_t>(root_slot, ((pa_old >> 12) << 10) | leaf);
+        mem.store_phys<std::uint32_t>(pa_old + 0x1000, 0x1111);
+        mem.store_phys<std::uint32_t>(pa_old + 0x2000, 0x2222);
+        mem.store_phys<std::uint32_t>(pa_new + 0x1000, 0xAAAA);
+        mem.store_phys<std::uint32_t>(pa_new + 0x2000, 0xBBBB);
+
+        cvm2::detail::memory::mmu_ctx ctx{};
+        ctx.satp = (std::uint64_t{1} << 31) | (std::uint64_t{5} << 22) | (root >> 12);
+        ctx.level = cvm2::mode_s;
+        mem.set_ctx(ctx);
+        check(ld<std::uint32_t>(mem, va + 0x1000) == 0x1111 &&
+              ld<std::uint32_t>(mem, va + 0x2000) == 0x2222,
+              "warm two 4K fragments of an Sv32 4M leaf");
+        mem.store_phys<std::uint32_t>(root_slot, ((pa_new >> 12) << 10) | leaf);
+        mem.invalidate_translation({va + 0x1000, std::uint16_t{5}, false});
+        check(ld<std::uint32_t>(mem, va + 0x1000) == 0xAAAA &&
+              ld<std::uint32_t>(mem, va + 0x2000) == 0xBBBB,
+              "scoped VA fence refreshes all warmed 4K fragments in an Sv32 4M leaf");
     }
 
     // ---------------------------------------------------------------- Sv39
@@ -451,6 +531,125 @@ CVMT_CASE(sv39_fetch_cross_page) {
         check(ld<std::uint64_t>(mem, va) == old_value, "超级页翻译已缓存：未发栅栏时旧映射仍可见");
         mem.bump_version();
         check(ld<std::uint64_t>(mem, va) == new_value, "栅栏作废旧翻译后新映射生效");
+    }
+
+    CVMT_CASE(sv39_scoped_fence_invalidates_leaf_range_and_preserves_global) {
+        mem_sv39 mem{limit};
+        constexpr std::uint64_t root = 0x1000, lv1 = 0x2000, lv1_out = 0x3000,
+                                lv1_global = 0x4000;
+        constexpr std::uint64_t va = 0x8000'0000ull, outside_va = 0xC000'0000ull;
+        constexpr std::uint64_t global_va = 0x1'0000'0000ull;
+        constexpr std::uint64_t global_leaf_va = 0x1'0020'0000ull;
+        constexpr std::uint64_t pa_old = 0x40'0000ull, pa_new = 0x60'0000ull;
+        constexpr std::uint64_t outside_old = 0x80'0000ull, outside_new = 0xA0'0000ull;
+        constexpr std::uint64_t global_old = 0xC0'0000ull, global_new = 0xE0'0000ull;
+        constexpr std::uint64_t global_leaf_old = 0x100'0000ull,
+                                global_leaf_new = 0x120'0000ull;
+        constexpr std::uint64_t pte_v = 1, pte_r = 2, pte_w = 4, pte_x = 8;
+        constexpr std::uint64_t pte_g = 32, pte_a = 64, pte_d = 128;
+        constexpr std::uint64_t leaf = pte_v | pte_r | pte_w | pte_x | pte_a | pte_d;
+        const auto root_slot = [&](std::uint64_t v) {
+            return root + ((v >> 30) & 0x1FF) * 8;
+        };
+        const auto leaf_slot = [&](std::uint64_t table, std::uint64_t v) {
+            return table + ((v >> 21) & 0x1FF) * 8;
+        };
+
+        mem.store_phys<std::uint64_t>(root_slot(va), ((lv1 >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint64_t>(leaf_slot(lv1, va), ((pa_old >> 12) << 10) | leaf);
+        mem.store_phys<std::uint64_t>(root_slot(outside_va), ((lv1_out >> 12) << 10) | pte_v);
+        mem.store_phys<std::uint64_t>(leaf_slot(lv1_out, outside_va),
+                                      ((outside_old >> 12) << 10) | leaf);
+        mem.store_phys<std::uint64_t>(root_slot(global_va),
+                                      ((lv1_global >> 12) << 10) | pte_v | pte_g);
+        mem.store_phys<std::uint64_t>(leaf_slot(lv1_global, global_va),
+                                      ((global_old >> 12) << 10) | leaf);
+        mem.store_phys<std::uint64_t>(leaf_slot(lv1_global, global_leaf_va),
+                                      ((global_leaf_old >> 12) << 10) | leaf | pte_g);
+
+        constexpr std::uint64_t old0 = 0x1111, old1 = 0x2222, new0 = 0xAAAA, new1 = 0xBBBB;
+        constexpr std::uint64_t old_out = 0x3333, new_out = 0xCCCC;
+        constexpr std::uint64_t old_global = 0x4444, new_global = 0xDDDD;
+        constexpr std::uint64_t old_global_leaf = 0x5555, new_global_leaf = 0xEEEE;
+        mem.store_phys<std::uint64_t>(pa_old, old0);
+        mem.store_phys<std::uint64_t>(pa_old + 0x1000, old1);
+        mem.store_phys<std::uint64_t>(pa_new, new0);
+        mem.store_phys<std::uint64_t>(pa_new + 0x1000, new1);
+        mem.store_phys<std::uint64_t>(outside_old, old_out);
+        mem.store_phys<std::uint64_t>(outside_new, new_out);
+        mem.store_phys<std::uint64_t>(global_old, old_global);
+        mem.store_phys<std::uint64_t>(global_new, new_global);
+        mem.store_phys<std::uint64_t>(global_leaf_old, old_global_leaf);
+        mem.store_phys<std::uint64_t>(global_leaf_new, new_global_leaf);
+
+        cvm2::detail::memory::mmu_ctx ctx{};
+        ctx.satp = (8ull << 60) | (std::uint64_t{3} << 44) | (root >> 12);
+        ctx.level = cvm2::mode_s;
+        mem.set_ctx(ctx);
+        check(ld<std::uint64_t>(mem, va) == old0 &&
+              ld<std::uint64_t>(mem, va + 0x1000) == old1 &&
+              ld<std::uint64_t>(mem, outside_va) == old_out &&
+              ld<std::uint64_t>(mem, global_va) == old_global &&
+              ld<std::uint64_t>(mem, global_leaf_va) == old_global_leaf,
+              "warm same-leaf, outside-range, leaf-global, and ancestor-global translations");
+        mem_sv39::jit_page_info page_info{};
+        check(mem.jit_query_page(global_va, page_info) && page_info.pte_global,
+              "Sv39 JIT metadata carries non-leaf G");
+        check(mem.jit_query_page(global_leaf_va, page_info) && page_info.pte_global,
+              "Sv39 JIT metadata carries leaf G");
+
+        mem.store_phys<std::uint64_t>(leaf_slot(lv1, va), ((pa_new >> 12) << 10) | leaf);
+        mem.store_phys<std::uint64_t>(leaf_slot(lv1_out, outside_va),
+                                      ((outside_new >> 12) << 10) | leaf);
+        mem.store_phys<std::uint64_t>(leaf_slot(lv1_global, global_va),
+                                      ((global_new >> 12) << 10) | leaf);
+        mem.store_phys<std::uint64_t>(leaf_slot(lv1_global, global_leaf_va),
+                                      ((global_leaf_new >> 12) << 10) | leaf | pte_g);
+        mem.invalidate_translation({va, std::uint16_t{3}, false});
+        check(ld<std::uint64_t>(mem, va) == new0 &&
+              ld<std::uint64_t>(mem, va + 0x1000) == new1,
+              "scoped VA fence refreshes every cached 4K fragment in the 2M leaf");
+        check(ld<std::uint64_t>(mem, outside_va) == old_out,
+              "scoped VA fence preserves a mapping outside its conservative 1G range");
+        check(ld<std::uint64_t>(mem, global_va) == old_global,
+              "ASID-specific VA fence preserves an ancestor-global translation");
+        check(ld<std::uint64_t>(mem, global_leaf_va) == old_global_leaf,
+              "ASID-specific VA fence preserves a leaf-global translation");
+
+        mem.invalidate_translation({global_va, std::nullopt, true});
+        check(ld<std::uint64_t>(mem, global_va) == new_global,
+              "VA-only fence includes and refreshes an ancestor-global translation");
+        check(ld<std::uint64_t>(mem, global_leaf_va) == new_global_leaf,
+              "VA-only fence includes and refreshes a leaf-global translation");
+    }
+
+    CVMT_CASE(sv39_scoped_fence_refreshes_fragments_in_one_gigabyte_leaf) {
+        mem_sv39 mem{limit};
+        constexpr std::uint64_t root = 0x1000, va = 0x8000'0000ull;
+        constexpr std::uint64_t offset = 0x20'0000ull;
+        constexpr std::uint64_t pa_new = 0x4000'0000ull;
+        constexpr std::uint64_t pte_v = 1, pte_r = 2, pte_w = 4, pte_x = 8;
+        constexpr std::uint64_t pte_a = 64, pte_d = 128;
+        constexpr std::uint64_t leaf = pte_v | pte_r | pte_w | pte_x | pte_a | pte_d;
+        const auto root_slot = root + ((va >> 30) & 0x1FF) * 8;
+        mem.store_phys<std::uint64_t>(root_slot, leaf); // 1 GiB leaf mapping PA 0
+        mem.store_phys<std::uint64_t>(offset, 0x1111'2222'3333'4444ull);
+        mem.store_phys<std::uint64_t>(offset + 0x1000, 0x5555'6666'7777'8888ull);
+        mem.store_phys<std::uint64_t>(pa_new + offset, 0xAAAA'BBBB'CCCC'DDDDull);
+        mem.store_phys<std::uint64_t>(pa_new + offset + 0x1000, 0xEEEE'FFFF'0000'1111ull);
+
+        cvm2::detail::memory::mmu_ctx ctx{};
+        ctx.satp = (8ull << 60) | (std::uint64_t{3} << 44) | (root >> 12);
+        ctx.level = cvm2::mode_s;
+        mem.set_ctx(ctx);
+        check(ld<std::uint64_t>(mem, va + offset) == 0x1111'2222'3333'4444ull &&
+              ld<std::uint64_t>(mem, va + offset + 0x1000) == 0x5555'6666'7777'8888ull,
+              "warm two 4K fragments of an Sv39 1G leaf");
+        mem.store_phys<std::uint64_t>(root_slot, ((pa_new >> 12) << 10) | leaf);
+        mem.invalidate_translation({va + offset, std::uint16_t{3}, false});
+        check(ld<std::uint64_t>(mem, va + offset) == 0xAAAA'BBBB'CCCC'DDDDull &&
+              ld<std::uint64_t>(mem, va + offset + 0x1000) == 0xEEEE'FFFF'0000'1111ull,
+              "scoped VA fence refreshes all warmed 4K fragments in an Sv39 1G leaf");
     }
 
     // ------------------------------------------------------- 页槽失效与三档一致

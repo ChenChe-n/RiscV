@@ -207,12 +207,14 @@ namespace cvm2::detail::memory {
             }
             std::uint64_t a = (ctx_.satp & satp_ppn_mask) << page_bits;
 
+            bool global = false;
             for (unsigned i = levels; i-- > 0;) {
                 const std::uint64_t vpn   = (va >> (page_bits + 10 * i)) & 0x3FF;
                 load_result<std::uint32_t> raw = this->template load_phys<std::uint32_t>(a + vpn * pte_size);
                 if (raw.err) [[unlikely]]
                     return {0, std::move(raw.err)};
                 const std::uint32_t pte = raw.value;
+                global = global || (pte & (1u << 5)) != 0;
 
                 if ((pte & pte_v) == 0 || (pte & (pte_r | pte_w)) == pte_w)
                     return {0, make_trap(page_fault{va, acc})};
@@ -232,13 +234,27 @@ namespace cvm2::detail::memory {
                     const std::uint64_t page_pa = pa & ~(page_size - 1);
                     const page_ref*     r       = this->find(page_pa);
                     fill(va, page_pa, r != nullptr ? r->ptr : nullptr,
-                         r != nullptr && r->readonly, pte & 0x3FFu);
+                         r != nullptr && r->readonly, pte & 0x3FFu,
+                         static_cast<std::uint16_t>((ctx_.satp >> 22) & 0x1FFu), global);
                     return ok_phys(pa);
                 }
 
                 a = static_cast<std::uint64_t>(pte >> 10) << page_bits;
             }
             return {0, make_trap(page_fault{va, acc})};
+        }
+
+    public:
+        bool cached_global(std::uint64_t va) const noexcept {
+            const auto* e = lookup(va, static_cast<std::uint16_t>((ctx_.satp >> 22) & 0x1FFu));
+            return e != nullptr && e->global;
+        }
+
+        void invalidate_scoped(std::optional<std::uint64_t> va,
+                               std::optional<std::uint16_t> asid,
+                               bool include_global) noexcept {
+            cache_t::invalidate_scoped(va, asid, include_global,
+                static_cast<std::uint16_t>((ctx_.satp >> 22) & 0x1FFu), 22);
         }
 
     private:
@@ -348,7 +364,7 @@ namespace cvm2::detail::memory {
         CVM_NO_UNIQUE_ADDRESS debug_ptr debug_{};
 
         const entry* lookup_traced(std::uint64_t va) const noexcept {
-            const entry* e = lookup(va);
+            const entry* e = lookup(va, static_cast<std::uint16_t>((ctx_.satp >> 22) & 0x1FFu));
             if constexpr (Debug::has_translate) {
                 if (e != nullptr)
                     ++debug_->translate.value.tlb_hits;

@@ -12,8 +12,10 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 #include "cvm2/core/port.hpp"
 #include "cvm2/isa/isa.hpp"
@@ -32,6 +34,81 @@
 namespace cvm2 {
 
     namespace detail::memory {
+
+        struct sfence_scope {
+            std::optional<std::uint64_t> va{};
+            std::optional<std::uint16_t> asid{};
+            bool include_global = true;
+        };
+
+        class sfence_observer_state {
+        public:
+            using callback_t = bool (*)(void*, const sfence_scope&) noexcept;
+            static constexpr std::size_t capacity = 8;
+
+            std::size_t add(void* owner, callback_t callback) noexcept {
+                for (std::size_t i = 0; i < slots_.size(); ++i) {
+                    if (slots_[i].callback == nullptr) {
+                        slots_[i] = {owner, callback};
+                        return i;
+                    }
+                }
+                overflow_ = true;
+                return capacity;
+            }
+            void remove(std::size_t id) noexcept {
+                if (id < slots_.size())
+                    slots_[id] = {};
+            }
+            bool notify(const sfence_scope& scope) noexcept {
+                if (overflow_)
+                    return false;
+                for (const auto& slot : slots_) {
+                    if (slot.callback != nullptr && !slot.callback(slot.owner, scope))
+                        return false;
+                }
+                return true;
+            }
+        private:
+            struct slot { void* owner = nullptr; callback_t callback = nullptr; };
+            std::array<slot, capacity> slots_{};
+            bool overflow_ = false;
+        };
+
+        struct no_sfence_observer_state {};
+
+        class sfence_observer_handle {
+        public:
+            sfence_observer_handle() = default;
+            sfence_observer_handle(std::shared_ptr<sfence_observer_state> state,
+                                   std::size_t id) noexcept
+                : state_(std::move(state)), id_(id) {}
+            sfence_observer_handle(const sfence_observer_handle&) = delete;
+            sfence_observer_handle& operator=(const sfence_observer_handle&) = delete;
+            sfence_observer_handle(sfence_observer_handle&& other) noexcept
+                : state_(std::move(other.state_)), id_(std::exchange(other.id_, capacity)) {}
+            sfence_observer_handle& operator=(sfence_observer_handle&& other) noexcept {
+                if (this != &other) {
+                    reset();
+                    state_ = std::move(other.state_);
+                    id_ = std::exchange(other.id_, capacity);
+                }
+                return *this;
+            }
+            ~sfence_observer_handle() { reset(); }
+            void reset() noexcept {
+                if (state_ && id_ < capacity)
+                    state_->remove(id_);
+                state_.reset();
+                id_ = capacity;
+            }
+            explicit operator bool() const noexcept { return state_ && id_ < capacity; }
+        private:
+            static constexpr std::size_t capacity = sfence_observer_state::capacity;
+            std::shared_ptr<sfence_observer_state> state_{};
+            std::size_t id_ = capacity;
+        };
+
         /// 不启用 A 时占零空间的占位
         struct no_reservation {};
 
@@ -205,6 +282,9 @@ namespace cvm2 {
 
         static constexpr bool has_sv32 = cvm2::isa::has<cvm2::isa::sv32, Ext...>;
         static constexpr bool has_sv39 = cvm2::isa::has<cvm2::isa::sv39, Ext...>;
+        using sfence_observer_state_t = std::conditional_t<has_sv32 || has_sv39,
+            std::shared_ptr<detail::memory::sfence_observer_state>,
+            detail::memory::no_sfence_observer_state>;
         static constexpr bool has_a    = cvm2::isa::has<cvm2::isa::a, Ext...>;
         static constexpr bool has_debug_translate =
             cvm2::isa::has<cvm2::isa::dbg_translate, Ext...>;
@@ -224,7 +304,8 @@ namespace cvm2 {
             std::uint64_t version = 0; // global mapping epoch
             std::uint64_t context_id = 0;
             std::uint8_t permissions = 0;
-            bool pte_global = false; // reserved for scoped TLB invalidation
+            bool pte_global = false;
+            std::uint16_t asid = 0;
         };
         using base_t::fetch;
         using base_t::load;
@@ -274,7 +355,7 @@ namespace cvm2 {
         }
 
         explicit memory(std::uint64_t limit)
-            : base_t(limit) {
+            : base_t(limit), sfence_observers_(make_sfence_observer_state()) {
             if constexpr (has_context_tokens)
                 select_jit_context(0, mode_m, mode_m, false, false);
         }
@@ -343,7 +424,15 @@ namespace cvm2 {
             auto* host = base_t::jit_host_ptr(page);
             if (host == nullptr)
                 return false;
-            out = {page, host, jit_version(), jit_context_id(), permissions, false};
+            const bool pte_global = [&] {
+                if constexpr (requires { base_t::cached_global(va); })
+                    return base_t::cached_global(va);
+                else
+                    return false;
+            }();
+            const auto context_id = jit_context_id();
+            out = {page, host, jit_version(), context_id, permissions,
+                   pte_global, jit_active_asid()};
             return true;
         }
 
@@ -367,10 +456,17 @@ namespace cvm2 {
             }
         }
 
+        std::uint16_t jit_active_asid() const noexcept {
+            if constexpr (has_sv39)
+                return static_cast<std::uint16_t>((base_t::ctx().satp >> 44) & 0xFFFFu);
+            else if constexpr (has_sv32)
+                return static_cast<std::uint16_t>((base_t::ctx().satp >> 22) & 0x1FFu);
+            else
+                return 0;
+        }
+
         std::uint64_t jit_translation_stamp(std::uint64_t context_id, std::uint64_t va,
                                             bool pte_global = false) const noexcept {
-            // T2 deliberately keeps SFENCE global. The parameters are the stable
-            // extension point for T3 scoped generations and PTE-global handling.
             (void)context_id;
             (void)va;
             (void)pte_global;
@@ -538,18 +634,39 @@ namespace cvm2 {
             base_t::jit_bump_generation();
         }
 
-        struct jit_sfence_scope {
-            std::optional<std::uint64_t> va{};
-            std::optional<std::uint16_t> asid{};
-            bool include_global = true;
-        };
+        using jit_sfence_scope = detail::memory::sfence_scope;
+        using sfence_observer_callback = detail::memory::sfence_observer_state::callback_t;
+
+        detail::memory::sfence_observer_handle register_sfence_observer(
+            void* owner, sfence_observer_callback callback) noexcept {
+            if constexpr (has_sv32 || has_sv39) {
+                const auto id = sfence_observers_->add(owner, callback);
+                return {sfence_observers_, id};
+            } else {
+                (void)owner;
+                (void)callback;
+                return {};
+            }
+        }
 
         void invalidate_translation(const jit_sfence_scope& scope) noexcept
             requires requires { std::declval<base_t&>().bump_version(); }
         {
-            // T2 intentionally treats every scope as a global invalidation.
-            (void)scope;
-            bump_version();
+            if (!scope.va && !scope.asid) {
+                bump_version();
+                return;
+            }
+            if constexpr (requires(base_t& b) {
+                              b.invalidate_scoped(scope.va, scope.asid, scope.include_global);
+                          }) {
+                base_t::invalidate_scoped(scope.va, scope.asid, scope.include_global);
+                if constexpr (has_sv32 || has_sv39) {
+                    if (!sfence_observers_->notify(scope))
+                        bump_version();
+                }
+            } else {
+                bump_version();
+            }
         }
 
         void set_ctx(const detail::memory::mmu_ctx& ctx) noexcept
@@ -568,6 +685,13 @@ namespace cvm2 {
         }
 
     private:
+        static sfence_observer_state_t make_sfence_observer_state() {
+            if constexpr (has_sv32 || has_sv39)
+                return std::make_shared<detail::memory::sfence_observer_state>();
+            else
+                return {};
+        }
+
         static constexpr std::uint16_t mode_variant(mode value) noexcept {
             switch (value) {
             case mode_u: return 0;
@@ -585,7 +709,9 @@ namespace cvm2 {
                 (((mode_variant(code) * 3u + mode_variant(data)) * 2u +
                   static_cast<unsigned>(sum)) * 2u) + static_cast<unsigned>(mxr));
             auto& state = static_cast<context_state_t&>(*this);
-            constexpr std::uint16_t asid = 0; // SATP ASID is not implemented in T2.
+            constexpr unsigned asid_shift = has_sv39 ? 44u : 22u;
+            constexpr std::uint64_t asid_mask = has_sv39 ? 0xFFFFull : 0x1FFull;
+            const auto asid = static_cast<std::uint16_t>((satp >> asid_shift) & asid_mask);
             (void)state.select(satp, asid, variant);
         }
 
@@ -693,6 +819,7 @@ namespace cvm2 {
             cvm2::jit::notify_write_from(source, first.pa, len);
         }
 
+        [[no_unique_address]] sfence_observer_state_t sfence_observers_{};
         CVM_NO_UNIQUE_ADDRESS std::conditional_t<has_a, detail::memory::reservation,
                                                  detail::memory::no_reservation>
             resv_{};

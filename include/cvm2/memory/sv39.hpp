@@ -262,12 +262,14 @@ namespace cvm2::detail::memory {
 
             std::uint64_t a = (ctx_.satp & satp_ppn_mask) << page_bits;
 
+            bool global = false;
             for (unsigned i = levels; i-- > 0;) {
                 const std::uint64_t              vpn = (va >> (page_bits + 9 * i)) & 0x1FF;
                 load_result<std::uint64_t> raw = this->template load_phys<std::uint64_t>(a + vpn * pte_size);
                 if (raw.err) [[unlikely]]
                     return {0, std::move(raw.err)};
                 const std::uint64_t pte = raw.value;
+                global = global || (pte & (1ull << 5)) != 0;
 
                 // V=0、R=0 且 W=1（保留编码）、或高 10 位（N / PBMT / 60:54）非零
                 if ((pte & pte_v) == 0 || (pte & (pte_r | pte_w)) == pte_w || (pte & pte_high) != 0)
@@ -289,7 +291,8 @@ namespace cvm2::detail::memory {
                     const std::uint64_t page_pa = pa & ~(page_size - 1);
                     const page_ref*     r       = this->find(page_pa);
                     fill(va, page_pa, r != nullptr ? r->ptr : nullptr,
-                         r != nullptr && r->readonly, static_cast<std::uint32_t>(pte & 0x3FFu));
+                         r != nullptr && r->readonly, static_cast<std::uint32_t>(pte & 0x3FFu),
+                         static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu), global);
                     return ok_phys(pa);
                 }
 
@@ -314,6 +317,27 @@ namespace cvm2::detail::memory {
         }
 
         static constexpr std::uint64_t satp_ppn_mask = (1ull << 44) - 1;
+
+    public:
+        bool cached_global(std::uint64_t va) const noexcept {
+            const auto* e = lookup(va, static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu));
+            return e != nullptr && e->global;
+        }
+
+        void invalidate_scoped(std::optional<std::uint64_t> va,
+                               std::optional<std::uint16_t> asid,
+                               bool include_global) noexcept {
+            cache_t::invalidate_scoped(va, asid, include_global,
+                static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu), 30);
+            fast_vpn_ = ~std::uint64_t{0};
+            fast_page_ = nullptr;
+            for (auto& slot : load_slots_)
+                slot.vpn = ~std::uint64_t{0};
+            for (auto& slot : store_slots_)
+                slot.vpn = ~std::uint64_t{0};
+        }
+
+    private:
 
         /// 这一级访存要不要翻译：模式开着，而且不在机器模式。
         /// 机器模式置起 MPRV 时数据一侧会降到 MPP，判定因此要按「哪一侧」分开问
@@ -468,7 +492,7 @@ namespace cvm2::detail::memory {
         CVM_NO_UNIQUE_ADDRESS debug_ptr debug_{};
 
         const entry* lookup_traced(std::uint64_t va) const noexcept {
-            const entry* e = lookup(va);
+            const entry* e = lookup(va, static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu));
             if constexpr (Debug::has_translate) {
                 if (e != nullptr)
                     ++debug_->translate.value.tlb_hits;

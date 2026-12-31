@@ -28,6 +28,8 @@ namespace {
 
     using vm_t = cvm2::test_vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr, isa::zifencei,
                          isa::mode_s, isa::mode_u, isa::sv39>;
+    using vm32_sfence_t = cvm2::test_vm<isa::rv32i, isa::zicsr, isa::mode_s, isa::mode_u,
+                                        isa::sv32>;
     using csr_vm = cvm2::vm<isa::rv64i, isa::m, isa::a, isa::c, isa::zicsr, isa::zicntr,
                             isa::zifencei, isa::mode_s, isa::mode_u, isa::sv39>;
 
@@ -77,6 +79,16 @@ namespace {
     constexpr std::uint32_t wfi_inst  = 0x1050'0073u;
     constexpr std::uint32_t sfence_vma = 0x1200'0073u; // sfence.vma x0, x0
     constexpr std::uint32_t ecall_inst = 0x0000'0073u;
+
+    struct recording_sfence_mem {
+        using jit_sfence_scope = cvm2::detail::memory::sfence_scope;
+        unsigned calls = 0;
+        jit_sfence_scope last{};
+        void invalidate_translation(const jit_sfence_scope& scope) noexcept {
+            ++calls;
+            last = scope;
+        }
+    };
 
     // ---- 控制状态寄存器地址 ----
     constexpr std::uint16_t csr_sstatus = 0x100;
@@ -1030,6 +1042,80 @@ CVMT_CASE(privileged_instructions) {
             m.step();
             check(m.pc() == m_code + 0x100, "机器模式执行 MRET 应跳到 mepc");
         }
+    }
+
+CVMT_CASE(sfence_scope_uses_register_indices_and_traps_are_pure) {
+        recording_sfence_mem mem{};
+        vm_t m = machine();
+        m.regs().csr.set_level(mode_m);
+        m.regs().pc = 0x1000;
+
+        auto raw = [](std::uint8_t rd, std::uint8_t rs1, std::uint8_t rs2) {
+            return sfence_vma | (static_cast<std::uint32_t>(rs2) << 20) |
+                   (static_cast<std::uint32_t>(rs1) << 15) |
+                   (static_cast<std::uint32_t>(rd) << 7);
+        };
+        check(!cvm2::detail::exec::deliver::sfence_vma_semantics(
+                  m.regs(), mem, raw(0, 0, 0), 0xFFFF, 0xFFFF),
+              "x0,x0 SFENCE succeeds");
+        check(!mem.last.va && !mem.last.asid && mem.last.include_global,
+              "x0 register indices decode to wildcard scopes");
+        check(mem.calls == 1 && m.pc() == 0x1004, "legal SFENCE invalidates once and advances PC once");
+
+        check(!cvm2::detail::exec::deliver::sfence_vma_semantics(
+                  m.regs(), mem, raw(0, 1, 2), 0, 0),
+              "nonzero-register zero operands succeed");
+        check(mem.last.va && *mem.last.va == 0 && mem.last.asid && *mem.last.asid == 0 &&
+                  !mem.last.include_global,
+              "nonzero registers holding zero remain scoped VA 0 and ASID 0");
+        check(mem.calls == 2 && m.pc() == 0x1008,
+              "second legal SFENCE invalidates once and advances PC once");
+
+        m.regs().pc = 0x2000;
+        auto trap = cvm2::detail::exec::deliver::sfence_vma_semantics(
+            m.regs(), mem, raw(1, 0, 0), 0, 0);
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
+              "rd!=x0 SFENCE traps as illegal");
+        check(mem.calls == 2 && m.pc() == 0x2000,
+              "illegal SFENCE has no invalidation or PC side effect");
+
+        m.regs().csr.set_level(mode_u);
+        trap = cvm2::detail::exec::deliver::sfence_vma_semantics(
+            m.regs(), mem, raw(0, 0, 0), 0, 0);
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
+              "U-mode SFENCE traps as illegal");
+        check(mem.calls == 2 && m.pc() == 0x2000,
+              "U-mode trap has no invalidation or PC side effect");
+
+        m.regs().csr.set_level(mode_m);
+        set_csr(m, csr_mstatus, st_tvm);
+        m.regs().csr.set_level(mode_s);
+        trap = cvm2::detail::exec::deliver::sfence_vma_semantics(
+            m.regs(), mem, raw(0, 0, 0), 0, 0);
+        check(trap && std::holds_alternative<cvm2::illegal_instruction>(*trap),
+              "S+TVM SFENCE traps as illegal");
+        check(mem.calls == 2 && m.pc() == 0x2000,
+              "S+TVM trap has no invalidation or PC side effect");
+
+        vm32_sfence_t m32{mem_size};
+        m32.regs().csr.set_level(mode_m);
+        m32.regs().pc = 0x1000;
+        recording_sfence_mem mem32{};
+        check(!cvm2::detail::exec::deliver::sfence_vma_semantics(
+                  m32.regs(), mem32, raw(0, 0, 3), 0, 0x3FF),
+              "RV32 ASID-scoped SFENCE succeeds");
+        check(mem32.last.asid && *mem32.last.asid == 0x1FF && !mem32.last.include_global,
+              "RV32 SFENCE masks ASID to nine implemented bits");
+
+        vm_t bad_va{mem_size};
+        set_csr(bad_va, csr_satp, (std::uint64_t{8} << 60) | 1);
+        bad_va.regs().pc = 0x3000;
+        recording_sfence_mem bad_va_mem{};
+        check(!cvm2::detail::exec::deliver::sfence_vma_semantics(
+                  bad_va.regs(), bad_va_mem, raw(0, 1, 0), std::uint64_t{1} << 39, 0),
+              "noncanonical Sv39 VA fence retires as a no-op");
+        check(bad_va_mem.calls == 0 && bad_va.pc() == 0x3004,
+              "noncanonical Sv39 VA causes no invalidation but advances PC");
     }
 
     CVMT_CASE(satp_instruction_warl_asid_and_readback) {

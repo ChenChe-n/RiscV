@@ -505,6 +505,27 @@ namespace cvm2::jit {
             return removed_any;
         }
 
+        /// A scoped SFENCE keeps block translations resident but invalidates all
+        /// direct/JALR link witnesses so the next edge resolves through the VA table.
+        void invalidate_native_links() noexcept {
+            if constexpr (native_layout) {
+                for (auto& [pa, bucket] : pages_) {
+                    (void)pa;
+                    for (auto& owned : bucket->blocks) {
+                        auto& blk = *owned;
+                        ++blk.link_version;
+                        if (blk.link_version == 0)
+                            ++blk.link_version;
+                        if (blk.code.valid()) {
+                            write_u64_le(blk.code.rw + block_version_header_off,
+                                         blk.link_version);
+                            alloc_.flush(blk.code, block_header_bytes);
+                        }
+                    }
+                }
+            }
+        }
+
         bool relink_native_link(std::uint64_t src_pa_page, std::uint64_t src_block_id,
                                 std::uint64_t slot_id, std::uint64_t target_va,
                                 std::uint64_t target_pa_page,

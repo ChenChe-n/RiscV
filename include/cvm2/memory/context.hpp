@@ -6,6 +6,7 @@
 /// 不需要认识那些寄存器。
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -55,16 +56,21 @@ namespace cvm2::detail::memory {
             std::uint64_t pa      = 0;                     ///< 物理页基址，保护判定按它查
             std::byte*    page    = nullptr;               ///< 宿主页指针；未映射页为空，走慢路径
             std::uint32_t pte     = 0;                     ///< 页表项低十位，外加只读标记
+            std::uint16_t asid    = 0;
+            bool          global  = false;
+            bool          valid   = false;
         };
 
         /// 组内两路顺序探测，命中返回条目，未命中返回空
-        const entry* lookup(std::uint64_t va) const noexcept {
+        const entry* lookup(std::uint64_t va, std::uint16_t asid = 0) const noexcept {
             const std::uint64_t vpn = va >> page_bits;
             const std::uint64_t h   = (vpn ^ (vpn >> 13)) & (kSets - 1);
             const entry*        set = entries_.data() + h * kWays;
-            if (set[0].version == version_ && set[0].page_va == vpn)
+            if (set[0].valid && set[0].version == version_ && set[0].page_va == vpn &&
+                (set[0].global || set[0].asid == asid))
                 return &set[0];
-            if (set[1].version == version_ && set[1].page_va == vpn)
+            if (set[1].valid && set[1].version == version_ && set[1].page_va == vpn &&
+                (set[1].global || set[1].asid == asid))
                 return &set[1];
             return nullptr;
         }
@@ -72,7 +78,7 @@ namespace cvm2::detail::memory {
         /// 写入第一路。页指针与只读标记由调用方查登记项得出——
         /// 缓存这一层不认识存储层的页组织
         void fill(std::uint64_t va, std::uint64_t page_pa, std::byte* page, bool readonly,
-                  std::uint32_t pte) const noexcept {
+                  std::uint32_t pte, std::uint16_t asid, bool global) const noexcept {
             const std::uint64_t vpn = va >> page_bits;
             const std::uint64_t h   = (vpn ^ (vpn >> 13)) & (kSets - 1);
             entry&              e   = entries_[h * kWays];
@@ -81,6 +87,37 @@ namespace cvm2::detail::memory {
             e.pa                    = page_pa;
             e.page                  = page;
             e.pte                   = pte | (readonly ? kRoFlag : 0u);
+            e.asid                  = asid;
+            e.global                = global;
+            e.valid                 = true;
+        }
+
+        void invalidate_scoped(std::optional<std::uint64_t> va,
+                               std::optional<std::uint16_t> asid,
+                               bool include_global, std::uint16_t active_asid,
+                               unsigned max_leaf_shift) noexcept {
+            std::uint64_t first = 0;
+            std::uint64_t last = (std::numeric_limits<std::uint64_t>::max)();
+            if (va) {
+                const std::uint64_t mask = (std::uint64_t{1} << max_leaf_shift) - 1;
+                first = *va & ~mask;
+                last = first | mask;
+            }
+            const std::uint16_t target_asid = asid.value_or(active_asid);
+            for (auto& e : entries_) {
+                if (!e.valid)
+                    continue;
+                const std::uint64_t entry_va = e.page_va << page_bits;
+                if (va && (entry_va < first || entry_va > last))
+                    continue;
+                if (e.global) {
+                    if (!include_global)
+                        continue;
+                } else if (asid && e.asid != target_asid) {
+                    continue;
+                }
+                e.valid = false;
+            }
         }
 
         static constexpr unsigned kSets = 4096;

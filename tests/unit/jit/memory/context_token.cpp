@@ -14,6 +14,17 @@ namespace {
     constexpr std::uint64_t satp_root(std::uint64_t ppn) {
         return (std::uint64_t{8} << 60) | ppn;
     }
+
+    struct sfence_observer_counter {
+        unsigned calls = 0;
+        bool succeed = true;
+        static bool notify(void* owner,
+                           const cvm2::detail::memory::sfence_scope&) noexcept {
+            auto& counter = *static_cast<sfence_observer_counter*>(owner);
+            ++counter.calls;
+            return counter.succeed;
+        }
+    };
 }
 
 CVMT_CASE(jit_context_tokens_retain_exact_space_and_permission_variants) {
@@ -114,6 +125,37 @@ CVMT_CASE(jit_context_tokens_global_epoch_and_pmp_invalidate_all_spaces) {
     guarded.set_priv(cvm2::mode_u, cvm2::mode_u);
     check(guarded.jit_context_id() != s,
           "guarded bare privilege changes select distinct context IDs");
+}
+
+CVMT_CASE(sfence_observers_are_multiple_raii_and_fail_closed) {
+    using mem_t = cvm2::memory<isa::rv64i, isa::sv39>;
+    mem_t mem{0x20000};
+    sfence_observer_counter first{}, second{};
+    auto first_handle = mem.register_sfence_observer(&first, &sfence_observer_counter::notify);
+    auto second_handle = mem.register_sfence_observer(&second, &sfence_observer_counter::notify);
+    check(static_cast<bool>(first_handle) && static_cast<bool>(second_handle),
+          "two JIT observers register on one memory");
+    mem.invalidate_translation({0x4000, std::uint16_t{3}, false});
+    check_eq(first.calls, 1u, "first observer receives scoped fence");
+    check_eq(second.calls, 1u, "second observer receives scoped fence");
+
+    first_handle.reset();
+    auto moved = std::move(mem);
+    moved.invalidate_translation({0x8000, std::uint16_t{3}, false});
+    check_eq(first.calls, 1u, "RAII reset detaches the first observer");
+    check_eq(second.calls, 2u, "observer state follows moved memory");
+
+    mem_t crowded{0x20000};
+    std::array<sfence_observer_counter, 9> counters{};
+    std::array<cvm2::detail::memory::sfence_observer_handle, 9> handles{};
+    for (std::size_t i = 0; i < handles.size(); ++i)
+        handles[i] = crowded.register_sfence_observer(
+            &counters[i], &sfence_observer_counter::notify);
+    check(!static_cast<bool>(handles.back()), "observer capacity exhaustion is reported");
+    const auto before = crowded.jit_version();
+    crowded.invalidate_translation({0x4000, std::uint16_t{3}, false});
+    check(crowded.jit_version() != before,
+          "observer capacity exhaustion falls back to global epoch invalidation");
 }
 
 CVMT_CASE(jit_context_tokens_retain_256_and_evict_without_reuse) {
