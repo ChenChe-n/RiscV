@@ -86,22 +86,35 @@ namespace cvm2::detail::exec {
         };
 
         /// SFENCE.VMA：翻译缓存按全局版本号失效，栅栏就是递增一次版本号。
+        template <class Regs, class Mem>
+        trap_ptr sfence_vma_semantics(Regs& c, Mem& mem, std::uint32_t raw,
+                                      std::uint64_t rs1_value,
+                                      std::uint64_t rs2_value) {
+            // Keep operands explicit in the shared semantic interface. The
+            // current interpreter model invalidates globally; scoped invalidation
+            // can use the captured values later without changing JIT plumbing.
+            (void)rs1_value;
+            (void)rs2_value;
+            if (enc::R::decode(raw).rd != 0)
+                return make_trap(illegal_instruction{raw});
+            if (c.csr.level() == ::cvm2::mode_u)
+                return make_trap(illegal_instruction{raw});
+            // Supervisor mode cannot execute SFENCE.VMA when TVM is set.
+            if (!detail::in_machine(c) && c.csr.tvm())
+                return make_trap(illegal_instruction{raw});
+            if constexpr (requires { mem.bump_version(); })
+                mem.bump_version();
+            c.pc += 4;
+            return nullptr;
+        }
+
         struct sfence_vma {
             template <class Regs, class Mem, class Io>
             static trap_ptr exec(Regs& c, Mem& mem, Io&, std::uint32_t raw) {
-                if (enc::R::decode(raw).rd != 0)
-                    return make_trap(illegal_instruction{raw});
-                if (c.csr.level() == ::cvm2::mode_u)
-                    return make_trap(illegal_instruction{raw});
-                // 监督模式在 TVM 置起时不得执行，这是把翻页开关收归机器模式的手段
-                if (!detail::in_machine(c) && c.csr.tvm())
-                    return make_trap(illegal_instruction{raw});
-                // 软件改页表后靠这条指令保证新映射可见；没有翻译缓存的配置里
-                // 这个成员在编译期消失，指令就只剩权限判定
-                if constexpr (requires { mem.bump_version(); })
-                    mem.bump_version();
-                c.pc += 4;
-                return nullptr;
+                const auto d = enc::R::decode(raw);
+                const std::uint64_t rs1 = c.x.ld(d.rs1);
+                const std::uint64_t rs2 = c.x.ld(d.rs2);
+                return sfence_vma_semantics(c, mem, raw, rs1, rs2);
             }
         };
 

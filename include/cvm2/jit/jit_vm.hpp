@@ -16,6 +16,7 @@
 #include "cvm2/jit/control/context.hpp"
 #include "cvm2/jit/memory/va_table.hpp"
 #include "cvm2/jit/memory/write_hook.hpp"
+#include "cvm2/jit/control/system_helpers.hpp"
 
 namespace cvm2::jit {
 
@@ -227,7 +228,7 @@ namespace cvm2::jit {
                 switch (raw & 0x7fu) {
                 case 0x13: case 0x17: case 0x1b: case 0x03:
                 case 0x23: case 0x33: case 0x37: case 0x3b:
-                case 0x0f:
+                case 0x0f: case 0x73:
                     break;
                 case 0x63: case 0x6f: case 0x67:
                     if constexpr (native_branches)
@@ -265,7 +266,7 @@ namespace cvm2::jit {
                     auto current = d;
                     while (count < run.size()) {
                         run[count++] = {off, current};
-                        if (is_native_control(current)) break;
+                        if (is_block_terminator(current)) break;
                         const auto next = std::size_t(off) + current.length;
                         if (next > 4094 || count == run.size()) break;
                         std::uint16_t next_low = 0;
@@ -543,6 +544,8 @@ namespace cvm2::jit {
                 ctx_.page_code_flag_count = cache_.page_code_flag_count();
                 ctx_.tlb_retry_mem = this;
                 ctx_.tlb_retry_fn = &jit_vm::tlb_retry_thunk_static;
+                ctx_.system_self = this;
+                ctx_.system_fn = &jit_vm::system_thunk_static;
             }
         }
 
@@ -619,6 +622,12 @@ namespace cvm2::jit {
             return native_branches &&
                 (d.op == guest_op::branch || d.op == guest_op::jal || d.op == guest_op::jalr) &&
                 (d.length == 2 || d.length == 4);
+        }
+
+        static constexpr bool is_block_terminator(
+            const frontend::riscv::decoded_instruction& d) noexcept {
+            return is_native_control(d) ||
+                d.op == guest_op::satp_write || d.op == guest_op::sfence_vma;
         }
 
         /// Resolve the code page for `pc0` without re-walking page tables when the
@@ -787,6 +796,23 @@ namespace cvm2::jit {
             static_cast<jit_vm*>(p)->invalidate_write(pa, len);
         }
 
+        static std::uint64_t system_thunk_static(void* self, std::uint32_t raw,
+                                                 std::uint64_t rs1,
+                                                 std::uint64_t rs2) noexcept {
+            auto& owner = *static_cast<jit_vm*>(self);
+            if constexpr (::cvm2::detail::deliver::enabled<regs_t> &&
+                          ::cvm2::isa::has<::cvm2::isa::zicsr, Ext...>) {
+                auto trap = system_helpers::execute(raw, rs1, rs2,
+                    owner.vm_.regs(), owner.vm_.mem(), owner.vm_.io());
+                return trap ? 0 : 1;
+            } else {
+                (void)raw;
+                (void)rs1;
+                (void)rs2;
+                return 0;
+            }
+        }
+
         /// Shared post-execution path for both the fast and slow block entry.
         /// `pa_page` and the tail metadata are passed by value: the block that
         /// was entered has already returned, and anything below may invalidate
@@ -883,6 +909,19 @@ namespace cvm2::jit {
                 vm_.jit_block_sample_irqs();
                 if (static_cast<std::uint64_t>(vm_.pc()) != ctx_.guest_pc)
                     last_jit_valid_ = false;
+            }
+
+            // The shared SYSTEM helper rejected the instruction without changing
+            // architectural state. Re-enter the interpreter with the exact word
+            // only if the block-boundary interrupt sample left PC at that word.
+            if (ctx_.exit_reason == exit_system_trap &&
+                static_cast<std::uint64_t>(vm_.pc()) == ctx_.guest_pc) [[unlikely]] {
+                ++jit_fallbacks_;
+                last_jit_valid_ = false;
+                const auto before = interpreter_retired();
+                auto t = vm_.jit_step_fetched(ctx_.system_raw);
+                last_total_steps_ += interpreter_step_count(before, t);
+                return t;
             }
 
             ++jit_entries_;

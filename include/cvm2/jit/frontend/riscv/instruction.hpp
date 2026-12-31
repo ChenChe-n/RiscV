@@ -28,7 +28,9 @@ namespace cvm2::jit::frontend::riscv {
         andn, orn, xnor, min_s, min_u, max_s, max_u, rol, ror, rori,
         clz, ctz, cpop, sext_b, sext_h, zext_h, rev8, orc_b,
         // Memory-ordering fence; appended to preserve existing numeric values.
-        fence_barrier
+        fence_barrier,
+        // Privileged translation-context operations; appended for enum stability.
+        satp_write, sfence_vma
     };
 
     struct decoded_instruction {

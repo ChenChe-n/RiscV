@@ -42,6 +42,12 @@ namespace cvm2::jit {
         // Appended after all established fields. Context identity is independent
         // from tlb_version (the global mapping epoch).
         std::uint64_t context_id = 1;
+        // Appended callback bridge for JIT SYSTEM operations. The helper returns
+        // 1 on success and 0 on a trap; trap paths have no architectural effects.
+        void* system_self = nullptr;
+        std::uint64_t (*system_fn)(void*, std::uint32_t, std::uint64_t,
+                                   std::uint64_t) noexcept = nullptr;
+        std::uint32_t system_raw = 0;
     };
     enum exit_reason : std::uint64_t {
         exit_block_end       = 0,
@@ -50,6 +56,8 @@ namespace cvm2::jit {
         exit_store_retired   = 3,
         exit_link_miss       = 4,   // native jump link miss/version/target mismatch (C++ relink/resume)
         exit_chain_budget    = 5,   // native chain budget or stop_pc boundary exit (guest_pc = next target VA)
+        exit_system          = 6,   // successful translation-context operation; dispatch next PC
+        exit_system_trap     = 7    // SYSTEM helper rejected instruction; deliver from fetched raw
     };
     static_assert(std::is_standard_layout_v<jit_run_context>);
     static_assert(offsetof(jit_run_context, x) == 0);
@@ -68,5 +76,8 @@ namespace cvm2::jit {
     static_assert(offsetof(jit_run_context, page_code_flag_count) == 104);
     static_assert(offsetof(jit_run_context, tlb_mask) == 176);
     static_assert(offsetof(jit_run_context, context_id) == 184);
+    static_assert(offsetof(jit_run_context, system_self) == 192);
+    static_assert(offsetof(jit_run_context, system_fn) == 200);
+    static_assert(offsetof(jit_run_context, system_raw) == 208);
 
 } // namespace cvm2::jit

@@ -389,6 +389,9 @@ namespace cvm2::jit::x86_64 {
         void store_mem(unsigned base, std::size_t off, unsigned src, unsigned width) {
             store_width(base, off, src, width);
         }
+        void store_context_imm32(std::size_t off, std::uint32_t value) {
+            store_imm32(abi_traits::context, off, static_cast<std::int32_t>(value));
+        }
 
         void preserve_cached_for_call() {
             if (native_abi == abi::sysv) { push_gpr(6); push_gpr(7); }
