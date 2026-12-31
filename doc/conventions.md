@@ -120,7 +120,8 @@ include 只写真用到的：为了「图省事」带入整个模块、或带进
 验证回退路径可编译。例如 JIT 的可写可执行内存按平台绑定（Windows 文件
 映射节 / POSIX memfd+mmap）；VM 的计时器精度初始化在 Windows 用
 `timeBeginPeriod(1)`、Linux 用每线程 `PR_SET_TIMERSLACK` 保存并恢复旧值，
-其他平台显式 no-op。
+其他平台显式 no-op，平台实现放在宿主侧 `cvm_platform`，公共头文件保持
+无系统头。
 
 ## 浮点实现
 

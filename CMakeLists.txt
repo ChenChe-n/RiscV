@@ -15,10 +15,6 @@ add_subdirectory(third_party/berkeley-softfloat-3)
 add_library(cvm INTERFACE)
 target_include_directories(cvm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(cvm INTERFACE BerkeleySoftFloat::softfloat)
-if(WIN32)
-    # timerBeginPeriod/timeEndPeriod are provided by the Windows multimedia API.
-    target_link_libraries(cvm INTERFACE winmm)
-endif()
 
 # JIT 代码双映射平台绑定（JIT 接口零 OS 头，宿主侧实现编译进平台库）
 if(WIN32)
@@ -28,6 +24,22 @@ else()
 endif()
 add_library(cvm_jit_platform STATIC ${CVM_JIT_PLATFORM_SOURCE})
 target_link_libraries(cvm_jit_platform PUBLIC cvm)
+
+# 宿主侧平台初始化（计时器精度）；OS 头只在平台实现中编译，库接口保持可移植
+if(WIN32)
+    set(CVM_PLATFORM_SOURCE examples/linux-console/platform/timer_precision_win.cpp)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(CVM_PLATFORM_SOURCE examples/linux-console/platform/timer_precision_linux.cpp)
+else()
+    set(CVM_PLATFORM_SOURCE examples/linux-console/platform/timer_precision_generic.cpp)
+endif()
+add_library(cvm_platform STATIC ${CVM_PLATFORM_SOURCE})
+target_include_directories(cvm_platform PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+if(WIN32)
+    # timeBeginPeriod/timeEndPeriod are provided by the Windows multimedia API.
+    target_link_libraries(cvm_platform PRIVATE winmm)
+endif()
+target_link_libraries(cvm INTERFACE cvm_platform)
 
 if(CVM_BUILD_TESTS)
     enable_testing()
