@@ -507,6 +507,13 @@ CVMT_CASE(host_physical_store_invalidates_lr_sc_reservation) {
     check(!mem.resv().valid(), "DMA write invalidates an overlapping LR reservation");
     exec1<cpu32>(regs, mem, io, amo_encode(f5_sc, w, 8, 5, 6));
     check(regs.x.ld(8) == 1, "SC fails after DMA physical write");
+
+    exec1<cpu32>(regs, mem, io, amo_encode(f5_lr, w, 7, 5, 0));
+    const std::uint32_t host_value = 0x13579BDF;
+    check(!mem.write(base, &host_value, sizeof(host_value)), "public host physical write succeeds");
+    check(!mem.resv().valid(), "public host write invalidates an overlapping reservation");
+    exec1<cpu32>(regs, mem, io, amo_encode(f5_sc, w, 8, 5, 6));
+    check(regs.x.ld(8) == 1, "SC fails after public host physical write");
 }
 
 CVMT_CASE(za64rs_reservation_bound_and_lr_sc_d) {

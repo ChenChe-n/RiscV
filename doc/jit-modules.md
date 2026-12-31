@@ -167,8 +167,13 @@ tests 按同样功能拆分：`tests/unit/jit/{cache,control,frontend,memory,arc
   最多 8 个监听槽：原子 `{fn, ctx}`。`jit_vm` 构造注册、析构注销（`jit_vm` 不可拷贝，
   移动也禁止或妥善处理注销）。无监听者时开销为一个原子 load + 分支。
 - 在成功修改客户机物理 RAM 的路径调用 `jit_notify_write(pa, len)`：至少覆盖
-  `storage`/`memory` 的 `store`/`store_phys`/`write`（含 `map_borrowed` 区域）；
+  `storage`/`memory` 的 `store`/`store_phys`/`write`/`write_mapping`/`write_dma`
+  （含 `map_borrowed` 区域）；
   **失败的写、权限拒绝的写不调用**；`jit_vm::mem()` 返回的内存上的宿主写也自然经过这里。
+- `memory::write()` 是宿主物理数据写：保留失效并通知相交代码块，但不作废翻译缓存；
+  宿主改页表或映射控制数据必须使用 `write_mapping()`，它保留旧 `write()` 的全局
+  翻译/JIT 代数失效行为。设备 DMA 使用 `write_dma()`，也不自动作废翻译；客户机修改
+  页表后仍须按 RISC-V 规则执行 `sfence.vma`。
 - 注意 `cvm2::memory` **不得新增非静态数据成员**（已实测 MSVC 14.51 下仅增加一个
   `uint64_t` 成员就会导致 `memory`/`rv64i_alu` 崩溃，疑似基类/[[msvc::no_unique_address]] 布局
   相关编译器缺陷）；版本号改用已有翻译缓存版本或 storage 基类中已有机制，必要时独立排查。
@@ -194,7 +199,8 @@ tests 按同样功能拆分：`tests/unit/jit/{cache,control,frontend,memory,arc
   失败（MMIO/页故障/权限拒绝）才按 `exit_tlb_miss` 交解释器。对齐后因 4096 可被 1/2/4/8 整除不可能跨页，去掉了死代码跨页检查。
   RISC-V 宿主后端保持默认 12A TLB miss 退出（已用 qemu-riscv64 验证 123/123 与 31,501 检查全过）。
 - **上下文版本去重**：`cvm2::memory::set_ctx` 只在 `satp`/`level`/`data`/`sum`/`mxr` 实际变化时递增 `jit_generation`，消除无变化
-  同步（如同级陷入/返回或无关 CSR 写后的 `sync`）对整张 JIT TLB/PC 缓存的误作废；真实 SATP/SFENCE.VMA/宿主写仍照常递增失效。
+  同步（如同级陷入/返回或无关 CSR 写后的 `sync`）对整张 JIT TLB/PC 缓存的误作废；真实 SATP/SFENCE.VMA 和显式宿主 `write_mapping()` 仍递增翻译失效代数，
+  普通宿主数据写与 DMA 只按物理代码范围通知，不清空地址翻译缓存。
 - **代码体积与编码**：x86-64 编码采用 disp8 偏移、短立即数形式与 `C7` 64 位立即数存储；访存序列共享单一弹栈 `ret` 尾并合并
   `permissions+valid` 一次 16 位读单分支检查。`prologue`/`prologue_dispatch` 精简为 22B/26B（自零化 `xor` 与直接内存间接跳）。
   访存指令机器码较初始版减少近一半。多次实验证明逐指令入口桩或跨指令写直达寄存器缓存会因代码膨胀在 Linux 负载净退步，已回退。

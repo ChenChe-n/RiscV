@@ -354,13 +354,13 @@ namespace {
             const std::uint64_t before_public_write = mem.jit_version();
             check(!mem.write(0x3000, bytes, sizeof(bytes)), "write 成功");
             check_single(rec, 0x3000, sizeof(bytes), "write 通知整段物理范围");
-            check(mem.jit_version() != before_public_write,
-                  "public write 仍然推进 JIT 代数");
+            check_eq(mem.jit_version(), before_public_write,
+                     "普通 public write 不推进 JIT 代数");
             std::uint8_t readback[5]{};
             check(!mem.read(0x3000, readback, sizeof(readback)), "write 后读回成功");
             check(std::memcmp(readback, bytes, sizeof(bytes)) == 0, "write 数据可见");
 
-            // DMA 也通知代码写入监听者、保留数据可见性，但不推进全局代数。
+            // DMA 与 public data write 使用相同的失效语义。
             rec.clear();
             const std::uint64_t before_dma_write = mem.jit_version();
             check(!mem.write_dma(0x3100, bytes, sizeof(bytes)), "write_dma 成功");
@@ -405,6 +405,18 @@ namespace {
             check(!mem.unmap(0x9000, rw_page.size()), "unmap 成功");
             check(rec.events.empty(), "unmap 不通知（没有写内存）");
             check(mem.jit_version() != before_unmap, "unmap 改进 jit_version");
+
+            rec.clear();
+            const std::uint64_t before_mapping_write = mem.jit_version();
+            check(!mem.write_mapping(0x3200, bytes, sizeof(bytes)), "write_mapping 成功");
+            check_single(rec, 0x3200, sizeof(bytes), "write_mapping 仍通知代码写范围");
+            check(mem.jit_version() != before_mapping_write,
+                  "write_mapping 推进翻译/JIT 代数");
+            const std::uint64_t before_failed_mapping_write = mem.jit_version();
+            check(mem.write_mapping(0x1FFFC, bytes, 8) != nullptr,
+                  "越界 write_mapping 报错");
+            check(mem.jit_version() != before_failed_mapping_write,
+                  "失败 write_mapping 仍按旧契约保守失效");
         }
         check_eq(cvm2::jit::active_write_hooks(), std::size_t{0}, "RAII 注销后回到基线");
 
@@ -518,11 +530,13 @@ namespace {
             check(rec.events.empty(), "越界 store_phys 不通知");
             check_eq(mem.jit_version(), version, "store_phys 不改进 jit_version");
 
-            // 宿主 write 成功按物理范围通知；只读块页上失败不通知
+            // 普通宿主 write 不改版本但成功按物理范围通知；只读块页上失败不通知。
             const std::uint8_t bytes[4] = {9, 8, 7, 6};
             rec.clear();
+            const auto before_host_write = mem.jit_version();
             check(!mem.write(0x7000, bytes, sizeof(bytes)), "write 成功");
             check_single(rec, 0x7000, sizeof(bytes), "write 通知物理范围");
+            check_eq(mem.jit_version(), before_host_write, "分页普通宿主写不推进版本");
             rec.clear();
             check(mem.write(0x8000, bytes, sizeof(bytes)) != nullptr, "只读块页上的 write 报错");
             check(rec.events.empty(), "只读块页上失败的 write 不通知");
@@ -628,7 +642,7 @@ namespace {
     // ---------------------------------------------------------------- 版本号语义
 
     CVMT_CASE(jit_write_hook_version) {
-        // 裸模式：普通数据写不改进版本；映射、宿主写才改进
+        // 裸模式：普通数据写不改进版本；映射与显式 mapping write 才改进。
         cvm2::memory<isa::rv32i> mem{0x20000};
         const std::uint64_t v0 = mem.jit_version();
         check(!mem.store<std::uint32_t>(0x100, 1), "store 成功");
@@ -643,7 +657,9 @@ namespace {
         check(mem.jit_version() != v0, "map_borrowed 改进 jit_version");
         const std::uint64_t v1 = mem.jit_version();
         check(!mem.write(0x100, data.data(), data.size()), "write 成功");
-        check(mem.jit_version() != v1, "宿主 write 改进 jit_version");
+        check_eq(mem.jit_version(), v1, "普通宿主 write 不改进 jit_version");
+        check(!mem.write_mapping(0x104, data.data(), data.size()), "write_mapping 成功");
+        check(mem.jit_version() != v1, "显式宿主 mapping write 改进 jit_version");
         const std::uint64_t v2 = mem.jit_version();
         check(!mem.unmap(0x4000, page.size()), "unmap 成功");
         check(mem.jit_version() != v2, "unmap 改进 jit_version");
@@ -682,7 +698,9 @@ namespace {
         check_eq(paged.jit_version(), p2, "普通分页写不改进 jit_version");
         const std::uint64_t p3 = paged.jit_version();
         check(!paged.write(0x200, data.data(), data.size()), "分页配置 write 成功");
-        check(paged.jit_version() != p3, "分页配置宿主 write 改进 jit_version");
+        check_eq(paged.jit_version(), p3, "分页普通宿主 write 不改进 jit_version");
+        check(!paged.write_mapping(0x208, data.data(), data.size()), "分页 write_mapping 成功");
+        check(paged.jit_version() != p3, "分页宿主 mapping write 改进 jit_version");
     }
 
     // ---------------------------------------------------------------- 设备窗口（MMIO）

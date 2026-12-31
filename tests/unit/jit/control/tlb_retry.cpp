@@ -68,7 +68,7 @@ CVMT_CASE(control_tlb_retry_refills_and_continues_block) {
     put_program(jit, program);
 
     // Make the data page resident, then execute once to populate translated code
-    // and its data TLB entry. The later host write invalidates only translations.
+    // and its data TLB entry. The later explicit mapping write invalidates translations.
     std::uint32_t zero = 0;
     check(!jit.mem().write(data, &zero, sizeof(zero)), "make data page resident");
     ref.regs().pc = start;
@@ -79,10 +79,11 @@ CVMT_CASE(control_tlb_retry_refills_and_continues_block) {
         same_arch_state(ref, jit);
     }
 
-    // Bump the version while retaining the cached code. The cold store must
+    // Explicitly invalidate translations while retaining the cached code. The cold store must
     // refill and retry in the same block; the load and following ALU instructions
     // then run without an interpreter step.
-    check(!jit.mem().write(data + 0x100, &zero, sizeof(zero)), "invalidate data TLB version");
+    check(!jit.mem().write_mapping(data + 0x100, &zero, sizeof(zero)),
+          "invalidate data TLB version");
     ref.regs().pc = start;
     for (unsigned i = 0; i < translated + 1; ++i)
         check(!ref.step(), "interpreter comparison pass");

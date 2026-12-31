@@ -319,10 +319,26 @@ namespace cvm2 {
             return err;
         }
 
-        /// 宿主 / 设备写：外部改了内存，保留必须失效。物理视图，不翻译也不跨页。
-        /// 可能落在页表上，因此同时作废旧翻译。直接改块映射的宿主缓冲
-        /// 不经过这里——映射期间宿主不得绕过本层改写
+        /// 宿主物理数据写：保留必须失效；成功后按物理范围通知代码写监听者。
+        /// 不作翻译缓存失效。宿主直接改页表时必须改用 write_mapping()；
+        /// 客户机软件改页表后仍须执行 sfence.vma。直接改块映射的宿主缓冲
+        /// 不经过这里——映射期间宿主不得绕过本层改写。
         trap_ptr write(std::uint64_t pa, const void* buf, std::uint64_t len) {
+            if constexpr (has_a) {
+                if (len != 0)
+                    resv_.note_store(pa, len);
+            }
+            trap_ptr err = base_t::write(pa, buf, len);
+            // 成功才通知：只读页中途失败的部分写不触发失效
+            if (!err && len != 0 && cvm2::jit::active_write_hooks() != 0) [[unlikely]]
+                cvm2::jit::notify_write_from(this->jit_source_id(), pa, len);
+            return err;
+        }
+
+        /// 宿主显式修改页表或映射控制数据时使用。先使旧翻译失效，保留
+        /// 原 write() 的安全行为（包括底层写失败时的保守失效），再写入物理 RAM。
+        /// 客户机对页表的写入不走这里；客户机仍须按 RISC-V 规则发 sfence.vma。
+        trap_ptr write_mapping(std::uint64_t pa, const void* buf, std::uint64_t len) {
             if constexpr (has_a) {
                 if (len != 0)
                     resv_.note_store(pa, len);
@@ -331,7 +347,6 @@ namespace cvm2 {
                 base_t::bump_version();
             base_t::jit_bump_generation();
             trap_ptr err = base_t::write(pa, buf, len);
-            // 成功才通知：只读页中途失败的部分写不触发失效
             if (!err && len != 0 && cvm2::jit::active_write_hooks() != 0) [[unlikely]]
                 cvm2::jit::notify_write_from(this->jit_source_id(), pa, len);
             return err;
@@ -356,14 +371,7 @@ namespace cvm2 {
         /// software-TLB rules and require an explicit sfence.vma; DMA must not
         /// advance the translation version or global JIT generation here.
         trap_ptr write_dma(std::uint64_t pa, const void* buf, std::uint64_t len) {
-            if constexpr (has_a) {
-                if (len != 0)
-                    resv_.note_store(pa, len);
-            }
-            trap_ptr err = base_t::write(pa, buf, len);
-            if (!err && len != 0 && cvm2::jit::active_write_hooks() != 0) [[unlikely]]
-                cvm2::jit::notify_write_from(this->jit_source_id(), pa, len);
-            return err;
+            return write(pa, buf, len);
         }
 
         /// 栅栏指令的失效出口；没有翻译缓存的机器不存在这个成员
