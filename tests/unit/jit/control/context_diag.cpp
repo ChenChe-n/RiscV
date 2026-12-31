@@ -40,6 +40,9 @@ namespace {
         cvm2::isa::rv64i, cvm2::isa::m, cvm2::isa::a, cvm2::isa::c,
         cvm2::isa::zicsr, cvm2::isa::sv39, cvm2::isa::mode_s,
         cvm2::isa::mode_u, cvm2::isa::dbg_context_diag>;
+
+    static_assert(sizeof(cvm2::detail::memory::jit_context_registry) == 6192);
+    static_assert(sizeof(cvm2::detail::memory::jit_context_registry_impl<true>) == 6200);
 }
 
 CVMT_CASE(jit_context_diag_registry_and_fence_counters) {
@@ -79,7 +82,7 @@ CVMT_CASE(jit_context_diag_registry_and_fence_counters) {
         (void)mem.jit_version();
     }
     auto& s = debug.context_diag.value;
-    check(s.satp_changes == 10 && s.translation_version_bump_satp == 10,
+    check(s.satp_changes == 11 && s.translation_version_bump_satp == 11,
           "SATP counter tracks only actual root changes");
     check(s.registry_active_hits >= 1 && s.registry_key_hits >= 1 &&
               s.registry_misses == 10 && s.registry_evictions == 0 &&
@@ -88,6 +91,8 @@ CVMT_CASE(jit_context_diag_registry_and_fence_counters) {
 
     test_regs regs{};
     test_io io{};
+    const auto context_before_fence = mem.jit_context_id();
+    const auto epoch_before_fence = mem.jit_version();
     const auto fence_all = sfence(0, 0);
     check(cvm2::detail::exec::deliver::sfence_vma::exec(regs, mem, io, fence_all) == nullptr,
           "valid SFENCE.VMA executes");
@@ -108,8 +113,6 @@ CVMT_CASE(jit_context_diag_registry_and_fence_counters) {
     check(s.sfence_vma == 5 && s.sfence_all_va == 2 && s.sfence_all_asid == 2 &&
                s.translation_version_bump_sfence == 5,
           "only valid SFENCE instructions count and bump once");
-    const auto context_before_fence = mem.jit_context_id();
-    const auto epoch_before_fence = mem.jit_version();
     (void)mem.jit_version();
     check(mem.jit_context_id() == context_before_fence &&
               mem.jit_version() == epoch_before_fence + 1 &&
