@@ -204,7 +204,7 @@ CVMT_CASE(jit_context_switch_aba_reuses_physical_code_and_native_link) {
 CVMT_CASE(jit_pt_observer_mirror_survives_move_and_reset_fails_closed) {
     jit_t source{0x20000};
     auto& mem = source.mem();
-    check(mem.set_page_table_tracking_enabled(true), "enable PT tracking for JIT observer");
+    check(source.enable_page_table_write_tracking(), "enable PT tracking for JIT observer");
     check(mem.mark_page_table_page(0x1000), "memory bitmap marks a root page");
     const auto source_flags = cvm2::jit::jit_vm_test_access::page_flags(source, 1);
     check((source_flags & cvm2::jit::code_cache<cvm2::jit::x86_64::backend>::page_flag_pt) != 0,
@@ -245,7 +245,7 @@ CVMT_CASE(jit_inline_store_to_pt_page_reports_once_and_forces_fence) {
         check(!mem.store_phys<std::uint32_t>(code_pa + i * 4, program[i]),
               "write test program into physical code page");
     set_ctx(jit, 1);
-    check(mem.set_page_table_tracking_enabled(true), "enable PT tracking before JIT walk");
+    check(jit.enable_page_table_write_tracking(), "enable PT tracking before JIT walk");
     jit.regs().pc = code_va;
 
     for (unsigned i = 0; i < 8 && jit.pc() < code_va + 20; ++i)

@@ -249,7 +249,10 @@ namespace cvm2 {
                 pt_enabled_ = true;
                 return true;
             }
-            void disable_pt() noexcept { pt_enabled_ = false; }
+            void disable_pt() noexcept {
+                if (pt_enabled_) pt_unknown_ = true;
+                pt_enabled_ = false;
+            }
             void clear_pt_dirty() noexcept { pt_dirty_ = false; }
             pt_tracking_counters& counters() noexcept { return counters_; }
             const pt_tracking_counters& counters() const noexcept { return counters_; }
@@ -1035,7 +1038,10 @@ namespace cvm2 {
         }
         bool set_page_table_tracking_enabled(bool enabled) noexcept
             requires (has_sv32 || has_sv39) {
-            bump_version();
+            // Tracker mode changes invalidate JIT mapping metadata but are not
+            // SFENCE events and must not increment CTXDIAG's SFENCE counter.
+            base_t::bump_version();
+            base_t::jit_bump_generation();
             if (!enabled) {
                 sfence_observers_->disable_pt();
                 base_t::set_pt_page_observer(nullptr, nullptr);

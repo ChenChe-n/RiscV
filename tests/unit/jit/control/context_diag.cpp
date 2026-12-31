@@ -11,6 +11,7 @@
 
 namespace {
     using cvm2test::check;
+    using cvm2test::check_eq;
 
     struct test_csr {
         cvm2::mode current = cvm2::mode_m;
@@ -226,6 +227,65 @@ CVMT_CASE(jit_context_diag_shared_system_semantics_count_once) {
           "trapping shared SFENCE does not increment valid-execution counters");
     check(s.system_csr_fallbacks == 1 && jit.jit_fallbacks() == 1,
           "direct trap replay is counted once as a SYSTEM fallback");
+}
+
+CVMT_CASE(jit_pt_tracking_public_opt_in_elides_only_clean_global_sfence) {
+    diag_vm jit(0x20000);
+    auto& mem = jit.mem();
+    check(mem.store_phys<std::uint32_t>(0, sfence(0, 0)) == nullptr,
+          "write clean global SFENCE for JIT execution");
+    check(mem.store_phys<std::uint32_t>(4, sfence(1, 0)) == nullptr,
+          "write scoped SFENCE for dirty-tracker fallback");
+    check(mem.store_phys<std::uint32_t>(8, sfence(0, 0)) == nullptr,
+          "write disabled-tracking global SFENCE");
+
+    const auto before_enable = mem.jit_version();
+    check(jit.enable_page_table_write_tracking(), "public JIT opt-in enables PTE tracking");
+    check(mem.jit_version() != before_enable,
+          "enabling through the JIT API first performs a full translation invalidation");
+    auto& stats = jit.debug().context_diag.value;
+    const auto clean_epoch = mem.jit_version();
+    jit.regs().pc = 0;
+    check(jit.jit_step() == nullptr, "clean global SFENCE executes through the JIT");
+    check(mem.jit_version() == clean_epoch,
+          "clean global SFENCE elides its translation-version bump");
+    check(stats.sfence_vma == 1 && stats.translation_version_bump_sfence == 0,
+          "T0 records the legal SFENCE but no translation-version bump");
+    check_eq(mem.page_table_tracking_counters().clean_elided, std::uint64_t{1},
+             "T4 records the clean global elision");
+    check_eq(mem.page_table_tracking_counters().global_bumps_avoided, std::uint64_t{1},
+             "T4 records one avoided global bump");
+
+    check(mem.mark_page_table_page(0x1000), "classify one PT page for scoped fallback");
+    check(mem.note_page_table_write(0x1000, 8), "dirty the classified PT page");
+    jit.regs().x.x[1] = 0x4000;
+    jit.regs().pc = 4;
+    const auto dirty_epoch = mem.jit_version();
+    check(jit.jit_step() == nullptr, "dirty scoped SFENCE executes through the JIT");
+    check(mem.jit_version() != dirty_epoch,
+          "dirty scoped SFENCE falls back to one global translation bump");
+    check(stats.sfence_vma == 2 && stats.translation_version_bump_sfence == 1 &&
+              stats.sfence_scoped_invalidations == 0 &&
+              stats.sfence_observer_callbacks == 0 &&
+              stats.sfence_observer_fallbacks == 0,
+          "T0 records the global bump while the dirty path bypasses scoped observers");
+    check_eq(mem.page_table_tracking_counters().dirty_forced_global, std::uint64_t{1},
+             "T4 identifies the dirty cause of the global fallback");
+    check_eq(mem.page_table_tracking_counters().scope_forced_global, std::uint64_t{0},
+             "dirty fallback is counted by cause, before scoped observer dispatch");
+
+    check(jit.enable_page_table_write_tracking(false), "public JIT API disables tracking");
+    const auto disabled_epoch = mem.jit_version();
+    jit.regs().pc = 8;
+    check(jit.jit_step() == nullptr, "disabled-tracking global SFENCE executes through the JIT");
+    check(mem.jit_version() != disabled_epoch,
+          "a global SFENCE keeps its bump when tracking is disabled");
+    check(stats.translation_version_bump_sfence == 2,
+          "T0 counts the disabled-tracking global bump");
+    check(mem.page_table_tracking_unknown(),
+          "disabling an active interval makes the tracker sticky-unknown");
+    check(!jit.enable_page_table_write_tracking(),
+          "public JIT API refuses to re-enable after an unobserved interval");
 }
 
 int main(int argc, char** argv) { return cvm2test::main_all(argc, argv); }

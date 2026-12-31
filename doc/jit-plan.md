@@ -108,7 +108,16 @@
     `sizeof(memory<rv64i, sv39>) == 7,032 B`, and the Sv39 S/U configuration
     at 7,456 B. The protected bare `memory<rv64i, mode_s>` remains 6,688 B.
     T4's authoritative PT bitmap uses one byte per physical 4 KiB page;
-    per-JIT mirrors reuse the existing page-code flag byte.
+    per-JIT mirrors reuse the existing page-code flag byte. Tracking is default
+    off and is enabled explicitly with `jit.enable_page_table_write_tracking()`
+    before the first guest step or page walk. Unknown state is sticky and keeps
+    global fences conservative; disabling an active interval also makes it
+    unknown, so callers must create a new memory/JIT to re-enable safely.
+    `CTXDIAG` reports actual SFENCE translation-version bumps, while T4's
+    `page_table_tracking_counters()` reports clean elisions and the causes of
+    forced global bumps. Dirty/unknown scoped fallbacks happen before T3's
+    scoped observer notification, so both counter snapshots are needed when
+    measuring T4.
     Generated load/store paths add context-ID load/check and hash work;
     native links add two full-width tag comparisons. Code-size impact is therefore
     per emitted load/store or native-link site, while the exact emitted byte delta

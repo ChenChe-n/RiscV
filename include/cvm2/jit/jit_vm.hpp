@@ -381,6 +381,18 @@ namespace cvm2::jit {
         const vm_t& inner() const noexcept { return vm_; }
         memory_t& mem() noexcept { return vm_.mem(); }
         const memory_t& mem() const noexcept { return vm_.mem(); }
+        /// Opt in to conservative PTE-page write tracking used to elide clean
+        /// global SFENCE.VMA epoch bumps. Call before the first guest step or
+        /// page walk: this API does not discover tables reached before tracking
+        /// starts. The default is disabled. Enabling advances the mapping epoch
+        /// and can fail closed if the tracker has become unknown. Once tracking
+        /// has been disabled after activation, it cannot be safely re-enabled
+        /// on this memory object.
+        bool enable_page_table_write_tracking(bool enabled = true) noexcept
+            requires (::cvm2::isa::has<::cvm2::isa::sv32, Ext...> ||
+                      ::cvm2::isa::has<::cvm2::isa::sv39, Ext...>) {
+            return vm_.mem().set_page_table_tracking_enabled(enabled);
+        }
         vio_t& io() noexcept { return vm_.io(); }
         debug_t& debug() noexcept { return vm_.debug(); }
         const debug_t& debug() const noexcept { return vm_.debug(); }

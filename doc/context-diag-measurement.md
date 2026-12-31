@@ -40,6 +40,33 @@ means there are no JIT-side VA/PC records to notify.
 Thus an observed scoped SFENCE leaves `mapping_epoch` unchanged, while a global
 fence or observer fallback advances it.
 
+T4 page-table write tracking is opt-in and is disabled by default. A paged
+`jit_vm` can enable it with `jit.enable_page_table_write_tracking()` immediately
+after construction and before the first guest step or page walk. The tracker
+does not discover page-table pages that were reached before activation. Enabling
+advances the mapping epoch. An unknown tracker fails closed and keeps global
+fences conservative; unknown is sticky after observer overflow or failure,
+unobservable writable borrowed memory, JIT move/reset, or disabling an active
+tracking interval. Reconstruct the memory/JIT to start a new known interval.
+
+When tracking is enabled, a clean global SFENCE.VMA can elide its mapping-epoch
+bump. Consequently, `translation_version_bump_sfence` counts actual bumps and
+does not count a clean elision. A dirty or unknown scoped fence takes the global
+fallback before T3 scoped invalidation or observer notification; T0's
+`sfence_scoped_invalidations`, `sfence_observer_callbacks`, and
+`sfence_observer_fallbacks` therefore do not describe that early fallback.
+T4's `memory.page_table_tracking_counters()` snapshot distinguishes clean
+elisions and dirty, unknown, and scoped causes, and reports avoided and forced
+global bumps. `sfence_observer_callbacks` counts only SFENCE callbacks; PT mirror
+callbacks are not included. Use both the CTXDIAG snapshot and T4 counter snapshot
+for a complete measurement.
+
+The authoritative bitmap costs one byte per physical 4 KiB memory page, and
+each paged memory object adds a 16-byte walk-observer bridge. JIT page mirrors
+reuse the existing page-code flag bytes. Disabling tracking after activation
+keeps global SFENCE bumps enabled and makes that tracker unknown, so it cannot
+be re-enabled safely on the same memory object.
+
 ## Per-run artifacts
 
 Use one directory per condition, for example:
