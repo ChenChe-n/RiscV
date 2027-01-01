@@ -107,7 +107,7 @@ add_executable(context_diag_linux_console EXCLUDE_FROM_ALL
     "${_ctx_diag_console_net}")
 target_include_directories(context_diag_linux_console PRIVATE
     "${PROJECT_SOURCE_DIR}/examples/linux-console")
-target_compile_definitions(context_diag_linux_console PRIVATE CVM_CONSOLE_JIT=1)
+target_compile_definitions(context_diag_linux_console PRIVATE CVM_CONSOLE_JIT=1 CVM_CONSOLE_RVA23=1)
 target_link_libraries(context_diag_linux_console PRIVATE cvm cvm_flags cvm_jit_platform)
 if(WIN32 AND NOT MSVC)
     target_link_libraries(context_diag_linux_console PRIVATE ws2_32 iphlpapi)

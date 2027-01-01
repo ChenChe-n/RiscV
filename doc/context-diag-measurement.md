@@ -7,6 +7,22 @@ tree, adds `isa::dbg_context_diag` to that copy's VM extension list, and inserts
 console and TTY sources and targets are unchanged. The target is
 `EXCLUDE_FROM_ALL` and is not registered with CTest.
 
+`CVM_CONSOLE_JIT=1` and `CVM_CONSOLE_RVA23=1` select the same RVA23U64 plus
+vector guest profile as the `console_rva23_jit` performance benchmarks. The
+measurement target does not define `CVM_CONSOLE_DEBUG_STATS`; its periodic data
+comes from the explicit context diagnostic extension below.
+
+The T0 `CTXDIAG` snapshot reports cumulative context and translation events,
+including SFENCE request classes, global version bumps, scoped invalidations,
+observer callbacks/fallbacks, metadata fallbacks, SATP/context changes, VA and
+page-walk activity, JIT cache and native-link activity, and SYSTEM CSR fallback
+counts. Compare adjacent snapshots over elapsed time for per-interval rates.
+With T4 tracking enabled, `CTXPT` reports the page-table tracking totals:
+`sfence_total`, clean elisions, dirty/unknown/scope-forced global fences,
+avoided/forced global bumps, marked page-table pages, observer failures, and
+write counts by source. T4 is off unless `CVM_CONSOLE_PT_TRACKING=1` is set;
+`CTXPT` lines are emitted only when tracking is enabled.
+
 Build it from the repository root with the same MinGW Release tree used for the
 unit suites:
 
