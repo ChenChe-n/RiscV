@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -153,6 +154,7 @@ namespace cvm2::jit {
                 owned->dispatch_off = block_header_bytes;
                 owned->link_version = new_link_version;
                 owned->native_links = e.take_native_links();
+                owned->native_link_scopes.resize(owned->native_links.size());
             }
             owned->instructions.push_back({guest_off, d});
             owned->body_offsets.push_back(body0);
@@ -285,6 +287,7 @@ namespace cvm2::jit {
                     owned->dispatch_off = block_header_bytes;
                     owned->link_version = new_link_version;
                     owned->native_links = e.take_native_links();
+                    owned->native_link_scopes.resize(owned->native_links.size());
                 }
                 owned->code = slot;
                 owned->code_used = bytes.size();
@@ -344,6 +347,7 @@ namespace cvm2::jit {
 
             const auto old_body_end = b.body_end;
             std::vector<native_link_site> new_native_links;
+            std::vector<native_link_scope_history> new_native_link_scopes;
             std::vector<native_link_site> emitted_sites;
             if constexpr (native_layout) {
                 emitted_sites = ne.take_native_links();
@@ -351,6 +355,8 @@ namespace cvm2::jit {
                 new_native_links.reserve(new_native_links.size() + emitted_sites.size());
                 for (auto site : emitted_sites)
                     new_native_links.push_back(shift_native_link_site(site, old_body_end));
+                new_native_link_scopes = b.native_link_scopes;
+                new_native_link_scopes.resize(new_native_links.size());
             }
 
             // Reserve metadata first: once the code slot is replaced, committing the
@@ -403,6 +409,7 @@ namespace cvm2::jit {
                 write_u64_le(b.code.rw + block_version_header_off, b.link_version);
                 write_u64_le(b.code.rw + block_version_header_off + sizeof(std::uint64_t), 0);
                 b.native_links = std::move(new_native_links);
+                b.native_link_scopes = std::move(new_native_link_scopes);
             }
             alloc_.flush(b.code, b.code_used);
             b.body_offsets = std::move(new_body_offsets);
@@ -505,8 +512,8 @@ namespace cvm2::jit {
             return removed_any;
         }
 
-        /// A scoped SFENCE keeps block translations resident but invalidates all
-        /// direct/JALR link witnesses so the next edge resolves through the VA table.
+        /// Conservative all-link fallback used when link sidecars or generated
+        /// site bounds are malformed. Normal scoped SFENCE uses the selective path.
         void invalidate_native_links() noexcept {
             if constexpr (native_layout) {
                 for (auto& [pa, bucket] : pages_) {
@@ -526,15 +533,111 @@ namespace cvm2::jit {
             }
         }
 
+        /// Invalidate only live link records affected by a scoped SFENCE.VMA.
+        /// Missing sidecars fail closed per record; malformed block metadata falls
+        /// back to the established all-link version bump.
+        void invalidate_native_links_scoped(std::optional<std::uint64_t> va,
+                                            std::optional<std::uint16_t> asid,
+                                            bool include_global,
+                                            std::uint64_t current_epoch) noexcept {
+            if constexpr (native_layout) {
+                for (auto& [pa, bucket] : pages_) {
+                    (void)pa;
+                    if (!bucket) continue;
+                    for (auto& owned : bucket->blocks) {
+                        if (!owned || !owned->code.valid() || owned->native_links.empty())
+                            continue;
+                        auto& blk = *owned;
+                        if (blk.native_link_scopes.size() != blk.native_links.size()) {
+                            invalidate_native_links();
+                            return;
+                        }
+                        bool changed = false;
+                        bool malformed = false;
+                        for (std::size_t site_index = 0;
+                             site_index < blk.native_links.size(); ++site_index) {
+                            const auto& site = blk.native_links[site_index];
+                            auto& scopes = blk.native_link_scopes[site_index];
+                            if (site.cache_entries > native_link_target_slots - 1) {
+                                malformed = true;
+                                break;
+                            }
+                            const auto table_bytes =
+                                std::size_t(site.cache_entries) * native_link_cache_entry_bytes;
+                            if (!patch_field_in_bounds(site.patch_target_base_off, blk.code_used) ||
+                                (site.cache_entries != 0 &&
+                                 (site.cache_table_off > blk.code_used ||
+                                  table_bytes > blk.code_used - site.cache_table_off))) {
+                                malformed = true;
+                                break;
+                            }
+                            for (std::size_t record = 0; record <= site.cache_entries; ++record) {
+                                const std::size_t base_off = record == 0
+                                    ? site.patch_target_base_off
+                                    : site.cache_table_off +
+                                          (record - 1) * native_link_cache_entry_bytes + 8;
+                                if (read_u64_le(blk.code.rw + base_off) == 0)
+                                    continue;
+                                const auto epoch_off = record == 0
+                                    ? site.patch_mapping_epoch_off
+                                    : base_off + 32;
+                                if (!patch_field_in_bounds(epoch_off, blk.code_used)) {
+                                    malformed = true;
+                                    break;
+                                }
+                                if (read_u64_le(blk.code.rw + epoch_off) != current_epoch)
+                                    continue;
+                                const auto& target = scopes[record];
+                                bool match = !target.known;
+                                if (target.known) {
+                                    if (!target.translated) continue;
+                                    if (target.global) {
+                                        if (!include_global) continue;
+                                    } else if (asid && target.asid != *asid) {
+                                        continue;
+                                    }
+                                    if (va) {
+                                        if (target.leaf_shift < 12 || target.leaf_shift >= 63) {
+                                            match = true;
+                                        } else {
+                                            const auto mask =
+                                                (std::uint64_t{1} << target.leaf_shift) - 1;
+                                            match = (target.va & ~mask) == (*va & ~mask);
+                                        }
+                                    } else {
+                                        match = true;
+                                    }
+                                }
+                                if (match) {
+                                    write_u64_le(blk.code.rw + base_off, 0);
+                                    scopes[record] = {};
+                                    changed = true;
+                                }
+                            }
+                            if (malformed) break;
+                        }
+                        if (malformed) {
+                            invalidate_native_links();
+                            return;
+                        }
+                        if (changed)
+                            alloc_.flush(blk.code, blk.code_used);
+                    }
+                }
+            }
+        }
+
         bool relink_native_link(std::uint64_t src_pa_page, std::uint64_t src_block_id,
                                 std::uint64_t slot_id, std::uint64_t target_va,
                                 std::uint64_t target_pa_page,
                                 std::uint64_t context_id,
-                                std::uint64_t mapping_epoch) noexcept {
+                                std::uint64_t mapping_epoch,
+                                native_link_target_scope target_scope = {}) noexcept {
             if constexpr (!native_layout) {
                 (void)src_pa_page; (void)src_block_id; (void)slot_id;
                 (void)target_va; (void)target_pa_page; (void)context_id;
                 (void)mapping_epoch;
+                (void)target_scope;
                 return false;
             } else {
                 const auto it = pages_.find(src_pa_page);
@@ -549,6 +652,8 @@ namespace cvm2::jit {
                     }
                 }
                 if (!src) return false;
+                if (src->native_link_scopes.size() != src->native_links.size())
+                    return false;
                 const auto target_page = target_pa_page & ~std::uint64_t{0xfff};
                 const auto guest_off = static_cast<std::uint16_t>(target_va & 0xfff);
                 std::size_t body_off = 0;
@@ -591,6 +696,15 @@ namespace cvm2::jit {
                     for (std::size_t field = 0; field < 6; ++field)
                         write_u64_le(first + field * 8, old[field]);
                 }
+                auto& history = src->native_link_scopes[static_cast<std::size_t>(slot_id)];
+                for (std::size_t i = site.cache_entries; i > 1; --i)
+                    history[i] = history[i - 1];
+                const native_link_target_scope previous_inline = history[0];
+                if (site.cache_entries != 0)
+                    history[1] = previous_inline;
+                history[0] = target_scope;
+                history[0].va = target_va;
+                history[0].known = target_scope.known;
                 write_u64_le(src->code.rw + site.patch_target_va_off, target_va);
                 write_u64_le(src->code.rw + site.patch_target_base_off,
                              reinterpret_cast<std::uint64_t>(target->code.rx));

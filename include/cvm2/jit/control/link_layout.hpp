@@ -24,6 +24,7 @@
 ///               CALL, so chain shares the single prologue frame and returns to C++ once).
 ///   Non-native blocks keep old layout (dispatch_off == 0, empty native_links).
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -56,6 +57,22 @@ namespace cvm2::jit {
         std::size_t cache_table_off = 0;          // embedded jalr secondary-target cache table (0 if unused)
         std::uint32_t cache_entries = 0;          // 48B records: VA, base, block version, host, context, epoch
     };
+
+    /// Host-only translation identity for a live primary or secondary target.
+    /// Kept beside native_link_site so the frozen generated link layout stays 48B.
+    struct native_link_target_scope {
+        std::uint64_t va = 0;
+        std::uint16_t asid = 0;
+        std::uint8_t leaf_shift = 0;
+        bool global = false;
+        bool translated = false;
+        bool known = false;
+    };
+
+    /// Primary followed by the up to three embedded JALR history records.
+    inline constexpr std::size_t native_link_target_slots = 4;
+    using native_link_scope_history =
+        std::array<native_link_target_scope, native_link_target_slots>;
 
     /// Runtime context field byte offsets used by backend native-link code.
     struct native_link_ctx_offsets {

@@ -586,10 +586,9 @@ namespace cvm2::jit {
                 if constexpr (debug_t::has_context_diag)
                     ++vm_.debug().context_diag.value.sfence_leaf_metadata_fallbacks;
             }
-            // Native link records omit target ASID/G. Preserve the existing
-            // conservative version bump until a sidecar can track each direct
-            // and secondary JALR target without changing generated layouts.
-            cache_.invalidate_native_links();
+            cache_.invalidate_native_links_scoped(scope.va, scope.asid,
+                                                   scope.include_global,
+                                                   vm_.mem().jit_version());
             return exact;
         }
 #if defined(CVM_TEST_LAZY_TRANSLATION)
@@ -1131,11 +1130,25 @@ namespace cvm2::jit {
                 if constexpr (requires(code_cache<Backend>& c) {
                     c.relink_native_link(std::uint64_t{}, std::uint64_t{}, std::uint64_t{},
                                          std::uint64_t{}, std::uint64_t{}, std::uint64_t{},
-                                         std::uint64_t{});
+                                         std::uint64_t{}, native_link_target_scope{});
                 }) {
+                    native_link_target_scope target_scope{};
+                    const auto vpn = target_va >> 12;
+                    const auto table_index =
+                        static_cast<std::size_t>(vpn + context_id) & va_mask_;
+                    const auto& entry = va_table_.data()[table_index];
+                    if (entry.valid && entry.vpn == vpn && entry.context_id == context_id &&
+                        entry.version == mapping_epoch) {
+                        target_scope.va = target_va;
+                        target_scope.asid = entry.asid;
+                        target_scope.leaf_shift = va_table_.leaf_shift_at(table_index);
+                        target_scope.global = entry.pte_global;
+                        target_scope.translated = !va_table_.identity_at(table_index);
+                        target_scope.known = true;
+                    }
                     const bool relinked = cache_.relink_native_link(
                         src_pa, src_block_id, slot_id, target_va, target_pa_page,
-                        context_id, mapping_epoch);
+                        context_id, mapping_epoch, target_scope);
                     if constexpr (debug_t::has_context_diag) {
                         if (relinked) ++vm_.debug().context_diag.value.native_link_relinks;
                         else ++vm_.debug().context_diag.value.native_link_relink_failures;
