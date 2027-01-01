@@ -32,8 +32,8 @@ endif()
 
 set(_ctx_diag_before "${_ctx_diag_console_text}")
 string(REPLACE
-    "#endif\n    return 0;\n}"
-    "#endif\n    cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n    return 0;\n}"
+    "#endif\n    return console_stop_signal == 0 ? 0 : 128 + console_stop_signal;\n}"
+    "#endif\n    cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n    return console_stop_signal == 0 ? 0 : 128 + console_stop_signal;\n}"
     _ctx_diag_console_text "${_ctx_diag_console_text}")
 if(_ctx_diag_console_text STREQUAL _ctx_diag_before)
     message(FATAL_ERROR "Could not add final CTXDIAG snapshot")
@@ -88,8 +88,8 @@ endif()
 
 set(_ctx_diag_before "${_ctx_diag_console_text}")
 string(REPLACE
-    "    cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n    return 0;"
-    "    cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n    if (pt_tracking) write_context_diag_pt(std::cerr, m.mem());\n    return 0;"
+    "    cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n    return console_stop_signal == 0 ? 0 : 128 + console_stop_signal;"
+    "    cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n    if (pt_tracking) write_context_diag_pt(std::cerr, m.mem());\n    return console_stop_signal == 0 ? 0 : 128 + console_stop_signal;"
     _ctx_diag_console_text "${_ctx_diag_console_text}")
 if(_ctx_diag_console_text STREQUAL _ctx_diag_before)
     message(FATAL_ERROR "Could not add final optional T4 counter snapshot")
@@ -102,7 +102,11 @@ else()
     set(_ctx_diag_console_net "${PROJECT_SOURCE_DIR}/examples/linux-console/net/sock_posix.cpp")
 endif()
 add_executable(context_diag_linux_console EXCLUDE_FROM_ALL
-    "${_ctx_diag_console_src}" "${_ctx_diag_console_net}")
+    "${_ctx_diag_console_src}"
+    "${PROJECT_SOURCE_DIR}/examples/linux-console/terminal.cpp"
+    "${_ctx_diag_console_net}")
+target_include_directories(context_diag_linux_console PRIVATE
+    "${PROJECT_SOURCE_DIR}/examples/linux-console")
 target_compile_definitions(context_diag_linux_console PRIVATE CVM_CONSOLE_JIT=1)
 target_link_libraries(context_diag_linux_console PRIVATE cvm cvm_flags cvm_jit_platform)
 if(WIN32 AND NOT MSVC)

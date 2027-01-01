@@ -56,8 +56,8 @@ _context_storm_replace(
     "cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n                write_context_storm_pt(std::cerr, m.mem());\n#ifdef CVM_CONSOLE_DEBUG_STATS\n                {\n                    const auto& s = m.debug().steps.value;"
     "periodic CTXDIAG and T4 counters")
 _context_storm_replace(
-    "#endif\n    return 0;\n}"
-    "#endif\n    cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n    write_context_storm_pt(std::cerr, m.mem());\n    return 0;\n}"
+    "#endif\n    return console_stop_signal == 0 ? 0 : 128 + console_stop_signal;\n}"
+    "#endif\n    cvm2::detail::debug::write_context_diag(std::cerr, m.debug());\n    write_context_storm_pt(std::cerr, m.mem());\n    return console_stop_signal == 0 ? 0 : 128 + console_stop_signal;\n}"
     "final CTXDIAG and T4 counters")
 file(WRITE "${_context_storm_console_src}" "${_context_storm_console_text}")
 
@@ -70,7 +70,11 @@ endif()
 foreach(_tracking IN ITEMS off on)
     set(_target "context_storm_console_t4_${_tracking}")
     add_executable(${_target} EXCLUDE_FROM_ALL
-        "${_context_storm_console_src}" "${_context_storm_console_net}")
+        "${_context_storm_console_src}"
+        "${PROJECT_SOURCE_DIR}/examples/linux-console/terminal.cpp"
+        "${_context_storm_console_net}")
+    target_include_directories(${_target} PRIVATE
+        "${PROJECT_SOURCE_DIR}/examples/linux-console")
     target_compile_definitions(${_target} PRIVATE
         CVM_CONSOLE_RVA23=1 CVM_CONSOLE_JIT=1 CVM_CONSOLE_DEBUG_STATS=1)
     if(_tracking STREQUAL "on")
