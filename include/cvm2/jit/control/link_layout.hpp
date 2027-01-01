@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace cvm2::jit {
@@ -61,12 +62,17 @@ namespace cvm2::jit {
     /// Host-only translation identity for a live primary or secondary target.
     /// Kept beside native_link_site so the frozen generated link layout stays 48B.
     struct native_link_target_scope {
+        static constexpr std::size_t not_indexed = (std::numeric_limits<std::size_t>::max)();
         std::uint64_t va = 0;
         std::uint16_t asid = 0;
         std::uint8_t leaf_shift = 0;
         bool global = false;
         bool translated = false;
         bool known = false;
+        std::size_t leaf_index_pos = not_indexed;
+        std::size_t asid_index_pos = not_indexed;
+        std::size_t global_index_pos = not_indexed;
+        std::size_t unknown_index_pos = not_indexed;
     };
 
     /// Primary followed by the up to three embedded JALR history records.

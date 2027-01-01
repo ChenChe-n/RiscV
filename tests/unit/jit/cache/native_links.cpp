@@ -220,6 +220,12 @@ CVMT_CASE(jit_cache_native_link_scoped_invalidation_tracks_jalr_history) {
     cache.invalidate_native_links_scoped(0x12345000, std::uint16_t{55}, false, epoch);
     check(read64(source->code.rw + site.patch_target_base_off) == 0,
           "unknown live target metadata fails closed per link record");
+    check(cache.relink_native_link(source_pa, source->block_id, 0, vas[0], pas[0],
+                                   context, epoch, {vas[0], 1, 0, false, true, true}),
+          "relink a translated record with malformed short-leaf metadata");
+    cache.invalidate_native_links_scoped(0x12345000, std::uint16_t{55}, false, epoch);
+    check(read64(source->code.rw + site.patch_target_base_off) == 0,
+          "translated short-leaf metadata is placed in the fail-closed index");
     const auto old_version = source->link_version;
     cache.invalidate_native_links();
     check(source->link_version != old_version && read64(source->code.rw) == source->link_version,
@@ -297,6 +303,104 @@ CVMT_CASE(jit_cache_native_link_sidecars_follow_append_and_create_run) {
     check(eager && eager->native_links.size() == 1 &&
           eager->native_link_scopes.size() == eager->native_links.size(),
           "create_run initializes sidecars for emitted JALR sites");
+}
+
+CVMT_CASE(jit_cache_native_link_index_removal_and_reuse) {
+    using namespace cvm2::jit;
+    jit_code_allocator allocator;
+    cache_t cache{allocator};
+    constexpr std::uint64_t source_pa = 0x7c000;
+    constexpr std::uint64_t target_pa = 0x7d000;
+    constexpr std::uint64_t context = 0x55;
+    constexpr std::uint64_t epoch = 9;
+    auto* first = cache.create(source_pa, 0, jalr(), offsetof(jit_run_context, va_page_base),
+                               offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired));
+    check(first && cache.create(target_pa, 0x24, addi(), offsetof(jit_run_context, va_page_base),
+                                offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired)),
+          "create source and target for index removal");
+    if (!first) return;
+    const auto first_id = first->block_id;
+    check(cache.relink_native_link(source_pa, first_id, 0, 0x410024, target_pa, context, epoch,
+                                   {0x410024, 7, 21, false, true, true}),
+          "index live 2M record before block removal");
+    check(cache.invalidate_write(source_pa, 4), "remove indexed source block");
+    auto* reused = cache.create(source_pa, 0, jalr(), offsetof(jit_run_context, va_page_base),
+                                offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired));
+    check(reused && reused->block_id != first_id, "reuse the invalidated source page with a fresh block identity");
+    check(reused && cache.relink_native_link(source_pa, reused->block_id, 0, 0x810024, target_pa,
+                                              context, epoch,
+                                              {0x810024, 7, 22, false, true, true}),
+          "index a new 4M leaf record after source reuse");
+    if (!reused) return;
+    const auto base_off = reused->native_links[0].patch_target_base_off;
+    cache.invalidate_native_links_scoped(0x411024, std::uint16_t{7}, false, epoch);
+    check(read64(reused->code.rw + base_off) != 0,
+          "removed 2M record leaves no stale reference into the reused block");
+    cache.invalidate_native_links_scoped(0x811024, std::uint16_t{7}, false, epoch);
+    check(read64(reused->code.rw + base_off) == 0,
+          "4M leaf key resolves after block reuse");
+}
+
+CVMT_CASE(jit_cache_native_link_index_cleans_stale_zero_base) {
+    using namespace cvm2::jit;
+    jit_code_allocator allocator;
+    cache_t cache{allocator};
+    constexpr std::uint64_t source_pa = 0x81000;
+    constexpr std::uint64_t target_pa = 0x82000;
+    constexpr std::uint64_t context = 0x66;
+    constexpr std::uint64_t epoch = 11;
+    auto* source = cache.create(source_pa, 0, jalr(), offsetof(jit_run_context, va_page_base),
+                                offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired));
+    check(source && cache.create(target_pa, 0x24, addi(), offsetof(jit_run_context, va_page_base),
+                                 offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired)),
+          "create stale-index cleanup fixture");
+    if (!source) return;
+    const auto& site = source->native_links[0];
+    check(cache.relink_native_link(source_pa, source->block_id, 0, 0x410024, target_pa,
+                                   context, epoch, {0x410024, 2, 12, false, true, true}),
+          "register target before deliberate stale-zero setup");
+    write_u64_le(source->code.rw + site.patch_target_base_off, 0);
+    cache.invalidate_native_links_scoped(0x411024, std::uint16_t{2}, false, epoch);
+    check(cache.relink_native_link(source_pa, source->block_id, 0, 0x810024, target_pa,
+                                   context, epoch, {0x810024, 2, 12, false, true, true}),
+          "re-register a fresh record after stale zero cleanup");
+    cache.invalidate_native_links_scoped(0x411024, std::uint16_t{2}, false, epoch);
+    check(read64(source->code.rw + site.patch_target_base_off) != 0,
+          "stale index membership for a zero base does not invalidate the new target");
+    cache.invalidate_native_links_scoped(0x810024, std::uint16_t{2}, false, epoch);
+    check(read64(source->code.rw + site.patch_target_base_off) == 0,
+          "fresh target remains discoverable after stale index cleanup");
+}
+
+CVMT_CASE(jit_cache_native_link_index_unknown_overflow_fails_closed) {
+    using namespace cvm2::jit;
+    jit_code_allocator allocator;
+    cache_t cache{allocator};
+    constexpr std::uint64_t target_pa = 0x900000;
+    constexpr std::uint64_t context = 0x77;
+    constexpr std::uint64_t epoch = 12;
+    check(cache.create(target_pa, 0x24, addi(), offsetof(jit_run_context, va_page_base),
+                       offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired)),
+          "create shared target for unknown overflow records");
+    cache_t::block* first = nullptr;
+    for (std::size_t i = 0; i < 1025; ++i) {
+        const auto source_pa = 0xA00000 + static_cast<std::uint64_t>(i) * 0x1000;
+        auto* source = cache.create(source_pa, 0, jalr(), offsetof(jit_run_context, va_page_base),
+                                    offsetof(jit_run_context, guest_pc), offsetof(jit_run_context, retired));
+        check(source != nullptr, "create source for bounded unknown index");
+        if (!source) return;
+        if (!first) first = source;
+        for (std::size_t history = 0; history < 4; ++history)
+            check(cache.relink_native_link(source_pa, source->block_id, 0,
+                                           0x400024 + history * 0x1000, target_pa,
+                                           context, epoch),
+                  "fill unknown primary and JALR history records");
+    }
+    if (!first) return;
+    const auto previous_version = first->link_version;
+    cache.invalidate_native_links_scoped(0xDEAD000, std::uint16_t{99}, false, epoch);
+    check(first->link_version != previous_version,
+          "unknown index beyond the bound takes the conservative global fallback");
 }
 
 CVMT_CASE(jit_cache_incoming_link_rejects_reused_target_slot) {

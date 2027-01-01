@@ -1145,6 +1145,18 @@ namespace cvm2::jit {
                         target_scope.global = entry.pte_global;
                         target_scope.translated = !va_table_.identity_at(table_index);
                         target_scope.known = true;
+                    } else {
+                        typename memory_t::jit_page_info page{};
+                        if (vm_.mem().jit_query_page(target_va, page) &&
+                            page.context_id == context_id && page.version == mapping_epoch &&
+                            (page.pa_page & ~std::uint64_t{0xfff}) == target_pa_page) {
+                            target_scope.va = target_va;
+                            target_scope.asid = page.asid;
+                            target_scope.leaf_shift = page.leaf_shift;
+                            target_scope.global = page.pte_global;
+                            target_scope.translated = page.translated;
+                            target_scope.known = true;
+                        }
                     }
                     const bool relinked = cache_.relink_native_link(
                         src_pa, src_block_id, slot_id, target_va, target_pa_page,
