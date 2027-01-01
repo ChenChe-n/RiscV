@@ -85,3 +85,38 @@ foreach(_tracking IN ITEMS off on)
         target_link_libraries(${_target} PRIVATE ws2_32 iphlpapi)
     endif()
 endforeach()
+
+# Clean throughput target: no dbg_context_diag and no CVM_CONSOLE_DEBUG_STATS.
+# T4 mode is selected once at startup so off/on share the same binary layout.
+set(_context_storm_throughput_dir
+    "${CMAKE_CURRENT_BINARY_DIR}/context-storm-throughput-console")
+file(MAKE_DIRECTORY "${_context_storm_throughput_dir}")
+set(_context_storm_throughput_src "${_context_storm_throughput_dir}/console.cpp")
+file(READ "${PROJECT_SOURCE_DIR}/examples/linux-console/console.cpp"
+     _context_storm_throughput_text)
+set(_context_storm_throughput_anchor "auto& m       = *m_owner;")
+string(FIND "${_context_storm_throughput_text}"
+    "${_context_storm_throughput_anchor}" _context_storm_throughput_found)
+if(_context_storm_throughput_found EQUAL -1)
+    message(FATAL_ERROR
+        "Context-storm throughput console: missing post-construction startup anchor")
+endif()
+string(REPLACE
+    "${_context_storm_throughput_anchor}"
+    "${_context_storm_throughput_anchor}\n    const char* t4_env = std::getenv(\"CVM_T4_TRACKING\");\n    const bool t4_tracking = t4_env != nullptr && t4_env[0] != char{0} && t4_env[0] != '0';\n    if (t4_tracking && !m.enable_page_table_write_tracking(true)) {\n        std::fputs(\"[ctx-config] T4 tracking enable failed\", stderr);\n        std::fputc(10, stderr);\n        return 2;\n    }\n    std::fputs(t4_tracking ? \"[ctx-config] T4=on\" : \"[ctx-config] T4=off\", stderr);\n    std::fputc(10, stderr);\n    std::fflush(stderr);"
+    _context_storm_throughput_text "${_context_storm_throughput_text}")
+file(WRITE "${_context_storm_throughput_src}" "${_context_storm_throughput_text}")
+
+add_executable(context_storm_throughput_console EXCLUDE_FROM_ALL
+    "${_context_storm_throughput_src}"
+    "${PROJECT_SOURCE_DIR}/examples/linux-console/terminal.cpp"
+    "${_context_storm_console_net}")
+target_include_directories(context_storm_throughput_console PRIVATE
+    "${PROJECT_SOURCE_DIR}/examples/linux-console")
+target_compile_definitions(context_storm_throughput_console PRIVATE
+    CVM_CONSOLE_RVA23=1 CVM_CONSOLE_JIT=1)
+target_link_libraries(context_storm_throughput_console PRIVATE
+    cvm cvm_flags cvm_jit_platform)
+if(WIN32 AND NOT MSVC)
+    target_link_libraries(context_storm_throughput_console PRIVATE ws2_32 iphlpapi)
+endif()

@@ -76,6 +76,34 @@ target CPU seconds, loops per target CPU second, guest context switches/s,
 process/fork deltas, guest CPU tick deltas, load average, and swarm task CPU
 ticks/count.
 
+Build the clean throughput target separately from the explicit diagnostic pair.
+The throughput target is generated from final main's `console.cpp` with
+target-specific compile definitions exactly `CVM_CONSOLE_RVA23=1` and
+`CVM_CONSOLE_JIT=1`, plus the
+production `terminal.cpp` and platform network source; it has no
+`CVM_CONSOLE_DEBUG_STATS` and no `isa::dbg_context_diag`. It reads
+`CVM_T4_TRACKING` once immediately after JIT construction and before firmware
+loading or a page walk. Unset, empty, or `0` prints and flushes one
+`[ctx-config] T4=off` line. Any other nonempty value prints and flushes
+`[ctx-config] T4=on` after enabling tracking; enable failure prints an error and
+exits before firmware load. Both modes use this same binary and code layout.
+
+```powershell
+cmake --build E:\temp\t5-final-throughput --target context_storm_throughput_console console_rva23_jit --parallel 2
+```
+
+Use `E:\temp\t5-final-throughput\bin\context_storm_throughput_console.exe`
+for the T5 generated throughput copy and
+`E:\temp\t5-final-throughput\examples\linux-console\console_rva23_jit.exe`
+for the unmodified production console target. Baseline anchors `e7d4701` and
+`c6df4ae9cb34637a4c4bb1839c15a2a23295c4f9` must each be configured in their own
+E: build directory with MinGW Release, examples ON, tests OFF, and built using
+only `console_rva23_jit`; those binaries predate the T4 API and are marked
+T4-unsupported. Record source commit, exact compiler/build flags, path, size,
+and SHA-256 for each binary. Pair e7, c6, final T4-off, and final T4-on in the
+same schedule, preserving every raw sample. Throughput acceptance uses the
+non-CTXDIAG binaries only.
+
 Build the explicit diagnostic pair from integrated main with the exact targets
 below. Both generated console copies include `isa::dbg_context_diag` and print
 `write_context_diag(std::cerr, m.debug())` plus complete `CTXPT` page-table
