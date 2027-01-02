@@ -338,10 +338,16 @@ int main(int argc, char** argv) {
     auto& raw_vm = m;
 #endif
     auto& blk = m.io().get<isa::vio_virtio_blk>();
-    if (std::filesystem::exists(disk))
-        blk.attach_file(disk);
-    else
+    if (std::filesystem::exists(disk)) {
+        if (!blk.attach_file(disk)) {
+            std::fprintf(stderr, "磁盘文件无法打开：%s\n", disk);
+            return 1;
+        }
+        std::fprintf(stderr, "磁盘已挂载：%s（%llu sectors）\n", disk,
+                     static_cast<unsigned long long>(blk.sectors()));
+    } else {
         std::fprintf(stderr, "警告：磁盘 %s 不存在，无盘引导\n", disk);
+    }
 
     // 固件链：OpenSBI → U-Boot → 盘上引导器
     if (cvm2::load::load_flat(raw_vm, opensbi, 0x8000'0000ull).err.state !=
