@@ -223,8 +223,6 @@ namespace cvm2::isa {
         struct dbg_trap {};
         /// 已执行指令的 opcode / funct3 / funct7 分布
         struct dbg_decode {};
-        /// Context, fence, translation and JIT invalidation diagnostic counters
-        struct dbg_context_diag {};
         /// virtio 请求、DMA 和队列处理统计
         struct dbg_virtio {};
         /// 宿主回调日志；启用后由宿主提供事件接收器

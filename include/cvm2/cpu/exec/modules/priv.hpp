@@ -1,7 +1,5 @@
 #pragma once
 
-#include <optional>
-
 /// 特权指令：MRET / SRET / WFI / SFENCE.VMA。
 ///
 /// 编码都在 SYSTEM 操作码的 funct3=0 这一格里，与 ECALL / EBREAK 同一片空间：
@@ -87,11 +85,16 @@ namespace cvm2::detail::exec {
             }
         };
 
-        /// Shared SFENCE.VMA semantics for interpreter and JIT system helper.
+        /// SFENCE.VMA：翻译缓存按全局版本号失效，栅栏就是递增一次版本号。
         template <class Regs, class Mem>
         trap_ptr sfence_vma_semantics(Regs& c, Mem& mem, std::uint32_t raw,
                                       std::uint64_t rs1_value,
                                       std::uint64_t rs2_value) {
+            // Keep operands explicit in the shared semantic interface. The
+            // current interpreter model invalidates globally; scoped invalidation
+            // can use the captured values later without changing JIT plumbing.
+            (void)rs1_value;
+            (void)rs2_value;
             if (enc::R::decode(raw).rd != 0)
                 return make_trap(illegal_instruction{raw});
             if (c.csr.level() == ::cvm2::mode_u)
@@ -99,42 +102,8 @@ namespace cvm2::detail::exec {
             // Supervisor mode cannot execute SFENCE.VMA when TVM is set.
             if (!detail::in_machine(c) && c.csr.tvm())
                 return make_trap(illegal_instruction{raw});
-            const auto d = enc::R::decode(raw);
-            if constexpr (requires { mem.note_sfence_vma(true, true); }) {
-                // A legal no-op (such as a noncanonical Sv39 VA) still counts
-                // as an executed instruction. Traps above never reach this note.
-                mem.note_sfence_vma(d.rs1 == 0, d.rs2 == 0);
-            }
-            if constexpr (sizeof(xreg_t<Regs>) == 8 &&
-                          requires { c.csr.satp_value(); }) {
-                if (d.rs1 != 0 && ((c.csr.satp_value() >> 60) & 0xFu) == 8) {
-                    const auto va = static_cast<std::uint64_t>(
-                        static_cast<xreg_t<Regs>>(rs1_value));
-                    if (static_cast<std::int64_t>(va << 25) >> 25 !=
-                        static_cast<std::int64_t>(va)) {
-                        c.pc += 4;
-                        return nullptr;
-                    }
-                }
-            }
-            if constexpr (requires(Mem& m, typename Mem::jit_sfence_scope s) {
-                              m.invalidate_translation(s);
-                          }) {
-                using scope_t = typename Mem::jit_sfence_scope;
-                scope_t scope{};
-                if (d.rs1 != 0)
-                    scope.va = static_cast<std::uint64_t>(
-                        static_cast<xreg_t<Regs>>(rs1_value));
-                if (d.rs2 != 0) {
-                    constexpr std::uint64_t asid_mask = sizeof(xreg_t<Regs>) == 8
-                        ? 0xFFFFull : 0x1FFull;
-                    scope.asid = static_cast<std::uint16_t>(rs2_value & asid_mask);
-                    scope.include_global = false;
-                }
-                mem.invalidate_translation(scope);
-            } else if constexpr (requires { mem.bump_version(); }) {
+            if constexpr (requires { mem.bump_version(); })
                 mem.bump_version();
-            }
             c.pc += 4;
             return nullptr;
         }

@@ -74,7 +74,7 @@ namespace {
         }
         void insert(std::uint64_t va, std::uint64_t pa, std::uint64_t epoch,
                     std::uint8_t permissions, std::byte* host) {
-            vt.insert(va, pa, ctx.context_id, epoch, permissions, host, false, 0, 12);
+            vt.insert(va, pa, ctx.context_id, epoch, permissions, host);
         }
         std::size_t slot_index() const noexcept {
             return static_cast<std::size_t>(((kVa >> 12) + ctx.context_id) & vt.mask());

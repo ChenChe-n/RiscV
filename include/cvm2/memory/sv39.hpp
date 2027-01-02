@@ -24,8 +24,8 @@ namespace cvm2::detail::memory {
     class sv39 : public storage<Protect, Window>, private translation_cache {
         using base_t  = storage<Protect, Window>;
         using cache_t = translation_cache;
-        using debug_ptr = std::conditional_t<Debug::has_translate || Debug::has_context_diag,
-                                             Debug*, no_debug_pointer>;
+        using debug_ptr =
+            std::conditional_t<Debug::has_translate, Debug*, no_debug_pointer>;
 
     public:
         static constexpr bool          has_ctx     = true;
@@ -59,10 +59,6 @@ namespace cvm2::detail::memory {
 
         /// 栅栏指令要能作废旧翻译；缓存的失效出口只有加版本号这一个
         using cache_t::bump_version;
-
-        void set_pt_page_observer(void* owner, typename cache_t::pt_page_observer callback) noexcept {
-            cache_t::set_pt_page_observer(owner, callback);
-        }
 
         void set_debug(Debug* debug) noexcept {
             debug_ = debug;
@@ -223,9 +219,6 @@ namespace cvm2::detail::memory {
                     fast_version_ = version_;
                     fast_mode_    = ctx_.current();
                     fast_pmp_     = this->pmp_generation();
-                    fast_asid_    = e->asid;
-                    fast_global_  = e->global;
-                    fast_leaf_shift_ = e->leaf_shift;
                     return {v, {}};
                 }
                 return this->template load_code<T>(e->pa | off);
@@ -263,24 +256,18 @@ namespace cvm2::detail::memory {
                 ++debug_->translate.value.page_walks;
                 debug_->translate.value.pte_reads += levels;
             }
-            if constexpr (Debug::has_context_diag)
-                ++debug_->context_diag.value.va_page_walks;
             // VA[63:39] 必须与 VA[38] 同号，否则高位是垃圾
             if (static_cast<std::int64_t>(va << 25) >> 25 != static_cast<std::int64_t>(va))
                 return {0, make_trap(page_fault{va, acc})};
 
             std::uint64_t a = (ctx_.satp & satp_ppn_mask) << page_bits;
 
-            bool global = false;
             for (unsigned i = levels; i-- > 0;) {
                 const std::uint64_t              vpn = (va >> (page_bits + 9 * i)) & 0x1FF;
-                const std::uint64_t pte_pa = a + vpn * pte_size;
-                this->observe_pt_page(pte_pa);
-                load_result<std::uint64_t> raw = this->template load_phys<std::uint64_t>(pte_pa);
+                load_result<std::uint64_t> raw = this->template load_phys<std::uint64_t>(a + vpn * pte_size);
                 if (raw.err) [[unlikely]]
                     return {0, std::move(raw.err)};
                 const std::uint64_t pte = raw.value;
-                global = global || (pte & (1ull << 5)) != 0;
 
                 // V=0、R=0 且 W=1（保留编码）、或高 10 位（N / PBMT / 60:54）非零
                 if ((pte & pte_v) == 0 || (pte & (pte_r | pte_w)) == pte_w || (pte & pte_high) != 0)
@@ -302,9 +289,7 @@ namespace cvm2::detail::memory {
                     const std::uint64_t page_pa = pa & ~(page_size - 1);
                     const page_ref*     r       = this->find(page_pa);
                     fill(va, page_pa, r != nullptr ? r->ptr : nullptr,
-                          r != nullptr && r->readonly, static_cast<std::uint32_t>(pte & 0x3FFu),
-                          static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu), global,
-                          static_cast<std::uint8_t>(page_bits + 9 * i));
+                         r != nullptr && r->readonly, static_cast<std::uint32_t>(pte & 0x3FFu));
                     return ok_phys(pa);
                 }
 
@@ -329,60 +314,6 @@ namespace cvm2::detail::memory {
         }
 
         static constexpr std::uint64_t satp_ppn_mask = (1ull << 44) - 1;
-
-    public:
-        bool cached_global(std::uint64_t va) const noexcept {
-            const auto* e = lookup(va, static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu));
-            return e != nullptr && e->global;
-        }
-
-        std::uint8_t cached_leaf_shift(std::uint64_t va) const noexcept {
-            const auto* e = lookup(va, static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu));
-            return e == nullptr ? 0 : e->leaf_shift;
-        }
-
-        bool invalidate_scoped(std::optional<std::uint64_t> va,
-                               std::optional<std::uint16_t> asid,
-                               bool include_global) noexcept {
-            bool exact = cache_t::invalidate_scoped(va, asid, include_global,
-                static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu));
-            const auto selected = [&](std::uint64_t entry_va, std::uint16_t entry_asid,
-                                      bool global, std::uint8_t leaf_shift) {
-                if (global) {
-                    if (!include_global) return false;
-                } else if (asid && entry_asid != *asid) {
-                    return false;
-                }
-                if (!va) return true;
-                if (leaf_shift < page_bits || leaf_shift >= 63) {
-                    exact = false;
-                    return true;
-                }
-                const auto mask = (std::uint64_t{1} << leaf_shift) - 1;
-                return (entry_va & ~mask) == (*va & ~mask);
-            };
-            if (fast_page_ != nullptr &&
-                selected(fast_vpn_ << page_bits, fast_asid_, fast_global_, fast_leaf_shift_)) {
-                fast_page_ = nullptr;
-                fast_vpn_ = ~std::uint64_t{0};
-                fast_leaf_shift_ = 0;
-            }
-            const auto clear_slots = [&](auto& slots) {
-                for (auto& slot : slots) {
-                    if (slot.page != nullptr && selected(slot.vpn << page_bits, slot.asid,
-                                                         slot.global, slot.leaf_shift)) {
-                        slot.page = nullptr;
-                        slot.vpn = ~std::uint64_t{0};
-                        slot.leaf_shift = 0;
-                    }
-                }
-            };
-            clear_slots(load_slots_);
-            clear_slots(store_slots_);
-            return exact;
-        }
-
-    private:
 
         /// 这一级访存要不要翻译：模式开着，而且不在机器模式。
         /// 机器模式置起 MPRV 时数据一侧会降到 MPP，判定因此要按「哪一侧」分开问
@@ -487,9 +418,6 @@ namespace cvm2::detail::memory {
             std::uint64_t pmp     = 0;
             std::uint32_t flags   = 0;
             std::byte*    page    = nullptr;
-            std::uint16_t asid = 0;
-            std::uint8_t leaf_shift = 0;
-            bool global = false;
         };
 
         static constexpr unsigned data_slots = 8;
@@ -522,9 +450,6 @@ namespace cvm2::detail::memory {
             s.version         = version_;
             s.flags           = data_flags();
             s.pmp             = this->pmp_generation();
-            s.asid            = e->asid;
-            s.leaf_shift      = e->leaf_shift;
-            s.global          = e->global;
         }
 
         /// 取指页快路径的槽位：只记最后一页，命中即省掉查表、权限复查与
@@ -535,9 +460,6 @@ namespace cvm2::detail::memory {
         mutable std::uint64_t fast_pmp_     = 0;
         mutable std::byte*    fast_page_    = nullptr;
         mutable mode          fast_mode_    = mode_m;
-        mutable std::uint16_t fast_asid_ = 0;
-        mutable std::uint8_t fast_leaf_shift_ = 0;
-        mutable bool fast_global_ = false;
 
         /// 数据侧读写各一组；取指与它们分开记，因为同一页的取指权
         /// 与读写权本来就可以不同
@@ -546,15 +468,13 @@ namespace cvm2::detail::memory {
         CVM_NO_UNIQUE_ADDRESS debug_ptr debug_{};
 
         const entry* lookup_traced(std::uint64_t va) const noexcept {
-            const entry* e = lookup(va, static_cast<std::uint16_t>((ctx_.satp >> 44) & 0xFFFFu));
+            const entry* e = lookup(va);
             if constexpr (Debug::has_translate) {
                 if (e != nullptr)
                     ++debug_->translate.value.tlb_hits;
                 else
                     ++debug_->translate.value.tlb_misses;
             }
-            if constexpr (Debug::has_context_diag)
-                if (e == nullptr) ++debug_->context_diag.value.va_tlb_misses;
             return e;
         }
     };

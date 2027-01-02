@@ -12,11 +12,8 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <type_traits>
-#include <utility>
-#include <vector>
 
 #include "cvm2/core/port.hpp"
 #include "cvm2/isa/isa.hpp"
@@ -35,348 +32,6 @@
 namespace cvm2 {
 
     namespace detail::memory {
-
-        enum class pt_write_source : std::uint8_t {
-            guest_va,
-            store_phys,
-            host_write,
-            mapping_write,
-            cmo,
-            jit_inline,
-            borrowed,
-            unknown,
-            device_dma,
-            count
-        };
-
-        struct pt_tracking_counters {
-            std::uint64_t sfence_total = 0;
-            std::uint64_t clean_elided = 0;
-            std::uint64_t dirty_forced_global = 0;
-            std::uint64_t unknown_forced_global = 0;
-            std::uint64_t scope_forced_global = 0;
-            std::uint64_t global_bumps_avoided = 0;
-            std::uint64_t global_bumps_forced = 0;
-            std::uint64_t pt_pages_marked = 0;
-            std::array<std::uint64_t, static_cast<std::size_t>(pt_write_source::count)>
-                writes_by_source{};
-            std::uint64_t observer_failures = 0;
-        };
-
-        struct sfence_scope {
-            std::optional<std::uint64_t> va{};
-            std::optional<std::uint16_t> asid{};
-            bool include_global = true;
-        };
-
-        class sfence_observer_state {
-        public:
-            using callback_t = bool (*)(void*, const sfence_scope&) noexcept;
-            using pt_callback_t = bool (*)(void*, std::uint64_t) noexcept;
-            static constexpr std::size_t capacity = 8;
-
-            void initialize_pt_pages(std::size_t count) {
-                pt_pages_.assign(count, 0);
-                pt_dirty_ = false;
-                pt_unknown_ = false;
-                pt_enabled_ = false;
-            }
-
-            std::size_t add_sfence(void* owner, callback_t callback) noexcept {
-                if (owner == nullptr || callback == nullptr) {
-                    sfence_overflow_ = true;
-                    return capacity;
-                }
-                for (std::size_t i = 0; i < slots_.size(); ++i) {
-                    auto& s = slots_[i];
-                    if (s.sfence_owner == owner && s.sfence_callback == callback) {
-                        ++s.sfence_refs;
-                        return i;
-                    }
-                    if (s.sfence_callback == nullptr && s.pt_owner == owner &&
-                        s.pt_callback != nullptr) {
-                        s.sfence_owner = owner;
-                        s.sfence_callback = callback;
-                        s.sfence_refs = 1;
-                        s.sfence_order = issue_sfence_order();
-                        return i;
-                    }
-                    if (s.sfence_callback == nullptr && s.pt_callback == nullptr) {
-                        s.sfence_owner = owner;
-                        s.sfence_callback = callback;
-                        s.sfence_refs = 1;
-                        s.sfence_order = issue_sfence_order();
-                        return i;
-                    }
-                }
-                sfence_overflow_ = true;
-                return capacity;
-            }
-
-            std::size_t add_pt(void* owner, pt_callback_t callback) noexcept {
-                if (owner == nullptr || callback == nullptr) {
-                    pt_unknown_ = true;
-                    pt_overflow_ = true;
-                    ++counters_.observer_failures;
-                    return capacity;
-                }
-                for (std::size_t i = 0; i < slots_.size(); ++i) {
-                    auto& s = slots_[i];
-                    if (s.pt_owner == owner && s.pt_callback == callback) {
-                        ++s.pt_refs;
-                        seed_pt_slot(i);
-                        return i;
-                    }
-                    if (s.pt_callback == nullptr && s.sfence_owner == owner &&
-                        s.sfence_callback != nullptr) {
-                        s.pt_owner = owner;
-                        s.pt_callback = callback;
-                        s.pt_refs = 1;
-                        seed_pt_slot(i);
-                        return i;
-                    }
-                    if (s.sfence_callback == nullptr && s.pt_callback == nullptr) {
-                        s.pt_owner = owner;
-                        s.pt_callback = callback;
-                        s.pt_refs = 1;
-                        seed_pt_slot(i);
-                        return i;
-                    }
-                }
-                pt_overflow_ = true;
-                pt_unknown_ = true;
-                ++counters_.observer_failures;
-                return capacity;
-            }
-
-            void remove_sfence(std::size_t id) noexcept {
-                if (id >= slots_.size()) return;
-                auto& s = slots_[id];
-                if (s.sfence_refs != 0 && --s.sfence_refs == 0) {
-                    s.sfence_owner = nullptr;
-                    s.sfence_callback = nullptr;
-                }
-                clear_empty(s);
-            }
-
-            void remove_pt(std::size_t id) noexcept {
-                if (id >= slots_.size()) return;
-                auto& s = slots_[id];
-                if (s.pt_refs != 0 && --s.pt_refs == 0) {
-                    s.pt_owner = nullptr;
-                    s.pt_callback = nullptr;
-                }
-                clear_empty(s);
-            }
-
-            bool notify(const sfence_scope& scope) noexcept {
-                if (sfence_overflow_)
-                    return false;
-                std::uint64_t after = 0;
-                for (std::size_t n = 0; n < capacity; ++n) {
-                    const slot* next = nullptr;
-                    for (const auto& candidate : slots_)
-                        if (candidate.sfence_callback != nullptr &&
-                            candidate.sfence_order > after &&
-                            (next == nullptr || candidate.sfence_order < next->sfence_order))
-                            next = &candidate;
-                    if (next == nullptr) break;
-                    after = next->sfence_order;
-                    if (!next->sfence_callback(next->sfence_owner, scope))
-                        return false;
-                }
-                return true;
-            }
-
-            bool mark_pt_page(std::uint64_t pa) noexcept {
-                if (!pt_enabled_) return true;
-                const std::uint64_t ppn64 = pa >> 12;
-                if (ppn64 >= pt_pages_.size()) {
-                    pt_unknown_ = true;
-                    return false;
-                }
-                const auto ppn = static_cast<std::size_t>(ppn64);
-                if (pt_pages_[ppn] != 0) return !pt_unknown();
-                pt_pages_[ppn] = 1;
-                ++counters_.pt_pages_marked;
-                for (auto& slot : slots_) {
-                    if (slot.pt_callback != nullptr &&
-                        !slot.pt_callback(slot.pt_owner, ppn64)) {
-                        pt_unknown_ = true;
-                        ++counters_.observer_failures;
-                    }
-                }
-                return !pt_unknown();
-            }
-
-            bool page_marked(std::uint64_t pa) const noexcept {
-                const std::uint64_t ppn = pa >> 12;
-                return ppn < pt_pages_.size() && pt_pages_[static_cast<std::size_t>(ppn)] != 0;
-            }
-
-            bool note_write(std::uint64_t pa, std::uint64_t len,
-                            pt_write_source source) noexcept {
-                if (!pt_enabled_ || len == 0) return true;
-                if (len - 1 > (std::numeric_limits<std::uint64_t>::max)() - pa) {
-                    pt_unknown_ = true;
-                    return false;
-                }
-                const std::uint64_t first = pa >> 12;
-                const std::uint64_t last = (pa + len - 1) >> 12;
-                bool touched_pt = false;
-                for (std::uint64_t ppn = first; ppn <= last; ++ppn) {
-                    if (ppn >= pt_pages_.size()) {
-                        pt_unknown_ = true;
-                        return false;
-                    }
-                    if (pt_pages_[static_cast<std::size_t>(ppn)] != 0) {
-                        pt_dirty_ = true;
-                        touched_pt = true;
-                    }
-                }
-                if (touched_pt)
-                    ++counters_.writes_by_source[static_cast<std::size_t>(source)];
-                return !pt_unknown();
-            }
-
-            void mark_unknown() noexcept { pt_unknown_ = true; }
-            bool pt_dirty() const noexcept { return pt_dirty_; }
-            bool pt_unknown() const noexcept { return pt_unknown_ || pt_overflow_; }
-            bool pt_enabled() const noexcept { return pt_enabled_; }
-            bool enable_pt() noexcept {
-                if (pt_unknown()) return false;
-                pt_dirty_ = false;
-                pt_enabled_ = true;
-                return true;
-            }
-            void disable_pt() noexcept {
-                if (pt_enabled_) pt_unknown_ = true;
-                pt_enabled_ = false;
-            }
-            void clear_pt_dirty() noexcept { pt_dirty_ = false; }
-            pt_tracking_counters& counters() noexcept { return counters_; }
-            const pt_tracking_counters& counters() const noexcept { return counters_; }
-            bool synchronize_pt_observers() noexcept {
-                if (pt_unknown()) return false;
-                for (auto& slot : slots_) {
-                    if (slot.pt_callback == nullptr) continue;
-                    for (std::size_t ppn = 0; ppn < pt_pages_.size(); ++ppn) {
-                        if (pt_pages_[ppn] != 0 &&
-                            !slot.pt_callback(slot.pt_owner, static_cast<std::uint64_t>(ppn))) {
-                            pt_unknown_ = true;
-                            ++counters_.observer_failures;
-                            return false;
-                        }
-                    }
-                }
-                return !pt_unknown();
-            }
-
-        private:
-            struct slot {
-                void* sfence_owner = nullptr;
-                callback_t sfence_callback = nullptr;
-                std::size_t sfence_refs = 0;
-                std::uint64_t sfence_order = 0;
-                void* pt_owner = nullptr;
-                pt_callback_t pt_callback = nullptr;
-                std::size_t pt_refs = 0;
-            };
-            void seed_pt_slot(std::size_t id) noexcept {
-                auto& s = slots_[id];
-                if (s.pt_callback == nullptr) return;
-                for (std::size_t ppn = 0; ppn < pt_pages_.size(); ++ppn)
-                    if (pt_pages_[ppn] != 0 &&
-                        !s.pt_callback(s.pt_owner, static_cast<std::uint64_t>(ppn)))
-                        pt_unknown_ = true;
-            }
-            static void clear_empty(slot& s) noexcept {
-                if (s.sfence_callback == nullptr && s.pt_callback == nullptr)
-                    s = {};
-            }
-            std::uint64_t issue_sfence_order() noexcept {
-                if (next_sfence_order_ == (std::numeric_limits<std::uint64_t>::max)()) {
-                    sfence_overflow_ = true;
-                    return 0;
-                }
-                return next_sfence_order_++;
-            }
-            std::array<slot, capacity> slots_{};
-            std::vector<std::uint8_t> pt_pages_{};
-            pt_tracking_counters counters_{};
-            std::uint64_t next_sfence_order_ = 1;
-            bool sfence_overflow_ = false;
-            bool pt_overflow_ = false;
-            bool pt_dirty_ = false;
-            bool pt_unknown_ = false;
-            bool pt_enabled_ = false;
-        };
-
-        struct no_sfence_observer_state {};
-
-        class sfence_observer_handle {
-        public:
-            sfence_observer_handle() = default;
-            sfence_observer_handle(std::shared_ptr<sfence_observer_state> state,
-                                   std::size_t id) noexcept
-                : state_(std::move(state)), id_(id) {}
-            sfence_observer_handle(const sfence_observer_handle&) = delete;
-            sfence_observer_handle& operator=(const sfence_observer_handle&) = delete;
-            sfence_observer_handle(sfence_observer_handle&& other) noexcept
-                : state_(std::move(other.state_)), id_(std::exchange(other.id_, capacity)) {}
-            sfence_observer_handle& operator=(sfence_observer_handle&& other) noexcept {
-                if (this != &other) {
-                    reset();
-                    state_ = std::move(other.state_);
-                    id_ = std::exchange(other.id_, capacity);
-                }
-                return *this;
-            }
-            ~sfence_observer_handle() { reset(); }
-            void reset() noexcept {
-                if (state_ && id_ < capacity)
-                    state_->remove_sfence(id_);
-                state_.reset();
-                id_ = capacity;
-            }
-            explicit operator bool() const noexcept { return state_ && id_ < capacity; }
-        private:
-            static constexpr std::size_t capacity = sfence_observer_state::capacity;
-            std::shared_ptr<sfence_observer_state> state_{};
-            std::size_t id_ = capacity;
-        };
-
-        class pt_observer_handle {
-        public:
-            pt_observer_handle() = default;
-            pt_observer_handle(std::shared_ptr<sfence_observer_state> state,
-                               std::size_t id) noexcept
-                : state_(std::move(state)), id_(id) {}
-            pt_observer_handle(const pt_observer_handle&) = delete;
-            pt_observer_handle& operator=(const pt_observer_handle&) = delete;
-            pt_observer_handle(pt_observer_handle&& other) noexcept
-                : state_(std::move(other.state_)), id_(std::exchange(other.id_, capacity)) {}
-            pt_observer_handle& operator=(pt_observer_handle&& other) noexcept {
-                if (this != &other) {
-                    reset();
-                    state_ = std::move(other.state_);
-                    id_ = std::exchange(other.id_, capacity);
-                }
-                return *this;
-            }
-            ~pt_observer_handle() { reset(); }
-            void reset() noexcept {
-                if (state_ && id_ < capacity) state_->remove_pt(id_);
-                state_.reset();
-                id_ = capacity;
-            }
-            explicit operator bool() const noexcept { return state_ && id_ < capacity; }
-        private:
-            static constexpr std::size_t capacity = sfence_observer_state::capacity;
-            std::shared_ptr<sfence_observer_state> state_{};
-            std::size_t id_ = capacity;
-        };
-
         /// 不启用 A 时占零空间的占位
         struct no_reservation {};
 
@@ -384,10 +39,7 @@ namespace cvm2 {
         /// One address-space identity (canonical SATP) can retain several exact
         /// permission variants. Tokens are monotonic and never reused after an
         /// LRU eviction or global mapping/PMP invalidation.
-        struct no_context_diag_pointer {};
-
-        template <bool TrackStats>
-        class jit_context_registry_impl {
+        class jit_context_registry {
         public:
             static constexpr std::size_t capacity = 256;
 
@@ -396,11 +48,8 @@ namespace cvm2 {
                 if (active_valid_) {
                     const auto& active_entry = entries_[active_index_];
                     if (active_entry.valid && active_entry.satp == satp &&
-                        active_entry.asid == asid && active_entry.variant == variant) {
-                        if constexpr (TrackStats)
-                            if (stats_) ++stats_->registry_active_hits;
+                        active_entry.asid == asid && active_entry.variant == variant)
                         return active_entry.token;
-                    }
                 }
                 for (auto& e : entries_) {
                     if (e.valid && e.satp == satp && e.asid == asid &&
@@ -408,8 +57,6 @@ namespace cvm2 {
                         touch(e);
                         active_index_ = static_cast<std::size_t>(&e - entries_.data());
                         active_valid_ = true;
-                        if constexpr (TrackStats)
-                            if (stats_) ++stats_->registry_key_hits;
                         return e.token;
                     }
                 }
@@ -423,12 +70,6 @@ namespace cvm2 {
                         victim = &e;
                 }
                 const std::uint64_t token = issue_token();
-                if constexpr (TrackStats) {
-                    if (stats_) {
-                        ++stats_->registry_misses;
-                        if (victim->valid) ++stats_->registry_evictions;
-                    }
-                }
                 for (auto& e : entries_)
                     if (e.valid && &e != victim)
                         ++e.rank;
@@ -449,13 +90,6 @@ namespace cvm2 {
                     epoch_pmp_ = pmp;
                     epoch_source_valid_ = true;
                 } else if (epoch_generation_ != generation || epoch_pmp_ != pmp) {
-                    if constexpr (TrackStats) {
-                        if (stats_) {
-                            ++stats_->mapping_epoch_changes;
-                            if (epoch_pmp_ != pmp)
-                                ++stats_->pmp_generation_changes;
-                        }
-                    }
                     epoch_generation_ = generation;
                     epoch_pmp_ = pmp;
                     if (next_epoch_ == (std::numeric_limits<std::uint64_t>::max)())
@@ -465,20 +99,8 @@ namespace cvm2 {
                 return next_epoch_;
             }
 
-            void set_stats(::cvm2::detail::debug::context_diag_stats* stats) noexcept
-                requires TrackStats
-            {
-                stats_ = stats;
-            }
-
-            ::cvm2::detail::debug::context_diag_stats* stats() noexcept
-                requires TrackStats
-            {
-                return stats_;
-            }
-
             static constexpr std::size_t storage_bytes() noexcept {
-                return sizeof(jit_context_registry_impl);
+                return sizeof(jit_context_registry);
             }
 
         private:
@@ -509,11 +131,8 @@ namespace cvm2 {
                     bool collides = false;
                     for (const auto& e : entries_)
                         collides |= e.valid && ((e.token ^ candidate) & index_mask) == 0;
-                    if (!collides) {
-                        if constexpr (TrackStats)
-                            if (stats_) ++stats_->context_ids_issued;
+                    if (!collides)
                         return candidate;
-                    }
                 }
             }
 
@@ -525,11 +144,7 @@ namespace cvm2 {
             std::size_t active_index_ = 0;
             bool epoch_source_valid_ = false;
             bool active_valid_ = false;
-            CVM_NO_UNIQUE_ADDRESS std::conditional_t<TrackStats,
-                ::cvm2::detail::debug::context_diag_stats*, no_context_diag_pointer> stats_{};
         };
-
-        using jit_context_registry = jit_context_registry_impl<false>;
 
         struct no_jit_context_registry {};
 
@@ -577,8 +192,7 @@ namespace cvm2 {
                    private std::conditional_t<
                        isa::has<isa::sv32, Ext...> || isa::has<isa::sv39, Ext...> ||
                            detail::memory::protect_of<Ext...>::present,
-                        detail::memory::jit_context_registry_impl<
-                            isa::has<isa::dbg_context_diag, Ext...>>,
+                       detail::memory::jit_context_registry,
                        detail::memory::no_jit_context_registry> {
         using base_t    = detail::memory::memory_model<Ext...>;
         using window_t  = detail::memory::window_of<Ext...>;
@@ -587,22 +201,15 @@ namespace cvm2 {
             isa::has<isa::sv32, Ext...> || isa::has<isa::sv39, Ext...> ||
             detail::memory::protect_of<Ext...>::present;
         using context_state_t = std::conditional_t<has_context_tokens,
-            detail::memory::jit_context_registry_impl<
-                isa::has<isa::dbg_context_diag, Ext...>>,
-            detail::memory::no_jit_context_registry>;
+            detail::memory::jit_context_registry, detail::memory::no_jit_context_registry>;
 
         static constexpr bool has_sv32 = cvm2::isa::has<cvm2::isa::sv32, Ext...>;
         static constexpr bool has_sv39 = cvm2::isa::has<cvm2::isa::sv39, Ext...>;
-        using sfence_observer_state_t = std::conditional_t<has_sv32 || has_sv39,
-            std::shared_ptr<detail::memory::sfence_observer_state>,
-            detail::memory::no_sfence_observer_state>;
         static constexpr bool has_a    = cvm2::isa::has<cvm2::isa::a, Ext...>;
         static constexpr bool has_debug_translate =
             cvm2::isa::has<cvm2::isa::dbg_translate, Ext...>;
         static constexpr bool has_debug_memory =
             cvm2::isa::has<cvm2::isa::dbg_memory, Ext...>;
-        static constexpr bool has_debug_context_diag =
-            cvm2::isa::has<cvm2::isa::dbg_context_diag, Ext...>;
 
         static_assert(!(has_sv32 && has_sv39), "memory: sv32 与 sv39 不能共存");
         static_assert(!(has_sv32 && cvm2::isa::has<cvm2::isa::rv64i, Ext...>),
@@ -617,10 +224,7 @@ namespace cvm2 {
             std::uint64_t version = 0; // global mapping epoch
             std::uint64_t context_id = 0;
             std::uint8_t permissions = 0;
-            bool pte_global = false;
-            std::uint16_t asid = 0;
-            std::uint8_t leaf_shift = 0; // 0 means the originating leaf level is unknown
-            bool translated = false; // false means a known bare identity mapping
+            bool pte_global = false; // reserved for scoped TLB invalidation
         };
         using base_t::fetch;
         using base_t::load;
@@ -637,13 +241,10 @@ namespace cvm2 {
         }
 
         void set_debug(detail::debug::state<Ext...>* debug) noexcept
-            requires (has_debug_translate || has_debug_memory || has_debug_context_diag)
+            requires (has_debug_translate || has_debug_memory)
         {
-            if constexpr (has_debug_translate || has_debug_memory ||
-                          ((has_sv32 || has_sv39) && has_debug_context_diag))
+            if constexpr (has_debug_translate || has_debug_memory)
                 base_t::set_debug(debug);
-            if constexpr (has_context_tokens && has_debug_context_diag)
-                static_cast<context_state_t&>(*this).set_stats(&debug->context_diag.value);
         }
 
         /// 编译期布局表：宿主据此拼设备树的 MMIO 节点。
@@ -656,44 +257,24 @@ namespace cvm2 {
 
         /// 块映射的挂载与解除会换掉页指针，已缓存条目因此一并作废
         trap_ptr map_borrowed(std::uint64_t pa, std::byte* host, std::uint64_t len, bool readonly) {
-            note_mapping_version_bump();
             if constexpr (requires { std::declval<base_t&>().bump_version(); })
                 base_t::bump_version();
             base_t::jit_bump_generation();
             trap_ptr err = base_t::map_borrowed(pa, host, len, readonly);
-            if constexpr (has_sv32 || has_sv39) {
-                if (!err && len != 0) {
-                    (void)sfence_observers_->note_write(
-                        pa, len, detail::memory::pt_write_source::borrowed);
-                    if (!readonly)
-                        sfence_observers_->mark_unknown();
-                }
-            }
             // 新挂上的宿主缓冲可能已有内容：按被覆盖的物理范围作废 JIT 块
             if (!err && len != 0 && cvm2::jit::active_write_hooks() != 0) [[unlikely]]
                 cvm2::jit::notify_write_from(this->jit_source_id(), pa, len);
             return err;
         }
         trap_ptr unmap(std::uint64_t pa, std::uint64_t len) {
-            note_mapping_version_bump();
             if constexpr (requires { std::declval<base_t&>().bump_version(); })
                 base_t::bump_version();
             base_t::jit_bump_generation();
-            if constexpr (has_sv32 || has_sv39) {
-                if (len != 0)
-                    (void)sfence_observers_->note_write(
-                        pa, len, detail::memory::pt_write_source::mapping_write);
-            }
             return base_t::unmap(pa, len);
         }
 
         explicit memory(std::uint64_t limit)
-            : base_t(limit), sfence_observers_(make_sfence_observer_state()) {
-            if constexpr (has_sv32 || has_sv39) {
-                sfence_observers_->initialize_pt_pages(
-                    static_cast<std::size_t>((base_t::limit() + base_t::page_size - 1) /
-                                             base_t::page_size));
-            }
+            : base_t(limit) {
             if constexpr (has_context_tokens)
                 select_jit_context(0, mode_m, mode_m, false, false);
         }
@@ -762,27 +343,7 @@ namespace cvm2 {
             auto* host = base_t::jit_host_ptr(page);
             if (host == nullptr)
                 return false;
-            const bool pte_global = [&] {
-                if constexpr (requires { base_t::cached_global(va); })
-                    return base_t::cached_global(va);
-                else
-                    return false;
-            }();
-            const std::uint8_t leaf_shift = [&] {
-                if constexpr (requires { base_t::cached_leaf_shift(va); })
-                    return base_t::cached_leaf_shift(va);
-                else
-                    return std::uint8_t{0};
-            }();
-            const bool translated = [&] {
-                if constexpr (requires { base_t::paging(); })
-                    return base_t::paging();
-                else
-                    return false;
-            }();
-            const auto context_id = jit_context_id();
-            out = {page, host, jit_version(), context_id, permissions,
-                   pte_global, jit_active_asid(), leaf_shift, translated};
+            out = {page, host, jit_version(), jit_context_id(), permissions, false};
             return true;
         }
 
@@ -806,17 +367,10 @@ namespace cvm2 {
             }
         }
 
-        std::uint16_t jit_active_asid() const noexcept {
-            if constexpr (has_sv39)
-                return static_cast<std::uint16_t>((base_t::ctx().satp >> 44) & 0xFFFFu);
-            else if constexpr (has_sv32)
-                return static_cast<std::uint16_t>((base_t::ctx().satp >> 22) & 0x1FFu);
-            else
-                return 0;
-        }
-
         std::uint64_t jit_translation_stamp(std::uint64_t context_id, std::uint64_t va,
                                             bool pte_global = false) const noexcept {
+            // T2 deliberately keeps SFENCE global. The parameters are the stable
+            // extension point for T3 scoped generations and PTE-global handling.
             (void)context_id;
             (void)va;
             (void)pte_global;
@@ -895,8 +449,6 @@ namespace cvm2 {
         template <class T>
             requires std::is_trivially_copyable_v<T>
         CVM_FORCE_INLINE trap_ptr store(std::uint64_t va, T value) {
-            if constexpr (has_sv32 || has_sv39)
-                pre_mark_virtual_store(va, sizeof(T));
             if constexpr (has_a) {
                 if (!resv_.idle()) [[unlikely]]
                     note_store(va, sizeof(T));
@@ -913,9 +465,6 @@ namespace cvm2 {
         template <class T>
             requires std::is_trivially_copyable_v<T>
         trap_ptr store_phys(std::uint64_t pa, T value) {
-            if constexpr (has_sv32 || has_sv39)
-                (void)sfence_observers_->note_write(
-                    pa, sizeof(T), detail::memory::pt_write_source::store_phys);
             trap_ptr err = base_t::template store_phys<T>(pa, value);
             if (!err) {
                 if constexpr (has_a)
@@ -931,21 +480,25 @@ namespace cvm2 {
         /// 客户机软件改页表后仍须执行 sfence.vma。直接改块映射的宿主缓冲
         /// 不经过这里——映射期间宿主不得绕过本层改写。
         trap_ptr write(std::uint64_t pa, const void* buf, std::uint64_t len) {
-            return write_physical_impl(pa, buf, len, detail::memory::pt_write_source::host_write);
+            if constexpr (has_a) {
+                if (len != 0)
+                    resv_.note_store(pa, len);
+            }
+            trap_ptr err = base_t::write(pa, buf, len);
+            // 成功才通知：只读页中途失败的部分写不触发失效
+            if (!err && len != 0 && cvm2::jit::active_write_hooks() != 0) [[unlikely]]
+                cvm2::jit::notify_write_from(this->jit_source_id(), pa, len);
+            return err;
         }
 
         /// 宿主显式修改页表或映射控制数据时使用。先使旧翻译失效，保留
         /// 原 write() 的安全行为（包括底层写失败时的保守失效），再写入物理 RAM。
         /// 客户机对页表的写入不走这里；客户机仍须按 RISC-V 规则发 sfence.vma。
         trap_ptr write_mapping(std::uint64_t pa, const void* buf, std::uint64_t len) {
-            if constexpr (has_sv32 || has_sv39)
-                (void)sfence_observers_->note_write(
-                    pa, len, detail::memory::pt_write_source::mapping_write);
             if constexpr (has_a) {
                 if (len != 0)
                     resv_.note_store(pa, len);
             }
-            note_mapping_version_bump();
             if constexpr (requires { std::declval<base_t&>().bump_version(); })
                 base_t::bump_version();
             base_t::jit_bump_generation();
@@ -958,9 +511,6 @@ namespace cvm2 {
         /// CBO.ZERO has guest-store semantics: keep LR/SC and code-write
         /// notifications, but page-table updates still require an explicit fence.
         trap_ptr write_cmo_zero(std::uint64_t pa, const void* buf, std::uint64_t len) {
-            if constexpr (has_sv32 || has_sv39)
-                (void)sfence_observers_->note_write(
-                    pa, len, detail::memory::pt_write_source::cmo);
             if constexpr (has_a) {
                 if (len != 0)
                     resv_.note_store(pa, len);
@@ -977,207 +527,34 @@ namespace cvm2 {
         /// software-TLB rules and require an explicit sfence.vma; DMA must not
         /// advance the translation version or global JIT generation here.
         trap_ptr write_dma(std::uint64_t pa, const void* buf, std::uint64_t len) {
-            return write_physical_impl(pa, buf, len, detail::memory::pt_write_source::device_dma);
+            return write(pa, buf, len);
         }
 
         /// 栅栏指令的失效出口；没有翻译缓存的机器不存在这个成员
         void bump_version() noexcept
             requires requires { std::declval<base_t&>().bump_version(); }
         {
-            if constexpr (has_debug_context_diag && has_context_tokens) {
-                if (auto* stats = debug_diag())
-                    ++stats->translation_version_bump_sfence;
-            }
             base_t::bump_version();
             base_t::jit_bump_generation();
         }
 
-        using jit_sfence_scope = detail::memory::sfence_scope;
-        using sfence_observer_callback = detail::memory::sfence_observer_state::callback_t;
-
-        detail::memory::sfence_observer_handle register_sfence_observer(
-            void* owner, sfence_observer_callback callback) noexcept {
-            if constexpr (has_sv32 || has_sv39) {
-                const auto id = sfence_observers_->add_sfence(owner, callback);
-                return {sfence_observers_, id};
-            } else {
-                (void)owner;
-                (void)callback;
-                return {};
-            }
-        }
-
-        using pt_observer_callback = detail::memory::sfence_observer_state::pt_callback_t;
-        detail::memory::pt_observer_handle register_pt_observer(
-            void* owner, pt_observer_callback callback) noexcept {
-            if constexpr (has_sv32 || has_sv39) {
-                const auto id = sfence_observers_->add_pt(owner, callback);
-                return {sfence_observers_, id};
-            } else {
-                (void)owner;
-                (void)callback;
-                return {};
-            }
-        }
-
-        bool mark_page_table_page(std::uint64_t pa) noexcept
-            requires (has_sv32 || has_sv39) {
-            return sfence_observers_->mark_pt_page(pa);
-        }
-        bool note_page_table_write(
-            std::uint64_t pa, std::uint64_t len,
-            detail::memory::pt_write_source source = detail::memory::pt_write_source::guest_va) noexcept
-            requires (has_sv32 || has_sv39) {
-            return sfence_observers_->note_write(pa, len, source);
-        }
-        void mark_page_table_tracking_unknown() noexcept
-            requires (has_sv32 || has_sv39) {
-            sfence_observers_->mark_unknown();
-        }
-        bool page_table_tracking_unknown() const noexcept
-            requires (has_sv32 || has_sv39) {
-            return sfence_observers_->pt_unknown();
-        }
-        bool page_table_tracking_dirty() const noexcept
-            requires (has_sv32 || has_sv39) {
-            return sfence_observers_->pt_dirty();
-        }
-        const detail::memory::pt_tracking_counters& page_table_tracking_counters() const noexcept
-            requires (has_sv32 || has_sv39) {
-            return sfence_observers_->counters();
-        }
-        bool page_table_page_marked(std::uint64_t pa) const noexcept
-            requires (has_sv32 || has_sv39) {
-            return sfence_observers_->page_marked(pa);
-        }
-        bool set_page_table_tracking_enabled(bool enabled) noexcept
-            requires (has_sv32 || has_sv39) {
-            // Tracker mode changes invalidate JIT mapping metadata but are not
-            // SFENCE events and must not increment CTXDIAG's SFENCE counter.
-            base_t::bump_version();
-            base_t::jit_bump_generation();
-            if (!enabled) {
-                sfence_observers_->disable_pt();
-                base_t::set_pt_page_observer(nullptr, nullptr);
-                return true;
-            }
-            if (sfence_observers_->pt_unknown()) return false;
-            base_t::set_pt_page_observer(sfence_observers_.get(), &memory::pt_page_observed);
-            if (!sfence_observers_->synchronize_pt_observers()) return false;
-            return sfence_observers_->enable_pt();
-        }
+        struct jit_sfence_scope {
+            std::optional<std::uint64_t> va{};
+            std::optional<std::uint16_t> asid{};
+            bool include_global = true;
+        };
 
         void invalidate_translation(const jit_sfence_scope& scope) noexcept
             requires requires { std::declval<base_t&>().bump_version(); }
         {
-            if constexpr (has_sv32 || has_sv39) {
-                if (sfence_observers_->pt_enabled())
-                    ++sfence_observers_->counters().sfence_total;
-            }
-            if (!scope.va && !scope.asid) {
-                if constexpr (has_sv32 || has_sv39) {
-                    if (sfence_observers_->pt_enabled() &&
-                        !sfence_observers_->pt_unknown() &&
-                        !sfence_observers_->pt_dirty()) {
-                        ++sfence_observers_->counters().clean_elided;
-                        ++sfence_observers_->counters().global_bumps_avoided;
-                        return;
-                    }
-                    if (sfence_observers_->pt_enabled()) {
-                        if (sfence_observers_->pt_unknown())
-                            ++sfence_observers_->counters().unknown_forced_global;
-                        else if (sfence_observers_->pt_dirty())
-                            ++sfence_observers_->counters().dirty_forced_global;
-                        ++sfence_observers_->counters().global_bumps_forced;
-                    }
-                }
-                bump_version();
-                if constexpr (has_sv32 || has_sv39) {
-                    if (sfence_observers_->pt_enabled() &&
-                        !sfence_observers_->pt_unknown() &&
-                        sfence_observers_->synchronize_pt_observers())
-                        sfence_observers_->clear_pt_dirty();
-                }
-                return;
-            }
-            if constexpr (has_sv32 || has_sv39) {
-                if (sfence_observers_->pt_enabled() &&
-                    (sfence_observers_->pt_unknown() || sfence_observers_->pt_dirty())) {
-                    if (sfence_observers_->pt_unknown())
-                        ++sfence_observers_->counters().unknown_forced_global;
-                    else
-                        ++sfence_observers_->counters().dirty_forced_global;
-                    ++sfence_observers_->counters().global_bumps_forced;
-                    bump_version();
-                    if (!sfence_observers_->pt_unknown() &&
-                        sfence_observers_->synchronize_pt_observers())
-                        sfence_observers_->clear_pt_dirty();
-                    return;
-                }
-            }
-            if constexpr (requires(base_t& b) {
-                              b.invalidate_scoped(scope.va, scope.asid, scope.include_global);
-            }) {
-                if constexpr (has_debug_context_diag && has_context_tokens)
-                    if (auto* stats = debug_diag()) ++stats->sfence_scoped_invalidations;
-                const bool exact = base_t::invalidate_scoped(
-                    scope.va, scope.asid, scope.include_global);
-                if (!exact) {
-                    if constexpr (has_debug_context_diag && has_context_tokens)
-                        if (auto* stats = debug_diag()) ++stats->sfence_leaf_metadata_fallbacks;
-                    if constexpr (has_sv32 || has_sv39) {
-                        if (sfence_observers_->pt_enabled()) {
-                            ++sfence_observers_->counters().scope_forced_global;
-                            ++sfence_observers_->counters().global_bumps_forced;
-                        }
-                    }
-                    bump_version();
-                    return;
-                }
-                if constexpr (has_sv32 || has_sv39) {
-                    if (!sfence_observers_->notify(scope)) {
-                        if constexpr (has_debug_context_diag && has_context_tokens)
-                            if (auto* stats = debug_diag()) ++stats->sfence_observer_fallbacks;
-                        if (sfence_observers_->pt_enabled()) {
-                            ++sfence_observers_->counters().scope_forced_global;
-                            ++sfence_observers_->counters().global_bumps_forced;
-                        }
-                        bump_version();
-                    }
-                }
-            } else {
-                if constexpr (has_sv32 || has_sv39) {
-                    if (sfence_observers_->pt_enabled()) {
-                        ++sfence_observers_->counters().scope_forced_global;
-                        ++sfence_observers_->counters().global_bumps_forced;
-                    }
-                }
-                bump_version();
-            }
-        }
-
-        void note_sfence_vma(bool all_va, bool all_asid) noexcept
-            requires has_debug_context_diag && has_context_tokens
-        {
-            if (auto* stats = debug_diag()) {
-                ++stats->sfence_vma;
-                if (all_va) ++stats->sfence_all_va;
-                if (all_asid) ++stats->sfence_all_asid;
-            }
+            // T2 intentionally treats every scope as a global invalidation.
+            (void)scope;
+            bump_version();
         }
 
         void set_ctx(const detail::memory::mmu_ctx& ctx) noexcept
             requires requires(base_t& b) { b.set_ctx(ctx); }
         {
-            if constexpr (has_debug_context_diag && has_context_tokens &&
-                          requires { base_t::ctx(); }) {
-                if (base_t::ctx().satp != ctx.satp) {
-                    if (auto* stats = debug_diag()) {
-                        ++stats->satp_changes;
-                        ++stats->translation_version_bump_satp;
-                    }
-                }
-            }
             base_t::set_ctx(ctx);
             if constexpr (has_context_tokens)
                 select_jit_context(ctx.satp, ctx.current(), ctx.accessor(), ctx.sum, ctx.mxr);
@@ -1191,61 +568,6 @@ namespace cvm2 {
         }
 
     private:
-        trap_ptr write_physical_impl(std::uint64_t pa, const void* buf, std::uint64_t len,
-                                     detail::memory::pt_write_source source) {
-            if constexpr (has_sv32 || has_sv39)
-                (void)sfence_observers_->note_write(pa, len, source);
-            if constexpr (has_a) {
-                if (len != 0)
-                    resv_.note_store(pa, len);
-            }
-            trap_ptr err = base_t::write(pa, buf, len);
-            if (!err && len != 0 && cvm2::jit::active_write_hooks() != 0) [[unlikely]]
-                cvm2::jit::notify_write_from(this->jit_source_id(), pa, len);
-            return err;
-        }
-
-        void pre_mark_virtual_store(std::uint64_t va, std::uint64_t len) noexcept
-            requires (has_sv32 || has_sv39) {
-            if (!sfence_observers_->pt_enabled()) return;
-            while (len != 0) {
-                const phys_result p = base_t::phys_of(va, page_fault::access::store);
-                if (p.err) return;
-                const std::uint64_t room = base_t::page_size -
-                    (p.pa & (base_t::page_size - 1));
-                const std::uint64_t chunk = room < len ? room : len;
-                (void)sfence_observers_->note_write(
-                    p.pa, chunk, detail::memory::pt_write_source::guest_va);
-                va += chunk;
-                len -= chunk;
-            }
-        }
-
-        static void pt_page_observed(void* owner, std::uint64_t pa) noexcept
-            requires (has_sv32 || has_sv39) {
-            auto& state = *static_cast<detail::memory::sfence_observer_state*>(owner);
-            (void)state.mark_pt_page(pa);
-        }
-
-        static sfence_observer_state_t make_sfence_observer_state() {
-            if constexpr (has_sv32 || has_sv39)
-                return std::make_shared<detail::memory::sfence_observer_state>();
-            else
-                return {};
-        }
-
-        ::cvm2::detail::debug::context_diag_stats* debug_diag() noexcept
-            requires has_debug_context_diag && has_context_tokens
-        {
-            return static_cast<context_state_t&>(*this).stats();
-        }
-
-        void note_mapping_version_bump() noexcept {
-            if constexpr (has_debug_context_diag && has_context_tokens) {
-                if (auto* stats = debug_diag()) ++stats->version_bump_mapping;
-            }
-        }
-
         static constexpr std::uint16_t mode_variant(mode value) noexcept {
             switch (value) {
             case mode_u: return 0;
@@ -1263,9 +585,7 @@ namespace cvm2 {
                 (((mode_variant(code) * 3u + mode_variant(data)) * 2u +
                   static_cast<unsigned>(sum)) * 2u) + static_cast<unsigned>(mxr));
             auto& state = static_cast<context_state_t&>(*this);
-            constexpr unsigned asid_shift = has_sv39 ? 44u : 22u;
-            constexpr std::uint64_t asid_mask = has_sv39 ? 0xFFFFull : 0x1FFull;
-            const auto asid = static_cast<std::uint16_t>((satp >> asid_shift) & asid_mask);
+            constexpr std::uint16_t asid = 0; // SATP ASID is not implemented in T2.
             (void)state.select(satp, asid, variant);
         }
 
@@ -1373,7 +693,6 @@ namespace cvm2 {
             cvm2::jit::notify_write_from(source, first.pa, len);
         }
 
-        [[no_unique_address]] sfence_observer_state_t sfence_observers_{};
         CVM_NO_UNIQUE_ADDRESS std::conditional_t<has_a, detail::memory::reservation,
                                                  detail::memory::no_reservation>
             resv_{};

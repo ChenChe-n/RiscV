@@ -12,7 +12,6 @@ namespace cvm2::detail::memory {
         static constexpr bool has_interrupt = false;
         static constexpr bool has_trap = false;
         static constexpr bool has_decode = false;
-        static constexpr bool has_context_diag = false;
     };
 
     struct no_debug_pointer {};

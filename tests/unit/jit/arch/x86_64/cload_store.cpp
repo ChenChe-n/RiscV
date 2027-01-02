@@ -152,8 +152,7 @@ namespace {
         env() {
             page_flags.fill(1);
             ctx.x = x;
-            vt.insert(kVa, kPpn << 12, ctx.context_id, kVersion, kRwx, page.data(),
-                      false, 0, 12);
+            vt.insert(kVa, kPpn << 12, ctx.context_id, kVersion, kRwx, page.data());
             ctx.tlb_entries = vt.data();
             ctx.tlb_count = vt.size();
             ctx.tlb_mask = vt.mask();
@@ -165,8 +164,7 @@ namespace {
     };
 
     void map_small_data_page(env& e) {
-        e.vt.insert(kVa, kDataPpn << 12, e.ctx.context_id, kVersion, kRwx, e.page.data(),
-                    false, 0, 12);
+        e.vt.insert(kVa, kDataPpn << 12, e.ctx.context_id, kVersion, kRwx, e.page.data());
     }
 
     decoded_instruction addi_inst(unsigned rd, unsigned rs1, std::int64_t imm) {

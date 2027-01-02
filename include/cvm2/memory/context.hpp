@@ -6,7 +6,6 @@
 /// 不需要认识那些寄存器。
 
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <vector>
 
@@ -39,13 +38,6 @@ namespace cvm2::detail::memory {
     /// 每次取指都重走页表，而内核的线性映射正落在这里。
     class translation_cache {
     public:
-        using pt_page_observer = void (*)(void*, std::uint64_t) noexcept;
-
-        void set_pt_page_observer(void* owner, pt_page_observer callback) noexcept {
-            pt_observer_owner_ = owner;
-            pt_observer_ = callback;
-        }
-
         /// 旧翻译全部作废。栅栏指令、换根页表、宿主改写内存都走这里
         void bump_version() noexcept {
             ++version_;
@@ -53,11 +45,6 @@ namespace cvm2::detail::memory {
 
     protected:
         translation_cache() : entries_(kSets * kWays) {}
-
-        void observe_pt_page(std::uint64_t pa) const noexcept {
-            if (pt_observer_ != nullptr)
-                pt_observer_(pt_observer_owner_, pa & ~(page_size - 1));
-        }
 
         /// 最低位是只读页的拦截标记，不属于页表项本身
         static constexpr std::uint32_t kRoFlag = 1u << 10;
@@ -68,22 +55,16 @@ namespace cvm2::detail::memory {
             std::uint64_t pa      = 0;                     ///< 物理页基址，保护判定按它查
             std::byte*    page    = nullptr;               ///< 宿主页指针；未映射页为空，走慢路径
             std::uint32_t pte     = 0;                     ///< 页表项低十位，外加只读标记
-            std::uint16_t asid    = 0;
-            std::uint8_t  leaf_shift = 0;                   ///< 0 means unknown; otherwise original leaf size
-            bool          global  = false;
-            bool          valid   = false;
         };
 
         /// 组内两路顺序探测，命中返回条目，未命中返回空
-        const entry* lookup(std::uint64_t va, std::uint16_t asid = 0) const noexcept {
+        const entry* lookup(std::uint64_t va) const noexcept {
             const std::uint64_t vpn = va >> page_bits;
             const std::uint64_t h   = (vpn ^ (vpn >> 13)) & (kSets - 1);
             const entry*        set = entries_.data() + h * kWays;
-            if (set[0].valid && set[0].version == version_ && set[0].page_va == vpn &&
-                (set[0].global || set[0].asid == asid))
+            if (set[0].version == version_ && set[0].page_va == vpn)
                 return &set[0];
-            if (set[1].valid && set[1].version == version_ && set[1].page_va == vpn &&
-                (set[1].global || set[1].asid == asid))
+            if (set[1].version == version_ && set[1].page_va == vpn)
                 return &set[1];
             return nullptr;
         }
@@ -91,8 +72,7 @@ namespace cvm2::detail::memory {
         /// 写入第一路。页指针与只读标记由调用方查登记项得出——
         /// 缓存这一层不认识存储层的页组织
         void fill(std::uint64_t va, std::uint64_t page_pa, std::byte* page, bool readonly,
-                  std::uint32_t pte, std::uint16_t asid, bool global,
-                  std::uint8_t leaf_shift) const noexcept {
+                  std::uint32_t pte) const noexcept {
             const std::uint64_t vpn = va >> page_bits;
             const std::uint64_t h   = (vpn ^ (vpn >> 13)) & (kSets - 1);
             entry&              e   = entries_[h * kWays];
@@ -101,39 +81,6 @@ namespace cvm2::detail::memory {
             e.pa                    = page_pa;
             e.page                  = page;
             e.pte                   = pte | (readonly ? kRoFlag : 0u);
-            e.asid                  = asid;
-            e.leaf_shift            = leaf_shift;
-            e.global                = global;
-            e.valid                 = true;
-        }
-
-        bool invalidate_scoped(std::optional<std::uint64_t> va,
-                               std::optional<std::uint16_t> asid,
-                               bool include_global, std::uint16_t active_asid) noexcept {
-            const std::uint16_t target_asid = asid.value_or(active_asid);
-            bool exact = true;
-            for (auto& e : entries_) {
-                if (!e.valid)
-                    continue;
-                if (e.global) {
-                    if (!include_global)
-                        continue;
-                } else if (asid && e.asid != target_asid) {
-                    continue;
-                }
-                if (va) {
-                    if (e.leaf_shift < page_bits || e.leaf_shift >= 63) {
-                        exact = false;
-                        continue;
-                    }
-                    const std::uint64_t mask = (std::uint64_t{1} << e.leaf_shift) - 1;
-                    const std::uint64_t entry_va = e.page_va << page_bits;
-                    if ((entry_va & ~mask) != (*va & ~mask))
-                        continue;
-                }
-                e.valid = false;
-            }
-            return exact;
         }
 
         static constexpr unsigned kSets = 4096;
@@ -141,8 +88,6 @@ namespace cvm2::detail::memory {
 
         mutable std::vector<entry> entries_;
         mutable std::uint64_t      version_ = 1;
-        void* pt_observer_owner_ = nullptr;
-        pt_page_observer pt_observer_ = nullptr;
     };
 
     struct mmu_ctx {

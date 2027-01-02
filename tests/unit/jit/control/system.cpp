@@ -117,7 +117,7 @@ CVMT_CASE(jit_system_satp_write_sfence_and_fallback_readback) {
         csrrw(0, 5, 0x180),       // csrw satp, x5
         sfence(),
         csrrwi(0, 7, 0x180),      // csrwi satp, 7
-        sfence(0, 5, 6),          // ASID + VA scoped; does not bump global epoch
+        sfence(0, 5, 6),          // captured operands; current semantics are global
         csrrs(6, 0, 0x180),       // read-only CSR form remains interpreter fallback
         csrrw(8, 5, 0x180),       // rd!=0 readback remains interpreter fallback
         jal(0, 0),
@@ -147,7 +147,7 @@ CVMT_CASE(jit_system_satp_write_sfence_and_fallback_readback) {
             check_eq(jit.last_steps(), std::uint64_t{1}, "fast system operation retires once");
         if (i == 0 || i == 1 || i == 2 || i == 3)
             check_eq(jit.jit_fallbacks(), std::uint64_t{0}, "approved SYSTEM op avoids fallback");
-        const std::uint64_t sfence_count = i == 0 ? 0 : 1;
+        const std::uint64_t sfence_count = i == 0 ? 0 : (i <= 2 ? 1 : 2);
         check_eq(ref.mem().jit_version(), ref_epoch0 + sfence_count,
                  "interpreter mapping epoch advances once per valid SFENCE");
         check_eq(jit.mem().jit_version(), jit_epoch0 + sfence_count,
@@ -256,26 +256,16 @@ CVMT_CASE(jit_system_privilege_tvm_and_rd_traps_match_interpreter) {
 CVMT_CASE(jit_system_satp_sfence_prevents_stale_next_page_code) {
     constexpr std::uint64_t va1 = 0x1000;
     constexpr std::uint64_t va2 = 0x2000;
-    constexpr std::uint64_t va3 = 0x4000'0000;
     constexpr std::uint64_t root_a = 0x1000, l1_a = 0x2000, l0_a = 0x3000;
     constexpr std::uint64_t root_b = 0x4000, l1_b = 0x5000, l0_b = 0x6000;
-    constexpr std::uint64_t l1_b_extra = 0x7000, l0_b_extra = 0x8000;
     constexpr std::uint64_t pa_a1 = 0xA000, pa_a2 = 0xB000;
-    constexpr std::uint64_t pa_b1 = 0xC000, pa_b2 = 0xD000, pa_b3 = 0xE000, pa_b4 = 0xF000;
-    constexpr std::uint64_t satp_b = (std::uint64_t{8} << 60) | (std::uint64_t{3} << 44) |
-                                     (root_b >> 12);
-    constexpr std::uint32_t sf = sfence(0, 1, 2);
+    constexpr std::uint64_t pa_b1 = 0xC000, pa_b2 = 0xD000, pa_b3 = 0xE000;
+    constexpr std::uint32_t sf = sfence();
 
     auto setup = [](auto& m) {
         seed_pages(m);
         map_two_pages(m, root_a, l1_a, l0_a, pa_a1, pa_a2);
         map_two_pages(m, root_b, l1_b, l0_b, pa_b1, pa_b2);
-        m.mem().template store_phys<std::uint64_t>(root_b + 8,
-            ((l1_b_extra >> 12) << 10) | pte_v);
-        m.mem().template store_phys<std::uint64_t>(l1_b_extra,
-            ((l0_b_extra >> 12) << 10) | pte_v);
-        m.mem().template store_phys<std::uint64_t>(l0_b_extra,
-            leaf_pte(pa_b3, pte_v | pte_r | pte_w | pte_x | pte_a | pte_d));
         m.mem().template store_phys<std::uint32_t>(pa_a1 + 0xffc, csrrw(0, 5, 0x180));
         m.mem().template store_phys<std::uint32_t>(pa_a2, addi(7, 0, 0x11));
         m.mem().template store_phys<std::uint32_t>(pa_a2 + 4, jal(0, 0));
@@ -286,8 +276,6 @@ CVMT_CASE(jit_system_satp_sfence_prevents_stale_next_page_code) {
         m.mem().template store_phys<std::uint32_t>(pa_b2 + 12, jal(0, 0));
         m.mem().template store_phys<std::uint32_t>(pa_b3, addi(7, 0, 0x44));
         m.mem().template store_phys<std::uint32_t>(pa_b3 + 4, jal(0, 0));
-        m.mem().template store_phys<std::uint32_t>(pa_b4, addi(7, 0, 0x55));
-        m.mem().template store_phys<std::uint32_t>(pa_b4 + 4, jal(0, 0));
         using pmp = cvm2::detail::memory::pmp_file;
         m.mem().pmp().set_addr(0, ~std::uint64_t{0});
         m.mem().pmp().set_cfg(0, static_cast<std::uint8_t>(pmp::r | pmp::w | pmp::x | pmp::a_napot));
@@ -307,9 +295,7 @@ CVMT_CASE(jit_system_satp_sfence_prevents_stale_next_page_code) {
     check_eq(info.pa_page, pa_a2, "root A resolves VA 0x2000 to physical B000");
     check_eq(ref.regs().csr.satp_value(), (std::uint64_t{8} << 60) | (root_a >> 12),
              "setup installed root A");
-    ref.regs().x.st(5, satp_b);
-    ref.regs().x.st(1, va2);
-    ref.regs().x.st(2, 3);
+    ref.regs().x.st(5, (std::uint64_t{8} << 60) | (root_b >> 12));
     ref.regs().pc = va2;
     check(!ref.step(), "reference primes old next-page mapping");
     check_eq(ref.regs().x.x[7], std::uint64_t{0x11}, "root A maps VA 0x2000 to PA A2");
@@ -318,28 +304,18 @@ CVMT_CASE(jit_system_satp_sfence_prevents_stale_next_page_code) {
     ref.regs().pc = va2;
     check(!ref.step(), "reference fetches code under the second satp root");
     check_eq(ref.regs().x.x[7], std::uint64_t{0x22}, "root switch selects second physical page");
-    ref.regs().pc = va3;
-    check(!ref.step(), "reference primes a VA outside the conservative fence range");
-    check_eq(ref.regs().x.x[7], std::uint64_t{0x44}, "unrelated VA starts on PA B3");
-    const auto new_leaf = leaf_pte(pa_b4, pte_v | pte_r | pte_w | pte_x | pte_a | pte_d);
+    const auto new_leaf = leaf_pte(pa_b3, pte_v | pte_r | pte_w | pte_x | pte_a | pte_d);
     ref.mem().store_phys<std::uint64_t>(l0_b + 2 * 8, new_leaf);
-    ref.mem().store_phys<std::uint64_t>(l0_b_extra, new_leaf);
     ref.regs().pc = va2 + 4;
     check(!ref.step(), "reference executes SFENCE on old mapped page");
     ref.regs().pc = va2;
     check(!ref.step(), "reference refetches code from remapped executable page");
-    check_eq(ref.regs().x.x[7], std::uint64_t{0x55}, "reference observes new executable mapping");
-    ref.regs().pc = va3;
-    check(!ref.step(), "reference reuses unrelated VA after scoped fence");
-    check_eq(ref.regs().x.x[7], std::uint64_t{0x44},
-             "reference keeps unrelated out-of-range translation cached");
+    check_eq(ref.regs().x.x[7], std::uint64_t{0x44}, "reference observes new executable mapping");
 
     jit_vm jit(0x40000);
     setup(jit);
     jit.set_eager_translation(false);
-    jit.regs().x.st(5, satp_b);
-    jit.regs().x.st(1, va2);
-    jit.regs().x.st(2, 3);
+    jit.regs().x.st(5, (std::uint64_t{8} << 60) | (root_b >> 12));
     jit.regs().pc = va2;
     check(!jit.jit_step(), "JIT primes old next-page mapping");
     jit.regs().pc = va1 + 0xffc;
@@ -348,9 +324,6 @@ CVMT_CASE(jit_system_satp_sfence_prevents_stale_next_page_code) {
     check_eq(jit.pc(), va2, "satp write advances PC exactly once");
     check_eq(jit.last_steps(), std::uint64_t{1}, "satp write retires once");
     check(jit.jit_entries() > before_switch, "satp write executed in a native JIT entry");
-    jit.regs().pc = va3;
-    check(!jit.jit_step(), "JIT primes a VA outside the conservative fence range");
-    check_eq(jit.regs().x.x[7], std::uint64_t{0x44}, "JIT unrelated VA starts on PA B3");
 
     // Change root B's next-page leaf while the old translation is cached, then
     // execute SFENCE.VMA from the old physical page and refetch VA 0x2000.
@@ -358,18 +331,13 @@ CVMT_CASE(jit_system_satp_sfence_prevents_stale_next_page_code) {
     check(!jit.jit_step(), "JIT fetches second address-space mapping");
     check_eq(jit.regs().x.x[7], std::uint64_t{0x22}, "root switch selects second physical page");
     jit.mem().store_phys<std::uint64_t>(l0_b + 2 * 8, new_leaf);
-    jit.mem().store_phys<std::uint64_t>(l0_b_extra, new_leaf);
     jit.regs().pc = va2 + 4;
     check(!jit.jit_step(), "JIT executes global SFENCE and exits block");
     check_eq(jit.pc(), va2 + 8, "SFENCE advances PC once and exits");
     check_eq(jit.last_steps(), std::uint64_t{1}, "SFENCE retires once");
     jit.regs().pc = va2;
     check(!jit.jit_step(), "JIT refetches code after global SFENCE");
-    check_eq(jit.regs().x.x[7], std::uint64_t{0x55}, "JIT observes new executable mapping");
-    jit.regs().pc = va3;
-    check(!jit.jit_step(), "JIT uses unrelated VA after scoped fence");
-    check_eq(jit.regs().x.x[7], std::uint64_t{0x44},
-             "JIT keeps unrelated out-of-range translation cached");
+    check_eq(jit.regs().x.x[7], std::uint64_t{0x44}, "JIT observes new executable mapping");
     same_arch(ref, jit);
 }
 

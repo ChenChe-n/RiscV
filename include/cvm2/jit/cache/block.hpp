@@ -47,9 +47,6 @@ namespace cvm2::jit {
         std::size_t dispatch_off = 0;         // byte offset of prologue_dispatch (16 when 16B link header present)
         std::uint64_t link_version = 0;       // monotonic 64-bit block version (header word at block base + 0)
         std::vector<native_link_site> native_links;
-        // Host-only target scopes: primary plus the site's 1-3 JALR history entries.
-        // Kept index-aligned with native_links; never embedded in generated code.
-        std::vector<native_link_scope_history> native_link_scopes;
 
         std::uint16_t first_guest_offset() const noexcept {
             return instructions.empty() ? 0 : instructions.front().guest_offset;

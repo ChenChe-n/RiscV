@@ -103,7 +103,7 @@ namespace {
 
         void map_page(std::uint64_t va, std::uint64_t ppn, std::uint8_t permissions) {
             table.insert(va, ppn << 12, k_version, permissions,
-                         reinterpret_cast<std::byte*>(host), 12);
+                         reinterpret_cast<std::byte*>(host));
         }
         void map_default() {
             map_page(k_va_base, k_ppn,

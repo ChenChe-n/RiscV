@@ -100,12 +100,6 @@ namespace cvm2::jit {
                 mem_.flush(mem_.self, s.rx, len ? len : s.capacity);
         }
 
-        void flush_range(const slot& s, std::size_t offset, std::size_t len) const noexcept {
-            if (!s.valid() || len == 0 || offset > s.capacity || len > s.capacity - offset)
-                return;
-            mem_.flush(mem_.self, s.rx + offset, len);
-        }
-
         std::size_t arena_bytes() const noexcept { return arena_bytes_; }
         std::size_t arena_count() const noexcept {
             std::size_t n = 0;

@@ -7,7 +7,6 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -43,29 +42,6 @@ namespace cvm2::jit {
         struct page_bucket {
             std::vector<std::unique_ptr<block>> blocks;
             std::uint64_t gen = 1;
-        };
-
-        struct native_link_record_ref {
-            block* owner = nullptr;
-            std::size_t site = 0;
-            std::size_t record = 0;
-        };
-        struct native_link_dirty_range {
-            block* owner = nullptr;
-            std::size_t first = 0;
-            std::size_t last = 0;
-        };
-        struct native_link_leaf_key {
-            std::uint64_t base = 0;
-            std::uint8_t shift = 0;
-            bool operator==(const native_link_leaf_key&) const noexcept = default;
-        };
-        struct native_link_leaf_hash {
-            std::size_t operator()(const native_link_leaf_key& key) const noexcept {
-                const auto mixed = key.base ^ (key.base >> 29) ^
-                    (std::uint64_t(key.shift) * 0x9E3779B97F4A7C15ull);
-                return static_cast<std::size_t>(mixed ^ (mixed >> 32));
-            }
         };
 
         /// Authoritative O(1) open-addressing index from exact physical
@@ -177,7 +153,6 @@ namespace cvm2::jit {
                 owned->dispatch_off = block_header_bytes;
                 owned->link_version = new_link_version;
                 owned->native_links = e.take_native_links();
-                owned->native_link_scopes.resize(owned->native_links.size());
             }
             owned->instructions.push_back({guest_off, d});
             owned->body_offsets.push_back(body0);
@@ -310,7 +285,6 @@ namespace cvm2::jit {
                     owned->dispatch_off = block_header_bytes;
                     owned->link_version = new_link_version;
                     owned->native_links = e.take_native_links();
-                    owned->native_link_scopes.resize(owned->native_links.size());
                 }
                 owned->code = slot;
                 owned->code_used = bytes.size();
@@ -370,7 +344,6 @@ namespace cvm2::jit {
 
             const auto old_body_end = b.body_end;
             std::vector<native_link_site> new_native_links;
-            std::vector<native_link_scope_history> new_native_link_scopes;
             std::vector<native_link_site> emitted_sites;
             if constexpr (native_layout) {
                 emitted_sites = ne.take_native_links();
@@ -378,8 +351,6 @@ namespace cvm2::jit {
                 new_native_links.reserve(new_native_links.size() + emitted_sites.size());
                 for (auto site : emitted_sites)
                     new_native_links.push_back(shift_native_link_site(site, old_body_end));
-                new_native_link_scopes = b.native_link_scopes;
-                new_native_link_scopes.resize(new_native_links.size());
             }
 
             // Reserve metadata first: once the code slot is replaced, committing the
@@ -432,7 +403,6 @@ namespace cvm2::jit {
                 write_u64_le(b.code.rw + block_version_header_off, b.link_version);
                 write_u64_le(b.code.rw + block_version_header_off + sizeof(std::uint64_t), 0);
                 b.native_links = std::move(new_native_links);
-                b.native_link_scopes = std::move(new_native_link_scopes);
             }
             alloc_.flush(b.code, b.code_used);
             b.body_offsets = std::move(new_body_offsets);
@@ -497,7 +467,6 @@ namespace cvm2::jit {
                             blk.instructions.back().inst.length;
                         if (pa < last && first < end) {
                             if constexpr (native_layout) {
-                                unregister_native_link_block(blk);
                                 blk.link_version = 0;
                                 if (blk.dispatch_off == block_header_bytes && blk.code.valid()) {
                                     write_u64_le(blk.code.rw + block_version_header_off, 0);
@@ -536,164 +505,15 @@ namespace cvm2::jit {
             return removed_any;
         }
 
-        /// Conservative all-link fallback used when link sidecars or generated
-        /// site bounds are malformed. Normal scoped SFENCE uses the selective path.
-        void invalidate_native_links() noexcept {
-            if constexpr (native_layout) {
-                for (auto& [pa, bucket] : pages_) {
-                    (void)pa;
-                    for (auto& owned : bucket->blocks) {
-                        auto& blk = *owned;
-                        ++blk.link_version;
-                        if (blk.link_version == 0)
-                            ++blk.link_version;
-                        if (blk.code.valid()) {
-                            write_u64_le(blk.code.rw + block_version_header_off,
-                                         blk.link_version);
-                            alloc_.flush(blk.code, block_header_bytes);
-                        }
-                    }
-                }
-            }
-        }
-
-        /// Invalidate only live link records affected by a scoped SFENCE.VMA.
-        /// Missing sidecars fail closed per record; malformed block metadata falls
-        /// back to the established all-link version bump.
-        void invalidate_native_links_scoped(std::optional<std::uint64_t> va,
-                                            std::optional<std::uint16_t> asid,
-                                            bool include_global,
-                                            std::uint64_t current_epoch) noexcept {
-            if constexpr (native_layout) {
-                native_link_candidates_.clear();
-                native_link_dirty_ranges_.clear();
-                struct scratch_clear_guard {
-                    std::vector<native_link_record_ref>& candidates;
-                    std::vector<native_link_dirty_range>& dirty;
-                    ~scratch_clear_guard() { candidates.clear(); dirty.clear(); }
-                } guard{native_link_candidates_, native_link_dirty_ranges_};
-                if (!native_link_index_valid_ || (!va && !asid)) {
-                    invalidate_native_links();
-                    return;
-                }
-                auto& candidates = native_link_candidates_;
-                auto& dirty_ranges = native_link_dirty_ranges_;
-                try {
-                    candidates.insert(candidates.end(), unknown_link_records_.begin(),
-                                      unknown_link_records_.end());
-                    if (candidates.size() > native_link_unknown_limit) {
-                        native_link_index_valid_ = false;
-                        invalidate_native_links();
-                        return;
-                    }
-                    if (va) {
-                        constexpr std::uint8_t shifts[] = {12, 21, 22, 30};
-                        for (const auto shift : shifts) {
-                            const auto mask = (std::uint64_t{1} << shift) - 1;
-                            const native_link_leaf_key key{*va & ~mask, shift};
-                            const auto it = native_link_leaf_index_.find(key);
-                            if (it != native_link_leaf_index_.end())
-                                candidates.insert(candidates.end(), it->second.begin(),
-                                                  it->second.end());
-                        }
-                    } else if (asid) {
-                        const auto it = native_link_asid_index_.find(*asid);
-                        if (it != native_link_asid_index_.end())
-                            candidates.insert(candidates.end(), it->second.begin(),
-                                              it->second.end());
-                        if (include_global)
-                            candidates.insert(candidates.end(), native_link_global_records_.begin(),
-                                              native_link_global_records_.end());
-                    }
-                    for (const auto& ref : candidates) {
-                        if (!ref.owner || !ref.owner->code.valid() ||
-                            ref.site >= ref.owner->native_links.size() ||
-                            ref.site >= ref.owner->native_link_scopes.size()) {
-                            native_link_index_valid_ = false;
-                            break;
-                        }
-                        auto& blk = *ref.owner;
-                        if (blk.native_link_scopes.size() != blk.native_links.size() ||
-                            ref.record > blk.native_links[ref.site].cache_entries ||
-                            ref.record >= native_link_target_slots) {
-                            native_link_index_valid_ = false;
-                            break;
-                        }
-                        const auto& site = blk.native_links[ref.site];
-                        const auto base_off = native_link_base_offset(site, ref.record);
-                        const auto epoch_off = ref.record == 0
-                            ? site.patch_mapping_epoch_off : base_off + 32;
-                        if (!patch_field_in_bounds(base_off, blk.code_used) ||
-                            !patch_field_in_bounds(epoch_off, blk.code_used)) {
-                            native_link_index_valid_ = false;
-                            break;
-                        }
-                        auto& target = blk.native_link_scopes[ref.site][ref.record];
-                        const auto base = read_u64_le(blk.code.rw + base_off);
-                        if (base == 0) {
-                            unregister_native_link_record(ref);
-                            continue;
-                        }
-                        if (read_u64_le(blk.code.rw + epoch_off) != current_epoch) {
-                            write_u64_le(blk.code.rw + base_off, 0);
-                            unregister_native_link_record(ref);
-                            target = {};
-                            add_dirty_range(dirty_ranges, &blk, base_off);
-                            continue;
-                        }
-                        bool match = !target.known;
-                        if (target.known) {
-                            if (!target.translated) continue;
-                            const bool malformed_leaf =
-                                target.leaf_shift < 12 || target.leaf_shift >= 63;
-                            if (malformed_leaf) {
-                                match = true; // fail closed, regardless of ASID/VA filters
-                            } else {
-                                if (target.global) {
-                                    if (!include_global) continue;
-                                } else if (asid && target.asid != *asid) {
-                                    continue;
-                                }
-                                if (va) {
-                                    const auto mask = (std::uint64_t{1} << target.leaf_shift) - 1;
-                                    match = (target.va & ~mask) == (*va & ~mask);
-                                } else {
-                                    match = true;
-                                }
-                            }
-                        }
-                        if (!match) continue;
-                        write_u64_le(blk.code.rw + base_off, 0);
-                        unregister_native_link_record(ref);
-                        target = {};
-                        add_dirty_range(dirty_ranges, &blk, base_off);
-                    }
-                    if (!native_link_index_valid_) {
-                        invalidate_native_links();
-                        return;
-                    }
-                    for (const auto& range : dirty_ranges) {
-                        alloc_.flush_range(range.owner->code, range.first,
-                                           range.last - range.first);
-                    }
-                } catch (...) {
-                    native_link_index_valid_ = false;
-                    invalidate_native_links();
-                }
-            }
-        }
-
         bool relink_native_link(std::uint64_t src_pa_page, std::uint64_t src_block_id,
                                 std::uint64_t slot_id, std::uint64_t target_va,
                                 std::uint64_t target_pa_page,
                                 std::uint64_t context_id,
-                                std::uint64_t mapping_epoch,
-                                native_link_target_scope target_scope = {}) noexcept {
+                                std::uint64_t mapping_epoch) noexcept {
             if constexpr (!native_layout) {
                 (void)src_pa_page; (void)src_block_id; (void)slot_id;
                 (void)target_va; (void)target_pa_page; (void)context_id;
                 (void)mapping_epoch;
-                (void)target_scope;
                 return false;
             } else {
                 const auto it = pages_.find(src_pa_page);
@@ -708,8 +528,6 @@ namespace cvm2::jit {
                     }
                 }
                 if (!src) return false;
-                if (src->native_link_scopes.size() != src->native_links.size())
-                    return false;
                 const auto target_page = target_pa_page & ~std::uint64_t{0xfff};
                 const auto guest_off = static_cast<std::uint16_t>(target_va & 0xfff);
                 std::size_t body_off = 0;
@@ -752,17 +570,6 @@ namespace cvm2::jit {
                     for (std::size_t field = 0; field < 6; ++field)
                         write_u64_le(first + field * 8, old[field]);
                 }
-                auto& history = src->native_link_scopes[static_cast<std::size_t>(slot_id)];
-                for (std::size_t record = 0; record <= site.cache_entries; ++record)
-                    unregister_native_link_record({src, static_cast<std::size_t>(slot_id), record});
-                for (std::size_t i = site.cache_entries; i > 1; --i)
-                    history[i] = history[i - 1];
-                const native_link_target_scope previous_inline = history[0];
-                if (site.cache_entries != 0)
-                    history[1] = previous_inline;
-                history[0] = target_scope;
-                history[0].va = target_va;
-                history[0].known = target_scope.known;
                 write_u64_le(src->code.rw + site.patch_target_va_off, target_va);
                 write_u64_le(src->code.rw + site.patch_target_base_off,
                              reinterpret_cast<std::uint64_t>(target->code.rx));
@@ -771,8 +578,6 @@ namespace cvm2::jit {
                              reinterpret_cast<std::uint64_t>(target->code.rx) + body_off);
                 write_u64_le(src->code.rw + site.patch_context_id_off, context_id);
                 write_u64_le(src->code.rw + site.patch_mapping_epoch_off, mapping_epoch);
-                for (std::size_t record = 0; record <= site.cache_entries; ++record)
-                    register_native_link_record({src, static_cast<std::size_t>(slot_id), record});
                 // Relinking changes only imm64 fields; source body offsets and its incoming version stay valid.
                 alloc_.flush(src->code, src->code_used);
                 return true;
@@ -791,16 +596,6 @@ namespace cvm2::jit {
         /// RAM page count during setup. Later code-cache growth beyond that reserve
         /// stays correct for C++ callers.
         const std::uint8_t* page_code_flags() const noexcept { return page_flags_.get(); }
-
-        static constexpr std::uint8_t page_flag_code = 0x01;
-        static constexpr std::uint8_t page_flag_pt = 0x02;
-
-        bool mark_pt_page(std::size_t ppn) noexcept {
-            if (ppn >= page_flag_count_) return false;
-            std::atomic_ref<std::uint8_t>(page_flags_[ppn])
-                .fetch_or(page_flag_pt, std::memory_order_relaxed);
-            return true;
-        }
 
         /// Number of physical page entries currently addressable through
         /// page_code_flags() (always a power of two, >= requested sizes).
@@ -833,136 +628,6 @@ namespace cvm2::jit {
         std::uint64_t instructions_translated() const noexcept { return instructions_translated_; }
 
     private:
-        enum class native_link_index_kind : std::uint8_t { leaf, asid, global, unknown };
-
-        static std::size_t native_link_base_offset(const native_link_site& site,
-                                                   std::size_t record) noexcept {
-            return record == 0 ? site.patch_target_base_off
-                : site.cache_table_off + (record - 1) * native_link_cache_entry_bytes + 8;
-        }
-
-        static std::size_t& native_link_index_position(native_link_target_scope& scope,
-                                                       native_link_index_kind kind) noexcept {
-            switch (kind) {
-            case native_link_index_kind::leaf: return scope.leaf_index_pos;
-            case native_link_index_kind::asid: return scope.asid_index_pos;
-            case native_link_index_kind::global: return scope.global_index_pos;
-            case native_link_index_kind::unknown: return scope.unknown_index_pos;
-            }
-            return scope.leaf_index_pos;
-        }
-
-        static native_link_leaf_key native_link_key(const native_link_target_scope& scope) noexcept {
-            if (scope.leaf_shift >= 63) return {0, scope.leaf_shift};
-            const auto mask = (std::uint64_t{1} << scope.leaf_shift) - 1;
-            return {scope.va & ~mask, scope.leaf_shift};
-        }
-
-        void set_moved_index_position(const native_link_record_ref& ref,
-                                      native_link_index_kind kind, std::size_t pos) noexcept {
-            if (!ref.owner || ref.site >= ref.owner->native_link_scopes.size() ||
-                ref.record >= native_link_target_slots)
-                return;
-            native_link_index_position(ref.owner->native_link_scopes[ref.site][ref.record], kind) = pos;
-        }
-
-        void erase_index_ref(std::vector<native_link_record_ref>& entries, std::size_t pos,
-                             native_link_index_kind kind) noexcept {
-            if (pos >= entries.size()) return;
-            const auto last = entries.size() - 1;
-            if (pos != last) {
-                entries[pos] = entries[last];
-                set_moved_index_position(entries[pos], kind, pos);
-            }
-            entries.pop_back();
-        }
-
-        void unregister_native_link_record(const native_link_record_ref& ref) noexcept {
-            if (!ref.owner || ref.site >= ref.owner->native_link_scopes.size() ||
-                ref.record >= native_link_target_slots)
-                return;
-            auto& scope = ref.owner->native_link_scopes[ref.site][ref.record];
-            if (scope.unknown_index_pos != native_link_target_scope::not_indexed) {
-                erase_index_ref(unknown_link_records_, scope.unknown_index_pos,
-                                native_link_index_kind::unknown);
-                scope.unknown_index_pos = native_link_target_scope::not_indexed;
-            }
-            if (scope.global_index_pos != native_link_target_scope::not_indexed) {
-                erase_index_ref(native_link_global_records_, scope.global_index_pos,
-                                native_link_index_kind::global);
-                scope.global_index_pos = native_link_target_scope::not_indexed;
-            }
-            if (scope.asid_index_pos != native_link_target_scope::not_indexed) {
-                const auto it = native_link_asid_index_.find(scope.asid);
-                if (it != native_link_asid_index_.end()) {
-                    erase_index_ref(it->second, scope.asid_index_pos, native_link_index_kind::asid);
-                    if (it->second.empty()) native_link_asid_index_.erase(it);
-                }
-                scope.asid_index_pos = native_link_target_scope::not_indexed;
-            }
-            if (scope.leaf_index_pos != native_link_target_scope::not_indexed) {
-                const auto it = native_link_leaf_index_.find(native_link_key(scope));
-                if (it != native_link_leaf_index_.end()) {
-                    erase_index_ref(it->second, scope.leaf_index_pos, native_link_index_kind::leaf);
-                    if (it->second.empty()) native_link_leaf_index_.erase(it);
-                }
-                scope.leaf_index_pos = native_link_target_scope::not_indexed;
-            }
-        }
-
-        void unregister_native_link_block(block& blk) noexcept {
-            for (std::size_t site = 0; site < blk.native_link_scopes.size(); ++site)
-                for (std::size_t record = 0; record < native_link_target_slots; ++record)
-                    unregister_native_link_record({&blk, site, record});
-        }
-
-        void register_native_link_record(const native_link_record_ref& ref) noexcept {
-            if (!native_link_index_valid_) return;
-            if (!ref.owner || ref.site >= ref.owner->native_links.size() ||
-                ref.site >= ref.owner->native_link_scopes.size() || ref.record >= native_link_target_slots)
-                return;
-            const auto& site = ref.owner->native_links[ref.site];
-            const auto off = native_link_base_offset(site, ref.record);
-            if (!ref.owner->code.valid() || !patch_field_in_bounds(off, ref.owner->code_used) ||
-                read_u64_le(ref.owner->code.rw + off) == 0)
-                return;
-            auto& scope = ref.owner->native_link_scopes[ref.site][ref.record];
-            try {
-                if (!scope.known ||
-                    (scope.translated && (scope.leaf_shift < 12 || scope.leaf_shift >= 63))) {
-                    scope.unknown_index_pos = unknown_link_records_.size();
-                    unknown_link_records_.push_back(ref);
-                } else if (scope.translated) {
-                    if (scope.global) {
-                        scope.global_index_pos = native_link_global_records_.size();
-                        native_link_global_records_.push_back(ref);
-                    } else {
-                        auto& asid_records = native_link_asid_index_[scope.asid];
-                        scope.asid_index_pos = asid_records.size();
-                        asid_records.push_back(ref);
-                    }
-                    const auto key = native_link_key(scope);
-                    auto& leaf_records = native_link_leaf_index_[key];
-                    scope.leaf_index_pos = leaf_records.size();
-                    leaf_records.push_back(ref);
-                }
-            } catch (...) {
-                native_link_index_valid_ = false;
-            }
-        }
-
-        void add_dirty_range(std::vector<native_link_dirty_range>& ranges, block* owner,
-                             std::size_t base_off) {
-            for (auto& range : ranges) {
-                if (range.owner == owner) {
-                    range.first = (std::min)(range.first, base_off);
-                    range.last = (std::max)(range.last, base_off + sizeof(std::uint64_t));
-                    return;
-                }
-            }
-            ranges.push_back({owner, base_off, base_off + sizeof(std::uint64_t)});
-        }
-
         static constexpr bool is_control_terminator_op(frontend::riscv::guest_op op) noexcept {
             using frontend::riscv::guest_op;
             return op == guest_op::branch || op == guest_op::jal || op == guest_op::jalr;
@@ -1017,12 +682,8 @@ namespace cvm2::jit {
                       "page code flags require lock-free byte atomics");
 
         void set_page_flag(std::size_t ppn, std::uint8_t value) noexcept {
-            auto flag = std::atomic_ref<std::uint8_t>(page_flags_[ppn]);
-            if (value != 0)
-                flag.fetch_or(page_flag_code, std::memory_order_relaxed);
-            else
-                flag.fetch_and(static_cast<std::uint8_t>(~page_flag_code),
-                               std::memory_order_relaxed);
+            std::atomic_ref<std::uint8_t>(page_flags_[ppn])
+                .store(value, std::memory_order_relaxed);
         }
 
         static void bump_generation(page_bucket& bucket) noexcept {
@@ -1137,18 +798,6 @@ namespace cvm2::jit {
                    std::size_t(off) + d.length <= 4096;
         }
         std::uint64_t next_link_version_ = 1;
-        static constexpr std::size_t native_link_unknown_limit = 4096;
-        std::unordered_map<native_link_leaf_key, std::vector<native_link_record_ref>,
-                           native_link_leaf_hash> native_link_leaf_index_;
-        std::unordered_map<std::uint16_t, std::vector<native_link_record_ref>> native_link_asid_index_;
-        std::vector<native_link_record_ref> native_link_global_records_;
-        std::vector<native_link_record_ref> unknown_link_records_;
-        // Reused buffers keep scoped SFENCEs allocation-free after warm-up.
-        std::vector<native_link_record_ref> native_link_candidates_;
-        std::vector<native_link_dirty_range> native_link_dirty_ranges_;
-        // Once index allocation/metadata consistency fails, keep the conservative
-        // all-link fallback permanently; partial indexes cannot prove completeness.
-        bool native_link_index_valid_ = true;
     };
 
 } // namespace cvm2::jit

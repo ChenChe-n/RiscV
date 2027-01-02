@@ -102,33 +102,9 @@
     snapshot grows by 8 B (40→48 B). `jit_run_context` appends one 8-byte ID at
     offset 184, preserving earlier offsets. The resident context registry is
     6,192 B (256×24 B plus metadata); plain bare/no-PMP `memory<rv32i>` remains
-    72 B. The bounded SFENCE observer state adds one 16-byte shared pointer to
-    paged memory; T4's walk-observer bridge adds another 16 bytes. T3 carries
-    the original leaf shift through interpreter TLB entries and Sv39 fast slots.
-    Generated `va_table::entry` remains 48 bytes; its leaf shifts live in a
-    parallel host-only sidecar synchronized on insert, overwrite, invalidation,
-    clear, and move. MinGW GNU 14.2 measures
-    `sizeof(memory<rv32i, sv32>) == 6,352 B`,
-    `sizeof(memory<rv64i, sv39>) == 7,160 B`, and the Sv39 S/U configuration
-    at 7,584 B. The protected bare `memory<rv64i, mode_s>` remains 6,688 B.
-    A VA-scoped fence matches each cached entry against the VA aligned to that
-    entry's original leaf size, invalidating every 4 KiB fragment of the selected
-    superpage while retaining other leaves inside the maximum-range window.
-    Missing or inconsistent leaf metadata fails closed to a global epoch bump;
-    `CTXDIAG sfence_leaf_metadata_fallbacks` counts this case. All-VA scopes do
-    not need leaf metadata.
-    T4's authoritative PT bitmap uses one byte per physical 4 KiB page;
-    per-JIT mirrors reuse the existing page-code flag byte. Tracking is default
-    off and is enabled explicitly with `jit.enable_page_table_write_tracking()`
-    before the first guest step or page walk. Unknown state is sticky and keeps
-    global fences conservative; disabling an active interval also makes it
-    unknown, so callers must create a new memory/JIT to re-enable safely.
-    `CTXDIAG` reports actual SFENCE translation-version bumps, while T4's
-    `page_table_tracking_counters()` reports clean elisions and the causes of
-    forced global bumps. Dirty/unknown scoped fallbacks happen before T3's
-    scoped observer notification, so both counter snapshots are needed when
-    measuring T4.
-    Generated load/store paths add context-ID load/check and hash work;
+    72 B. MinGW GNU 14.2 measured `sizeof(memory<rv64i, sv39>) == 7,000 B`,
+    `sizeof(memory<rv64i, mode_s>) == 6,688 B`, and the Sv39 S/U configuration
+    at 7,424 B. Generated load/store paths add context-ID load/check and hash work;
     native links add two full-width tag comparisons. Code-size impact is therefore
     per emitted load/store or native-link site, while the exact emitted byte delta
     depends on backend encoding and link-cache mode.

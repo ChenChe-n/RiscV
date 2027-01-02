@@ -118,18 +118,21 @@ if(UNIX)
         set_tests_properties(integration.host.terminal_pty PROPERTIES LABELS "integration;host")
     endif()
 endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND Python3_Interpreter_FOUND)
-    add_executable(terminal_guest_bridge_probe
-        ${CMAKE_SOURCE_DIR}/examples/linux-console/guest-bridge/cvm-serial-pty.c)
-    target_compile_options(terminal_guest_bridge_probe PRIVATE -Wall -Wextra -Werror)
-    add_test(NAME integration.host.terminal_guest_bridge
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal/bridge_test.py
-                $<TARGET_FILE:terminal_guest_bridge_probe>)
-    add_test(NAME integration.host.terminal_guest_bridge_python
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal/bridge_test.py
-                ${CMAKE_SOURCE_DIR}/examples/linux-console/guest-bridge/cvm-serial-pty.py)
-    set_tests_properties(integration.host.terminal_guest_bridge PROPERTIES LABELS "integration;host")
-    set_tests_properties(integration.host.terminal_guest_bridge_python PROPERTIES LABELS "integration;host")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_executable(terminal_guest_bridge_probe
+            ${CMAKE_SOURCE_DIR}/examples/linux-console/guest-bridge/cvm-serial-pty.c)
+        target_compile_options(terminal_guest_bridge_probe PRIVATE -Wall -Wextra -Werror)
+        add_test(NAME integration.host.terminal_guest_bridge
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal/bridge_test.py
+                    $<TARGET_FILE:terminal_guest_bridge_probe>)
+        add_test(NAME integration.host.terminal_guest_bridge_python
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal/bridge_test.py
+                    ${CMAKE_SOURCE_DIR}/examples/linux-console/guest-bridge/cvm-serial-pty.py)
+        set_tests_properties(integration.host.terminal_guest_bridge integration.host.terminal_guest_bridge_python
+            PROPERTIES LABELS "integration;host")
+    endif()
 endif()
 # ---- 部件级：需要交叉工具链编译裸机客户机 ----
 cvm_test(virtio integration/guest integration guest)
@@ -200,12 +203,6 @@ set_property(GLOBAL APPEND PROPERTY CVM_UNIT_TEST_TARGETS jit_vm)
 set_property(GLOBAL APPEND PROPERTY CVM_UNIT_JIT_TARGETS jit_vm)
 set_tests_properties(unit.jit.vm PROPERTIES LABELS "unit" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} SKIP_RETURN_CODE 77)
 
-# Explicit-only opt-in counter snapshot console; not part of ALL or CTest.
-add_executable(context_diag_dump benchmark/context_diag_dump.cpp)
-target_link_libraries(context_diag_dump PRIVATE cvm cvm_test_flags cvm_jit_platform)
-include(benchmark/context_diag_console.cmake)
-include(benchmark/context_storm_console.cmake)
-
 cvm_jit_test(alu unit/jit/arch/x86_64/alu.cpp)
 cvm_jit_test(shift unit/jit/arch/x86_64/shift.cpp)
 cvm_jit_test(upper unit/jit/arch/x86_64/upper.cpp)
@@ -239,8 +236,6 @@ cvm_jit_test(riscv_vm_runtime unit/jit/arch/riscv/vm_runtime.cpp)
 cvm_jit_test(control_fast_path unit/jit/control/fast_path.cpp)
 cvm_jit_test(control_system unit/jit/control/system.cpp)
 cvm_jit_test(control_context_reuse unit/jit/control/context_reuse.cpp)
-cvm_jit_test(control_context_diag unit/jit/control/context_diag.cpp)
-cvm_jit_test(control_context_storm unit/jit/control/context_storm.cpp)
 cvm_jit_test(frontend_decode_cload unit/jit/frontend/decode_cload.cpp)
 cvm_jit_test(x64_cload_store unit/jit/arch/x86_64/cload_store.cpp)
 cvm_jit_test(riscv_cload_store unit/jit/arch/riscv/cload_store_test.cpp)
@@ -256,6 +251,9 @@ cvm_jit_test(control_fast_equiv unit/jit/control/control_fast_equiv.cpp)
 cvm_jit_test(x64_native_branch unit/jit/arch/x86_64/native_branch.cpp)
 cvm_jit_test(control_native_branch unit/jit/control/native_branch.cpp)
 cvm_jit_test(x64_nop_fence unit/jit/arch/x86_64/nop_fence.cpp)
+
+# Standalone context-storm throughput console used by the manual T5 runner.
+include(benchmark/context_storm_console.cmake)
 
 # Selective build entry points; these custom targets are deliberately not part
 # of ALL, so normal builds keep the existing target set and behavior.

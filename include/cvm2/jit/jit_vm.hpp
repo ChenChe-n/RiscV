@@ -60,7 +60,7 @@ namespace cvm2::jit {
 
         explicit jit_vm(std::uint64_t mem_size)
             : vm_(mem_size), allocator_(), cache_(allocator_),
-              pc_slots_(pc_slot_count), pc_slot_scopes_(pc_slot_count) {
+              pc_slots_(pc_slot_count) {
             // Generated stores consult this byte array to decide whether they
             // may continue in-block. Reserve entries for all guest RAM up front
             // so the pointer published into the run context stays valid.
@@ -74,15 +74,9 @@ namespace cvm2::jit {
             // subobjects and must not trigger spurious invalidations.
             hook_slot_ = register_write_hook_filtered(
                 this, &jit_vm::write_hook_thunk, vm_.mem().jit_source_id());
-            sfence_observer_ = vm_.mem().register_sfence_observer(
-                this, &jit_vm::sfence_observer_thunk);
-            pt_observer_ = vm_.mem().register_pt_observer(
-                this, &jit_vm::pt_observer_thunk);
             init_ctx();
         }
         ~jit_vm() {
-            pt_observer_.reset();
-            sfence_observer_.reset();
             if (hook_slot_ >= 0)
                 unregister_write_hook(hook_slot_);
         }
@@ -96,8 +90,7 @@ namespace cvm2::jit {
         /// subobject's address, so it must be re-registered on the new owner.
         jit_vm(jit_vm&& other)
             : vm_(std::move(other.vm_)), va_table_(std::move(other.va_table_)),
-              allocator_(), cache_(allocator_), pc_slots_(pc_slot_count),
-              pc_slot_scopes_(pc_slot_count), hook_slot_(-1),
+              allocator_(), cache_(allocator_), pc_slots_(pc_slot_count), hook_slot_(-1),
               jit_entries_(other.jit_entries_), jit_fallbacks_(other.jit_fallbacks_),
               tlb_mem_version_(other.tlb_mem_version_) {
             cache_.ensure_page_capacity(static_cast<std::size_t>((vm_.mem().size() >> 12) + 16));
@@ -110,15 +103,6 @@ namespace cvm2::jit {
             }
             hook_slot_ = register_write_hook_filtered(
                 this, &jit_vm::write_hook_thunk, vm_.mem().jit_source_id());
-            other.sfence_observer_.reset();
-            sfence_observer_ = vm_.mem().register_sfence_observer(
-                this, &jit_vm::sfence_observer_thunk);
-            other.pt_observer_.reset();
-            if constexpr (::cvm2::isa::has<::cvm2::isa::sv32, Ext...> ||
-                          ::cvm2::isa::has<::cvm2::isa::sv39, Ext...>)
-                vm_.mem().mark_page_table_tracking_unknown();
-            pt_observer_ = vm_.mem().register_pt_observer(
-                this, &jit_vm::pt_observer_thunk);
             // vm_ and the VA table just moved: refresh every pointer/size that
             // generated code reads from the run context.
             init_ctx();
@@ -177,8 +161,6 @@ namespace cvm2::jit {
                                                 pc0, 0, 0, 0, false);
                     return fallback_fetched(pc0, static_cast<std::uint32_t>(low32));
                 }
-                if constexpr (debug_t::has_context_diag)
-                    ++vm_.debug().context_diag.value.pc_slot_misses;
 
                 const auto guest_off = static_cast<std::uint16_t>(pc0 & 0xfff);
                 std::uint64_t pa_page = 0;
@@ -189,8 +171,6 @@ namespace cvm2::jit {
                               static_cast<std::uint8_t>(va_table::execute),
                               pa_page, host_page) &&
                     (b = cache_.find_fast(pa_page, guest_off, host_off)) != nullptr) {
-                    if constexpr (debug_t::has_context_diag)
-                        ++vm_.debug().context_diag.value.code_cache_hits;
                     const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
                     const auto t_off = b->tail_guest_offset;
                     const auto t_len = b->tail_length;
@@ -219,8 +199,6 @@ namespace cvm2::jit {
             std::size_t host_off = 0;
             block_t* b = cache_.find_fast(pa_page, guest_off, host_off);
             if (b != nullptr) {
-                if constexpr (debug_t::has_context_diag)
-                    ++vm_.debug().context_diag.value.code_cache_hits;
                 const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
                 const auto t_off = b->tail_guest_offset;
                 const auto t_len = b->tail_length;
@@ -314,7 +292,6 @@ namespace cvm2::jit {
                     if (eager == nullptr) {
                         return fallback(pc0);
                     }
-                    note_code_cache_create(mem_version);
                     b = eager;
                     const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
                     if (cache_.find_fast(pa_page, guest_off, host_off) == nullptr) {
@@ -350,22 +327,17 @@ namespace cvm2::jit {
                 }
             }
             if (found == nullptr) {
-                const auto before = cache_.blocks_created();
                 found = cache_.create(pa_page, guest_off, d,
                     offsetof(jit_run_context,va_page_base), offsetof(jit_run_context,guest_pc),
                     offsetof(jit_run_context,retired));
                 if (found == nullptr)
                     return fallback(pc0);
-                if (cache_.blocks_created() != before)
-                    note_code_cache_create(mem_version);
             }
             // Re-resolve to refresh the direct-mapped slot and pick up the
             // (possibly relocated) code slot's entry offset.
             b = cache_.find_fast(pa_page, guest_off, host_off);
             if (b == nullptr)
                 return fallback(pc0);
-            if constexpr (debug_t::has_context_diag)
-                ++vm_.debug().context_diag.value.code_cache_hits;
             const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
             const auto t_off = b->tail_guest_offset;
             const auto t_len = b->tail_length;
@@ -381,18 +353,6 @@ namespace cvm2::jit {
         const vm_t& inner() const noexcept { return vm_; }
         memory_t& mem() noexcept { return vm_.mem(); }
         const memory_t& mem() const noexcept { return vm_.mem(); }
-        /// Opt in to conservative PTE-page write tracking used to elide clean
-        /// global SFENCE.VMA epoch bumps. Call before the first guest step or
-        /// page walk: this API does not discover tables reached before tracking
-        /// starts. The default is disabled. Enabling advances the mapping epoch
-        /// and can fail closed if the tracker has become unknown. Once tracking
-        /// has been disabled after activation, it cannot be safely re-enabled
-        /// on this memory object.
-        bool enable_page_table_write_tracking(bool enabled = true) noexcept
-            requires (::cvm2::isa::has<::cvm2::isa::sv32, Ext...> ||
-                      ::cvm2::isa::has<::cvm2::isa::sv39, Ext...>) {
-            return vm_.mem().set_page_table_tracking_enabled(enabled);
-        }
         vio_t& io() noexcept { return vm_.io(); }
         debug_t& debug() noexcept { return vm_.debug(); }
         const debug_t& debug() const noexcept { return vm_.debug(); }
@@ -402,11 +362,6 @@ namespace cvm2::jit {
         cpu_t& cpu() noexcept { return vm_.cpu(); }
         const cpu_t& cpu() const noexcept { return vm_.cpu(); }
         void reset() noexcept {
-            if constexpr (::cvm2::isa::has<::cvm2::isa::sv32, Ext...> ||
-                          ::cvm2::isa::has<::cvm2::isa::sv39, Ext...>) {
-                vm_.mem().mark_page_table_tracking_unknown();
-                vm_.mem().invalidate_translation(typename memory_t::jit_sfence_scope{});
-            }
             vm_.reset();
             last_jit_valid_ = false;
             last_steps_ = 0;
@@ -450,21 +405,14 @@ namespace cvm2::jit {
         std::uint64_t jit_entries() const noexcept { return jit_entries_; }
         std::uint64_t jit_fallbacks() const noexcept { return jit_fallbacks_; }
         void set_jit_stop_pc(std::uint64_t pc) noexcept { ctx_.stop_pc = pc; }
-        void invalidate_write(std::uint64_t pa, std::uint64_t len, bool report_pt = true) {
-            if constexpr (::cvm2::isa::has<::cvm2::isa::sv32, Ext...> ||
-                          ::cvm2::isa::has<::cvm2::isa::sv39, Ext...>) {
-                if (report_pt)
-                    (void)vm_.mem().note_page_table_write(
-                        pa, len, ::cvm2::detail::memory::pt_write_source::jit_inline);
-            }
+        void invalidate_write(std::uint64_t pa, std::uint64_t len) {
             // The PC dispatch cache holds raw block pointers, so it must be
             // invalidated whenever a block can actually have been removed.
             const bool removed = cache_.invalidate_write(pa, len);
             const auto flags = cache_.page_code_flags();
             const std::size_t ppn = static_cast<std::size_t>(pa >> 12);
             const bool code_page = len != 0 && flags != nullptr &&
-                ppn < cache_.page_code_flag_count() &&
-                (flags[ppn] & code_cache<Backend>::page_flag_code) != 0;
+                ppn < cache_.page_code_flag_count() && flags[ppn] != 0;
             if (removed || code_page)
                 bump_code_epoch();
             last_jit_valid_ = false;
@@ -491,29 +439,16 @@ namespace cvm2::jit {
             std::uint64_t payload = 0;
         };
         static_assert(sizeof(pc_slot) == 48);
-        struct pc_slot_scope {
-            std::uint16_t asid = 0;
-            std::uint8_t leaf_shift = 0;
-            bool pte_global = false;
-            bool translated = false;
-            bool valid = false;
-        };
         static constexpr unsigned pc_slot_bits = 14;
         static constexpr std::size_t pc_slot_count = std::size_t{1} << pc_slot_bits;
 
         vm_t vm_;
-        ::cvm2::detail::memory::sfence_observer_handle sfence_observer_{};
-        ::cvm2::detail::memory::pt_observer_handle pt_observer_{};
         std::unique_ptr<std::uint8_t[]> force_code_flags_;  // all-ones flags: force conservative store exits while an LR/SC reservation is armed
         va_table va_table_{512};
         jit_code_allocator allocator_;
         code_cache<Backend> cache_;
         jit_run_context ctx_{};
         std::vector<pc_slot> pc_slots_;
-        // Keep translation identity separate from the dispatch record consumed
-        // on the hot path. Entries are refreshed whenever their PC slot is
-        // written and start empty after a JIT VM move, like pc_slots_.
-        std::vector<pc_slot_scope> pc_slot_scopes_;
         int hook_slot_ = -1;
         std::uint64_t last_steps_ = 0, last_total_steps_ = 0, jit_entries_ = 0, jit_fallbacks_ = 0;
         std::uint64_t last_retired_pc_ = 0, last_retired_pa_page_ = 0;
@@ -521,76 +456,8 @@ namespace cvm2::jit {
         std::uint8_t last_retired_len_ = 0;
         std::uint64_t tlb_mem_version_ = 0;
         std::uint64_t code_epoch_ = 1;
-        struct diag_create_tracker {
-            std::uint64_t last_version = 0;
-            bool seen = false;
-        };
-        struct no_diag_create_tracker {};
-        CVM_NO_UNIQUE_ADDRESS std::conditional_t<debug_t::has_context_diag,
-            diag_create_tracker, no_diag_create_tracker> diag_create_{};
         std::size_t va_mask_ = 255;
         bool last_jit_valid_ = false;
-
-        static bool sfence_observer_thunk(void* owner,
-                                          const typename memory_t::jit_sfence_scope& scope) noexcept {
-            return static_cast<jit_vm*>(owner)->invalidate_sfence_cache(scope);
-        }
-
-        static bool pt_observer_thunk(void* owner, std::uint64_t ppn) noexcept {
-            return static_cast<jit_vm*>(owner)->cache_.mark_pt_page(
-                static_cast<std::size_t>(ppn));
-        }
-
-        bool invalidate_sfence_cache(const typename memory_t::jit_sfence_scope& scope) noexcept {
-            if constexpr (debug_t::has_context_diag)
-                ++vm_.debug().context_diag.value.sfence_observer_callbacks;
-            bool exact = true;
-            for (std::size_t i = 0; i < pc_slots_.size(); ++i) {
-                auto& slot = pc_slots_[i];
-                if (slot.rx_tag == 0)
-                    continue;
-                const auto& metadata = pc_slot_scopes_[i];
-                if (!metadata.valid) {
-                    if (scope.va || scope.asid)
-                        exact = false;
-                    else {
-                        slot.rx_tag = 0;
-                        pc_slot_scopes_[i] = {};
-                    }
-                    continue;
-                }
-                if (!metadata.translated)
-                    continue; // bare identity mappings have no SFENCE translation state
-                if (metadata.pte_global) {
-                    if (!scope.include_global) continue;
-                } else if (scope.asid && metadata.asid != *scope.asid) {
-                    continue;
-                }
-                if (scope.va) {
-                    if (metadata.leaf_shift < 12 || metadata.leaf_shift >= 63) {
-                        exact = false;
-                        continue;
-                    }
-                    const auto mask = (std::uint64_t{1} << metadata.leaf_shift) - 1;
-                    if ((slot.pc & ~mask) != (*scope.va & ~mask))
-                        continue;
-                }
-                {
-                    slot.rx_tag = 0;
-                    pc_slot_scopes_[i] = {};
-                }
-            }
-            if (!va_table_.invalidate_scoped(scope.va, scope.asid, scope.include_global))
-                exact = false;
-            if (!exact) {
-                if constexpr (debug_t::has_context_diag)
-                    ++vm_.debug().context_diag.value.sfence_leaf_metadata_fallbacks;
-            }
-            cache_.invalidate_native_links_scoped(scope.va, scope.asid,
-                                                   scope.include_global,
-                                                   vm_.mem().jit_version());
-            return exact;
-        }
 #if defined(CVM_TEST_LAZY_TRANSLATION)
         bool eager_run_translation_ = false;
 #else
@@ -624,15 +491,13 @@ namespace cvm2::jit {
         void remember_block_entry(std::uint64_t pc0, std::uint64_t context_id,
                                   std::uint64_t mem_version,
                                   std::uint64_t rx, std::size_t host_off) noexcept {
-            const auto index = pc_slot_index(pc0, context_id);
-            pc_slot& slot = pc_slots_[index];
+            pc_slot& slot = pc_slots_[pc_slot_index(pc0, context_id)];
             slot.pc = pc0;
             slot.context_id = context_id;
             slot.mapping_epoch = mem_version;
             slot.code_epoch = code_epoch_;
             slot.rx_tag = rx;
             slot.payload = host_off;
-            remember_pc_scope(index, pc0, context_id);
         }
 
         void remember_non_jit(std::uint64_t pc0, std::uint64_t context_id,
@@ -640,28 +505,15 @@ namespace cvm2::jit {
                               std::uint64_t pa_page, std::uint32_t raw) noexcept {
             const std::size_t ppn = static_cast<std::size_t>(pa_page >> 12);
             const auto flags = cache_.page_code_flags();
-            if (flags == nullptr || ppn >= cache_.page_code_flag_count() ||
-                (flags[ppn] & code_cache<Backend>::page_flag_code) == 0)
+            if (flags != nullptr && ppn < cache_.page_code_flag_count() && flags[ppn] == 0)
                 return; // only cache raw words on pages that hold translated blocks
-            const auto index = pc_slot_index(pc0, context_id);
-            pc_slot& slot = pc_slots_[index];
+            pc_slot& slot = pc_slots_[pc_slot_index(pc0, context_id)];
             slot.pc = pc0;
             slot.context_id = context_id;
             slot.mapping_epoch = mem_version;
             slot.code_epoch = code_epoch_;
             slot.rx_tag = 1;
             slot.payload = raw;
-            remember_pc_scope(index, pc0, context_id);
-        }
-
-        void remember_pc_scope(std::size_t index, std::uint64_t pc0,
-                               std::uint64_t context_id) noexcept {
-            typename memory_t::jit_page_info info{};
-            if (vm_.mem().jit_query_page(pc0, info) && info.context_id == context_id)
-                pc_slot_scopes_[index] = {info.asid, info.leaf_shift, info.pte_global,
-                                          info.translated, true};
-            else
-                pc_slot_scopes_[index] = {};
         }
 
         /// Publish the run-context fields that depend only on stable object
@@ -705,17 +557,14 @@ namespace cvm2::jit {
         CVM_FORCE_INLINE bool lookup_va(std::uint64_t va, std::uint64_t context_id,
                                         std::uint64_t version,
                                         std::uint8_t required, std::uint64_t& pa_page,
-                                        std::byte*& host_page) noexcept {
+                                        std::byte*& host_page) const noexcept {
             const auto vpn = va >> 12;
             const auto& e = va_table_.data()[
                 static_cast<std::size_t>(vpn + context_id) & va_mask_];
             if (!e.valid || e.vpn != vpn || e.context_id != context_id ||
                 e.version != version ||
-                (e.permissions & required) != required || e.host_page == nullptr) {
-                if constexpr (debug_t::has_context_diag)
-                    ++vm_.debug().context_diag.value.jit_va_table_misses;
+                (e.permissions & required) != required || e.host_page == nullptr)
                 return false;
-            }
             pa_page = e.ppn << 12;
             host_page = e.host_page;
             return true;
@@ -812,8 +661,7 @@ namespace cvm2::jit {
             if (page.context_id != context_id || page.version != mem_version)
                 return false;
             va_table_.insert(pc0, page.pa_page, context_id, page.version,
-                             page.permissions, page.host_page, page.pte_global, page.asid,
-                             page.leaf_shift, !page.translated);
+                             page.permissions, page.host_page, page.pte_global);
             pa_page = page.pa_page;
             host_page = page.host_page;
             return true;
@@ -852,8 +700,7 @@ namespace cvm2::jit {
             if (info.context_id != context_id || info.version != version)
                 return false;
             va_table_.insert(ea, info.pa_page, context_id, info.version, info.permissions,
-                             info.host_page, info.pte_global, info.asid, info.leaf_shift,
-                             !info.translated);
+                             info.host_page, info.pte_global);
             return true;
         }
 
@@ -878,8 +725,7 @@ namespace cvm2::jit {
             if (info.context_id != context_id || info.version != version)
                 return false;
             va_table_.insert(ea, info.pa_page, context_id, info.version, info.permissions,
-                             info.host_page, info.pte_global, info.asid, info.leaf_shift,
-                             !info.translated);
+                             info.host_page, info.pte_global);
             return true;
         }
 
@@ -947,7 +793,7 @@ namespace cvm2::jit {
         }
 
         static void write_hook_thunk(void* p, std::uint64_t pa, std::uint64_t len) noexcept {
-            static_cast<jit_vm*>(p)->invalidate_write(pa, len, false);
+            static_cast<jit_vm*>(p)->invalidate_write(pa, len);
         }
 
         static std::uint64_t system_thunk_static(void* self, std::uint32_t raw,
@@ -1071,8 +917,6 @@ namespace cvm2::jit {
             if (ctx_.exit_reason == exit_system_trap &&
                 static_cast<std::uint64_t>(vm_.pc()) == ctx_.guest_pc) [[unlikely]] {
                 ++jit_fallbacks_;
-                if constexpr (debug_t::has_context_diag)
-                    ++vm_.debug().context_diag.value.system_csr_fallbacks;
                 last_jit_valid_ = false;
                 const auto before = interpreter_retired();
                 auto t = vm_.jit_step_fetched(ctx_.system_raw);
@@ -1105,8 +949,6 @@ namespace cvm2::jit {
         }
 
         CVM_NOINLINE trap_ptr resolve_native_link_miss() {
-            if constexpr (debug_t::has_context_diag)
-                ++vm_.debug().context_diag.value.native_link_resolver_entries;
             // The branch/jump already retired inside JIT machine code. Per exact
             // instruction semantics, never execute target instructions (or deliver
             // target fetch page faults) inside this same m.step() call: patch the
@@ -1130,41 +972,11 @@ namespace cvm2::jit {
                 if constexpr (requires(code_cache<Backend>& c) {
                     c.relink_native_link(std::uint64_t{}, std::uint64_t{}, std::uint64_t{},
                                          std::uint64_t{}, std::uint64_t{}, std::uint64_t{},
-                                         std::uint64_t{}, native_link_target_scope{});
+                                         std::uint64_t{});
                 }) {
-                    native_link_target_scope target_scope{};
-                    const auto vpn = target_va >> 12;
-                    const auto table_index =
-                        static_cast<std::size_t>(vpn + context_id) & va_mask_;
-                    const auto& entry = va_table_.data()[table_index];
-                    if (entry.valid && entry.vpn == vpn && entry.context_id == context_id &&
-                        entry.version == mapping_epoch) {
-                        target_scope.va = target_va;
-                        target_scope.asid = entry.asid;
-                        target_scope.leaf_shift = va_table_.leaf_shift_at(table_index);
-                        target_scope.global = entry.pte_global;
-                        target_scope.translated = !va_table_.identity_at(table_index);
-                        target_scope.known = true;
-                    } else {
-                        typename memory_t::jit_page_info page{};
-                        if (vm_.mem().jit_query_page(target_va, page) &&
-                            page.context_id == context_id && page.version == mapping_epoch &&
-                            (page.pa_page & ~std::uint64_t{0xfff}) == target_pa_page) {
-                            target_scope.va = target_va;
-                            target_scope.asid = page.asid;
-                            target_scope.leaf_shift = page.leaf_shift;
-                            target_scope.global = page.pte_global;
-                            target_scope.translated = page.translated;
-                            target_scope.known = true;
-                        }
-                    }
-                    const bool relinked = cache_.relink_native_link(
-                        src_pa, src_block_id, slot_id, target_va, target_pa_page,
-                        context_id, mapping_epoch, target_scope);
-                    if constexpr (debug_t::has_context_diag) {
-                        if (relinked) ++vm_.debug().context_diag.value.native_link_relinks;
-                        else ++vm_.debug().context_diag.value.native_link_relink_failures;
-                    }
+                    (void)cache_.relink_native_link(src_pa, src_block_id, slot_id,
+                                                    target_va, target_pa_page, context_id,
+                                                    mapping_epoch);
                 }
             }
             return nullptr;
@@ -1182,9 +994,6 @@ namespace cvm2::jit {
 
         CVM_FORCE_INLINE trap_ptr fallback_fetched(std::uint64_t, std::uint32_t raw) {
             ++jit_fallbacks_;
-            if constexpr (debug_t::has_context_diag)
-                if ((raw & 0x7fu) == 0x73u)
-                    ++vm_.debug().context_diag.value.system_csr_fallbacks;
             last_jit_valid_ = false;
             last_steps_ = 0;
             const std::uint64_t before = interpreter_retired();
@@ -1195,17 +1004,6 @@ namespace cvm2::jit {
             }
             last_total_steps_ = interpreter_step_count(before, t);
             return t;
-        }
-
-        void note_code_cache_create(std::uint64_t version) noexcept {
-            if constexpr (debug_t::has_context_diag) {
-                auto& s = vm_.debug().context_diag.value;
-                ++s.code_cache_creates;
-                if (diag_create_.seen && diag_create_.last_version != version)
-                    ++s.code_cache_creations_after_version_change;
-                diag_create_.seen = true;
-                diag_create_.last_version = version;
-            }
         }
     };
 
