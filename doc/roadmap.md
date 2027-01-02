@@ -33,17 +33,7 @@ GCC 构建下引导链已越过 OpenSBI、U-Boot(EFI)、GRUB、内核 6.12、
 initramfs、根分区挂载（EXT4，remount r/w）与 systemd，全程零用户态崩溃。
 验收用 examples/linux-console/console 的事件驱动剧本；历史诊断日志归档在 `out/archive/legacy-disks/`。
 
-用户态这一端已经走到标准登录：serial-getty@ttyS0 起得来，
-`localhost login:` 提示符出现，multi-user 与 graphical 目标都到达，一个
-失败单元都没有。前提是给引导参数放宽设备超时——设备单元本身是好的，
-udev 数据库、by-partuuid 链接、sysfs 里的 uevent 全部齐全，PID1 也确实在
-逐条处理 uevent（日志里 "Got 'add' action" 一条不少，晚到的重放还能把它们
-全部置成 plugged）。真正的原因是墙钟：解释器跑到产出设备事件之前，
-systemd 那九十秒的就绪等待已经判超时。同一块盘、同一条固件链在 qemu 上
-秒级完成、没有一次超时，差分把这一点钉住了。
-
-要拿掉「放宽超时」这个前提，只有把步率做上去一条路。短期不必再往 udev 与
-设备模型里找缺陷，那条线上已经没有缺陷。
+登录服务与设备等待参数由引导盘适配策略决定，详见[引导盘适配](disk.md)。本路线图不把旧的超时排障过程当作当前启动约定。
 
 状态使能寄存器、安全配置与计数抑制已经收尾：本机没有可选状态，那几组
 寄存器按只写合法值的规则读作零；STCE、定时器比较值的两级位宽视图与

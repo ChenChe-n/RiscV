@@ -645,6 +645,22 @@ namespace cvm2::jit::frontend::riscv {
             return d;
         };
 
+        // Keep the SYSTEM fast path deliberately narrow: only RV64 supervisor
+        // configurations with Zicsr/Sv39 can execute these translation-context
+        // operations. Every other CSR/system instruction stays interpreted.
+        if constexpr (::cvm2::isa::has<::cvm2::isa::rv64i, Ext...> &&
+                      ::cvm2::isa::has<::cvm2::isa::mode_s, Ext...> &&
+                      ::cvm2::isa::has<::cvm2::isa::sv39, Ext...> &&
+                      ::cvm2::isa::has<::cvm2::isa::zicsr, Ext...>) {
+            if (major == 0x73) {
+                if (rd == 0 && (inst & 0xfe00707fu) == 0x12000073u)
+                    return set_helper(guest_op::sfence_vma);
+                if ((inst >> 20) == 0x180u && rd == 0 &&
+                    (funct3 == 1 || funct3 == 5))
+                    return set_helper(guest_op::satp_write);
+            }
+        }
+
         if constexpr (::cvm2::isa::has<::cvm2::isa::m, Ext...>) {
             if (major == 0x33 && funct7 == 0x01) {
                 switch (funct3) {

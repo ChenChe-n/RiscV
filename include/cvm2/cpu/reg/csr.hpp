@@ -556,6 +556,10 @@ namespace cvm2::detail::reg {
                 case csr_addr::satp:
                     if (level_ == static_cast<std::uint8_t>(mode_s) && tvm())
                         return false;
+                    // Unsupported MODE makes the entire write have no effect.
+                    // Do not partially retain the new ASID or PPN.
+                    if (!satp_mode_supported(v))
+                        return true;
                     this->satp = satp_of(v);
                     return true;
                 default: break;
@@ -840,18 +844,31 @@ namespace cvm2::detail::reg {
         static constexpr std::uint64_t mip_wmask = irq_bits::msip |
             (HasS ? irq_bits::ssip : 0);
 
-        /// satp 的写入口：MODE 只接受「不翻译」与本机支持的那一档（RV64 是
-        /// Sv39 的 8，RV32 是 Sv32 的 1），其余编码收敛回不翻译——这是平台的取舍，
-        /// 与 UXL 硬连同理。ASID 未实现，因此不保留，位段只剩 MODE 与根页号
+        /// satp.MODE 仅支持 Bare 与本实现的分页模式。按规范，写入不支持的
+        /// MODE 时整个 CSR 写入无效果。ASIDLEN=16（RV64）/9（RV32），均完整保留。
+        static constexpr bool satp_mode_supported(std::uint64_t v) noexcept {
+            if constexpr (Xlen == 64) {
+                constexpr std::uint64_t mode_mask = 0xFull << 60;
+                constexpr std::uint64_t sv39_mode = 8ull << 60;
+                const std::uint64_t mode = v & mode_mask;
+                return mode == 0 || mode == sv39_mode;
+            } else {
+                // RV32 MODE is one bit: Bare=0 and Sv32=1 are both supported.
+                return true;
+            }
+        }
+
         static constexpr std::uint64_t satp_of(std::uint64_t v) noexcept {
             if constexpr (Xlen == 64) {
-                constexpr std::uint64_t mode_bits = 0xFull << 60;
-                constexpr std::uint64_t mode_on   = 8ull << 60;
-                const std::uint64_t     mode      = v & mode_bits;
-                return (mode == mode_on ? mode : 0) | (v & ((1ull << 44) - 1));
+                constexpr std::uint64_t mode_mask = 0xFull << 60;
+                constexpr std::uint64_t asid_mask = 0xFFFFull << 44;
+                constexpr std::uint64_t ppn_mask = (1ull << 44) - 1;
+                return v & (mode_mask | asid_mask | ppn_mask);
             } else {
-                constexpr std::uint64_t mode_on = 1ull << 31;
-                return (v & mode_on) | (v & ((1ull << 22) - 1));
+                constexpr std::uint64_t mode_mask = 1ull << 31;
+                constexpr std::uint64_t asid_mask = 0x1FFull << 22;
+                constexpr std::uint64_t ppn_mask = (1ull << 22) - 1;
+                return v & (mode_mask | asid_mask | ppn_mask);
             }
         }
 

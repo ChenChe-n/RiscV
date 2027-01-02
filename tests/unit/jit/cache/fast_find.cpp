@@ -165,6 +165,39 @@ CVMT_CASE(fast_find_page_empty_recreate_returns_new_block) {
           "the other old entry of the emptied page is still absent");
 }
 
+CVMT_CASE(fast_find_rewrite_churn_reclaims_retired_metadata) {
+    fixture f;
+    constexpr std::uint64_t pa = 0x9000;
+    constexpr std::size_t rewrites = 20'000;
+    std::uint64_t previous_id = 0;
+    std::size_t off = 0;
+
+    for (std::size_t i = 0; i < rewrites; ++i) {
+        auto* current = f.cache.create(pa, 0x20,
+            inst(4, static_cast<std::uint32_t>(i + 1)), 0, 8, 16);
+        check(current != nullptr, "rewrite creates current block");
+        check(current->block_id != previous_id, "recreated block receives a fresh identity");
+        check(f.cache.resident_blocks() == 1 && f.allocator.allocated_slots() == 1,
+              "only the current block owns metadata and a code slot");
+        check(f.cache.find_fast(pa, 0x20, off) == current && off == current->entry(0x20),
+              "fast index resolves the current rewrite");
+
+        previous_id = current->block_id;
+        check(f.cache.invalidate_write(pa + 0x20, 4), "rewrite invalidates prior block");
+        check(f.cache.resident_blocks() == 0 && f.allocator.allocated_slots() == 0,
+              "invalidation immediately releases the retired owner and code slot");
+        check(f.cache.find_fast(pa, 0x20, off) == nullptr,
+              "erased index entry cannot observe a destroyed or reused block");
+    }
+
+    auto* final = f.cache.create(pa, 0x20, inst(4, 0xFFFFu), 0, 8, 16);
+    check(final && final->block_id != previous_id &&
+          f.cache.find_fast(pa, 0x20, off) == final,
+          "final rewrite remains valid after sustained owner reclamation");
+    check(f.cache.resident_blocks() == 1 && f.allocator.allocated_slots() == 1,
+          "retained metadata is bounded by resident blocks after rewrite churn");
+}
+
 CVMT_CASE(fast_find_append_relocation_refreshes_mapping) {
     fixture f;
     auto* b = f.cache.create(0x8000, 0, inst(4, 1), 0, 8, 16);

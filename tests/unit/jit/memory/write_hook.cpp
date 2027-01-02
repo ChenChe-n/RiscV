@@ -351,8 +351,25 @@ namespace {
             // 宿主块写：成功按一个物理范围通知
             const std::uint8_t bytes[5] = {1, 2, 3, 4, 5};
             rec.clear();
+            const std::uint64_t before_public_write = mem.jit_version();
             check(!mem.write(0x3000, bytes, sizeof(bytes)), "write 成功");
             check_single(rec, 0x3000, sizeof(bytes), "write 通知整段物理范围");
+            check_eq(mem.jit_version(), before_public_write,
+                     "普通 public write 不推进 JIT 代数");
+            std::uint8_t readback[5]{};
+            check(!mem.read(0x3000, readback, sizeof(readback)), "write 后读回成功");
+            check(std::memcmp(readback, bytes, sizeof(bytes)) == 0, "write 数据可见");
+
+            // DMA 与 public data write 使用相同的失效语义。
+            rec.clear();
+            const std::uint64_t before_dma_write = mem.jit_version();
+            check(!mem.write_dma(0x3100, bytes, sizeof(bytes)), "write_dma 成功");
+            check_single(rec, 0x3100, sizeof(bytes), "write_dma 通知整段物理范围");
+            check_eq(mem.jit_version(), before_dma_write, "write_dma 不推进 JIT 代数");
+            std::memset(readback, 0, sizeof(readback));
+            check(!mem.read(0x3100, readback, sizeof(readback)), "write_dma 后读回成功");
+            check(std::memcmp(readback, bytes, sizeof(bytes)) == 0, "write_dma 数据可见");
+
             rec.clear();
             check(mem.write(0x1FFFC, bytes, 8) != nullptr, "越过上界的 write 报错");
             check(rec.events.empty(), "越界 write 不通知");
@@ -388,6 +405,18 @@ namespace {
             check(!mem.unmap(0x9000, rw_page.size()), "unmap 成功");
             check(rec.events.empty(), "unmap 不通知（没有写内存）");
             check(mem.jit_version() != before_unmap, "unmap 改进 jit_version");
+
+            rec.clear();
+            const std::uint64_t before_mapping_write = mem.jit_version();
+            check(!mem.write_mapping(0x3200, bytes, sizeof(bytes)), "write_mapping 成功");
+            check_single(rec, 0x3200, sizeof(bytes), "write_mapping 仍通知代码写范围");
+            check(mem.jit_version() != before_mapping_write,
+                  "write_mapping 推进翻译/JIT 代数");
+            const std::uint64_t before_failed_mapping_write = mem.jit_version();
+            check(mem.write_mapping(0x1FFFC, bytes, 8) != nullptr,
+                  "越界 write_mapping 报错");
+            check(mem.jit_version() != before_failed_mapping_write,
+                  "失败 write_mapping 仍按旧契约保守失效");
         }
         check_eq(cvm2::jit::active_write_hooks(), std::size_t{0}, "RAII 注销后回到基线");
 
@@ -414,18 +443,19 @@ namespace {
         }
 
         /// root=0x1000, L1=0x2000, L0=0x3000；VA 0x0000、0x1000、0x2000、0x3000 各有叶子
-        void install_sv39_tables(cvm2::memory<isa::rv64i, isa::sv39>& mem) {
-            mem.store_phys<std::uint64_t>(0x1000 + 0 * 8, table_pte(0x2000));
-            mem.store_phys<std::uint64_t>(0x2000 + 0 * 8, table_pte(0x3000));
+        template <class Mem>
+        void install_sv39_tables(Mem& mem) {
+            mem.template store_phys<std::uint64_t>(0x1000 + 0 * 8, table_pte(0x2000));
+            mem.template store_phys<std::uint64_t>(0x2000 + 0 * 8, table_pte(0x3000));
             // VA 0x0000 -> PA 0x7000（可写），VA 0x1000 -> PA 0x5000（可写）
             // VA 0x2000 -> PA 0x6000（只读），VA 0x3000 -> PA 0x5000（可写别名）
-            mem.store_phys<std::uint64_t>(0x3000 + 0 * 8,
+            mem.template store_phys<std::uint64_t>(0x3000 + 0 * 8,
                                           leaf_pte(0x7000, pte_v | pte_r | pte_w | pte_a | pte_d));
-            mem.store_phys<std::uint64_t>(0x3000 + 1 * 8,
+            mem.template store_phys<std::uint64_t>(0x3000 + 1 * 8,
                                           leaf_pte(0x5000, pte_v | pte_r | pte_w | pte_a | pte_d));
-            mem.store_phys<std::uint64_t>(0x3000 + 2 * 8,
+            mem.template store_phys<std::uint64_t>(0x3000 + 2 * 8,
                                           leaf_pte(0x6000, pte_v | pte_r | pte_a | pte_d));
-            mem.store_phys<std::uint64_t>(0x3000 + 3 * 8,
+            mem.template store_phys<std::uint64_t>(0x3000 + 3 * 8,
                                           leaf_pte(0x5000, pte_v | pte_r | pte_w | pte_a | pte_d));
         }
     } // namespace
@@ -500,31 +530,123 @@ namespace {
             check(rec.events.empty(), "越界 store_phys 不通知");
             check_eq(mem.jit_version(), version, "store_phys 不改进 jit_version");
 
-            // 宿主 write 成功按物理范围通知；只读块页上失败不通知
+            // 普通宿主 write 不改版本但成功按物理范围通知；只读块页上失败不通知。
             const std::uint8_t bytes[4] = {9, 8, 7, 6};
             rec.clear();
+            const auto before_host_write = mem.jit_version();
             check(!mem.write(0x7000, bytes, sizeof(bytes)), "write 成功");
             check_single(rec, 0x7000, sizeof(bytes), "write 通知物理范围");
+            check_eq(mem.jit_version(), before_host_write, "分页普通宿主写不推进版本");
             rec.clear();
             check(mem.write(0x8000, bytes, sizeof(bytes)) != nullptr, "只读块页上的 write 报错");
             check(rec.events.empty(), "只读块页上失败的 write 不通知");
 
-            // 上下文与栅栏变化必须改进版本（TLB 失效）
+            // Fence changes the global epoch; context changes select identity.
             const std::uint64_t before_bump = mem.jit_version();
             mem.bump_version();
             check(mem.jit_version() != before_bump, "bump_version 改进 jit_version");
             const std::uint64_t before_ctx = mem.jit_version();
+            const auto context_before = mem.jit_context_id();
             ctx.mxr = !ctx.mxr;
             mem.set_ctx(ctx);
-            check(mem.jit_version() != before_ctx, "set_ctx 改进 jit_version");
+            check(mem.jit_context_id() != context_before,
+                  "set_ctx permission change selects a distinct context ID");
+            check_eq(mem.jit_version(), before_ctx,
+                     "set_ctx permission change leaves the mapping epoch unchanged");
         }
         check_eq(cvm2::jit::active_write_hooks(), std::size_t{0}, "RAII 注销后回到基线");
+    }
+
+    CVMT_CASE(jit_write_hook_store_translation_uses_cached_phys) {
+        using cpu_t = cvm2::vcpu<isa::rv64i, isa::a, isa::sv39, isa::dbg_translate>;
+        using mem_t = cpu_t::memory_t;
+        using debug_t = cvm2::detail::debug::state<isa::rv64i, isa::a, isa::sv39,
+                                                   isa::dbg_translate>;
+        mem_t mem{0x20000};
+        debug_t debug{};
+        mem.set_debug(&debug);
+        install_sv39_tables(mem);
+        cvm2::detail::memory::mmu_ctx ctx{};
+        ctx.satp = (std::uint64_t{8} << 60) | 1;
+        ctx.set_level(cvm2::mode_s, cvm2::mode_s);
+        mem.set_ctx(ctx);
+
+        check(!mem.store<std::uint32_t>(0x1010, 0), "warm first cached writable translation");
+        check(mem.load<std::uint32_t>(0x1010).value == 0,
+              "populate the interpreter translation cache for the atomic precheck");
+        debug.translate.value = {};
+        auto atomic = mem.atomic_phys_of(0x1010, sizeof(std::uint32_t));
+        check(!atomic.err && atomic.pa == 0x5010,
+              "cached atomic translation returns the permission-checked PA");
+        check_eq(debug.translate.value.page_walks, std::uint64_t{0},
+                 "atomic store precheck reuses the interpreter translation cache");
+
+        cpu_t::regs_t regs{};
+        cpu_t::vio_t io{};
+        regs.x.st(5, 0x1010);
+        // LR.D x6,(x5): rd=6, rs1=5, funct3=011, funct5=00010.
+        constexpr std::uint32_t lr_d = (0x02u << 27) | (5u << 15) | (3u << 12) |
+                                       (6u << 7) | 0x2Fu;
+        debug.translate.value = {};
+        check(!cvm2::detail::exec::execute(cpu_t::inst_map, regs, mem, io, lr_d),
+              "LR.D executes through cached_phys_of");
+        check(mem.resv().valid() && mem.resv().block() == 0x5010,
+              "LR.D arms the reservation at the cached translated PA");
+        check_eq(debug.translate.value.page_walks, std::uint64_t{0},
+                 "LR.D uses the warmed interpreter translation entry");
+        regs.x.st(7, 0x8877'6655'4433'2211ull);
+        constexpr std::uint32_t sc_d = (0x03u << 27) | (7u << 20) | (5u << 15) |
+                                       (3u << 12) | (8u << 7) | 0x2Fu;
+        debug.translate.value = {};
+        check(!cvm2::detail::exec::execute(cpu_t::inst_map, regs, mem, io, sc_d),
+              "SC.D succeeds after cached LR.D");
+        check(regs.x.ld(8) == 0 && mem.resv().idle(), "SC.D commits and clears the reservation");
+        check_eq(debug.translate.value.page_walks, std::uint64_t{0},
+                 "SC.D store-side permission precheck reuses the translation entry");
+
+        recorder rec;
+        {
+            scoped_hook hook{&rec, &recorder::hook};
+            debug.translate.value = {};
+            mem.resv().arm(0x5010);
+            check(!mem.store<std::uint32_t>(0x1010, 0xAABB'CCDD),
+                  "active-hook store with an armed reservation succeeds");
+            check(mem.resv().idle(), "active-hook store clears the reservation");
+            check_single(rec, 0x5010, sizeof(std::uint32_t),
+                         "active-hook store notifies its translated physical range");
+            check_eq(debug.translate.value.page_walks, std::uint64_t{0},
+                     "reservation and post-store JIT notifications add no page walks");
+        }
+
+        check(!mem.store<std::uint32_t>(0x0FFE, 0), "warm first page of a cross-page store");
+        check(mem.load<std::uint16_t>(0x0FFE).value == 0,
+              "populate the first cross-page translation");
+        check(mem.load<std::uint16_t>(0x1000).value == 0,
+              "populate the tail cross-page translation");
+        debug.translate.value = {};
+        check(!mem.store<std::uint32_t>(0x0FFE, 0x1122'3344),
+              "cross-page store without hooks establishes the baseline walks");
+        const auto baseline_walks = debug.translate.value.page_walks;
+        rec.clear();
+        debug.translate.value = {};
+        {
+            scoped_hook hook{&rec, &recorder::hook};
+            check(!mem.store<std::uint32_t>(0x0FFE, 0x5566'7788),
+                  "cross-page active-hook store succeeds");
+            check(rec.events.size() == 2, "cross-page active-hook store sends two notifications");
+            check_eq(rec.events[0].pa, std::uint64_t{0x7FFE}, "cross-page first PA preserved");
+            check_eq(rec.events[0].len, std::uint64_t{2}, "cross-page first length preserved");
+            check_eq(rec.events[1].pa, std::uint64_t{0x5000}, "cross-page tail PA preserved");
+            check_eq(rec.events[1].len, std::uint64_t{2}, "cross-page tail length preserved");
+            check_eq(debug.translate.value.page_walks, baseline_walks,
+                     "write-hook translation adds no cross-page page walks");
+        }
     }
 
     // ---------------------------------------------------------------- 版本号语义
 
     CVMT_CASE(jit_write_hook_version) {
-        // 裸模式：普通数据写不改进版本；映射、宿主写才改进
+        // 裸模式：普通数据写不改进版本；映射与显式 mapping write 才改进。
         cvm2::memory<isa::rv32i> mem{0x20000};
         const std::uint64_t v0 = mem.jit_version();
         check(!mem.store<std::uint32_t>(0x100, 1), "store 成功");
@@ -539,7 +661,9 @@ namespace {
         check(mem.jit_version() != v0, "map_borrowed 改进 jit_version");
         const std::uint64_t v1 = mem.jit_version();
         check(!mem.write(0x100, data.data(), data.size()), "write 成功");
-        check(mem.jit_version() != v1, "宿主 write 改进 jit_version");
+        check_eq(mem.jit_version(), v1, "普通宿主 write 不改进 jit_version");
+        check(!mem.write_mapping(0x104, data.data(), data.size()), "write_mapping 成功");
+        check(mem.jit_version() != v1, "显式宿主 mapping write 改进 jit_version");
         const std::uint64_t v2 = mem.jit_version();
         check(!mem.unmap(0x4000, page.size()), "unmap 成功");
         check(mem.jit_version() != v2, "unmap 改进 jit_version");
@@ -554,8 +678,12 @@ namespace {
         guarded.pmp().set_cfg(0, static_cast<std::uint8_t>(pmp::r | pmp::w | pmp::x | pmp::a_napot));
         check(guarded.jit_version() != g1, "PMP 配置写改进 jit_version");
         const std::uint64_t g2 = guarded.jit_version();
+        const auto g2_context = guarded.jit_context_id();
         guarded.set_priv(cvm2::mode_s, cvm2::mode_s);
-        check(guarded.jit_version() != g2, "特权级变化改进 jit_version");
+        check(guarded.jit_context_id() != g2_context,
+              "特权级变化选择不同的 context ID");
+        check_eq(guarded.jit_version(), g2,
+                 "privilege identity changes do not conflate with mapping epoch");
 
         // 分页模式：上下文实际变化才改进版本（相同上下文 set_ctx 不重复失效）；bump_version 改进；普通写不改进
         cvm2::memory<isa::rv64i, isa::sv39> paged{0x20000};
@@ -565,11 +693,18 @@ namespace {
         check_eq(paged.jit_version(), p0, "相同上下文的 set_ctx 不重复改进 jit_version");
         ctx.satp = 1; // 分页根页表/模式改变（即使未映射到可用地址，代数学仍须作废）
         paged.set_ctx(ctx);
-        check(paged.jit_version() != p0, "satp 变化时 set_ctx 改进 jit_version");
+        check(paged.jit_context_id() != 1,
+              "satp change selects a distinct stable context ID");
+        check_eq(paged.jit_version(), p0,
+                 "satp context switch does not change global mapping epoch");
         const std::uint64_t p0s = paged.jit_version();
+        const auto p0s_context = paged.jit_context_id();
         ctx.sum = true; // SUM 权限位变化同样影响访问权限
         paged.set_ctx(ctx);
-        check(paged.jit_version() != p0s, "SUM 变化时 set_ctx 改进 jit_version");
+        check(paged.jit_context_id() != p0s_context,
+              "SUM change selects a distinct stable context ID");
+        check_eq(paged.jit_version(), p0s,
+                 "SUM context switch does not change global mapping epoch");
         const std::uint64_t p1 = paged.jit_version();
         paged.bump_version();
         check(paged.jit_version() != p1, "bump_version 改进 jit_version");
@@ -578,7 +713,9 @@ namespace {
         check_eq(paged.jit_version(), p2, "普通分页写不改进 jit_version");
         const std::uint64_t p3 = paged.jit_version();
         check(!paged.write(0x200, data.data(), data.size()), "分页配置 write 成功");
-        check(paged.jit_version() != p3, "分页配置宿主 write 改进 jit_version");
+        check_eq(paged.jit_version(), p3, "分页普通宿主 write 不改进 jit_version");
+        check(!paged.write_mapping(0x208, data.data(), data.size()), "分页 write_mapping 成功");
+        check(paged.jit_version() != p3, "分页宿主 mapping write 改进 jit_version");
     }
 
     // ---------------------------------------------------------------- 设备窗口（MMIO）

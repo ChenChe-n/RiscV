@@ -68,24 +68,46 @@ namespace {
             std::abort();
     }
 
-    double run(vm_t& vm) {
-        std::array<double, rounds> times{};
-        for (double& elapsed : times) {
+    template <class VM>
+    double run(VM& vm) {
+        struct sample { double seconds; std::uint64_t retired; };
+        std::array<sample, rounds> times{};
+        for (auto& result : times) {
             vm.regs().pc = code_base;
             vm.regs().x.st(5, 0);
             vm.regs().x.st(6, 0);
             const auto start = steady_clock::now();
-            for (std::uint64_t i = 0; i < ops; ++i)
-                if (vm.step())
-                    std::abort();
-            elapsed = std::chrono::duration<double>(steady_clock::now() - start).count();
+            std::uint64_t retired = 0;
+            if constexpr (requires { vm.last_total_steps(); }) {
+                // A JIT step can retire a whole block and continue through
+                // already-linked blocks. Budget guest instructions, not calls
+                // to step(), and use its exact retirement count.
+                while (retired < ops) {
+                    if (vm.step()) std::abort();
+                    const auto just_retired = vm.last_total_steps();
+                    if (just_retired == 0) std::abort();
+                    retired += just_retired;
+                }
+            } else {
+                for (std::uint64_t i = 0; i < ops; ++i)
+                    if (vm.step()) std::abort();
+                retired = ops;
+            }
+            const std::uint64_t full_loops = retired / 6;
+            const std::uint64_t remainder = retired % 6;
+            const std::uint64_t expected_x5 = full_loops + (remainder > 1 ? 1 : 0);
+            const std::uint64_t expected_x6 = full_loops + (remainder > 3 ? 1 : 0);
+            if (vm.regs().x.ld(5) != expected_x5 || vm.regs().x.ld(6) != expected_x6)
+                std::abort();
+            result.seconds = std::chrono::duration<double>(steady_clock::now() - start).count();
+            result.retired = retired;
             g_sink = vm.regs().x.ld(5) ^ vm.regs().x.ld(6);
         }
-        std::sort(times.begin(), times.end());
-        const std::uint64_t per_reg = (ops / 6) + (ops % 6 > 1 ? 1 : 0);
-        if (vm.regs().x.ld(5) != per_reg || vm.regs().x.ld(6) != ops / 6)
-            std::abort();
-        return static_cast<double>(ops) / times[times.size() / 2] / 1e6;
+        std::sort(times.begin(), times.end(), [](const sample& a, const sample& b) {
+            return a.seconds < b.seconds;
+        });
+        const auto& median = times[times.size() / 2];
+        return static_cast<double>(median.retired) / median.seconds / 1e6;
     }
 
 } // namespace

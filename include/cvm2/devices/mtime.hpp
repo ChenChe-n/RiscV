@@ -35,11 +35,10 @@ namespace cvm2 {
             return base_ + ::cvm2::detail::elapsed_ticks(epoch_);
         }
 
-        /// 摊薄采样：每步一次的定时器中断判定也问时基，把 vDSO 调用摊到
-        /// 每 refresh_every 次一次，两次刷新之间时基冻结。冻结窗口换算成
-        /// 时基格是误差上限——解释器 8M 步/s 下约 8µs ≈ 8 格，对毫秒级的
-        /// 软件定时器不可见。与 read 的分工：判定要的是「到点没有」，
-        /// 不在乎几微秒的迟到；读值要的是真值
+        /// 兼容用的摊薄采样视图：连续调用时每 refresh_every 次才刷新缓存，
+        /// 其余调用会返回上次采样值。定时器中断不使用此视图；机器已有
+        /// 按指令步数的外层节流，到采样点会通过 read() 直接比较实时值，
+        /// WFI 等待期间也必须及时看到到期。
         static constexpr unsigned refresh_every = 64;
 
         std::uint64_t sample() const noexcept {

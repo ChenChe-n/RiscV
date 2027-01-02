@@ -18,7 +18,7 @@ namespace cvm2::jit {
         // JIT load/store fast-path contract (appended; existing offsets unchanged):
         void* tlb_entries = nullptr;        // va_table::entry* contiguous array
         std::uint64_t tlb_count = 0;        // number of entries
-        std::uint64_t tlb_version = 0;      // expected memory version (mem().jit_version())
+        std::uint64_t tlb_version = 0;      // expected global mapping epoch
         std::uint64_t store_pa = 0;         // last inline store physical address
         std::uint64_t store_len = 0;        // last inline store byte count (0 = none)
         std::uint64_t entry_host = 0;       // absolute host address of target instruction body
@@ -39,6 +39,15 @@ namespace cvm2::jit {
         std::uint64_t stop_pc = 0xffffffffffffffffull; // run_until stop PC guard (~0 = disabled)
         std::uint64_t jalr_align_mask = 1;               // branch/jal/jalr target align mask (1 with C, 3 without C)
         std::uint64_t tlb_mask = 0;
+        // Appended after all established fields. Context identity is independent
+        // from tlb_version (the global mapping epoch).
+        std::uint64_t context_id = 1;
+        // Appended callback bridge for JIT SYSTEM operations. The helper returns
+        // 1 on success and 0 on a trap; trap paths have no architectural effects.
+        void* system_self = nullptr;
+        std::uint64_t (*system_fn)(void*, std::uint32_t, std::uint64_t,
+                                   std::uint64_t) noexcept = nullptr;
+        std::uint32_t system_raw = 0;
     };
     enum exit_reason : std::uint64_t {
         exit_block_end       = 0,
@@ -47,6 +56,8 @@ namespace cvm2::jit {
         exit_store_retired   = 3,
         exit_link_miss       = 4,   // native jump link miss/version/target mismatch (C++ relink/resume)
         exit_chain_budget    = 5,   // native chain budget or stop_pc boundary exit (guest_pc = next target VA)
+        exit_system          = 6,   // successful translation-context operation; dispatch next PC
+        exit_system_trap     = 7    // SYSTEM helper rejected instruction; deliver from fetched raw
     };
     static_assert(std::is_standard_layout_v<jit_run_context>);
     static_assert(offsetof(jit_run_context, x) == 0);
@@ -64,5 +75,9 @@ namespace cvm2::jit {
     static_assert(offsetof(jit_run_context, page_code_flags) == 96);
     static_assert(offsetof(jit_run_context, page_code_flag_count) == 104);
     static_assert(offsetof(jit_run_context, tlb_mask) == 176);
+    static_assert(offsetof(jit_run_context, context_id) == 184);
+    static_assert(offsetof(jit_run_context, system_self) == 192);
+    static_assert(offsetof(jit_run_context, system_fn) == 200);
+    static_assert(offsetof(jit_run_context, system_raw) == 208);
 
 } // namespace cvm2::jit

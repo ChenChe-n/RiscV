@@ -6,12 +6,16 @@
 #include "cvm2/jit/arch/riscv/translate/load_store.hpp"
 #include "cvm2/jit/arch/riscv/translate/word.hpp"
 #include "cvm2/jit/arch/riscv/translate/math_ext.hpp"
+#include "cvm2/jit/arch/riscv/translate/system.hpp"
 
 namespace cvm2::jit::riscv::translate {
     inline bool emit(emitter& e, const frontend::riscv::decoded_instruction& in) {
         using frontend::riscv::is_alu;
         using frontend::riscv::is_shift;
         using frontend::riscv::is_upper;
+        if (in.op == frontend::riscv::guest_op::satp_write ||
+            in.op == frontend::riscv::guest_op::sfence_vma)
+            return system(e, in);
         // Plan 3C helper ops (M / Zbb) are disjoint from the base integer
         // families; helper calls continue in-block after returning.
         if (frontend::riscv::is_math_helper(in.op)) return math_ext(e, in);

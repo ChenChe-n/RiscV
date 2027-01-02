@@ -8,9 +8,22 @@ namespace {
 
     CVMT_CASE(jit_va_table) {
         cvm2::jit::va_table table{2};
+        cvm2::jit::va_table spaces{2};
         std::byte pages[3][4096]{};
         std::uint64_t pa = 0;
         std::byte* host = nullptr;
+        spaces.insert(0x1234, 0x9000, 7, 1, cvm2::jit::va_table::read, pages[0]);
+        spaces.insert(0x1234, 0xA000, 8, 1, cvm2::jit::va_table::read, pages[1]);
+        check(spaces.lookup(0x1234, 7, 1, cvm2::jit::va_table::read, pa) && pa == 0x9000,
+              "same VPN in resident context A survives context B insertion");
+        check(spaces.lookup(0x1234, 8, 1, cvm2::jit::va_table::read, pa) && pa == 0xA000,
+              "same VPN in resident context B has its own translation slot");
+        spaces.insert(0x2234, 0x9000, 7, 1, cvm2::jit::va_table::read, pages[2]);
+        check(spaces.lookup(0x1234, 7, 1, cvm2::jit::va_table::read, pa) && pa == 0x9000,
+              "same-PA alias keeps its first VA tag");
+        check(spaces.lookup(0x2234, 7, 1, cvm2::jit::va_table::read, pa) && pa == 0x9000,
+              "same-PA alias keeps its distinct VA tag");
+
         table.insert(0x1234, 0x9000, 7, cvm2::jit::va_table::read | cvm2::jit::va_table::execute,
                      pages[0]);
         check(table.lookup(0x1abc, 7, cvm2::jit::va_table::read, pa, &host) &&
@@ -20,7 +33,7 @@ namespace {
         check(!table.lookup(0x1234, 7, cvm2::jit::va_table::write, pa), "permission mismatch misses");
 
         table.insert(0x3234, 0xA000, 7, cvm2::jit::va_table::read, pages[1]);
-        const auto index = (0x3234u >> 12) % table.size();
+        const auto index = ((0x3234u >> 12) + 0u) & table.mask();
         check(table.data()[index].load_ok && !table.data()[index].store_ok,
               "read-only mapping derives load/store fast-path bytes");
         check(!table.lookup(0x1234, 7, cvm2::jit::va_table::read, pa), "direct-map collision replaces entry");

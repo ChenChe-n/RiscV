@@ -26,19 +26,17 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
-#define NOMINMAX // 不许 windows.h 的 min/max 宏顶掉标准库的同名函数
+#define NOMINMAX
 #include <windows.h>
-#include <conio.h>
-#include <io.h>
 #else
-#include <poll.h>
-#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 #endif
 
 #include <chrono>
 #include <array>
+#include <csignal>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -52,6 +50,7 @@
 #include "cvm2/debug/debug.hpp"
 #include "cvm2/machine/dtb.hpp"
 #include "cvm2/host/nat.hpp"
+#include "terminal.hpp"
 #ifdef CVM_CONSOLE_JIT
 #    include "cvm2/jit/jit_vm.hpp"
 #    include <algorithm>
@@ -109,54 +108,6 @@ constexpr std::uint64_t kDynInfo   = 0x8006'0000ull;
 
 void put64(void* p, std::uint64_t v) { std::memcpy(p, &v, 8); }
 
-/// 终端原始模式守护：构造时进入，析构时恢复。Windows 用控制台模式位，
-/// POSIX 用 termios，两边都只做「按键即刻进客户机」这一件事
-struct raw_terminal {
-    explicit raw_terminal(bool on) : on_(on) {
-        if (!on_) {
-            return;
-        }
-#ifdef _WIN32
-        h_ = ::GetStdHandle(STD_INPUT_HANDLE);
-        if (h_ == INVALID_HANDLE_VALUE || !::GetConsoleMode(h_, &saved_)) {
-            on_ = false;
-            return;
-        }
-        DWORD raw = saved_;
-        raw &= ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
-        ::SetConsoleMode(h_, raw);
-#else
-        if (tcgetattr(0, &saved_) != 0) {
-            on_ = false;
-            return;
-        }
-        termios raw = saved_;
-        raw.c_lflag &= ~(ICANON | ECHO | ISIG); // 关行缓冲、回显与信号
-        raw.c_iflag &= ~(IXON | ICRNL);         // 关流控与回车转换
-        raw.c_oflag &= ~(ONLCR);                // 客户机的 \n\r 自己管
-        raw.c_cc[VMIN] = 0;
-        raw.c_cc[VTIME] = 0;
-        tcsetattr(0, TCSANOW, &raw);
-#endif
-    }
-    ~raw_terminal() {
-        if (!on_)
-            return;
-#ifdef _WIN32
-        ::SetConsoleMode(h_, saved_);
-#else
-        tcsetattr(0, TCSANOW, &saved_);
-#endif
-    }
-    bool on_;
-#ifdef _WIN32
-    HANDLE h_     = nullptr;
-    DWORD  saved_ = 0;
-#else
-    struct termios saved_ = {};
-#endif
-};
-
 /// 串口输出滚动窗口。喂入剧本靠它判断「要等的东西到了没有」——
 /// 必须看客户机真实发出来的字节，而不是宿主墙钟：解释执行的进度
 /// 随负载漂移，按秒数猜提示符迟早错位。未启用剧本时它只占一块
@@ -166,14 +117,17 @@ constexpr std::size_t tx_window_keep = 8192;
 
 /// 文件输出通道：CVM_CONSOLE_FILEOUT 指定的日志文件，nullptr 即未启用
 std::FILE* file_out = nullptr;
+volatile std::sig_atomic_t console_stop_signal = 0;
+void request_console_stop(int signal_number) { console_stop_signal = signal_number; }
+/// Raw UART is kept in FILEOUT/FEED; only the private readiness DCS is hidden
+/// from the human terminal. The bytes are parsed incrementally across UART
+/// callbacks, so a split marker never leaks a partial escape sequence.
+cvm2::console::ready_filter uart_ready_filter;
 
 /// 发送回调：客户机每写一个字节就落一个到 stdout；启用文件输出时
 /// 同步追加进日志，逐行冲刷。不带换行的提示符不会触发逐行冲刷，
 /// 主循环每轮结束还会再落一次盘，外部异步写入方才能看到它。
 void uart_to_stdout(void*, char c) {
-    std::fputc(c, stdout);
-    if (c == '\n')
-        std::fflush(stdout);
     if (file_out != nullptr) {
         std::fputc(c, file_out);
         if (c == '\n')
@@ -182,6 +136,11 @@ void uart_to_stdout(void*, char c) {
     tx_window.push_back(c);
     if (tx_window.size() > tx_window_keep)
         tx_window.erase(0, tx_window.size() - tx_window_keep);
+    const auto filtered = uart_ready_filter.push(c);
+    if (!filtered.display.empty()) {
+        std::fwrite(filtered.display.data(), 1, filtered.display.size(), stdout);
+        std::fflush(stdout);
+    }
 }
 
 /// 剧本里的一段：等 wait 出现在串口输出里，再把 send 送进客户机。
@@ -451,12 +410,13 @@ int main(int argc, char** argv) {
     if (file_in != nullptr && *file_in == '\0')
         file_in = nullptr;
 
-#ifdef _WIN32
-    raw_terminal raw{::_isatty(::_fileno(stdin)) != 0};
-#else
-    raw_terminal raw{isatty(0) != 0};
+    cvm2::console::terminal host_terminal;
+    std::signal(SIGINT, request_console_stop);
+    std::signal(SIGTERM, request_console_stop);
+#ifndef _WIN32
+    std::signal(SIGHUP, request_console_stop);
 #endif
-    if (raw.on_)
+    if (host_terminal.interactive())
         std::printf("== cvm 串口控制台（Ctrl-A X 退出）==\r\n");
     std::fflush(stdout);
 
@@ -503,6 +463,7 @@ int main(int argc, char** argv) {
     // stdin 读到 EOF（重定向 /dev/null 之类）后不再轮询，否则每次主
     // 循环都在对永远就绪的描述符空转
     bool stdin_eof = false;
+    std::optional<cvm2::console::terminal_size> last_sent_size;
 
     // 主循环：跑一段 → 抽输入 → 看退出键。poll 的零超时让宿主
     // 不忙等；模拟本身在单线程里交替推进
@@ -510,7 +471,7 @@ int main(int argc, char** argv) {
     bool     ctrl_a = false;
     long long total = 0;
 
-    while (!quit) {
+    while (!quit && console_stop_signal == 0) {
         // 跑 100 万步（约几十毫秒），期间输出经回调直上屏幕
         auto rep = cvm2::debug::run_until(m, 0xdead'beef'0000'0000ull, run_chunk);
         total += rep.steps;
@@ -545,23 +506,18 @@ int main(int argc, char** argv) {
         if (m.waiting()) {
             ++idle_total;
             const std::uint64_t slice_ns = idle_slice(m);
-#ifdef _WIN32
-            // 键盘由主循环末尾的非阻塞扫掠收走；这里只按定时器片睡，
-            // 延迟至多一个片（≤5ms），不必把控制台句柄接进等待原语
-            const std::uint64_t slice_ms = (slice_ns + 999'999ull) / 1'000'000ull;
-            ::Sleep(static_cast<DWORD>(slice_ms > 0 ? slice_ms : 1));
-#else
-            const timespec slice{static_cast<time_t>(slice_ns / 1'000'000'000ull),
-                                 static_cast<long>(slice_ns % 1'000'000'000ull)};
-            pollfd in{0, POLLIN, 0};
+            const auto slice_ms = static_cast<unsigned>((slice_ns + 999'999ull) / 1'000'000ull);
             if (stdin_eof) {
-                // 读端已 EOF：再 poll 它会永远就绪，只能按时间睡
-                nanosleep(&slice, nullptr);
-            } else {
-                // 定时器到点或键盘有键，先到先醒——键盘延迟不受这段睡眠影响
-                ppoll(&in, 1, &slice, nullptr);
-            }
+#ifdef _WIN32
+                ::Sleep(slice_ms ? slice_ms : 1);
+#else
+                const timespec slice{static_cast<time_t>(slice_ns / 1'000'000'000ull),
+                                     static_cast<long>(slice_ns % 1'000'000'000ull)};
+                while (nanosleep(&slice, nullptr) != 0 && errno == EINTR) {}
 #endif
+            } else {
+                host_terminal.wait_for_input(slice_ms ? slice_ms : 1);
+            }
             if (net_on) {
                 nat.tick(std::chrono::duration_cast<std::chrono::milliseconds>(
                              std::chrono::steady_clock::now() - net_t0).count());
@@ -748,39 +704,29 @@ int main(int argc, char** argv) {
                 }
                 uart.put_input(static_cast<std::uint8_t>(ch));
             };
-#ifdef _WIN32
-            while (!quit && ::_kbhit() != 0)
-                feed_key(static_cast<char>(::_getch()));
-#else
-            pollfd p{0, POLLIN, 0};
-            while (poll(&p, 1, 0) > 0) {
-                char buf[64];
-                ssize_t n = ::read(0, buf, sizeof buf);
-                if (n < 0)
-                    break;
-                if (n == 0) { // 输入端已关闭：此后不再看 stdin
-                    stdin_eof = true;
-                    break;
-                }
-                for (ssize_t k = 0; k < n; ++k) {
-                    feed_key(buf[k]);
-                    if (quit)
-                        break;
-                }
-                if (quit)
-                    break;
-                p = {0, POLLIN, 0};
+            for (unsigned sweep = 0; sweep < 8 && !quit; ++sweep) {
+                std::string bytes;
+                if (!host_terminal.read_available(bytes)) { stdin_eof = true; break; }
+                if (bytes.empty()) break;
+                for (char ch : bytes) { feed_key(ch); if (quit) break; }
             }
-#endif
         }
-        if (raw.on_)
-            std::fflush(stdout);
+        // A plain serial guest never emits this marker, so it receives no
+        // private packets. Once the bridge is ready, send initial and changed
+        // dimensions over UART; FILEIN remains an independent raw channel.
+        if (uart_ready_filter.ready()) {
+            if (auto size = host_terminal.size(); size && (!last_sent_size || *size != *last_sent_size)) {
+                for (char ch : cvm2::console::encode_resize(*size))
+                    uart.put_input(static_cast<std::uint8_t>(ch));
+                last_sent_size = size;
+            }
+        }
         // 提示符等无换行片段只在回调里写进 stdio 缓冲；每轮落盘，
         // 让经 FILEIN/FILEOUT 协作的外部进程能及时看见并回应
         if (file_out != nullptr)
             std::fflush(file_out);
     }
-    if (raw.on_)
+    if (host_terminal.interactive())
         std::printf("\r\n== 会话结束（%lld 步）==\r\n", total);
     if (file_out != nullptr) {
         const std::time_t t1 = std::time(nullptr);
@@ -802,5 +748,5 @@ int main(int argc, char** argv) {
         std::fflush(stderr);
     }
 #endif
-    return 0;
+    return console_stop_signal == 0 ? 0 : 128 + console_stop_signal;
 }

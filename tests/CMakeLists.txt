@@ -93,15 +93,47 @@ endforeach()
 foreach(t memory window)
     cvm_test(${t} unit/memory unit memory)
 endforeach()
-foreach(t mtime uart plic virtio_net rtc)
+foreach(t mtime uart plic virtio_blk virtio_net rtc)
     cvm_test(${t} unit/devices unit devices)
 endforeach()
 foreach(t dtb_isa combo)
     cvm_test(${t} unit/machine unit machine)
 endforeach()
-foreach(t nat)
+foreach(t nat timer_precision)
     cvm_test(${t} unit/host unit host)
 endforeach()
+target_link_libraries(timer_precision PRIVATE cvm_jit_platform)
+cvm_test(terminal unit/host unit host)
+target_sources(terminal PRIVATE ${CMAKE_SOURCE_DIR}/examples/linux-console/terminal.cpp)
+target_include_directories(terminal PRIVATE ${CMAKE_SOURCE_DIR}/examples/linux-console)
+if(UNIX)
+    add_executable(terminal_pty_probe integration/terminal/pty_probe.cpp
+        ${CMAKE_SOURCE_DIR}/examples/linux-console/terminal.cpp)
+    target_include_directories(terminal_pty_probe PRIVATE ${CMAKE_SOURCE_DIR}/examples/linux-console)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME integration.host.terminal_pty
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal/pty_test.py
+                    $<TARGET_FILE:terminal_pty_probe>)
+        set_tests_properties(integration.host.terminal_pty PROPERTIES LABELS "integration;host")
+    endif()
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_executable(terminal_guest_bridge_probe
+            ${CMAKE_SOURCE_DIR}/examples/linux-console/guest-bridge/cvm-serial-pty.c)
+        target_compile_options(terminal_guest_bridge_probe PRIVATE -Wall -Wextra -Werror)
+        add_test(NAME integration.host.terminal_guest_bridge
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal/bridge_test.py
+                    $<TARGET_FILE:terminal_guest_bridge_probe>)
+        add_test(NAME integration.host.terminal_guest_bridge_python
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal/bridge_test.py
+                    ${CMAKE_SOURCE_DIR}/examples/linux-console/guest-bridge/cvm-serial-pty.py)
+        set_tests_properties(integration.host.terminal_guest_bridge integration.host.terminal_guest_bridge_python
+            PROPERTIES LABELS "integration;host")
+    endif()
+endif()
 # ---- 部件级：需要交叉工具链编译裸机客户机 ----
 cvm_test(virtio integration/guest integration guest)
 cvm_test(sbi integration/guest integration guest)
@@ -190,6 +222,7 @@ cvm_jit_test(control_step_debug unit/jit/control/step_debug.cpp)
 cvm_jit_test(frontend_decode_c unit/jit/frontend/decode_c.cpp)
 cvm_jit_test(control_compressed unit/jit/control/compressed.cpp)
 cvm_jit_test(memory_write_hook unit/jit/memory/write_hook.cpp)
+cvm_jit_test(memory_context_token unit/jit/memory/context_token.cpp)
 cvm_jit_test(memory_msvc_layout unit/jit/memory/msvc_layout.cpp)
 cvm_jit_test(riscv_runtime unit/jit/arch/riscv/runtime.cpp)
 cvm_jit_test(riscv_load_store_runtime unit/jit/arch/riscv/load_store_runtime.cpp)
@@ -201,6 +234,8 @@ cvm_jit_test(riscv_word_golden unit/jit/arch/riscv/word_golden.cpp)
 cvm_jit_test(riscv_word_runtime unit/jit/arch/riscv/word_runtime.cpp)
 cvm_jit_test(riscv_vm_runtime unit/jit/arch/riscv/vm_runtime.cpp)
 cvm_jit_test(control_fast_path unit/jit/control/fast_path.cpp)
+cvm_jit_test(control_system unit/jit/control/system.cpp)
+cvm_jit_test(control_context_reuse unit/jit/control/context_reuse.cpp)
 cvm_jit_test(frontend_decode_cload unit/jit/frontend/decode_cload.cpp)
 cvm_jit_test(x64_cload_store unit/jit/arch/x86_64/cload_store.cpp)
 cvm_jit_test(riscv_cload_store unit/jit/arch/riscv/cload_store_test.cpp)
@@ -216,6 +251,9 @@ cvm_jit_test(control_fast_equiv unit/jit/control/control_fast_equiv.cpp)
 cvm_jit_test(x64_native_branch unit/jit/arch/x86_64/native_branch.cpp)
 cvm_jit_test(control_native_branch unit/jit/control/native_branch.cpp)
 cvm_jit_test(x64_nop_fence unit/jit/arch/x86_64/nop_fence.cpp)
+
+# Standalone context-storm throughput console used by the manual T5 runner.
+include(benchmark/context_storm_console.cmake)
 
 # Selective build entry points; these custom targets are deliberately not part
 # of ALL, so normal builds keep the existing target set and behavior.

@@ -16,6 +16,7 @@
 #include "cvm2/jit/control/context.hpp"
 #include "cvm2/jit/memory/va_table.hpp"
 #include "cvm2/jit/memory/write_hook.hpp"
+#include "cvm2/jit/control/system_helpers.hpp"
 
 namespace cvm2::jit {
 
@@ -131,11 +132,13 @@ namespace cvm2::jit {
                 if ((pc0 & 1) != 0 || (pc0 & 0xfff) > 4094) [[unlikely]]
                     return fallback(pc0);
 
-                // A mapping/permission/privilege change bumps mem().jit_version().
-                // Entries carry their resolved version, so old entries are lazily
-                // overwritten and fail both C++ and machine-code entry.version
-                // checks against mem_version; ctx_.tlb_version is updated below.
-                const std::uint64_t mem_version = vm_.mem().jit_version();
+                // Context identity and global mapping epoch are independent tags.
+                // Switching contexts can reuse resident PC/VA entries while any
+                // global mapping or PMP change invalidates every mapping epoch.
+                const std::uint64_t context_id = vm_.mem().jit_context_id();
+                const std::uint64_t mem_version =
+                    vm_.mem().jit_translation_stamp(context_id, pc0, false);
+                ctx_.context_id = context_id;
                 if (mem_version != tlb_mem_version_) [[unlikely]] {
                     tlb_mem_version_ = mem_version;
                     // Blocks built under the old mapping must not be extended:
@@ -146,17 +149,17 @@ namespace cvm2::jit {
                     ctx_.tlb_version = mem_version;
                 }
 
-                // 32-byte PC dispatch slot (two slots per 64B cache line).
-                // rx_tag: 0=empty, 1=negative non-JIT, else block code.rx base.
-                // ep_off: (epoch32 << 32) | (host_off for positive, raw word for negative).
-                pc_slot& cached = pc_slots_[pc_slot_index(pc0)];
-                const std::uint32_t ep32 = static_cast<std::uint32_t>(cached.ep_off >> 32);
+                // 48-byte PC dispatch slot with full context, mapping, and code
+                // epochs. rx_tag: 0=empty, 1=negative non-JIT, else block code.rx.
+                pc_slot& cached = pc_slots_[pc_slot_index(pc0, context_id)];
                 if (cached.rx_tag != 0 && cached.pc == pc0 &&
-                    cached.version == mem_version && ep32 == static_cast<std::uint32_t>(code_epoch_)) {
-                    const std::uint32_t low32 = static_cast<std::uint32_t>(cached.ep_off);
+                    cached.context_id == context_id && cached.mapping_epoch == mem_version &&
+                    cached.code_epoch == code_epoch_) {
+                    const std::uint64_t low32 = cached.payload;
                     if (cached.rx_tag != 1)
-                        return run_block_common(cached.rx_tag, low32, pc0, 0, 0, 0, false);
-                    return fallback_fetched(pc0, low32);
+                        return run_block_common(cached.rx_tag, static_cast<std::size_t>(low32),
+                                                pc0, 0, 0, 0, false);
+                    return fallback_fetched(pc0, static_cast<std::uint32_t>(low32));
                 }
 
                 const auto guest_off = static_cast<std::uint16_t>(pc0 & 0xfff);
@@ -164,31 +167,32 @@ namespace cvm2::jit {
                 std::byte* host_page = nullptr;
                 block_t* b = nullptr;
                 std::size_t host_off = 0;
-                if (lookup_va(pc0, mem_version,
+                if (lookup_va(pc0, context_id, mem_version,
                               static_cast<std::uint8_t>(va_table::execute),
                               pa_page, host_page) &&
                     (b = cache_.find_fast(pa_page, guest_off, host_off)) != nullptr) {
                     const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
                     const auto t_off = b->tail_guest_offset;
                     const auto t_len = b->tail_length;
-                    remember_block_entry(pc0, mem_version, rx, host_off);
+                    remember_block_entry(pc0, context_id, mem_version, rx, host_off);
                     return run_block_common(rx, host_off, pc0, pa_page, t_off, t_len, true);
                 }
-                return jit_step_slow(pc0, mem_version, pa_page, host_page);
+                return jit_step_slow(pc0, context_id, mem_version, pa_page, host_page);
             }
         }
 
         /// Cold path: a VA/code-cache miss, an untranslated block boundary, or a
         /// direct-mapped lookup miss. Kept out of line so the hot dispatch stays
         /// small and leaf-like.
-        CVM_NOINLINE trap_ptr jit_step_slow(std::uint64_t pc0, std::uint64_t mem_version,
+        CVM_NOINLINE trap_ptr jit_step_slow(std::uint64_t pc0, std::uint64_t context_id,
+                                             std::uint64_t mem_version,
                                              std::uint64_t pa_page, std::byte* host_page) {
             // A valid TLB entry at this memory version is reused (the
             // interpreter TLB contract keeps stale translations until a fence
             // bumps the version); only a miss/version mismatch walks the page
             // tables.
             if (host_page == nullptr &&
-                !resolve_code_page(pc0, mem_version, pa_page, host_page))
+                !resolve_code_page(pc0, context_id, mem_version, pa_page, host_page))
                 return fallback(pc0);
 
             const auto guest_off = static_cast<std::uint16_t>(pc0 & 0xfff);
@@ -198,7 +202,7 @@ namespace cvm2::jit {
                 const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
                 const auto t_off = b->tail_guest_offset;
                 const auto t_len = b->tail_length;
-                remember_block_entry(pc0, mem_version, rx, host_off);
+                remember_block_entry(pc0, context_id, mem_version, rx, host_off);
                 return run_block_common(rx, host_off, pc0, pa_page, t_off, t_len, true);
             }
 
@@ -224,17 +228,17 @@ namespace cvm2::jit {
                 switch (raw & 0x7fu) {
                 case 0x13: case 0x17: case 0x1b: case 0x03:
                 case 0x23: case 0x33: case 0x37: case 0x3b:
-                case 0x0f:
+                case 0x0f: case 0x73:
                     break;
                 case 0x63: case 0x6f: case 0x67:
                     if constexpr (native_branches)
                         break;
                     else {
-                        remember_non_jit(pc0, mem_version, pa_page, raw);
+                        remember_non_jit(pc0, context_id, mem_version, pa_page, raw);
                         return fallback_fetched(pc0, raw);
                     }
                 default:
-                    remember_non_jit(pc0, mem_version, pa_page, raw);
+                    remember_non_jit(pc0, context_id, mem_version, pa_page, raw);
                     return fallback_fetched(pc0, raw);
                 }
             }
@@ -246,7 +250,7 @@ namespace cvm2::jit {
             const bool is_mem = is_memory_instruction(d);
             if ((d.length != 2 && d.length != 4) ||
                 (!d.jit_able && !is_mem && !is_native_control(d))) {
-                remember_non_jit(pc0, mem_version, pa_page, raw);
+                remember_non_jit(pc0, context_id, mem_version, pa_page, raw);
                 return fallback_fetched(pc0, raw);
             }
             // If we are about to enter directly at a load/store, resolve its
@@ -262,7 +266,7 @@ namespace cvm2::jit {
                     auto current = d;
                     while (count < run.size()) {
                         run[count++] = {off, current};
-                        if (is_native_control(current)) break;
+                        if (is_block_terminator(current)) break;
                         const auto next = std::size_t(off) + current.length;
                         if (next > 4094 || count == run.size()) break;
                         std::uint16_t next_low = 0;
@@ -293,7 +297,7 @@ namespace cvm2::jit {
                     if (cache_.find_fast(pa_page, guest_off, host_off) == nullptr) {
                         return fallback(pc0);
                     }
-                    remember_block_entry(pc0, mem_version, rx, host_off);
+                    remember_block_entry(pc0, context_id, mem_version, rx, host_off);
                     return run_block_common(rx, host_off, pc0, pa_page,
                         b->tail_guest_offset, b->tail_length, true);
                 }
@@ -337,7 +341,7 @@ namespace cvm2::jit {
             const auto rx = reinterpret_cast<std::uint64_t>(b->code.rx);
             const auto t_off = b->tail_guest_offset;
             const auto t_len = b->tail_length;
-            remember_block_entry(pc0, mem_version, rx, host_off);
+            remember_block_entry(pc0, context_id, mem_version, rx, host_off);
             return run_block_common(rx, host_off, pc0, pa_page, t_off, t_len, true);
         }
 
@@ -415,6 +419,7 @@ namespace cvm2::jit {
         }
 
     private:
+        friend struct jit_vm_test_access;
         using guest_op = frontend::riscv::guest_op;
         using block_t = typename code_cache<Backend>::block;
 
@@ -423,14 +428,17 @@ namespace cvm2::jit {
         /// `fallback` is always semantically correct even if the code bytes later
         /// change, because the interpreter re-fetches and re-decodes the
         /// instruction. A positive entry is invalidated whenever a block is
-        /// removed (epoch) or the memory version changes.
+        /// removed (code epoch), the full mapping epoch changes, or the stable
+        /// context identity changes.
         struct pc_slot {
             std::uint64_t pc = 0;
-            std::uint64_t version = 0;
+            std::uint64_t context_id = 0;
+            std::uint64_t mapping_epoch = 0;
+            std::uint64_t code_epoch = 0;
             std::uint64_t rx_tag = 0;
-            std::uint64_t ep_off = 0;
+            std::uint64_t payload = 0;
         };
-        static_assert(sizeof(pc_slot) == 32);
+        static_assert(sizeof(pc_slot) == 48);
         static constexpr unsigned pc_slot_bits = 14;
         static constexpr std::size_t pc_slot_count = std::size_t{1} << pc_slot_bits;
 
@@ -456,9 +464,10 @@ namespace cvm2::jit {
         bool eager_run_translation_ = true;
 #endif
 
-        static std::size_t pc_slot_index(std::uint64_t pc) noexcept {
-            return static_cast<std::size_t>(
-                (pc * 0x9E3779B97F4A7C15ull) >> (64 - pc_slot_bits));
+        static std::size_t pc_slot_index(std::uint64_t pc, std::uint64_t context_id) noexcept {
+            const std::uint64_t hash = pc * 0x9E3779B97F4A7C15ull +
+                                       context_id * 0xD6E8FEB86659FD93ull;
+            return static_cast<std::size_t>(hash >> (64 - pc_slot_bits));
         }
         static_assert(pc_slot_count == (std::size_t{1} << pc_slot_bits));
 
@@ -479,27 +488,32 @@ namespace cvm2::jit {
             if (code_epoch_ == 0) code_epoch_ = 1;
         }
 
-        void remember_block_entry(std::uint64_t pc0, std::uint64_t mem_version,
+        void remember_block_entry(std::uint64_t pc0, std::uint64_t context_id,
+                                  std::uint64_t mem_version,
                                   std::uint64_t rx, std::size_t host_off) noexcept {
-            pc_slot& slot = pc_slots_[pc_slot_index(pc0)];
+            pc_slot& slot = pc_slots_[pc_slot_index(pc0, context_id)];
             slot.pc = pc0;
-            slot.version = mem_version;
+            slot.context_id = context_id;
+            slot.mapping_epoch = mem_version;
+            slot.code_epoch = code_epoch_;
             slot.rx_tag = rx;
-            slot.ep_off = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(code_epoch_)) << 32) |
-                          static_cast<std::uint32_t>(host_off);
+            slot.payload = host_off;
         }
 
-        void remember_non_jit(std::uint64_t pc0, std::uint64_t mem_version,
+        void remember_non_jit(std::uint64_t pc0, std::uint64_t context_id,
+                              std::uint64_t mem_version,
                               std::uint64_t pa_page, std::uint32_t raw) noexcept {
             const std::size_t ppn = static_cast<std::size_t>(pa_page >> 12);
             const auto flags = cache_.page_code_flags();
             if (flags != nullptr && ppn < cache_.page_code_flag_count() && flags[ppn] == 0)
                 return; // only cache raw words on pages that hold translated blocks
-            pc_slot& slot = pc_slots_[pc_slot_index(pc0)];
+            pc_slot& slot = pc_slots_[pc_slot_index(pc0, context_id)];
             slot.pc = pc0;
-            slot.version = mem_version;
+            slot.context_id = context_id;
+            slot.mapping_epoch = mem_version;
+            slot.code_epoch = code_epoch_;
             slot.rx_tag = 1;
-            slot.ep_off = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(code_epoch_)) << 32) | raw;
+            slot.payload = raw;
         }
 
         /// Publish the run-context fields that depend only on stable object
@@ -523,25 +537,32 @@ namespace cvm2::jit {
                 ctx_.tlb_entries = va_table_.data();
                 ctx_.tlb_count = va_table_.size();
                 ctx_.tlb_mask = va_table_.mask();
-                ctx_.tlb_version = vm_.mem().jit_version();
+                ctx_.context_id = vm_.mem().jit_context_id();
+                ctx_.tlb_version =
+                    vm_.mem().jit_translation_stamp(ctx_.context_id, 0, false);
                 ctx_.page_code_flags = cache_.page_code_flags();
                 ctx_.page_code_flag_count = cache_.page_code_flag_count();
                 ctx_.tlb_retry_mem = this;
                 ctx_.tlb_retry_fn = &jit_vm::tlb_retry_thunk_static;
+                ctx_.system_self = this;
+                ctx_.system_fn = &jit_vm::system_thunk_static;
             }
         }
 
-        /// Equivalent to `va_table_.lookup(va, version, required, pa_page,
-        /// &host_page)` (which requires a non-null host page). `va_table_` is
+        /// Equivalent to `va_table_.lookup(va, context_id, version, required,
+        /// pa_page, &host_page)` (which requires a non-null host page). `va_table_` is
         /// always constructed with its default power-of-two entry count and is
         /// never resized, so indexing with the mask is identical to the
         /// table's runtime `vpn % size()` while avoiding a division per entry.
-        CVM_FORCE_INLINE bool lookup_va(std::uint64_t va, std::uint64_t version,
+        CVM_FORCE_INLINE bool lookup_va(std::uint64_t va, std::uint64_t context_id,
+                                        std::uint64_t version,
                                         std::uint8_t required, std::uint64_t& pa_page,
                                         std::byte*& host_page) const noexcept {
             const auto vpn = va >> 12;
-            const auto& e = va_table_.data()[static_cast<std::size_t>(vpn) & va_mask_];
-            if (!e.valid || e.vpn != vpn || e.version != version ||
+            const auto& e = va_table_.data()[
+                static_cast<std::size_t>(vpn + context_id) & va_mask_];
+            if (!e.valid || e.vpn != vpn || e.context_id != context_id ||
+                e.version != version ||
                 (e.permissions & required) != required || e.host_page == nullptr)
                 return false;
             pa_page = e.ppn << 12;
@@ -603,17 +624,26 @@ namespace cvm2::jit {
                 (d.length == 2 || d.length == 4);
         }
 
+        static constexpr bool is_block_terminator(
+            const frontend::riscv::decoded_instruction& d) noexcept {
+            return is_native_control(d) ||
+                d.op == guest_op::satp_write || d.op == guest_op::sfence_vma;
+        }
+
         /// Resolve the code page for `pc0` without re-walking page tables when the
         /// JIT VA table already holds a valid entry for this memory version.
         /// A cached entry without execute permission is a hit too: the interpreter
         /// TLB would fault on the stale PTE rather than see a newer one, so the
         /// caller hands the instruction to the interpreter. Returns false whenever
         /// the interpreter must run the instruction.
-        bool resolve_code_page(std::uint64_t pc0, std::uint64_t mem_version,
+        bool resolve_code_page(std::uint64_t pc0, std::uint64_t context_id,
+                               std::uint64_t mem_version,
                                std::uint64_t& pa_page, std::byte*& host_page) {
             const auto vpn = pc0 >> 12;
-            const auto& e = va_table_.data()[static_cast<std::size_t>(vpn) & va_mask_];
-            if (e.valid && e.vpn == vpn && e.version == mem_version &&
+            const auto& e = va_table_.data()[
+                static_cast<std::size_t>(vpn + context_id) & va_mask_];
+            if (e.valid && e.vpn == vpn && e.context_id == context_id &&
+                e.version == mem_version &&
                 e.host_page != nullptr) {
                 if ((e.permissions & static_cast<std::uint8_t>(va_table::execute)) == 0)
                     return false;
@@ -628,8 +658,10 @@ namespace cvm2::jit {
             // page has to fault in the interpreter instead.
             if ((page.permissions & static_cast<std::uint8_t>(va_table::execute)) == 0)
                 return false;
-            va_table_.insert(pc0, page.pa_page, page.version, page.permissions,
-                             page.host_page);
+            if (page.context_id != context_id || page.version != mem_version)
+                return false;
+            va_table_.insert(pc0, page.pa_page, context_id, page.version,
+                             page.permissions, page.host_page, page.pte_global);
             pa_page = page.pa_page;
             host_page = page.host_page;
             return true;
@@ -647,7 +679,8 @@ namespace cvm2::jit {
                 vm_.regs().x.x[d.rs1] + static_cast<std::uint64_t>(d.imm);
             const std::uint8_t need = static_cast<std::uint8_t>(
                 is_store ? va_table::write : va_table::read);
-            const std::uint64_t version = vm_.mem().jit_version();
+            const std::uint64_t context_id = vm_.mem().jit_context_id();
+            const std::uint64_t version = vm_.mem().jit_translation_stamp(context_id, ea, false);
             std::uint64_t cached_pa = 0;
             std::byte* cached_host = nullptr;
             // TLB first: a valid entry for this memory version is authoritative
@@ -656,34 +689,43 @@ namespace cvm2::jit {
             // (correctly) does not see until sfence.vma. If the cached entry lacks
             // the required permission, keep it and let the interpreter handle the
             // access with its own stale translation.
-            if (lookup_va(ea, version, 0, cached_pa, cached_host)) {
-                return lookup_va(ea, version, need, cached_pa, cached_host);
+            if (lookup_va(ea, context_id, version, 0, cached_pa, cached_host)) {
+                return lookup_va(ea, context_id, version, need, cached_pa, cached_host);
             }
             typename memory_t::jit_page_info info{};
             if (!vm_.mem().jit_query_page(ea, info))
                 return false;
             if ((info.permissions & need) != need)
                 return false;
-            va_table_.insert(ea, info.pa_page, info.version, info.permissions, info.host_page);
+            if (info.context_id != context_id || info.version != version)
+                return false;
+            va_table_.insert(ea, info.pa_page, context_id, info.version, info.permissions,
+                             info.host_page, info.pte_global);
             return true;
         }
 
         bool tlb_retry_refill(jit_run_context* ctx, std::uint64_t ea, bool is_store) noexcept {
-            const std::uint64_t version = vm_.mem().jit_version();
-            if (ctx == nullptr || ctx->tlb_version != version)
+            const std::uint64_t context_id = vm_.mem().jit_context_id();
+            const std::uint64_t version =
+                vm_.mem().jit_translation_stamp(context_id, ea, false);
+            if (ctx == nullptr || ctx->tlb_version != version ||
+                ctx->context_id != context_id)
                 return false;
             const std::uint8_t need = static_cast<std::uint8_t>(
                 is_store ? va_table::write : va_table::read);
             std::uint64_t cached_pa = 0;
             std::byte* cached_host = nullptr;
-            if (lookup_va(ea, version, 0, cached_pa, cached_host))
-                return lookup_va(ea, version, need, cached_pa, cached_host);
+            if (lookup_va(ea, context_id, version, 0, cached_pa, cached_host))
+                return lookup_va(ea, context_id, version, need, cached_pa, cached_host);
             typename memory_t::jit_page_info info{};
             if (!vm_.mem().jit_query_page(ea, info) ||
                 (info.permissions & need) != need || info.host_page == nullptr ||
                 info.version != version)
                 return false;
-            va_table_.insert(ea, info.pa_page, info.version, info.permissions, info.host_page);
+            if (info.context_id != context_id || info.version != version)
+                return false;
+            va_table_.insert(ea, info.pa_page, context_id, info.version, info.permissions,
+                             info.host_page, info.pte_global);
             return true;
         }
 
@@ -704,7 +746,9 @@ namespace cvm2::jit {
             // (the interpreter TLB only refreshes after a fence/version bump).
             std::uint64_t pa_page = 0;
             std::byte* host_page = nullptr;
-            if (!lookup_va(va, vm_.mem().jit_version(),
+            const auto context_id = vm_.mem().jit_context_id();
+            if (!lookup_va(va, context_id,
+                           vm_.mem().jit_translation_stamp(context_id, va, false),
                            static_cast<std::uint8_t>(va_table::execute),
                            pa_page, host_page))
                 return;
@@ -750,6 +794,23 @@ namespace cvm2::jit {
 
         static void write_hook_thunk(void* p, std::uint64_t pa, std::uint64_t len) noexcept {
             static_cast<jit_vm*>(p)->invalidate_write(pa, len);
+        }
+
+        static std::uint64_t system_thunk_static(void* self, std::uint32_t raw,
+                                                 std::uint64_t rs1,
+                                                 std::uint64_t rs2) noexcept {
+            auto& owner = *static_cast<jit_vm*>(self);
+            if constexpr (::cvm2::detail::deliver::enabled<regs_t> &&
+                          ::cvm2::isa::has<::cvm2::isa::zicsr, Ext...>) {
+                auto trap = system_helpers::execute(raw, rs1, rs2,
+                    owner.vm_.regs(), owner.vm_.mem(), owner.vm_.io());
+                return trap ? 0 : 1;
+            } else {
+                (void)raw;
+                (void)rs1;
+                (void)rs2;
+                return 0;
+            }
         }
 
         /// Shared post-execution path for both the fast and slow block entry.
@@ -850,6 +911,19 @@ namespace cvm2::jit {
                     last_jit_valid_ = false;
             }
 
+            // The shared SYSTEM helper rejected the instruction without changing
+            // architectural state. Re-enter the interpreter with the exact word
+            // only if the block-boundary interrupt sample left PC at that word.
+            if (ctx_.exit_reason == exit_system_trap &&
+                static_cast<std::uint64_t>(vm_.pc()) == ctx_.guest_pc) [[unlikely]] {
+                ++jit_fallbacks_;
+                last_jit_valid_ = false;
+                const auto before = interpreter_retired();
+                auto t = vm_.jit_step_fetched(ctx_.system_raw);
+                last_total_steps_ += interpreter_step_count(before, t);
+                return t;
+            }
+
             ++jit_entries_;
 
             if (ctx_.exit_reason == exit_tlb_miss || ctx_.exit_reason == exit_access_boundary) [[unlikely]] {
@@ -888,16 +962,21 @@ namespace cvm2::jit {
             const std::uint64_t src_pa = ctx_.link_src_pa;
             const std::uint64_t src_block_id = ctx_.link_block_id;
             const std::uint64_t slot_id = ctx_.link_slot_id;
+            const std::uint64_t context_id = vm_.mem().jit_context_id();
+            const std::uint64_t mapping_epoch =
+                vm_.mem().jit_translation_stamp(context_id, target_va, false);
             std::uint64_t target_pa_page = 0;
             std::byte* target_host_page = nullptr;
-            if (resolve_code_page(target_va, vm_.mem().jit_version(),
+            if (resolve_code_page(target_va, context_id, mapping_epoch,
                                   target_pa_page, target_host_page)) {
                 if constexpr (requires(code_cache<Backend>& c) {
                     c.relink_native_link(std::uint64_t{}, std::uint64_t{}, std::uint64_t{},
-                                         std::uint64_t{}, std::uint64_t{});
+                                         std::uint64_t{}, std::uint64_t{}, std::uint64_t{},
+                                         std::uint64_t{});
                 }) {
                     (void)cache_.relink_native_link(src_pa, src_block_id, slot_id,
-                                                    target_va, target_pa_page);
+                                                    target_va, target_pa_page, context_id,
+                                                    mapping_epoch);
                 }
             }
             return nullptr;

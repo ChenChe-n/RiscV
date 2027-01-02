@@ -198,7 +198,7 @@ namespace cvm2::detail::deliver {
         if constexpr (::cvm2::detail::has_mtime<Io> || reg::has_counters<Regs>::value) {
             std::uint64_t now = 0;
             if constexpr (::cvm2::detail::has_mtime<Io>)
-                now = io.mtime_sampled(); // 判定走摊薄采样，读真值在 CSR time 那边
+                now = io.mtime(); // 外层按步数节流；到采样点必须读实时值，尤其是 WFI
             else
                 now = r.ctr.time_now();
             if constexpr (csr_t<Regs>::has_s)

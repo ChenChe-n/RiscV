@@ -281,16 +281,15 @@ CVMT_CASE(sv32_translate) {
         check(mem.load_phys<std::uint32_t>(pa).value == 0xDEAD'BEEF, "客户机写落在了翻译后的物理页");
         check(mem.load_phys<std::uint32_t>(va).value == 0, "VA 本身在物理空间里仍是空的");
 
-        // 权限：把叶项改成只读，写就要抛。改页表走宿主写——它会作废旧翻译，
-        // 与「软件改页表后要栅栏」是同一条契约
+        // 权限：把叶项改成只读，写就要抛。宿主改页表显式使用 mapping write。
         const std::uint32_t ro_pte = ((pa >> 12) << 10) | (leaf_flags & ~pte_w);
-        mem.write(leaf_tab + vpn0 * 4, &ro_pte, sizeof(ro_pte));
+        mem.write_mapping(leaf_tab + vpn0 * 4, &ro_pte, sizeof(ro_pte));
         check(throws<cvm2::page_fault>([&] { return err_of(mem.store<std::uint8_t>(va, 1)); }),
               "只读页的写抛 page_fault");
 
         // 未置 A 位 → Svade 下同样是 page_fault
         const std::uint32_t na_pte = ((pa >> 12) << 10) | (leaf_flags & ~pte_a);
-        mem.write(leaf_tab + vpn0 * 4, &na_pte, sizeof(na_pte));
+        mem.write_mapping(leaf_tab + vpn0 * 4, &na_pte, sizeof(na_pte));
         check(throws<cvm2::page_fault>([&] { return err_of(mem.load<std::uint8_t>(va)); }),
               "A 位未置的读抛 page_fault");
 
@@ -356,17 +355,17 @@ CVMT_CASE(sv39_translate) {
 
         // PTE 的 N（bit 63）、PBMT（62:61）与 60:54 保留位未实现，置位一律 page_fault。
         // 不检查的话它们会被算进 PPN 高位，翻译出一个巨大的物理地址。
-        // 改页表走宿主写——它会作废旧翻译，与「软件改页表后要栅栏」是同一条契约
+        // 宿主 PTE 修改走显式 mapping write，使旧翻译失效。
         constexpr std::uint64_t high_bits[] = {1ull << 63, 1ull << 62, 1ull << 61, 1ull << 54};
         bool                    all_high    = true;
         for (std::uint64_t b : high_bits) {
             const std::uint64_t bad_pte = ((pa >> 12) << 10) | leaf_flags | b;
-            mem.write(lv0 + vpn0 * 8, &bad_pte, sizeof(bad_pte));
+            mem.write_mapping(lv0 + vpn0 * 8, &bad_pte, sizeof(bad_pte));
             all_high &= throws<cvm2::page_fault>([&] { return err_of(mem.load<std::uint8_t>(va)); });
         }
         check(all_high, "PTE 的 N / PBMT / 保留位置位一律 page_fault");
         const std::uint64_t good_pte = ((pa >> 12) << 10) | leaf_flags;
-        mem.write(lv0 + vpn0 * 8, &good_pte, sizeof(good_pte));
+        mem.write_mapping(lv0 + vpn0 * 8, &good_pte, sizeof(good_pte));
         check(ld<std::uint8_t>(mem, va) == static_cast<std::uint8_t>(0xEF), "清掉高位后恢复可读");
     }
 
@@ -406,7 +405,7 @@ CVMT_CASE(sv39_fetch_cross_page) {
 
         // 下一页不可执行时，跨页取指必须报取指缺页，而不是借数据权限读出来
         const std::uint64_t nx = ((pa1 >> 12) << 10) | (leaf & ~pte_x);
-        mem.write(lv0 + 1 * 8, &nx, sizeof(nx));
+        mem.write_mapping(lv0 + 1 * 8, &nx, sizeof(nx));
         check(throws<cvm2::page_fault>([&] {
                   return err_of(mem.fetch<std::uint32_t>(va + 0xffe));
               }),

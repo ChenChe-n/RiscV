@@ -33,6 +33,10 @@ namespace cvm2::jit {
 
     inline constexpr std::size_t block_header_bytes = 16;
     inline constexpr std::size_t block_version_header_off = 0;
+    /// Embedded per-site JALR target cache record:
+    /// {target VA, target RX base, block link_version, target host,
+    ///  stable context ID, global mapping epoch}.
+    inline constexpr std::size_t native_link_cache_entry_bytes = 48;
     /// Maximum guest instructions retired inside one native machine-code chain
     /// before returning to generic environment (block/chain boundary IRQ sample,
     /// stop_pc/max_steps checks, host polling). R15 accumulates across linked blocks.
@@ -47,8 +51,10 @@ namespace cvm2::jit {
         std::size_t patch_target_base_off = 0;   // 8B imm64: target block code.rx base (0 = unlinked; loaded for version read)
         std::size_t patch_version_off = 0;       // 8B imm64: expected target 64-bit link_version
         std::size_t patch_target_host_off = 0;   // 8B imm64: target body host entry pointer (code.rx + body_offsets[j])
+        std::size_t patch_context_id_off = 0;    // 8B imm64: expected stable context ID
+        std::size_t patch_mapping_epoch_off = 0; // 8B imm64: expected global mapping epoch
         std::size_t cache_table_off = 0;          // embedded jalr secondary-target cache table (0 if unused)
-        std::uint32_t cache_entries = 0;          // 32B entries: expected VA, target base, version, host
+        std::uint32_t cache_entries = 0;          // 48B records: VA, base, block version, host, context, epoch
     };
 
     /// Runtime context field byte offsets used by backend native-link code.
@@ -63,6 +69,8 @@ namespace cvm2::jit {
         std::size_t link_slot_id = 0;
         std::size_t stop_pc = 0;
         std::size_t jalr_align_mask = 0;
+        std::size_t tlb_version = 0;              // current global mapping epoch
+        std::size_t context_id = 0;               // current stable address-space identity
     };
 
     inline native_link_site shift_native_link_site(native_link_site s, std::size_t delta) noexcept {
@@ -71,6 +79,8 @@ namespace cvm2::jit {
         s.patch_target_base_off += delta;
         s.patch_version_off += delta;
         s.patch_target_host_off += delta;
+        s.patch_context_id_off += delta;
+        s.patch_mapping_epoch_off += delta;
         if (s.cache_entries != 0)
             s.cache_table_off += delta;
         return s;
@@ -101,6 +111,8 @@ namespace cvm2::jit {
     // code_cache<Backend>::relink_native_link exact contract for jit_vm:
     //   bool relink_native_link(std::uint64_t src_pa_page, std::uint64_t src_block_id,
     //                           std::uint64_t slot_id, std::uint64_t target_va,
-    //                           std::uint64_t target_pa_page);
+    //                           std::uint64_t target_pa_page, std::uint64_t context_id,
+    //                           std::uint64_t mapping_epoch);
+    //   // Both snapshots qualify the VA resolution; neither is folded into the other.
     // Also code_cache must expose block's dispatch offset via block.dispatch_off.
 }
